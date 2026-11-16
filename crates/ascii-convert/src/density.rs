@@ -381,8 +381,7 @@ pub fn convert_density_detailed(
         .checked_mul(glyph_count_u64)
         .ok_or(Error::SizeOverflow)?;
     let sampling = prepare_sampling(
-        input.width(),
-        input.height(),
+        (input.width(), input.height()),
         size,
         glyphs.cell_width(),
         glyphs.cell_height(),
@@ -417,10 +416,8 @@ pub fn convert_density_detailed(
                 let patch_output = patches.luminance_for_cell_mut(index)?;
                 sampling.sample_cell(
                     &normalized,
-                    column,
-                    row,
-                    glyphs.cell_width(),
-                    glyphs.cell_height(),
+                    (column, row),
+                    (glyphs.cell_width(), glyphs.cell_height()),
                     settings.background,
                     settings.cancellation,
                     Some(patch_output),
@@ -428,10 +425,8 @@ pub fn convert_density_detailed(
             } else {
                 sampling.sample_cell(
                     &normalized,
-                    column,
-                    row,
-                    glyphs.cell_width(),
-                    glyphs.cell_height(),
+                    (column, row),
+                    (glyphs.cell_width(), glyphs.cell_height()),
                     settings.background,
                     settings.cancellation,
                     None,

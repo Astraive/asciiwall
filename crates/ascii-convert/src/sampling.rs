@@ -608,14 +608,14 @@ impl SamplingPlan {
     pub(crate) fn sample_cell(
         self,
         raster: &NormalizedRaster,
-        column: u32,
-        row: u32,
-        cell_width: u32,
-        cell_height: u32,
+        cell: (u32, u32),
+        cell_dimensions: (u32, u32),
         background: LinearRgb,
         cancellation: &CancellationToken,
         patch_output: Option<&mut [f32]>,
     ) -> Result<(f64, Option<PatchDescriptors>), Error> {
+        let (column, row) = cell;
+        let (cell_width, cell_height) = cell_dimensions;
         if cancellation.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -641,7 +641,7 @@ impl SamplingPlan {
                         .checked_mul(patch_width)
                         .and_then(|start| start.checked_add(patch_x))
                         .ok_or(Error::SizeOverflow)?;
-                    if index as u64 % SAMPLER_CANCEL_INTERVAL == 0
+                    if (index as u64).is_multiple_of(SAMPLER_CANCEL_INTERVAL)
                         && cancellation.is_cancelled()
                     {
                         return Err(Error::Cancelled);
@@ -652,10 +652,8 @@ impl SamplingPlan {
                     let y1 = display_y + display_height * (patch_y + 1) as f64 / patch_height_f64;
                     let value = self.sample_rect(
                         raster,
-                        x0,
-                        y0,
-                        x1,
-                        y1,
+                        (x0, x1),
+                        (y0, y1),
                         background,
                         cancellation,
                         &mut work,
@@ -675,10 +673,8 @@ impl SamplingPlan {
             let mut work = 0_u64;
             let mean = self.sample_rect(
                 raster,
-                x0,
-                y0,
-                x1,
-                y1,
+                (x0, x1),
+                (y0, y1),
                 background,
                 cancellation,
                 &mut work,
@@ -690,14 +686,14 @@ impl SamplingPlan {
     fn sample_rect(
         self,
         raster: &NormalizedRaster,
-        display_x0: f64,
-        display_y0: f64,
-        display_x1: f64,
-        display_y1: f64,
+        display_x: (f64, f64),
+        display_y: (f64, f64),
         background: LinearRgb,
         cancellation: &CancellationToken,
         work: &mut u64,
     ) -> Result<f64, Error> {
+        let (display_x0, display_x1) = display_x;
+        let (display_y0, display_y1) = display_y;
         match self.options.filter {
             SamplingFilter::Nearest => {
                 let display_x = (display_x0 + display_x1) * 0.5;
@@ -726,7 +722,7 @@ impl SamplingPlan {
                 };
                 let index = pixel_index(x, y, raster.width())?;
                 *work = work.checked_add(1).ok_or(Error::SizeOverflow)?;
-                if *work % SAMPLER_CANCEL_INTERVAL == 0 && cancellation.is_cancelled() {
+                if (*work).is_multiple_of(SAMPLER_CANCEL_INTERVAL) && cancellation.is_cancelled() {
                     return Err(Error::Cancelled);
                 }
                 Ok(pixel_luminance(raster.pixels()[index], background))
@@ -760,7 +756,9 @@ impl SamplingPlan {
                                 continue;
                             }
                             *work = work.checked_add(1).ok_or(Error::SizeOverflow)?;
-                            if *work % SAMPLER_CANCEL_INTERVAL == 0 && cancellation.is_cancelled() {
+                            if (*work).is_multiple_of(SAMPLER_CANCEL_INTERVAL)
+                                && cancellation.is_cancelled()
+                            {
                                 return Err(Error::Cancelled);
                             }
                             let index = pixel_index(x, y, raster.width())?;
@@ -778,8 +776,7 @@ impl SamplingPlan {
 
 /// Preflights allocation, retained storage, and a conservative pixel-overlap work bound.
 pub(crate) fn prepare_sampling(
-    source_width: u32,
-    source_height: u32,
+    source_dimensions: (u32, u32),
     grid: GridSize,
     cell_width: u32,
     cell_height: u32,
@@ -787,6 +784,7 @@ pub(crate) fn prepare_sampling(
     matching_work: u64,
     budget: &Budget,
 ) -> Result<SamplingPlan, Error> {
+    let (source_width, source_height) = source_dimensions;
     let display_width = u64::from(grid.columns())
         .checked_mul(u64::from(cell_width))
         .ok_or(Error::SizeOverflow)?;
@@ -978,7 +976,7 @@ fn patch_descriptors(
     }
     let mut mean = 0.0_f64;
     for (index, value) in values.iter().enumerate() {
-        if index as u64 % SAMPLER_CANCEL_INTERVAL == 0 && cancellation.is_cancelled() {
+        if (index as u64).is_multiple_of(SAMPLER_CANCEL_INTERVAL) && cancellation.is_cancelled() {
             return Err(Error::Cancelled);
         }
         mean += f64::from(*value);
@@ -996,7 +994,9 @@ fn patch_descriptors(
                 .and_then(|start| start.checked_add(x))
                 .ok_or(Error::SizeOverflow)?;
             derivative_work = derivative_work.checked_add(1).ok_or(Error::SizeOverflow)?;
-            if derivative_work % SAMPLER_CANCEL_INTERVAL == 0 && cancellation.is_cancelled() {
+            if derivative_work.is_multiple_of(SAMPLER_CANCEL_INTERVAL)
+                && cancellation.is_cancelled()
+            {
                 return Err(Error::Cancelled);
             }
             dx += f64::from((values[index + 1] - values[index]).abs());
@@ -1013,7 +1013,9 @@ fn patch_descriptors(
                 .ok_or(Error::SizeOverflow)?;
             let below = index.checked_add(width).ok_or(Error::SizeOverflow)?;
             derivative_work = derivative_work.checked_add(1).ok_or(Error::SizeOverflow)?;
-            if derivative_work % SAMPLER_CANCEL_INTERVAL == 0 && cancellation.is_cancelled() {
+            if derivative_work.is_multiple_of(SAMPLER_CANCEL_INTERVAL)
+                && cancellation.is_cancelled()
+            {
                 return Err(Error::Cancelled);
             }
             dy += f64::from((values[below] - values[index]).abs());
