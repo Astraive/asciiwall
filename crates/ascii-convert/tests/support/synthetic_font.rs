@@ -35,6 +35,40 @@ pub fn synthetic_font(narrow_b: bool) -> Vec<u8> {
     sfnt(tables)
 }
 
+/// Builds a rights-cleared fixture with distinct horizontal, vertical, and opposite diagonal bars.
+pub fn synthetic_orientation_font() -> Vec<u8> {
+    let mut glyphs = vec![
+        rectangle(600, 800),
+        Vec::new(),
+        rectangle(900, 200),
+        rectangle(200, 900),
+        quadrilateral([(100, 0), (350, 0), (900, 800), (650, 800)]),
+        quadrilateral([(650, 0), (900, 0), (350, 800), (100, 800)]),
+    ];
+    let mut glyf = Vec::new();
+    let mut offsets = Vec::with_capacity(glyphs.len() + 1);
+    for glyph in &mut glyphs {
+        offsets.push(u16::try_from(glyf.len() / 2).expect("fixture loca offset fits"));
+        glyf.append(glyph);
+    }
+    offsets.push(u16::try_from(glyf.len() / 2).expect("fixture loca offset fits"));
+
+    let mut loca = Vec::new();
+    for offset in offsets {
+        push_u16(&mut loca, offset);
+    }
+    sfnt(vec![
+        (*b"cmap", orientation_cmap()),
+        (*b"glyf", glyf),
+        (*b"head", orientation_head()),
+        (*b"hhea", orientation_hhea()),
+        (*b"hmtx", orientation_hmtx()),
+        (*b"kern", vec![0, 0, 0, 0]),
+        (*b"loca", loca),
+        (*b"maxp", orientation_maxp()),
+    ])
+}
+
 fn rectangle(width: u16, height: u16) -> Vec<u8> {
     let mut glyph = Vec::new();
     push_i16(&mut glyph, 1); // one contour
@@ -221,4 +255,156 @@ fn push_i16(bytes: &mut Vec<u8>, value: i16) {
 
 fn push_u32(bytes: &mut Vec<u8>, value: u32) {
     bytes.extend_from_slice(&value.to_be_bytes());
+}
+
+fn quadrilateral(points: [(u16, u16); 4]) -> Vec<u8> {
+    let min_x = points
+        .iter()
+        .map(|point| point.0)
+        .min()
+        .expect("four points");
+    let min_y = points
+        .iter()
+        .map(|point| point.1)
+        .min()
+        .expect("four points");
+    let max_x = points
+        .iter()
+        .map(|point| point.0)
+        .max()
+        .expect("four points");
+    let max_y = points
+        .iter()
+        .map(|point| point.1)
+        .max()
+        .expect("four points");
+    let mut glyph = Vec::new();
+    push_i16(&mut glyph, 1); // one contour
+    push_i16(
+        &mut glyph,
+        i16::try_from(min_x).expect("fixture x bound fits"),
+    );
+    push_i16(
+        &mut glyph,
+        i16::try_from(min_y).expect("fixture y bound fits"),
+    );
+    push_i16(
+        &mut glyph,
+        i16::try_from(max_x).expect("fixture x bound fits"),
+    );
+    push_i16(
+        &mut glyph,
+        i16::try_from(max_y).expect("fixture y bound fits"),
+    );
+    push_u16(&mut glyph, 3); // four points, indexed from zero
+    push_u16(&mut glyph, 0); // no instructions
+    glyph.extend_from_slice(&[1, 1, 1, 1]); // on-curve points, signed 16-bit deltas
+    for index in 0..points.len() {
+        let previous = if index == 0 {
+            (0, 0)
+        } else {
+            points[index - 1]
+        };
+        push_i16(
+            &mut glyph,
+            i16::try_from(i32::from(points[index].0) - i32::from(previous.0))
+                .expect("fixture x delta fits"),
+        );
+    }
+    for index in 0..points.len() {
+        let previous = if index == 0 {
+            (0, 0)
+        } else {
+            points[index - 1]
+        };
+        push_i16(
+            &mut glyph,
+            i16::try_from(i32::from(points[index].1) - i32::from(previous.1))
+                .expect("fixture y delta fits"),
+        );
+    }
+    glyph
+}
+
+fn orientation_head() -> Vec<u8> {
+    let mut table = head();
+    table[36..38].copy_from_slice(&900i16.to_be_bytes());
+    table[38..40].copy_from_slice(&900i16.to_be_bytes());
+    table
+}
+
+fn orientation_hhea() -> Vec<u8> {
+    let mut table = Vec::with_capacity(36);
+    push_u32(&mut table, 0x0001_0000);
+    push_i16(&mut table, 900);
+    push_i16(&mut table, -100);
+    push_i16(&mut table, 0);
+    push_u16(&mut table, 1000);
+    push_i16(&mut table, 0);
+    push_i16(&mut table, 0);
+    push_i16(&mut table, 1000);
+    push_i16(&mut table, 1);
+    push_i16(&mut table, 0);
+    push_i16(&mut table, 0);
+    table.extend_from_slice(&[0; 8]);
+    push_i16(&mut table, 0);
+    push_u16(&mut table, 6);
+    table
+}
+
+fn orientation_hmtx() -> Vec<u8> {
+    let mut table = Vec::with_capacity(24);
+    for _ in 0..6 {
+        push_u16(&mut table, 1000);
+        push_i16(&mut table, 0);
+    }
+    table
+}
+
+fn orientation_maxp() -> Vec<u8> {
+    let mut table = Vec::with_capacity(32);
+    push_u32(&mut table, 0x0001_0000);
+    push_u16(&mut table, 6);
+    table.resize(32, 0);
+    table
+}
+
+fn orientation_cmap() -> Vec<u8> {
+    let mut subtable = Vec::new();
+    push_u16(&mut subtable, 4); // format 4
+    push_u16(&mut subtable, 0); // length, filled below
+    push_u16(&mut subtable, 0); // language
+    push_u16(&mut subtable, 12); // six segments
+    push_u16(&mut subtable, 8); // searchRange
+    push_u16(&mut subtable, 2); // entrySelector
+    push_u16(&mut subtable, 4); // rangeShift
+    for end in [0x0020, 0x002f, 0x0048, 0x0056, 0x005c, 0xffff] {
+        push_u16(&mut subtable, end);
+    }
+    push_u16(&mut subtable, 0); // reservedPad
+    for start in [0x0020, 0x002f, 0x0048, 0x0056, 0x005c, 0xffff] {
+        push_u16(&mut subtable, start);
+    }
+    for delta in [
+        1u16.wrapping_sub(0x0020),
+        4u16.wrapping_sub(0x002f),
+        2u16.wrapping_sub(0x0048),
+        3u16.wrapping_sub(0x0056),
+        5u16.wrapping_sub(0x005c),
+        1,
+    ] {
+        push_u16(&mut subtable, delta);
+    }
+    subtable.extend_from_slice(&[0; 12]); // idRangeOffset for each segment
+    let length = u16::try_from(subtable.len()).expect("fixture cmap length fits");
+    subtable[2..4].copy_from_slice(&length.to_be_bytes());
+
+    let mut table = Vec::new();
+    push_u16(&mut table, 0); // version
+    push_u16(&mut table, 1); // one encoding record
+    push_u16(&mut table, 3); // Windows platform
+    push_u16(&mut table, 1); // Unicode BMP encoding
+    push_u32(&mut table, 12); // subtable offset
+    table.extend_from_slice(&subtable);
+    table
 }
