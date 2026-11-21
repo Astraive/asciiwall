@@ -174,6 +174,7 @@ fn preflight(text: &str) -> Result<(), DocumentError> {
     let mut inline_key_starts = [0usize; MAX_NESTING_DEPTH];
     let mut depth = 0usize;
     let mut assignments = 0usize;
+    let mut assignment_limit = MAX_SETTING_ENTRIES + 2;
     let mut index = 0usize;
     while index < bytes.len() {
         let byte = bytes[index];
@@ -264,20 +265,24 @@ fn preflight(text: &str) -> Result<(), DocumentError> {
                 }
             }
             b'=' => {
-                assignments += 1;
-                if assignments > MAX_SETTING_ENTRIES + 2 {
-                    return Err(DocumentError::TooManyEntries {
-                        limit: MAX_SETTING_ENTRIES,
-                    });
-                }
                 if depth == 0 {
                     let line_start = bytes[..index]
                         .iter()
                         .rposition(|byte| *byte == b'\n')
                         .map_or(0, |position| position + 1);
-                    enforce_path_depth(&bytes[line_start..index])?;
+                    let key = &bytes[line_start..index];
+                    if is_settings_root_key(key) {
+                        assignment_limit = MAX_SETTING_ENTRIES + 3;
+                    }
+                    enforce_path_depth(key)?;
                 } else if containers[depth - 1] == Container::InlineTable {
                     enforce_path_depth(&bytes[inline_key_starts[depth - 1]..index])?;
+                }
+                assignments += 1;
+                if assignments > assignment_limit {
+                    return Err(DocumentError::TooManyEntries {
+                        limit: MAX_SETTING_ENTRIES,
+                    });
                 }
             }
             _ => {}
@@ -285,6 +290,18 @@ fn preflight(text: &str) -> Result<(), DocumentError> {
         index += 1;
     }
     Ok(())
+}
+
+fn is_settings_root_key(key: &[u8]) -> bool {
+    let start = key
+        .iter()
+        .position(|byte| !matches!(*byte, b' ' | b'\t' | b'\r'))
+        .unwrap_or(key.len());
+    let end = key
+        .iter()
+        .rposition(|byte| !matches!(*byte, b' ' | b'\t' | b'\r'))
+        .map_or(start, |end| end + 1);
+    matches!(&key[start..end], b"settings" | b"\"settings\"" | b"'settings'")
 }
 
 fn is_line_prefix_whitespace(bytes: &[u8], index: usize) -> bool {
@@ -360,7 +377,9 @@ impl std::error::Error for DocumentError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{DocumentError, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, MAX_SETTING_ENTRIES, decode};
+    use super::{
+        DocumentError, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, MAX_SETTING_ENTRIES, decode, preflight,
+    };
     use crate::model::{SettingKey, SettingValue};
     use std::fmt::Write as _;
 
@@ -414,10 +433,52 @@ mod tests {
         text.into_bytes()
     }
 
+    fn inline_document_with_entries(count: usize) -> Vec<u8> {
+        let mut text = String::from("schema_version = 2\nrevision = 0\nsettings = { ");
+        for index in 0..count {
+            if index > 0 {
+                text.push_str(", ");
+            }
+            write!(&mut text, "\"setting.key{index:04}\" = {index}").unwrap();
+        }
+        text.push_str(" }\n");
+        text.into_bytes()
+    }
+
+    #[test]
+    fn inline_settings_table_accepts_exact_setting_entry_limit() {
+        let document = inline_document_with_entries(MAX_SETTING_ENTRIES);
+        assert!(document.len() <= MAX_CONFIG_BYTES);
+        assert!(preflight(std::str::from_utf8(&document).unwrap()).is_ok());
+
+        let decoded = decode(&document).unwrap();
+        assert_eq!(decoded.overrides.len(), MAX_SETTING_ENTRIES);
+    }
+
+    #[test]
+    fn inline_settings_table_rejects_one_more_than_setting_entry_limit() {
+        let document = inline_document_with_entries(MAX_SETTING_ENTRIES + 1);
+        assert!(document.len() <= MAX_CONFIG_BYTES);
+        assert!(matches!(
+            preflight(std::str::from_utf8(&document).unwrap()),
+            Err(DocumentError::TooManyEntries {
+                limit: MAX_SETTING_ENTRIES
+            })
+        ));
+
+        assert!(matches!(
+            decode(&document),
+            Err(DocumentError::TooManyEntries {
+                limit: MAX_SETTING_ENTRIES
+            })
+        ));
+    }
+
     #[test]
     fn decode_accepts_exact_setting_entry_limit() {
         let document = document_with_entries(MAX_SETTING_ENTRIES);
         assert!(document.len() <= MAX_CONFIG_BYTES);
+        assert!(preflight(std::str::from_utf8(&document).unwrap()).is_ok());
 
         let decoded = decode(&document).unwrap();
         assert_eq!(decoded.overrides.len(), MAX_SETTING_ENTRIES);
@@ -427,6 +488,12 @@ mod tests {
     fn decode_rejects_one_more_than_setting_entry_limit() {
         let document = document_with_entries(MAX_SETTING_ENTRIES + 1);
         assert!(document.len() <= MAX_CONFIG_BYTES);
+        assert!(matches!(
+            preflight(std::str::from_utf8(&document).unwrap()),
+            Err(DocumentError::TooManyEntries {
+                limit: MAX_SETTING_ENTRIES
+            })
+        ));
 
         assert!(matches!(
             decode(&document),
