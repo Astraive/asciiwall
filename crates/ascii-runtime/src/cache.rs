@@ -285,6 +285,9 @@ pub struct GpuCacheKey {
     pub backend: String,
     pub device: String,
     pub shader_digest: ContentDigest,
+    /// Caller-computed digest of effective GPU-stage settings, including uniform values such as
+    /// scanline and bloom strengths.
+    pub render_settings_digest: ContentDigest,
 }
 
 /// Namespaced content identity for conversion, video, or GPU-derived artifacts.
@@ -2298,7 +2301,16 @@ fn absolute_output_destination(destination: &Path) -> io::Result<PathBuf> {
     if destination.is_absolute() {
         Ok(destination.to_path_buf())
     } else {
-        Ok(std::env::current_dir()?.join(destination))
+        #[cfg(windows)]
+        {
+            // Resolve drive-relative paths using Windows path rules before callbacks can change
+            // the per-drive current directory.
+            std::path::absolute(destination)
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(std::env::current_dir()?.join(destination))
+        }
     }
 }
 

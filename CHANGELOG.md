@@ -42,6 +42,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - [COR-009] Deterministically verify that overlapping stores from independently opened caches contend on the shared-root mutex and preserve the shared byte budget.
 
+- [COR-009] Resolve Windows drive-relative output destinations before writer callbacks can change
+  the current directory; include GPU render-settings digests in GPU cache identities.
+
 - [COR-009] Query `FILE_CASE_SENSITIVE_INFO.Flags` through `GetFileInformationByHandleEx` when
   pruning Windows case-variant output registrations; if the flag cannot be read, merge only
   spellings the filesystem resolves to the same existing entry and retain uncertain registrations.

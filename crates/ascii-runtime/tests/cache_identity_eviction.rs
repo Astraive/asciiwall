@@ -466,8 +466,10 @@ fn video_and_gpu_semantic_components_change_identity() {
         backend: "vulkan".to_owned(),
         device: "device-0".to_owned(),
         shader_digest: digest(8),
+        render_settings_digest: digest(12),
     };
     let base_gpu = CacheIdentity::Gpu(gpu.clone());
+    assert_eq!(base_gpu, CacheIdentity::Gpu(gpu.clone()));
     let mut backend = gpu.clone();
     backend.backend = "metal".to_owned();
     assert_ne!(base_gpu, CacheIdentity::Gpu(backend));
@@ -477,6 +479,10 @@ fn video_and_gpu_semantic_components_change_identity() {
     let mut shader = gpu.clone();
     shader.shader_digest = digest(9);
     assert_ne!(base_gpu, CacheIdentity::Gpu(shader));
+    let mut changed_render_settings = gpu.clone();
+    // A changed uniform, such as effects.scanlines.strength, must change the supplied digest.
+    changed_render_settings.render_settings_digest = digest(13);
+    assert_ne!(base_gpu, CacheIdentity::Gpu(changed_render_settings));
     let mut gpu_upstream = gpu;
     gpu_upstream.upstream = Box::new(CacheIdentity::Video(video));
     assert_ne!(base_gpu, CacheIdentity::Gpu(gpu_upstream));
@@ -1365,6 +1371,64 @@ fn relative_output_destination_is_captured_before_callback_changes_working_direc
             .join("relative-output.bin")
             .exists()
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn drive_relative_output_destination_is_captured_before_callback_changes_working_directory() {
+    let _cwd_test_lock = CWD_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = TempDir::new();
+    let drive = match temp.path().components().next() {
+        Some(std::path::Component::Prefix(prefix)) => match prefix.kind() {
+            std::path::Prefix::Disk(drive) | std::path::Prefix::VerbatimDisk(drive) => {
+                char::from(drive)
+            }
+            _ => panic!("temporary directory must be on a disk drive"),
+        },
+        _ => panic!("temporary directory must have a Windows drive prefix"),
+    };
+    let initial_working_directory = temp.path().join("drive-relative-initial");
+    let changed_working_directory = temp.path().join("drive-relative-changed");
+    fs::create_dir(&initial_working_directory).unwrap();
+    fs::create_dir(&changed_working_directory).unwrap();
+    let _current_directory_guard =
+        CurrentDirectoryGuard::change_to(&initial_working_directory).unwrap();
+
+    let registry = OutputRegistry::default();
+    let budget = DiskBudget::new(1_024, 0);
+    let reservation = budget
+        .reserve(DiskRequirements {
+            output_bytes: 64,
+            ..DiskRequirements::default()
+        })
+        .unwrap();
+    let key = identity(49);
+    let drive_relative_destination = PathBuf::from(format!("{drive}:export.png"));
+    let committed = registry
+        .write_transactional(
+            key.clone(),
+            &drive_relative_destination,
+            &reservation,
+            |output| {
+                output.write_all(b"captured drive-relative output")?;
+                std::env::set_current_dir(&changed_working_directory)
+            },
+        )
+        .expect("drive-relative destination remains captured after the callback changes cwd");
+
+    let expected_destination = initial_working_directory.join("export.png");
+    assert_eq!(
+        fs::canonicalize(&committed).unwrap(),
+        fs::canonicalize(&expected_destination).unwrap()
+    );
+    assert_eq!(registry.registered_path(&key), Some(committed));
+    assert_eq!(
+        fs::read(&expected_destination).unwrap(),
+        b"captured drive-relative output"
+    );
+    assert!(!changed_working_directory.join("export.png").exists());
 }
 
 #[cfg(any(unix, windows))]
