@@ -115,7 +115,9 @@ dependencies = [
  "ascii-media",
  "ascii-platform",
  "ascii-runtime",
+ "ascii-scene",
  "pollster 0.4.0",
+ "windows-sys",
 ]
 
 [[package]]
