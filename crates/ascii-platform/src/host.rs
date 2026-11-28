@@ -4,7 +4,10 @@ use ascii_core::{Generation, MonitorIdentity};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{CapabilitySnapshot, HostEventBatch, HostStateSnapshot};
+use crate::{
+    CapabilityChangeSet, CapabilityError, CapabilityRecord, CapabilitySnapshot, HostEventBatch,
+    HostHealth, HostRestrictions, HostStateSnapshot,
+};
 
 static NEXT_REGISTRY_EPOCH: AtomicU64 = AtomicU64::new(1);
 
@@ -24,6 +27,10 @@ fn next_registry_epoch() -> Option<NonZeroU64> {
 /// Portable host contract. Native handles and OS actions remain inside the adapter implementation.
 pub trait HostAdapter {
     /// Current bounded host/feed capability snapshot.
+    ///
+    /// A `SurfaceLeaseRegistry` owns its canonical mutable capability snapshot; adapters backed by
+    /// one should return a copy of [`SurfaceLeaseRegistry::capabilities`] here and make all
+    /// canonical health, record, and revision changes through registry methods.
     fn capabilities(&self) -> CapabilitySnapshot;
 
     /// Authoritative feed and lease values captured at one revision from the capability revision
@@ -137,6 +144,8 @@ pub enum SurfaceLeaseError {
     GenerationExhausted,
     /// A process-local registry identity could not be allocated without reuse.
     RegistryIdentityExhausted,
+    /// Host health does not permit this surface operation.
+    HostNotPresentable,
     /// The token belongs to another host instance.
     WrongOwner,
     /// The token was issued by a different registry for the same host.
@@ -147,31 +156,77 @@ pub enum SurfaceLeaseError {
     DisplayMismatch,
     /// No active lease exists for this token's display.
     RetiredLease,
+    /// Host restrictions do not allow native surface leases.
+    NativeSurfaceRestricted,
+}
+
+/// Fixed-capacity leases retired by a host-health transition.
+#[derive(Debug, Eq, PartialEq)]
+pub struct SurfaceLeaseRetirementBatch<const CAPACITY: usize> {
+    leases: [Option<SurfaceLease>; CAPACITY],
+    length: usize,
+}
+
+impl<const CAPACITY: usize> SurfaceLeaseRetirementBatch<CAPACITY> {
+    const fn empty() -> Self {
+        Self {
+            leases: [None; CAPACITY],
+            length: 0,
+        }
+    }
+
+    fn push(&mut self, lease: SurfaceLease) {
+        self.leases[self.length] = Some(lease);
+        self.length += 1;
+    }
+
+    /// Number of leases retired by the transition.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.length
+    }
+
+    /// Whether the transition retired no active leases.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
+    /// Iterates retired lease tokens in registry order.
+    pub fn iter(&self) -> impl Iterator<Item = &SurfaceLease> {
+        self.leases[..self.length].iter().flatten()
+    }
 }
 
 /// Fixed-capacity active-lease registry for one host instance.
 ///
 /// This value is deliberately not internally synchronized. Host implementations must serialize
-/// lease checks with native present calls and all attach/detach/recreate operations.
+/// health updates, lease checks, and native present/attach/detach/recreate operations.
 #[derive(Debug, Eq, PartialEq)]
 pub struct SurfaceLeaseRegistry<const CAPACITY: usize> {
     owner: crate::HostIdentity,
     registry_epoch: NonZeroU64,
+    capabilities: CapabilitySnapshot,
     leases: [Option<SurfaceLease>; CAPACITY],
     next_generation: Option<Generation>,
 }
 
 impl<const CAPACITY: usize> SurfaceLeaseRegistry<CAPACITY> {
-    /// Creates an empty per-host registry with a unique process-local identity and generation zero.
+    /// Creates an empty per-host registry with its canonical capability snapshot, a unique
+    /// process-local identity, and generation zero.
     ///
     /// Fails closed if the registry identity space is exhausted rather than reusing an identity.
-    pub fn new(owner: crate::HostIdentity) -> Result<Self, SurfaceLeaseError> {
+    pub fn new(
+        owner: crate::HostIdentity,
+        restrictions: crate::HostRestrictions,
+    ) -> Result<Self, SurfaceLeaseError> {
         let Some(registry_epoch) = next_registry_epoch() else {
             return Err(SurfaceLeaseError::RegistryIdentityExhausted);
         };
         Ok(Self {
             owner,
             registry_epoch,
+            capabilities: CapabilitySnapshot::unknown(owner, restrictions),
             leases: [None; CAPACITY],
             next_generation: Some(Generation::INITIAL),
         })
@@ -181,6 +236,57 @@ impl<const CAPACITY: usize> SurfaceLeaseRegistry<CAPACITY> {
     #[must_use]
     pub const fn owner(&self) -> crate::HostIdentity {
         self.owner
+    }
+
+    /// Canonical capability snapshot owned and mutated by this registry.
+    ///
+    /// This shared view is read-only. Copies remain point-in-time snapshots with their revision;
+    /// mutations to a copy cannot alter this registry's canonical state.
+    #[must_use]
+    pub const fn capabilities(&self) -> &CapabilitySnapshot {
+        &self.capabilities
+    }
+
+    /// Replaces one canonical capability record and reports direct/dependent transitions.
+    pub fn replace_capability_record(
+        &mut self,
+        record: CapabilityRecord,
+    ) -> Result<CapabilityChangeSet, CapabilityError> {
+        self.capabilities.replace(record)
+    }
+
+    /// Advances the revision for a feed observation with no capability transition.
+    pub fn advance_revision(&mut self) -> Result<u64, CapabilityError> {
+        self.capabilities.advance_revision()
+    }
+
+    /// Updates canonical capability and lease health as one lifecycle operation.
+    ///
+    /// Non-presentable health retires every active lease and returns those tokens for matching
+    /// `SurfaceRetired` events. A later recovery never reactivates retired leases; a new attachment
+    /// is required.
+    pub fn update_host_health(
+        &mut self,
+        health: HostHealth,
+    ) -> Result<(CapabilityChangeSet, SurfaceLeaseRetirementBatch<CAPACITY>), CapabilityError> {
+        let changes = self.capabilities.set_health(health)?;
+        let retired = self.retire_nonpresentable_leases(health);
+        Ok((changes, retired))
+    }
+
+    fn retire_nonpresentable_leases(
+        &mut self,
+        health: HostHealth,
+    ) -> SurfaceLeaseRetirementBatch<CAPACITY> {
+        let mut retired = SurfaceLeaseRetirementBatch::empty();
+        if !Self::host_allows_presentation(health) {
+            for slot in &mut self.leases {
+                if let Some(lease) = slot.take() {
+                    retired.push(lease);
+                }
+            }
+        }
+        retired
     }
 
     /// Number of currently active display surfaces.
@@ -194,8 +300,18 @@ impl<const CAPACITY: usize> SurfaceLeaseRegistry<CAPACITY> {
         self.leases.iter().flatten()
     }
 
-    /// Registers a newly created adapter-owned surface for one display.
+    /// Registers a newly created adapter-owned native surface for one display.
+    ///
+    /// Health and host restrictions must permit native surface presentation.
+    /// Returns `HostNotPresentable` for inadmissible health and `NativeSurfaceRestricted` when
+    /// host restrictions deny native surfaces.
     pub fn attach(&mut self, display: MonitorIdentity) -> Result<SurfaceLease, SurfaceLeaseError> {
+        if !Self::host_allows_presentation(self.capabilities.health()) {
+            return Err(SurfaceLeaseError::HostNotPresentable);
+        }
+        if Self::native_surface_is_restricted(self.capabilities.restrictions()) {
+            return Err(SurfaceLeaseError::NativeSurfaceRestricted);
+        }
         if self
             .leases
             .iter()
@@ -243,12 +359,19 @@ impl<const CAPACITY: usize> SurfaceLeaseRegistry<CAPACITY> {
     /// Adapters must pass the display identity selected for this present, call immediately before
     /// presentation, and serialize the check with lifecycle changes. Passing does not expose or
     /// transfer ownership of a native handle to the caller.
+    /// Host restrictions that deny native surface leases reject presentation too.
     pub fn validate_present(
         &self,
         lease: SurfaceLease,
         current_display: MonitorIdentity,
     ) -> Result<(), SurfaceLeaseError> {
         self.check_owner(lease)?;
+        if !Self::host_allows_presentation(self.capabilities.health()) {
+            return Err(SurfaceLeaseError::HostNotPresentable);
+        }
+        if Self::native_surface_is_restricted(self.capabilities.restrictions()) {
+            return Err(SurfaceLeaseError::NativeSurfaceRestricted);
+        }
         if lease.display != current_display {
             return Err(SurfaceLeaseError::DisplayMismatch);
         }
@@ -271,6 +394,71 @@ impl<const CAPACITY: usize> SurfaceLeaseRegistry<CAPACITY> {
             Err(SurfaceLeaseError::WrongRegistry)
         } else {
             Ok(())
+        }
+    }
+
+    const fn host_allows_presentation(health: HostHealth) -> bool {
+        matches!(health, HostHealth::Healthy | HostHealth::Degraded)
+    }
+
+    const fn native_surface_is_restricted(restrictions: HostRestrictions) -> bool {
+        restrictions.contains(
+            HostRestrictions::NO_NATIVE_SURFACE
+                | HostRestrictions::SHELL_OWNS_PRESENTATION
+                | HostRestrictions::STATIC_WALLPAPER_ONLY,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ascii_core::{MonitorFallbackMatch, MonitorId};
+
+    fn owner() -> crate::HostIdentity {
+        crate::HostIdentity::new(
+            "fixture.registry-test",
+            crate::AdapterVersion {
+                major: 1,
+                minor: 0,
+                patch: 0,
+            },
+            1,
+        )
+        .unwrap()
+    }
+
+    fn display() -> MonitorIdentity {
+        let monitor_id = MonitorId::new([1; 16]).unwrap();
+        let fallback = MonitorFallbackMatch::new(0, 0, 1920, 1080).unwrap();
+        MonitorIdentity::new(monitor_id, fallback)
+    }
+
+    #[test]
+    fn validate_present_rejects_each_native_surface_restriction() {
+        for restriction in [
+            HostRestrictions::NO_NATIVE_SURFACE,
+            HostRestrictions::SHELL_OWNS_PRESENTATION,
+            HostRestrictions::STATIC_WALLPAPER_ONLY,
+        ] {
+            let owner = owner();
+            let monitor = display();
+            let mut registry =
+                SurfaceLeaseRegistry::<1>::new(owner, HostRestrictions::empty()).unwrap();
+            registry.update_host_health(HostHealth::Healthy).unwrap();
+            let lease = registry.attach(monitor).unwrap();
+
+            // Exercise the validation backstop after an active lease becomes inconsistent with
+            // current host metadata; public registry construction never allows this pairing.
+            let restrictions = HostRestrictions::empty().with(restriction).unwrap();
+            let mut restricted = CapabilitySnapshot::unknown(owner, restrictions);
+            restricted.set_health(HostHealth::Healthy).unwrap();
+            registry.capabilities = restricted;
+
+            assert_eq!(
+                registry.validate_present(lease, monitor),
+                Err(SurfaceLeaseError::NativeSurfaceRestricted)
+            );
         }
     }
 }
