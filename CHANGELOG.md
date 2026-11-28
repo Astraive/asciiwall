@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - `HostAdapter::reconcile` now rejects truncated snapshots as successful reconciliation while preserving retained feed/lease state in a typed error; behind-revision errors retain precedence.
+- Keep Windows pointer-button state unknown until safely sampled; rotate opaque window identities on create/reuse and invalidate them before queue-overflow resynchronization.
 - Host health updates now advance capability and lease state together through one public lifecycle path, returning all retired lease tokens; only `Healthy`/`Degraded` permits lease presentation, and native-surface restrictions deny lease attachment and validation.
 
 ### Added
