@@ -1,0 +1,31 @@
+[package]
+name = "asciiwall-windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "asciiwall"
+path = "src/main.rs"
+
+[[bin]]
+name = "asciiwall-desktop"
+path = "src/bin/asciiwall-desktop.rs"
+
+[target.'cfg(windows)'.dependencies]
+ascii-convert = { path = "../../crates/ascii-convert" }
+ascii-core = { path = "../../crates/ascii-core" }
+ascii-media = { path = "../../crates/ascii-media" }
+ascii-platform = { path = "../../crates/ascii-platform" }
+ascii-runtime = { path = "../../crates/ascii-runtime" }
+ascii-scene = { path = "../../crates/ascii-scene" }
+pollster = "=0.4.0"
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
