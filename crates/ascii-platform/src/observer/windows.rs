@@ -49,6 +49,7 @@ const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
+const EVENT_OBJECT_CREATE: u32 = 0x8000;
 const EVENT_OBJECT_SHOW: u32 = 0x8002;
 const EVENT_OBJECT_HIDE: u32 = 0x8003;
 const EVENT_OBJECT_DESTROY: u32 = 0x8001;
@@ -145,9 +146,16 @@ struct OutputRecord {
     identity: MonitorIdentity,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct WindowOwner {
+    process_id: u32,
+    thread_id: u32,
+}
+
 #[derive(Clone, Copy)]
 struct WindowRecord {
     handle: usize,
+    owner: Option<WindowOwner>,
     identity: WindowIdentity,
     state: WindowState,
     bounds: Option<ObservedWindowBounds>,
@@ -473,6 +481,43 @@ enum NativeEvent {
         code: u32,
     },
     DisplayChange,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WindowEventAction {
+    Remove,
+    Refresh,
+    NewLifetime,
+}
+
+fn window_event_action(event: u32, hwnd_is_valid: bool) -> WindowEventAction {
+    if event == EVENT_OBJECT_CREATE {
+        WindowEventAction::NewLifetime
+    } else if event == EVENT_OBJECT_DESTROY && !hwnd_is_valid {
+        WindowEventAction::Remove
+    } else {
+        WindowEventAction::Refresh
+    }
+}
+
+fn same_window_lifetime(
+    existing: Option<WindowRecord>,
+    owner: Option<WindowOwner>,
+    new_lifetime: bool,
+) -> bool {
+    existing.is_some_and(|entry| !new_lifetime && (owner.is_none() || entry.owner == owner))
+}
+
+fn allocate_window_identity(next_identity: &mut u64) -> WindowIdentity {
+    let value = *next_identity;
+    *next_identity = (*next_identity).saturating_add(1);
+    WindowIdentity::new(value, Generation::from_value(value))
+}
+
+fn clear_window_records(
+    windows: &mut [Option<WindowRecord>; MAX_WINDOWS_OBSERVED],
+) -> [Option<WindowRecord>; MAX_WINDOWS_OBSERVED] {
+    std::mem::replace(windows, [None; MAX_WINDOWS_OBSERVED])
 }
 
 struct NativeQueue {
@@ -1072,14 +1117,15 @@ unsafe fn worker_setup_and_loop(
                     processed += 1;
                 }
                 if shared.callback_overflow.swap(false, Ordering::AcqRel) {
+                    invalidate_window_identities(shared, elapsed_ms(shared.started));
                     reconcile_windows(shared);
                 }
-                if shared.input_overflow.swap(false, Ordering::AcqRel) {
+                let input_uncertain = shared.input_overflow.swap(false, Ordering::AcqRel);
+                if input_uncertain {
                     mark_click_history_uncertain(shared);
-                    refresh_button_state(shared);
                     refresh_pointer_position(shared);
                 }
-                if let Err(reason) = process_native_queue(shared, context) {
+                if let Err(reason) = process_native_queue(shared, context, input_uncertain) {
                     stop_reason = reason;
                     break;
                 }
@@ -1161,8 +1207,12 @@ fn mark_session_suspended(shared: &SharedInner) {
     );
 }
 
-fn process_native_queue(shared: &SharedInner, context: &CallbackContext) -> Result<(), u8> {
-    let (window_overflow, buttons_uncertain, position_uncertain, session_uncertain) = {
+fn process_native_queue(
+    shared: &SharedInner,
+    context: &CallbackContext,
+    input_uncertain: bool,
+) -> Result<(), u8> {
+    let (window_overflow, mut buttons_uncertain, position_uncertain, session_uncertain) = {
         let Ok(mut queue) = context.native_events.try_borrow_mut() else {
             shared.callback_overflow.store(true, Ordering::Release);
             return Ok(());
@@ -1179,6 +1229,7 @@ fn process_native_queue(shared: &SharedInner, context: &CallbackContext) -> Resu
         queue.session_boundary_uncertain = false;
         flags
     };
+    buttons_uncertain |= input_uncertain;
     if session_uncertain
         || shared
             .session_boundary_uncertain
@@ -1193,8 +1244,10 @@ fn process_native_queue(shared: &SharedInner, context: &CallbackContext) -> Resu
         refresh_pointer_position(shared);
     }
     if window_overflow {
+        invalidate_window_identities(shared, elapsed_ms(shared.started));
         reconcile_windows(shared);
     }
+    let mut raw_input_observed = false;
     loop {
         let event = match context.native_events.try_borrow_mut() {
             Ok(mut queue) => queue.pop(),
@@ -1209,10 +1262,17 @@ fn process_native_queue(shared: &SharedInner, context: &CallbackContext) -> Resu
         match event {
             NativeEvent::Window { handle, event } => {
                 if shared.consent.window_metadata() {
-                    if event == EVENT_OBJECT_DESTROY {
-                        remove_window(shared, handle, elapsed_ms(shared.started));
-                    } else {
-                        refresh_window(shared, handle, elapsed_ms(shared.started));
+                    let now_ms = elapsed_ms(shared.started);
+                    let hwnd = handle as Hwnd;
+                    let action = window_event_action(event, unsafe { IsWindow(hwnd) } != 0);
+                    match action {
+                        WindowEventAction::Remove => remove_window(shared, handle, now_ms),
+                        WindowEventAction::Refresh => {
+                            refresh_window(shared, handle, now_ms, false);
+                        }
+                        WindowEventAction::NewLifetime => {
+                            refresh_window(shared, handle, now_ms, true);
+                        }
                     }
                 }
             }
@@ -1221,6 +1281,7 @@ fn process_native_queue(shared: &SharedInner, context: &CallbackContext) -> Resu
                 message_time,
                 position,
             } => {
+                raw_input_observed = true;
                 if shared.consent.pointer_buttons() {
                     process_pointer_event(
                         shared,
@@ -1244,13 +1305,18 @@ fn process_native_queue(shared: &SharedInner, context: &CallbackContext) -> Resu
             }
         }
     }
-    if buttons_uncertain {
+    if shared.consent.pointer_buttons()
+        && (buttons_uncertain || (raw_input_observed && lock_data(shared).buttons.is_none()))
+    {
         refresh_button_state(shared);
     }
     Ok(())
 }
 
 fn refresh_button_state(shared: &SharedInner) {
+    if input_desktop_state() != InputDesktopState::Default {
+        return;
+    }
     let mut bits = 0;
     for (virtual_key, bit) in [
         (0x01, PointerButtons::LEFT),
@@ -1262,6 +1328,9 @@ fn refresh_button_state(shared: &SharedInner) {
         if unsafe { GetAsyncKeyState(virtual_key) } < 0 {
             bits |= bit;
         }
+    }
+    if input_desktop_state() != InputDesktopState::Default {
+        return;
     }
     if let Some(buttons) = PointerButtons::new(bits) {
         let now_ms = elapsed_ms(shared.started);
@@ -1286,8 +1355,8 @@ fn button_flags_for_processing(buttons_uncertain: bool, flags: u16) -> u16 {
     if buttons_uncertain { 0 } else { flags }
 }
 
-fn apply_button_flags(previous: u8, button_flags: u16) -> (u8, [Option<u8>; 5]) {
-    let mut next = previous;
+fn apply_button_flags(previous: Option<u8>, button_flags: u16) -> (Option<u8>, [Option<u8>; 5]) {
+    let mut next = previous.unwrap_or(0);
     let mut down = [None; 5];
     let transitions = [
         (
@@ -1318,7 +1387,7 @@ fn apply_button_flags(previous: u8, button_flags: u16) -> (u8, [Option<u8>; 5]) 
     ];
     for (index, (down_flag, up_flag, bit)) in transitions.into_iter().enumerate() {
         if button_flags & down_flag != 0 {
-            if next & bit == 0 {
+            if previous.is_none() || next & bit == 0 {
                 down[index] = Some(bit);
             }
             next |= bit;
@@ -1327,7 +1396,7 @@ fn apply_button_flags(previous: u8, button_flags: u16) -> (u8, [Option<u8>; 5]) 
             next &= !bit;
         }
     }
-    (next, down)
+    (previous.map(|_| next), down)
 }
 
 fn process_pointer_event(
@@ -1339,13 +1408,14 @@ fn process_pointer_event(
     let now_ms = elapsed_ms(shared.started);
     let point = sampled_point.and_then(|point| pointer_position_at(shared, point, now_ms));
     let mut data = lock_data(shared);
-    let previous = data.buttons.map_or(0, |update| update.buttons.bits());
+    let previous = data.buttons.map(|update| update.buttons.bits());
     let (next, down) = apply_button_flags(previous, button_flags);
     if let Some(position) = point {
         data.position = Some(position);
         publish_feed(&mut data, FeedEvent::PointerPosition(position));
     }
-    if (previous != next || data.buttons.is_none())
+    if let Some(next) = next
+        && previous != Some(next)
         && let Some(buttons) = PointerButtons::new(next)
     {
         let update = PointerButtonsUpdate {
@@ -1580,7 +1650,7 @@ fn class_matches(actual: &[u16], expected: &str) -> bool {
             })
 }
 
-fn refresh_window(shared: &SharedInner, handle: usize, now_ms: u64) {
+fn refresh_window(shared: &SharedInner, handle: usize, now_ms: u64, new_lifetime: bool) {
     let hwnd = handle as Hwnd;
     if unsafe { IsWindow(hwnd) } == 0 {
         remove_window(shared, handle, now_ms);
@@ -1588,17 +1658,34 @@ fn refresh_window(shared: &SharedInner, handle: usize, now_ms: u64) {
     }
     let mut process_id = 0;
     let window_thread = unsafe { GetWindowThreadProcessId(hwnd, &mut process_id) };
-    if window_thread == 0 || process_id == 0 {
-        update_window(shared, hwnd, WindowState::Other, None, now_ms);
+    let owner = if window_thread == 0 || process_id == 0 {
+        None
+    } else {
+        Some(WindowOwner {
+            process_id,
+            thread_id: window_thread,
+        })
+    };
+    let Some(owner) = owner else {
+        update_window(
+            shared,
+            hwnd,
+            WindowState::Other,
+            None,
+            None,
+            new_lifetime,
+            now_ms,
+        );
         return;
-    }
-    let own_process = unsafe { GetCurrentProcessId() };
+    };
     let shell_window = unsafe { GetShellWindow() };
     let mut shell_process = 0;
     if !shell_window.is_null() {
         unsafe { GetWindowThreadProcessId(shell_window, &mut shell_process) };
     }
-    if process_id == own_process || (shell_process != 0 && process_id == shell_process) {
+    if owner.process_id == unsafe { GetCurrentProcessId() }
+        || (shell_process != 0 && owner.process_id == shell_process)
+    {
         remove_window(shared, handle, now_ms);
         return;
     }
@@ -1614,15 +1701,39 @@ fn refresh_window(shared: &SharedInner, handle: usize, now_ms: u64) {
         )
     } >= 0;
     if !visible {
-        update_window(shared, hwnd, WindowState::Hidden, None, now_ms);
+        update_window(
+            shared,
+            hwnd,
+            WindowState::Hidden,
+            None,
+            Some(owner),
+            new_lifetime,
+            now_ms,
+        );
         return;
     }
     if minimized {
-        update_window(shared, hwnd, WindowState::Minimized, None, now_ms);
+        update_window(
+            shared,
+            hwnd,
+            WindowState::Minimized,
+            None,
+            Some(owner),
+            new_lifetime,
+            now_ms,
+        );
         return;
     }
     if cloak_known && cloaked != 0 {
-        update_window(shared, hwnd, WindowState::Hidden, None, now_ms);
+        update_window(
+            shared,
+            hwnd,
+            WindowState::Hidden,
+            None,
+            Some(owner),
+            new_lifetime,
+            now_ms,
+        );
         return;
     }
     let mut geometry = read_bounds(hwnd, now_ms);
@@ -1636,7 +1747,15 @@ fn refresh_window(shared: &SharedInner, handle: usize, now_ms: u64) {
     if let Some(bounds) = geometry.as_mut() {
         bounds.rectangle.display = display_for_rect(shared, bounds.rectangle);
     }
-    update_window(shared, hwnd, state, geometry, now_ms);
+    update_window(
+        shared,
+        hwnd,
+        state,
+        geometry,
+        Some(owner),
+        new_lifetime,
+        now_ms,
+    );
 }
 
 fn read_bounds(hwnd: Hwnd, now_ms: u64) -> Option<ObservedWindowBounds> {
@@ -1702,11 +1821,27 @@ fn display_for_rect(shared: &SharedInner, rectangle: WindowRectangle) -> Option<
     if tied { None } else { best }
 }
 
+fn window_identity_for_update(
+    existing: Option<WindowRecord>,
+    owner: Option<WindowOwner>,
+    new_lifetime: bool,
+    next_identity: &mut u64,
+) -> (WindowIdentity, Option<WindowOwner>, bool) {
+    if same_window_lifetime(existing, owner, new_lifetime) {
+        let existing = existing.expect("same lifetime requires a record");
+        (existing.identity, owner.or(existing.owner), false)
+    } else {
+        (allocate_window_identity(next_identity), owner, true)
+    }
+}
+
 fn update_window(
     shared: &SharedInner,
     hwnd: Hwnd,
     state: WindowState,
     mut bounds: Option<ObservedWindowBounds>,
+    owner: Option<WindowOwner>,
+    new_lifetime: bool,
     now_ms: u64,
 ) {
     let handle = hwnd as usize;
@@ -1739,13 +1874,11 @@ fn update_window(
         return;
     };
     let existing = data.windows[slot];
-    let identity = existing.map_or_else(
-        || {
-            let value = data.next_window_identity;
-            data.next_window_identity = data.next_window_identity.saturating_add(1);
-            WindowIdentity::new(value, Generation::from_value(1))
-        },
-        |entry| entry.identity,
+    let (identity, owner, new_identity) = window_identity_for_update(
+        existing,
+        owner,
+        new_lifetime,
+        &mut data.next_window_identity,
     );
     if let Some(bounds) = bounds.as_mut() {
         bounds.rectangle.window = identity;
@@ -1772,13 +1905,22 @@ fn update_window(
     }
     let next = WindowRecord {
         handle,
+        owner,
         identity,
         state,
         bounds,
         fullscreen,
     };
     if let Some(old) = existing {
-        if old.state != state {
+        if new_identity {
+            publish_feed(
+                &mut data,
+                FeedEvent::WindowState {
+                    window: old.identity,
+                    state: WindowState::Hidden,
+                    observed_at_ms: now_ms,
+                },
+            );
             publish_feed(
                 &mut data,
                 FeedEvent::WindowState {
@@ -1787,11 +1929,25 @@ fn update_window(
                     observed_at_ms: now_ms,
                 },
             );
-        }
-        if !same_bounds(old.bounds, bounds)
-            && let Some(bounds) = bounds
-        {
-            publish_feed(&mut data, FeedEvent::WindowRectangle(bounds.rectangle));
+            if let Some(bounds) = bounds {
+                publish_feed(&mut data, FeedEvent::WindowRectangle(bounds.rectangle));
+            }
+        } else {
+            if old.state != state {
+                publish_feed(
+                    &mut data,
+                    FeedEvent::WindowState {
+                        window: identity,
+                        state,
+                        observed_at_ms: now_ms,
+                    },
+                );
+            }
+            if !same_bounds(old.bounds, bounds)
+                && let Some(bounds) = bounds
+            {
+                publish_feed(&mut data, FeedEvent::WindowRectangle(bounds.rectangle));
+            }
         }
     } else {
         publish_feed(
@@ -1832,6 +1988,22 @@ fn remove_window(shared: &SharedInner, handle: usize, now_ms: u64) {
         .position(|entry| entry.is_some_and(|entry| entry.handle == handle))
         && let Some(entry) = data.windows[index].take()
     {
+        publish_feed(
+            &mut data,
+            FeedEvent::WindowState {
+                window: entry.identity,
+                state: WindowState::Hidden,
+                observed_at_ms: now_ms,
+            },
+        );
+    }
+}
+
+fn invalidate_window_identities(shared: &SharedInner, now_ms: u64) {
+    let mut data = lock_data(shared);
+    let invalidated = clear_window_records(&mut data.windows);
+    data.windows_truncated = false;
+    for entry in invalidated.into_iter().flatten() {
         publish_feed(
             &mut data,
             FeedEvent::WindowState {
@@ -1995,7 +2167,7 @@ fn reconcile_windows(shared: &SharedInner) {
         data.windows_truncated = false;
     }
     for handle in collector.records[..collector.len].iter().copied() {
-        refresh_window(shared, handle, now_ms);
+        refresh_window(shared, handle, now_ms, false);
     }
     let mut data = lock_data(shared);
     if collector.truncated {
@@ -2193,7 +2365,7 @@ fn install_winevent_hooks() -> [HwinEventHook; 3] {
         },
         unsafe {
             SetWinEventHook(
-                EVENT_OBJECT_DESTROY,
+                EVENT_OBJECT_CREATE,
                 EVENT_OBJECT_LOCATIONCHANGE,
                 null_mut(),
                 callback,
@@ -2222,6 +2394,7 @@ unsafe extern "system" fn winevent_proc(
         EVENT_SYSTEM_FOREGROUND
             | EVENT_SYSTEM_MINIMIZESTART
             | EVENT_SYSTEM_MINIMIZEEND
+            | EVENT_OBJECT_CREATE
             | EVENT_OBJECT_SHOW
             | EVENT_OBJECT_HIDE
             | EVENT_OBJECT_DESTROY
@@ -2889,9 +3062,82 @@ mod tests {
         assert_eq!(queued_press, RI_MOUSE_LEFT_BUTTON_DOWN);
         let sampled_buttons = 0;
         let flags = button_flags_for_processing(queue.button_state_uncertain, queued_press);
-        let (final_buttons, down) = apply_button_flags(sampled_buttons, flags);
-        assert_eq!(final_buttons, 0);
+        let (final_buttons, down) = apply_button_flags(Some(sampled_buttons), flags);
+        assert_eq!(final_buttons, Some(0));
         assert_eq!(down, [None; 5]);
+    }
+
+    fn test_window_record(
+        handle: usize,
+        owner: WindowOwner,
+        identity: WindowIdentity,
+    ) -> WindowRecord {
+        WindowRecord {
+            handle,
+            owner: Some(owner),
+            identity,
+            state: WindowState::Normal,
+            bounds: None,
+            fullscreen: [None; MAX_FULLSCREEN_OBSERVATIONS],
+        }
+    }
+
+    #[test]
+    fn first_raw_input_motion_keeps_unknown_button_state_unknown() {
+        // Motion carries no button transitions; a held button remains possible.
+        let (state, down) = apply_button_flags(None, 0);
+        assert_eq!(state, None);
+        assert_eq!(down, [None; 5]);
+
+        let (state, down) = apply_button_flags(None, RI_MOUSE_LEFT_BUTTON_DOWN);
+        assert_eq!(state, None);
+        assert_eq!(down[0], Some(PointerButtons::LEFT));
+    }
+
+    #[test]
+    fn create_and_stale_destroy_events_preserve_reused_window_identity() {
+        let owner = WindowOwner {
+            process_id: 7,
+            thread_id: 9,
+        };
+        let old = WindowIdentity::new(1, Generation::INITIAL);
+        let old_record = test_window_record(0x100, owner, old);
+        let mut next_identity = 2;
+        let (replacement, _, new_identity) =
+            window_identity_for_update(Some(old_record), Some(owner), true, &mut next_identity);
+
+        assert!(new_identity);
+        assert_ne!(replacement, old);
+        assert_ne!(replacement.generation(), old.generation());
+        assert_eq!(
+            window_event_action(EVENT_OBJECT_DESTROY, true),
+            WindowEventAction::Refresh
+        );
+        assert_eq!(
+            window_event_action(EVENT_OBJECT_DESTROY, false),
+            WindowEventAction::Remove
+        );
+    }
+
+    #[test]
+    fn overflow_resync_discards_old_window_identity_before_reusing_handle() {
+        let owner = WindowOwner {
+            process_id: 7,
+            thread_id: 9,
+        };
+        let old = WindowIdentity::new(1, Generation::INITIAL);
+        let mut windows = [None; MAX_WINDOWS_OBSERVED];
+        windows[0] = Some(test_window_record(0x100, owner, old));
+
+        let invalidated = clear_window_records(&mut windows);
+        assert_eq!(invalidated[0].map(|entry| entry.identity), Some(old));
+        assert!(windows.iter().all(Option::is_none));
+
+        let mut next_identity = 2;
+        let (replacement, _, new_identity) =
+            window_identity_for_update(None, Some(owner), false, &mut next_identity);
+        assert!(new_identity);
+        assert_ne!(replacement, old);
     }
 
     #[test]
