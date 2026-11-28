@@ -402,11 +402,9 @@ impl<const CAPACITY: usize> SurfaceLeaseRegistry<CAPACITY> {
     }
 
     const fn native_surface_is_restricted(restrictions: HostRestrictions) -> bool {
-        restrictions.contains(
-            HostRestrictions::NO_NATIVE_SURFACE
-                | HostRestrictions::SHELL_OWNS_PRESENTATION
-                | HostRestrictions::STATIC_WALLPAPER_ONLY,
-        )
+        restrictions.contains(HostRestrictions::NO_NATIVE_SURFACE)
+            || restrictions.contains(HostRestrictions::SHELL_OWNS_PRESENTATION)
+            || restrictions.contains(HostRestrictions::STATIC_WALLPAPER_ONLY)
     }
 }
 
