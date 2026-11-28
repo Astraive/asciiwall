@@ -170,7 +170,7 @@ struct ObserverData {
     windows: [Option<WindowRecord>; MAX_WINDOWS_OBSERVED],
     outputs: [Option<OutputRecord>; MAX_NATIVE_OUTPUTS],
     click_events: ClickQueue,
-    next_window_identity: u64,
+    next_window_identity: Option<u64>,
     next_output_identity: u64,
     windows_truncated: bool,
     outputs_truncated: bool,
@@ -215,7 +215,7 @@ impl ObserverData {
             windows: [None; MAX_WINDOWS_OBSERVED],
             outputs: [None; MAX_NATIVE_OUTPUTS],
             click_events: ClickQueue::new(),
-            next_window_identity: 1,
+            next_window_identity: Some(1),
             next_output_identity: 1,
             windows_truncated: false,
             outputs_truncated: false,
@@ -508,10 +508,10 @@ fn same_window_lifetime(
     existing.is_some_and(|entry| !new_lifetime && (owner.is_none() || entry.owner == owner))
 }
 
-fn allocate_window_identity(next_identity: &mut u64) -> WindowIdentity {
-    let value = *next_identity;
-    *next_identity = (*next_identity).saturating_add(1);
-    WindowIdentity::new(value, Generation::from_value(value))
+fn allocate_window_identity(next_identity: &mut Option<u64>) -> Option<WindowIdentity> {
+    let value = (*next_identity)?;
+    *next_identity = value.checked_add(1);
+    Some(WindowIdentity::new(value, Generation::from_value(value)))
 }
 
 fn clear_window_records(
@@ -1825,13 +1825,13 @@ fn window_identity_for_update(
     existing: Option<WindowRecord>,
     owner: Option<WindowOwner>,
     new_lifetime: bool,
-    next_identity: &mut u64,
-) -> (WindowIdentity, Option<WindowOwner>, bool) {
+    next_identity: &mut Option<u64>,
+) -> Option<(WindowIdentity, Option<WindowOwner>, bool)> {
     if same_window_lifetime(existing, owner, new_lifetime) {
         let existing = existing.expect("same lifetime requires a record");
-        (existing.identity, owner.or(existing.owner), false)
+        Some((existing.identity, owner.or(existing.owner), false))
     } else {
-        (allocate_window_identity(next_identity), owner, true)
+        Some((allocate_window_identity(next_identity)?, owner, true))
     }
 }
 
@@ -1874,12 +1874,33 @@ fn update_window(
         return;
     };
     let existing = data.windows[slot];
-    let (identity, owner, new_identity) = window_identity_for_update(
+    let Some((identity, owner, new_identity)) = window_identity_for_update(
         existing,
         owner,
         new_lifetime,
         &mut data.next_window_identity,
-    );
+    ) else {
+        data.windows_truncated = true;
+        set_capability_and_publish(
+            &mut data,
+            CapabilityFeature::WindowRectangles,
+            CapabilityScope::Desktop,
+            CapabilityAvailability::TemporarilyUnavailable,
+            Some(CapabilityReason::TemporaryFailure),
+            Confidence::Low,
+            now_ms,
+        );
+        set_capability_and_publish(
+            &mut data,
+            CapabilityFeature::WindowState,
+            CapabilityScope::Desktop,
+            CapabilityAvailability::TemporarilyUnavailable,
+            Some(CapabilityReason::TemporaryFailure),
+            Confidence::Low,
+            now_ms,
+        );
+        return;
+    };
     if let Some(bounds) = bounds.as_mut() {
         bounds.rectangle.window = identity;
     }
@@ -3102,13 +3123,15 @@ mod tests {
         };
         let old = WindowIdentity::new(1, Generation::INITIAL);
         let old_record = test_window_record(0x100, owner, old);
-        let mut next_identity = 2;
+        let mut next_identity = Some(2);
         let (replacement, _, new_identity) =
-            window_identity_for_update(Some(old_record), Some(owner), true, &mut next_identity);
+            window_identity_for_update(Some(old_record), Some(owner), true, &mut next_identity)
+                .expect("identity is available");
 
         assert!(new_identity);
         assert_ne!(replacement, old);
         assert_ne!(replacement.generation(), old.generation());
+
         assert_eq!(
             window_event_action(EVENT_OBJECT_DESTROY, true),
             WindowEventAction::Refresh
@@ -3117,6 +3140,18 @@ mod tests {
             window_event_action(EVENT_OBJECT_DESTROY, false),
             WindowEventAction::Remove
         );
+    }
+
+    #[test]
+    fn window_identity_allocation_fails_closed_at_u64_max() {
+        let mut next_identity = Some(u64::MAX);
+        let final_identity = allocate_window_identity(&mut next_identity).expect("final identity");
+        assert_eq!(
+            final_identity,
+            WindowIdentity::new(u64::MAX, Generation::from_value(u64::MAX))
+        );
+        assert_eq!(next_identity, None);
+        assert_eq!(allocate_window_identity(&mut next_identity), None);
     }
 
     #[test]
@@ -3133,9 +3168,10 @@ mod tests {
         assert_eq!(invalidated[0].map(|entry| entry.identity), Some(old));
         assert!(windows.iter().all(Option::is_none));
 
-        let mut next_identity = 2;
+        let mut next_identity = Some(2);
         let (replacement, _, new_identity) =
-            window_identity_for_update(None, Some(owner), false, &mut next_identity);
+            window_identity_for_update(None, Some(owner), false, &mut next_identity)
+                .expect("identity is available");
         assert!(new_identity);
         assert_ne!(replacement, old);
     }
