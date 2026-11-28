@@ -3,7 +3,7 @@
 use ascii_core::MonitorIdentity;
 
 /// Current schema version for platform capability snapshots.
-pub const CAPABILITY_CONTRACT_VERSION: ContractVersion = ContractVersion { major: 1, minor: 0 };
+pub const CAPABILITY_CONTRACT_VERSION: ContractVersion = ContractVersion { major: 1, minor: 2 };
 /// Maximum records in one capability snapshot, including output-scoped records.
 pub const MAX_CAPABILITY_RECORDS: usize = 32;
 
@@ -154,7 +154,7 @@ impl HostRestrictions {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(u8)]
 pub enum CapabilityFeature {
-    /// A native wallpaper/presentation surface can be leased.
+    /// A native wallpaper presentation surface can be leased independently of shell presenters.
     WallpaperSurface,
     /// Global pointer coordinates can be observed passively.
     PointerPosition,
@@ -174,11 +174,13 @@ pub enum CapabilityFeature {
     StaticWallpaper,
     /// A tray integration is available.
     Tray,
+    /// A shell-owned host can present live frame/glyph data without a native wgpu surface.
+    ShellFrameGlyphPresenter,
 }
 
 impl CapabilityFeature {
     /// All feature keys in stable schema order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::WallpaperSurface,
         Self::PointerPosition,
         Self::PointerButtons,
@@ -189,6 +191,7 @@ impl CapabilityFeature {
         Self::OutputScale,
         Self::StaticWallpaper,
         Self::Tray,
+        Self::ShellFrameGlyphPresenter,
     ];
 
     const fn index(self) -> u8 {
@@ -203,9 +206,11 @@ impl CapabilityFeature {
             | Self::WindowState => CapabilityScope::Desktop,
             Self::LockState => CapabilityScope::Session,
             Self::OutputScale => CapabilityScope::AllOutputs,
-            Self::WallpaperSurface | Self::BatteryState | Self::StaticWallpaper | Self::Tray => {
-                CapabilityScope::Host
-            }
+            Self::WallpaperSurface
+            | Self::ShellFrameGlyphPresenter
+            | Self::BatteryState
+            | Self::StaticWallpaper
+            | Self::Tray => CapabilityScope::Host,
         }
     }
 }
@@ -649,7 +654,8 @@ pub struct CapabilitySnapshot {
 }
 
 impl CapabilitySnapshot {
-    /// Creates a versioned snapshot whose ten baseline feeds are explicitly unknown.
+    /// Creates a versioned snapshot whose eleven baseline capability records are explicitly
+    /// unknown.
     #[must_use]
     pub fn unknown(host: HostIdentity, restrictions: HostRestrictions) -> Self {
         let mut records = [None; MAX_CAPABILITY_RECORDS];
@@ -706,7 +712,8 @@ impl CapabilitySnapshot {
         self.length as usize
     }
 
-    /// Whether this snapshot has no records (normally false because baseline feeds are present).
+    /// Whether this snapshot has no records (normally false because baseline
+    /// capability records are present).
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.length == 0
@@ -807,8 +814,7 @@ impl CapabilitySnapshot {
         Ok(changes)
     }
 
-    /// Changes host health and reports any effective capability transitions.
-    pub fn set_health(
+    pub(crate) fn set_health(
         &mut self,
         health: HostHealth,
     ) -> Result<CapabilityChangeSet, CapabilityError> {
@@ -893,8 +899,18 @@ impl CapabilitySnapshot {
                 Some(feature),
             );
         }
-        if feature == CapabilityFeature::WallpaperSurface {
+        if matches!(
+            feature,
+            CapabilityFeature::WallpaperSurface | CapabilityFeature::ShellFrameGlyphPresenter
+        ) {
             match self.health {
+                HostHealth::Unknown => {
+                    return effective(
+                        CapabilityAvailability::Unknown,
+                        Some(CapabilityReason::NotObserved),
+                        None,
+                    );
+                }
                 HostHealth::Unavailable | HostHealth::Starting => {
                     return effective(
                         CapabilityAvailability::TemporarilyUnavailable,
@@ -909,7 +925,7 @@ impl CapabilitySnapshot {
                         None,
                     );
                 }
-                HostHealth::Unknown | HostHealth::Healthy | HostHealth::Degraded => {}
+                HostHealth::Healthy | HostHealth::Degraded => {}
             }
         }
         let Some(record) = self.record(feature, scope) else {
@@ -1057,11 +1073,24 @@ pub fn resolve_capability(
 /// Presentation path requested by the controller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PresentationMode {
-    /// A live surface leased by the native host.
+    /// A live wallpaper requested through the host's effective presentation route.
     LiveWallpaper,
     /// The operating system's static wallpaper path.
     StaticWallpaper,
     /// A normal application preview; this never claims desktop placement.
+    PreviewOnly,
+}
+
+/// Concrete presenter selected for a live/static/preview presentation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PresentationRoute {
+    /// Native surface ownership stays in the adapter; the caller holds only a generation lease.
+    NativeSurfaceLease,
+    /// Shell/toolkit owns presentation and receives frames or glyph data through its native UI.
+    ShellOwnedFrameGlyph,
+    /// The operating system's static wallpaper path.
+    StaticWallpaper,
+    /// A normal application preview with no desktop-placement claim.
     PreviewOnly,
 }
 
@@ -1077,19 +1106,20 @@ pub struct PresentationRequest {
 /// Explicit reason for downgrading presentation instead of claiming unsupported success.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DowngradeReason {
-    /// The requested live surface is not currently effective.
-    LiveSurfaceUnavailable(EffectiveCapability),
-    /// Static wallpaper is available but the user did not consent to the fallback.
+    /// No permitted live presenter is currently effective.
+    LivePresentationUnavailable(EffectiveCapability),
+    /// A static wallpaper fallback exists but the user did not consent to it.
     StaticFallbackRequiresConsent(EffectiveCapability),
     /// Neither live presentation nor the requested static wallpaper path is usable.
     StaticWallpaperUnavailable(EffectiveCapability),
 }
 
-/// Requested/effective presentation result; never implies an always-on-top emergency window.
+/// Requested/effective presentation result and the concrete route selected by the host.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PresentationResolution {
     requested: PresentationMode,
     effective: PresentationMode,
+    route: PresentationRoute,
     downgrade: Option<DowngradeReason>,
 }
 
@@ -1106,6 +1136,12 @@ impl PresentationResolution {
         self.effective
     }
 
+    /// Concrete route chosen for the effective mode.
+    #[must_use]
+    pub const fn route(self) -> PresentationRoute {
+        self.route
+    }
+
     /// Reason the effective mode differs from the request.
     #[must_use]
     pub const fn downgrade(self) -> Option<DowngradeReason> {
@@ -1113,7 +1149,59 @@ impl PresentationResolution {
     }
 }
 
-/// Chooses a truthful presentation mode using only effective host capabilities and consent.
+fn live_presentation_route(
+    snapshot: &CapabilitySnapshot,
+    now_ms: u64,
+) -> (Option<PresentationRoute>, EffectiveCapability) {
+    let restrictions = snapshot.restrictions();
+    let native_surface = snapshot.effective_at(
+        CapabilityFeature::WallpaperSurface,
+        CapabilityScope::Host,
+        now_ms,
+    );
+    let shell_presenter = snapshot.effective_at(
+        CapabilityFeature::ShellFrameGlyphPresenter,
+        CapabilityScope::Host,
+        now_ms,
+    );
+
+    if restrictions.contains(HostRestrictions::STATIC_WALLPAPER_ONLY) {
+        return (
+            None,
+            effective(
+                CapabilityAvailability::Unsupported,
+                Some(CapabilityReason::UnsupportedByHost),
+                None,
+            ),
+        );
+    }
+
+    let shell_owns_presentation = restrictions.contains(HostRestrictions::SHELL_OWNS_PRESENTATION);
+    let no_native_surface = restrictions.contains(HostRestrictions::NO_NATIVE_SURFACE);
+    if shell_owns_presentation || no_native_surface {
+        return if shell_presenter.is_available() {
+            (
+                Some(PresentationRoute::ShellOwnedFrameGlyph),
+                shell_presenter,
+            )
+        } else {
+            (None, shell_presenter)
+        };
+    }
+
+    if native_surface.is_available() {
+        (Some(PresentationRoute::NativeSurfaceLease), native_surface)
+    } else if shell_presenter.is_available() {
+        (
+            Some(PresentationRoute::ShellOwnedFrameGlyph),
+            shell_presenter,
+        )
+    } else {
+        (None, native_surface)
+    }
+}
+
+/// Chooses a truthful live presenter or safe fallback using effective capabilities and restrictions.
 #[must_use]
 pub fn resolve_presentation(
     snapshot: &CapabilitySnapshot,
@@ -1124,18 +1212,16 @@ pub fn resolve_presentation(
         PresentationMode::PreviewOnly => PresentationResolution {
             requested: request.mode,
             effective: PresentationMode::PreviewOnly,
+            route: PresentationRoute::PreviewOnly,
             downgrade: None,
         },
         PresentationMode::LiveWallpaper => {
-            let live = snapshot.effective_at(
-                CapabilityFeature::WallpaperSurface,
-                CapabilityScope::Host,
-                now_ms,
-            );
-            if live.is_available() {
+            let (live_route, live_failure) = live_presentation_route(snapshot, now_ms);
+            if let Some(route) = live_route {
                 return PresentationResolution {
                     requested: request.mode,
                     effective: PresentationMode::LiveWallpaper,
+                    route,
                     downgrade: None,
                 };
             }
@@ -1148,18 +1234,21 @@ pub fn resolve_presentation(
                 PresentationResolution {
                     requested: request.mode,
                     effective: PresentationMode::StaticWallpaper,
-                    downgrade: Some(DowngradeReason::LiveSurfaceUnavailable(live)),
+                    route: PresentationRoute::StaticWallpaper,
+                    downgrade: Some(DowngradeReason::LivePresentationUnavailable(live_failure)),
                 }
             } else if static_wallpaper.is_available() {
                 PresentationResolution {
                     requested: request.mode,
                     effective: PresentationMode::PreviewOnly,
-                    downgrade: Some(DowngradeReason::StaticFallbackRequiresConsent(live)),
+                    route: PresentationRoute::PreviewOnly,
+                    downgrade: Some(DowngradeReason::StaticFallbackRequiresConsent(live_failure)),
                 }
             } else {
                 PresentationResolution {
                     requested: request.mode,
                     effective: PresentationMode::PreviewOnly,
+                    route: PresentationRoute::PreviewOnly,
                     downgrade: Some(DowngradeReason::StaticWallpaperUnavailable(
                         static_wallpaper,
                     )),
@@ -1176,12 +1265,14 @@ pub fn resolve_presentation(
                 PresentationResolution {
                     requested: request.mode,
                     effective: PresentationMode::StaticWallpaper,
+                    route: PresentationRoute::StaticWallpaper,
                     downgrade: None,
                 }
             } else {
                 PresentationResolution {
                     requested: request.mode,
                     effective: PresentationMode::PreviewOnly,
+                    route: PresentationRoute::PreviewOnly,
                     downgrade: Some(DowngradeReason::StaticWallpaperUnavailable(
                         static_wallpaper,
                     )),
@@ -1196,6 +1287,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn capability_feature_ids_are_append_only() {
+        assert_eq!(CapabilityFeature::WallpaperSurface as u8, 0);
+        assert_eq!(CapabilityFeature::PointerPosition as u8, 1);
+        assert_eq!(CapabilityFeature::PointerButtons as u8, 2);
+        assert_eq!(CapabilityFeature::WindowRectangles as u8, 3);
+        assert_eq!(CapabilityFeature::WindowState as u8, 4);
+        assert_eq!(CapabilityFeature::LockState as u8, 5);
+        assert_eq!(CapabilityFeature::BatteryState as u8, 6);
+        assert_eq!(CapabilityFeature::OutputScale as u8, 7);
+        assert_eq!(CapabilityFeature::StaticWallpaper as u8, 8);
+        assert_eq!(CapabilityFeature::Tray as u8, 9);
+        assert_eq!(CapabilityFeature::ShellFrameGlyphPresenter as u8, 10);
+    }
+
+    #[test]
     fn unknown_is_not_available_and_freshness_fails_closed() {
         let host = HostIdentity::new(
             "test.adapter",
@@ -1208,7 +1314,10 @@ mod tests {
         )
         .unwrap();
         let snapshot = CapabilitySnapshot::unknown(host, HostRestrictions::empty());
-        assert_eq!(snapshot.contract_version(), CAPABILITY_CONTRACT_VERSION);
+        assert_eq!(
+            snapshot.contract_version(),
+            ContractVersion { major: 1, minor: 2 }
+        );
         assert_eq!(
             snapshot
                 .effective_at(

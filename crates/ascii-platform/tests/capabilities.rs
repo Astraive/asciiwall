@@ -5,8 +5,8 @@ use ascii_platform::{
     Freshness, HostAdapter, HostEvent, HostEventBatch, HostEventQueue, HostIdentity,
     HostRestrictions, HostStateSnapshot, HostStateSnapshotError, MAX_RECONCILIATION_FEEDS,
     MAX_RECONCILIATION_LEASES, PointerButtons, PointerButtonsUpdate, PointerPosition,
-    PresentationMode, PresentationRequest, SurfaceLeaseError, SurfaceLeaseRegistry,
-    resolve_capability, resolve_presentation,
+    PresentationMode, PresentationRequest, PresentationRoute, SurfaceLeaseError,
+    SurfaceLeaseRegistry, resolve_capability, resolve_presentation,
 };
 
 fn host(instance_id: u64) -> HostIdentity {
@@ -47,6 +47,35 @@ fn record(
     .unwrap()
 }
 
+fn set_snapshot_health<const CAPACITY: usize>(
+    registry: &mut SurfaceLeaseRegistry<CAPACITY>,
+    health: ascii_platform::HostHealth,
+) -> ascii_platform::CapabilityChangeSet {
+    registry.update_host_health(health).unwrap().0
+}
+
+fn available_snapshot(
+    instance_id: u64,
+    restrictions: HostRestrictions,
+    features: &[CapabilityFeature],
+) -> (SurfaceLeaseRegistry<0>, CapabilitySnapshot) {
+    let mut registry = SurfaceLeaseRegistry::<0>::new(host(instance_id), restrictions).unwrap();
+    set_snapshot_health(&mut registry, ascii_platform::HostHealth::Healthy);
+    for feature in features {
+        registry
+            .replace_capability_record(record(
+                *feature,
+                CapabilityScope::Host,
+                CapabilityAvailability::Available,
+                None,
+                CapabilitySet::empty(),
+            ))
+            .unwrap();
+    }
+    let snapshot = *registry.capabilities();
+    (registry, snapshot)
+}
+
 struct FixtureAdapter {
     capabilities: CapabilitySnapshot,
     reconciliation: HostStateSnapshot,
@@ -68,9 +97,10 @@ impl HostAdapter for FixtureAdapter {
 
 #[test]
 fn denied_pointer_and_state_only_window_feed_do_not_disable_wallpaper() {
-    let mut snapshot = CapabilitySnapshot::unknown(host(1), HostRestrictions::empty());
-    snapshot
-        .replace(record(
+    let mut registry = SurfaceLeaseRegistry::<0>::new(host(1), HostRestrictions::empty()).unwrap();
+    set_snapshot_health(&mut registry, ascii_platform::HostHealth::Healthy);
+    registry
+        .replace_capability_record(record(
             CapabilityFeature::WallpaperSurface,
             CapabilityScope::Host,
             CapabilityAvailability::Available,
@@ -78,8 +108,8 @@ fn denied_pointer_and_state_only_window_feed_do_not_disable_wallpaper() {
             CapabilitySet::empty(),
         ))
         .unwrap();
-    snapshot
-        .replace(record(
+    registry
+        .replace_capability_record(record(
             CapabilityFeature::PointerPosition,
             CapabilityScope::Desktop,
             CapabilityAvailability::Denied,
@@ -87,8 +117,8 @@ fn denied_pointer_and_state_only_window_feed_do_not_disable_wallpaper() {
             CapabilitySet::empty(),
         ))
         .unwrap();
-    snapshot
-        .replace(record(
+    registry
+        .replace_capability_record(record(
             CapabilityFeature::WindowState,
             CapabilityScope::Desktop,
             CapabilityAvailability::Available,
@@ -96,8 +126,8 @@ fn denied_pointer_and_state_only_window_feed_do_not_disable_wallpaper() {
             CapabilitySet::empty(),
         ))
         .unwrap();
-    snapshot
-        .replace(record(
+    registry
+        .replace_capability_record(record(
             CapabilityFeature::WindowRectangles,
             CapabilityScope::Desktop,
             CapabilityAvailability::Unsupported,
@@ -105,6 +135,7 @@ fn denied_pointer_and_state_only_window_feed_do_not_disable_wallpaper() {
             CapabilitySet::empty(),
         ))
         .unwrap();
+    let snapshot = *registry.capabilities();
 
     assert!(
         snapshot
@@ -190,9 +221,10 @@ fn denied_unknown_and_valid_empty_data_are_distinct() {
 
 #[test]
 fn permission_loss_revokes_only_declared_dependents() {
-    let mut snapshot = CapabilitySnapshot::unknown(host(3), HostRestrictions::empty());
-    snapshot
-        .replace(record(
+    let mut registry = SurfaceLeaseRegistry::<0>::new(host(3), HostRestrictions::empty()).unwrap();
+    set_snapshot_health(&mut registry, ascii_platform::HostHealth::Healthy);
+    registry
+        .replace_capability_record(record(
             CapabilityFeature::PointerPosition,
             CapabilityScope::Desktop,
             CapabilityAvailability::Available,
@@ -200,8 +232,8 @@ fn permission_loss_revokes_only_declared_dependents() {
             CapabilitySet::empty(),
         ))
         .unwrap();
-    snapshot
-        .replace(record(
+    registry
+        .replace_capability_record(record(
             CapabilityFeature::PointerButtons,
             CapabilityScope::Desktop,
             CapabilityAvailability::Available,
@@ -209,8 +241,8 @@ fn permission_loss_revokes_only_declared_dependents() {
             CapabilitySet::one(CapabilityFeature::PointerPosition),
         ))
         .unwrap();
-    snapshot
-        .replace(record(
+    registry
+        .replace_capability_record(record(
             CapabilityFeature::WallpaperSurface,
             CapabilityScope::Host,
             CapabilityAvailability::Available,
@@ -218,8 +250,8 @@ fn permission_loss_revokes_only_declared_dependents() {
             CapabilitySet::empty(),
         ))
         .unwrap();
-    snapshot
-        .replace(record(
+    registry
+        .replace_capability_record(record(
             CapabilityFeature::WindowState,
             CapabilityScope::Desktop,
             CapabilityAvailability::Available,
@@ -228,8 +260,8 @@ fn permission_loss_revokes_only_declared_dependents() {
         ))
         .unwrap();
 
-    let changes = snapshot
-        .replace(record(
+    let changes = registry
+        .replace_capability_record(record(
             CapabilityFeature::PointerPosition,
             CapabilityScope::Desktop,
             CapabilityAvailability::Denied,
@@ -237,6 +269,7 @@ fn permission_loss_revokes_only_declared_dependents() {
             CapabilitySet::empty(),
         ))
         .unwrap();
+    let snapshot = *registry.capabilities();
 
     assert!(changes.iter().any(|change| {
         change.feature() == CapabilityFeature::PointerButtons
@@ -344,13 +377,16 @@ fn dependency_cycle_reason_survives_parent_resolution() {
 fn bounded_event_overflow_reconciles_current_feed_and_lease_values() {
     let owner = host(5);
     let mut queue = HostEventQueue::new();
-    let mut capabilities = CapabilitySnapshot::unknown(owner, HostRestrictions::empty());
+    let mut registry = SurfaceLeaseRegistry::<1>::new(owner, HostRestrictions::empty()).unwrap();
+    registry
+        .update_host_health(ascii_platform::HostHealth::Healthy)
+        .unwrap();
     let retained_event = HostEvent::Feed(FeedEvent::PointerButtons(PointerButtonsUpdate {
         buttons: PointerButtons::new(0).unwrap(),
         observed_at_ms: 100,
     }));
     for _ in 0..32 {
-        let revision = capabilities.advance_revision().unwrap();
+        let revision = registry.advance_revision().unwrap();
         assert!(queue.push(retained_event, revision));
     }
     let latest_position = PointerPosition {
@@ -360,7 +396,7 @@ fn bounded_event_overflow_reconciles_current_feed_and_lease_values() {
         observed_at_ms: 133,
     };
     let dropped_event = HostEvent::Feed(FeedEvent::PointerPosition(latest_position));
-    let lost_revision = capabilities.advance_revision().unwrap();
+    let lost_revision = registry.advance_revision().unwrap();
     assert!(!queue.push(dropped_event, lost_revision));
 
     let batch = queue.drain();
@@ -374,9 +410,8 @@ fn bounded_event_overflow_reconciles_current_feed_and_lease_values() {
     );
     assert!(queue.is_empty());
 
-    let mut registry = SurfaceLeaseRegistry::<1>::new(owner).unwrap();
     let lease = registry.attach(display(12)).unwrap();
-    let mut current_state = HostStateSnapshot::new(capabilities);
+    let mut current_state = HostStateSnapshot::new(*registry.capabilities());
     current_state
         .set_feed(FeedEvent::PointerPosition(latest_position))
         .unwrap();
@@ -385,7 +420,7 @@ fn bounded_event_overflow_reconciles_current_feed_and_lease_values() {
     }
     assert_eq!(registry.active_count(), 1);
     let adapter = FixtureAdapter {
-        capabilities,
+        capabilities: *registry.capabilities(),
         reconciliation: current_state,
     };
     let reconciled = adapter.reconcile(lost_revision).unwrap();
@@ -405,7 +440,7 @@ fn bounded_event_overflow_reconciles_current_feed_and_lease_values() {
         })
     );
 
-    let next_revision = capabilities.advance_revision().unwrap();
+    let next_revision = registry.advance_revision().unwrap();
     assert!(queue.push(retained_event, next_revision));
     let next = queue.drain();
     assert_eq!(next.len(), 1);
@@ -415,7 +450,11 @@ fn bounded_event_overflow_reconciles_current_feed_and_lease_values() {
 #[test]
 fn bounded_reconciliation_snapshot_reports_feed_and_lease_truncation() {
     let owner = host(30);
-    let capabilities = CapabilitySnapshot::unknown(owner, HostRestrictions::empty());
+    let mut registry = SurfaceLeaseRegistry::<33>::new(owner, HostRestrictions::empty()).unwrap();
+    registry
+        .update_host_health(ascii_platform::HostHealth::Healthy)
+        .unwrap();
+    let capabilities = *registry.capabilities();
     let mut state = HostStateSnapshot::new(capabilities);
     for id in 1..=MAX_RECONCILIATION_FEEDS as u8 {
         state
@@ -435,7 +474,6 @@ fn bounded_reconciliation_snapshot_reports_feed_and_lease_truncation() {
         Err(HostStateSnapshotError::FeedCapacityExhausted)
     );
 
-    let mut registry = SurfaceLeaseRegistry::<33>::new(owner).unwrap();
     for id in 1..=MAX_RECONCILIATION_LEASES as u8 {
         let lease = registry.attach(display(id)).unwrap();
         state.set_lease(lease).unwrap();
@@ -481,7 +519,10 @@ fn bounded_reconciliation_snapshot_reports_feed_and_lease_truncation() {
 fn detach_reattach_rejects_stale_generation_even_when_native_handle_is_reused() {
     let monitor = display(9);
     let owner = host(9);
-    let mut registry = SurfaceLeaseRegistry::<2>::new(owner).unwrap();
+    let mut registry = SurfaceLeaseRegistry::<2>::new(owner, HostRestrictions::empty()).unwrap();
+    registry
+        .update_host_health(ascii_platform::HostHealth::Healthy)
+        .unwrap();
     // The numeric token belongs only to this synthetic test fixture, never to SurfaceLease.
     let recycled_native_handle = 0x1234_u64;
     let old = registry.attach(monitor).unwrap();
@@ -510,11 +551,18 @@ fn registry_recreation_rejects_old_lease_with_same_owner_display_and_generation(
     let owner = host(32);
     let monitor = display(12);
     let old = {
-        let mut old_registry = SurfaceLeaseRegistry::<1>::new(owner).unwrap();
+        let mut old_registry =
+            SurfaceLeaseRegistry::<1>::new(owner, HostRestrictions::empty()).unwrap();
+        old_registry
+            .update_host_health(ascii_platform::HostHealth::Healthy)
+            .unwrap();
         old_registry.attach(monitor).unwrap()
     };
 
-    let mut replacement = SurfaceLeaseRegistry::<1>::new(owner).unwrap();
+    let mut replacement = SurfaceLeaseRegistry::<1>::new(owner, HostRestrictions::empty()).unwrap();
+    replacement
+        .update_host_health(ascii_platform::HostHealth::Healthy)
+        .unwrap();
     let current = replacement.attach(monitor).unwrap();
     assert_eq!(old.owner(), current.owner());
     assert_eq!(old.display(), current.display());
@@ -532,10 +580,97 @@ fn registry_recreation_rejects_old_lease_with_same_owner_display_and_generation(
 }
 
 #[test]
+fn registry_capability_snapshot_copies_are_historical_only() {
+    let owner = host(33);
+    let monitor = display(13);
+    let mut registry = SurfaceLeaseRegistry::<1>::new(owner, HostRestrictions::empty()).unwrap();
+    registry
+        .update_host_health(ascii_platform::HostHealth::Healthy)
+        .unwrap();
+    let active_lease = registry.attach(monitor).unwrap();
+    let healthy_snapshot = *registry.capabilities();
+    let healthy_revision = healthy_snapshot.revision();
+
+    let (_, retired) = registry
+        .update_host_health(ascii_platform::HostHealth::Faulted)
+        .unwrap();
+    assert_eq!(retired.iter().copied().next(), Some(active_lease));
+    assert_eq!(registry.active_count(), 0);
+    assert_eq!(
+        healthy_snapshot.health(),
+        ascii_platform::HostHealth::Healthy
+    );
+    assert_eq!(
+        registry.capabilities().health(),
+        ascii_platform::HostHealth::Faulted
+    );
+    assert_eq!(registry.capabilities().revision(), healthy_revision + 1);
+    assert_eq!(
+        registry.validate_present(active_lease, monitor),
+        Err(SurfaceLeaseError::HostNotPresentable)
+    );
+
+    registry
+        .update_host_health(ascii_platform::HostHealth::Healthy)
+        .unwrap();
+    assert_eq!(
+        healthy_snapshot.health(),
+        ascii_platform::HostHealth::Healthy
+    );
+    assert_eq!(
+        registry.capabilities().health(),
+        ascii_platform::HostHealth::Healthy
+    );
+    assert_eq!(registry.active_count(), 0);
+    assert_eq!(
+        registry.validate_present(active_lease, monitor),
+        Err(SurfaceLeaseError::RetiredLease)
+    );
+}
+
+#[test]
+fn same_owner_registries_keep_capability_health_and_leases_independent() {
+    let owner = host(34);
+    let display_a = display(34);
+    let display_b = display(35);
+    let mut registry_a = SurfaceLeaseRegistry::<1>::new(owner, HostRestrictions::empty()).unwrap();
+    let mut registry_b = SurfaceLeaseRegistry::<1>::new(owner, HostRestrictions::empty()).unwrap();
+    registry_a
+        .update_host_health(ascii_platform::HostHealth::Healthy)
+        .unwrap();
+    registry_b
+        .update_host_health(ascii_platform::HostHealth::Healthy)
+        .unwrap();
+    let lease_a = registry_a.attach(display_a).unwrap();
+    let lease_b = registry_b.attach(display_b).unwrap();
+    let historical_a = *registry_a.capabilities();
+
+    let (_, retired_b) = registry_b
+        .update_host_health(ascii_platform::HostHealth::Faulted)
+        .unwrap();
+    assert_eq!(retired_b.iter().copied().next(), Some(lease_b));
+    assert_eq!(
+        registry_b.capabilities().health(),
+        ascii_platform::HostHealth::Faulted
+    );
+    assert_eq!(registry_b.active_count(), 0);
+    assert!(registry_a.validate_present(lease_a, display_a).is_ok());
+    assert_eq!(
+        registry_a.capabilities().health(),
+        ascii_platform::HostHealth::Healthy
+    );
+    assert_eq!(historical_a.health(), ascii_platform::HostHealth::Healthy);
+}
+
+#[test]
 fn lease_retirement_and_capacity_are_explicit_errors() {
     let first = display(10);
     let second = display(11);
-    let mut registry = SurfaceLeaseRegistry::<1>::new(host(10)).unwrap();
+    let owner = host(10);
+    let mut registry = SurfaceLeaseRegistry::<1>::new(owner, HostRestrictions::empty()).unwrap();
+    registry
+        .update_host_health(ascii_platform::HostHealth::Healthy)
+        .unwrap();
     let lease = registry.attach(first).unwrap();
     assert_eq!(
         registry.attach(second),
@@ -546,6 +681,151 @@ fn lease_retirement_and_capacity_are_explicit_errors() {
         registry.validate_present(lease, first),
         Err(SurfaceLeaseError::RetiredLease)
     );
+}
+
+#[test]
+fn host_health_loss_retires_leases_and_recovery_requires_reattach() {
+    for (instance_id, lost_health) in [
+        (40_u64, ascii_platform::HostHealth::Unavailable),
+        (41_u64, ascii_platform::HostHealth::Faulted),
+    ] {
+        let first_display = display(instance_id as u8);
+        let second_display = display(instance_id as u8 + 50);
+        let owner = host(instance_id);
+        let mut registry =
+            SurfaceLeaseRegistry::<2>::new(owner, HostRestrictions::empty()).unwrap();
+        let (_, initially_retired) = registry
+            .update_host_health(ascii_platform::HostHealth::Healthy)
+            .unwrap();
+        assert!(initially_retired.is_empty());
+        assert_eq!(
+            registry.capabilities().health(),
+            ascii_platform::HostHealth::Healthy
+        );
+
+        let old_first = registry.attach(first_display).unwrap();
+        let old_second = registry.attach(second_display).unwrap();
+        assert!(registry.validate_present(old_first, first_display).is_ok());
+        assert!(
+            registry
+                .validate_present(old_second, second_display)
+                .is_ok()
+        );
+
+        let (_, retired) = registry.update_host_health(lost_health).unwrap();
+        assert_eq!(registry.capabilities().health(), lost_health);
+        assert_eq!(retired.len(), 2);
+        assert!(retired.iter().copied().eq([old_first, old_second]));
+        assert_eq!(registry.active_count(), 0);
+        assert_eq!(
+            registry.validate_present(old_first, first_display),
+            Err(SurfaceLeaseError::HostNotPresentable)
+        );
+        assert_eq!(
+            registry.validate_present(old_second, second_display),
+            Err(SurfaceLeaseError::HostNotPresentable)
+        );
+        assert_eq!(
+            registry.attach(first_display),
+            Err(SurfaceLeaseError::HostNotPresentable)
+        );
+
+        let (_, recovered_retirements) = registry
+            .update_host_health(ascii_platform::HostHealth::Healthy)
+            .unwrap();
+        assert!(recovered_retirements.is_empty());
+        assert_eq!(
+            registry.capabilities().health(),
+            ascii_platform::HostHealth::Healthy
+        );
+        assert_eq!(registry.active_count(), 0);
+        assert_eq!(
+            registry.validate_present(old_first, first_display),
+            Err(SurfaceLeaseError::RetiredLease)
+        );
+        assert_eq!(
+            registry.validate_present(old_second, second_display),
+            Err(SurfaceLeaseError::RetiredLease)
+        );
+        let replacement_first = registry.attach(first_display).unwrap();
+        let replacement_second = registry.attach(second_display).unwrap();
+        assert_ne!(replacement_first.generation(), old_first.generation());
+        assert_ne!(replacement_second.generation(), old_second.generation());
+        assert_eq!(
+            registry.validate_present(old_first, first_display),
+            Err(SurfaceLeaseError::StaleGeneration)
+        );
+        assert_eq!(
+            registry.validate_present(old_second, second_display),
+            Err(SurfaceLeaseError::StaleGeneration)
+        );
+        assert!(
+            registry
+                .validate_present(replacement_first, first_display)
+                .is_ok()
+        );
+        assert!(
+            registry
+                .validate_present(replacement_second, second_display)
+                .is_ok()
+        );
+    }
+}
+
+#[test]
+fn starting_health_rejects_attach_until_recovery_reattaches() {
+    let owner = host(47);
+    let monitor = display(47);
+    let mut registry = SurfaceLeaseRegistry::<1>::new(owner, HostRestrictions::empty()).unwrap();
+    registry
+        .update_host_health(ascii_platform::HostHealth::Healthy)
+        .unwrap();
+    let old_lease = registry.attach(monitor).unwrap();
+
+    let (_, retired) = registry
+        .update_host_health(ascii_platform::HostHealth::Starting)
+        .unwrap();
+    assert_eq!(retired.iter().copied().next(), Some(old_lease));
+    assert_eq!(registry.active_count(), 0);
+    assert_eq!(
+        registry.attach(monitor),
+        Err(SurfaceLeaseError::HostNotPresentable)
+    );
+    assert_eq!(
+        registry.validate_present(old_lease, monitor),
+        Err(SurfaceLeaseError::HostNotPresentable)
+    );
+
+    registry
+        .update_host_health(ascii_platform::HostHealth::Healthy)
+        .unwrap();
+    assert_eq!(
+        registry.validate_present(old_lease, monitor),
+        Err(SurfaceLeaseError::RetiredLease)
+    );
+    let new_lease = registry.attach(monitor).unwrap();
+    assert_ne!(new_lease.generation(), old_lease.generation());
+    assert!(registry.validate_present(new_lease, monitor).is_ok());
+}
+
+#[test]
+fn host_restrictions_deny_native_surface_leases() {
+    for (instance_id, restriction) in [
+        (48_u64, HostRestrictions::NO_NATIVE_SURFACE),
+        (49_u64, HostRestrictions::SHELL_OWNS_PRESENTATION),
+        (50_u64, HostRestrictions::STATIC_WALLPAPER_ONLY),
+    ] {
+        let restrictions = HostRestrictions::empty().with(restriction).unwrap();
+        let mut registry = SurfaceLeaseRegistry::<1>::new(host(instance_id), restrictions).unwrap();
+        registry
+            .update_host_health(ascii_platform::HostHealth::Healthy)
+            .unwrap();
+        assert_eq!(
+            registry.attach(display(instance_id as u8)),
+            Err(SurfaceLeaseError::NativeSurfaceRestricted)
+        );
+        assert_eq!(registry.active_count(), 0);
+    }
 }
 
 #[test]
@@ -594,9 +874,10 @@ fn host_identity_restrictions_and_consent_boundary_are_reported() {
 
 #[test]
 fn adapter_fault_requires_safe_preview_or_consented_static_fallback() {
-    let mut snapshot = CapabilitySnapshot::unknown(host(22), HostRestrictions::empty());
-    snapshot
-        .replace(record(
+    let mut registry = SurfaceLeaseRegistry::<0>::new(host(22), HostRestrictions::empty()).unwrap();
+    set_snapshot_health(&mut registry, ascii_platform::HostHealth::Healthy);
+    registry
+        .replace_capability_record(record(
             CapabilityFeature::WallpaperSurface,
             CapabilityScope::Host,
             CapabilityAvailability::Available,
@@ -604,8 +885,8 @@ fn adapter_fault_requires_safe_preview_or_consented_static_fallback() {
             CapabilitySet::empty(),
         ))
         .unwrap();
-    snapshot
-        .replace(record(
+    registry
+        .replace_capability_record(record(
             CapabilityFeature::StaticWallpaper,
             CapabilityScope::Host,
             CapabilityAvailability::Available,
@@ -613,9 +894,8 @@ fn adapter_fault_requires_safe_preview_or_consented_static_fallback() {
             CapabilitySet::empty(),
         ))
         .unwrap();
-    let health_changes = snapshot
-        .set_health(ascii_platform::HostHealth::Faulted)
-        .unwrap();
+    let health_changes = set_snapshot_health(&mut registry, ascii_platform::HostHealth::Faulted);
+    let snapshot = *registry.capabilities();
     assert!(health_changes.iter().any(|change| {
         change.feature() == CapabilityFeature::WallpaperSurface
             && change.current().availability() == CapabilityAvailability::Faulted
@@ -671,6 +951,106 @@ fn adapter_fault_requires_safe_preview_or_consented_static_fallback() {
         directly_requested_static.effective(),
         PresentationMode::StaticWallpaper
     );
+}
+
+#[test]
+fn live_presentation_route_selection_respects_host_restrictions() {
+    let request = PresentationRequest {
+        mode: PresentationMode::LiveWallpaper,
+        consent_static_fallback: true,
+    };
+    let live_features = [
+        CapabilityFeature::WallpaperSurface,
+        CapabilityFeature::ShellFrameGlyphPresenter,
+    ];
+
+    let (mut native_registry, native) =
+        available_snapshot(42, HostRestrictions::empty(), &live_features);
+    let native_route = resolve_presentation(&native, request, 101);
+    assert_eq!(native_route.effective(), PresentationMode::LiveWallpaper);
+    assert_eq!(native_route.route(), PresentationRoute::NativeSurfaceLease);
+
+    set_snapshot_health(&mut native_registry, ascii_platform::HostHealth::Unknown);
+    let host_unknown = *native_registry.capabilities();
+    assert_eq!(
+        resolve_presentation(&host_unknown, request, 101).route(),
+        PresentationRoute::PreviewOnly
+    );
+    let shell_owned_restrictions = HostRestrictions::empty()
+        .with(HostRestrictions::SHELL_OWNS_PRESENTATION)
+        .unwrap();
+    let (mut shell_registry, shell_owned) =
+        available_snapshot(43, shell_owned_restrictions, &live_features);
+    let shell_route = resolve_presentation(&shell_owned, request, 101);
+    assert_eq!(shell_route.effective(), PresentationMode::LiveWallpaper);
+    assert_eq!(shell_route.route(), PresentationRoute::ShellOwnedFrameGlyph);
+
+    set_snapshot_health(&mut shell_registry, ascii_platform::HostHealth::Faulted);
+    let faulted_shell = *shell_registry.capabilities();
+    assert_eq!(
+        faulted_shell
+            .effective_at(
+                CapabilityFeature::ShellFrameGlyphPresenter,
+                CapabilityScope::Host,
+                101,
+            )
+            .availability(),
+        CapabilityAvailability::Faulted
+    );
+    assert_eq!(
+        resolve_presentation(&faulted_shell, request, 101).route(),
+        PresentationRoute::PreviewOnly
+    );
+
+    let no_native_restrictions = HostRestrictions::empty()
+        .with(HostRestrictions::NO_NATIVE_SURFACE)
+        .unwrap();
+    let (_, shell_without_native) = available_snapshot(44, no_native_restrictions, &live_features);
+    assert_eq!(
+        resolve_presentation(&shell_without_native, request, 101).route(),
+        PresentationRoute::ShellOwnedFrameGlyph
+    );
+
+    let static_only_restrictions = HostRestrictions::empty()
+        .with(HostRestrictions::STATIC_WALLPAPER_ONLY)
+        .unwrap();
+    let (_, static_only) = available_snapshot(
+        45,
+        static_only_restrictions,
+        &[
+            CapabilityFeature::WallpaperSurface,
+            CapabilityFeature::ShellFrameGlyphPresenter,
+            CapabilityFeature::StaticWallpaper,
+        ],
+    );
+    let consented_fallback = resolve_presentation(&static_only, request, 101);
+    assert_eq!(
+        consented_fallback.effective(),
+        PresentationMode::StaticWallpaper
+    );
+    assert_eq!(
+        consented_fallback.route(),
+        PresentationRoute::StaticWallpaper
+    );
+    assert!(matches!(
+        consented_fallback.downgrade(),
+        Some(DowngradeReason::LivePresentationUnavailable(_))
+    ));
+
+    let mut no_consent_request = request;
+    no_consent_request.consent_static_fallback = false;
+    let no_consent = resolve_presentation(&static_only, no_consent_request, 101);
+    assert_eq!(no_consent.effective(), PresentationMode::PreviewOnly);
+    assert_eq!(no_consent.route(), PresentationRoute::PreviewOnly);
+
+    let (_, shell_required_without_shell) = available_snapshot(
+        46,
+        shell_owned_restrictions,
+        &[CapabilityFeature::WallpaperSurface],
+    );
+    let no_shell_route = resolve_presentation(&shell_required_without_shell, request, 101);
+    assert_eq!(no_shell_route.effective(), PresentationMode::PreviewOnly);
+    assert_eq!(no_shell_route.route(), PresentationRoute::PreviewOnly);
 }
 
 #[test]
