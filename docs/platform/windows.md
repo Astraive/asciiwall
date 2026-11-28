@@ -206,7 +206,7 @@ Production now follows that tested hidden lifecycle: create a popup without `WS_
 - Runner: `D:\tmp\target-cor008-acl-20261127\release\wnd002-manual-check.exe`.
 - PowerShell command: `& "D:\tmp\target-cor008-acl-20261127\release\wnd002-manual-check.exe"`.
 
-The user ran the previous binary twice and saw no background change; the new return-aware runner has not been launched. Below-icon placement, icon selection/menus, typing/focus, Explorer recovery, topology/session recovery, and user acceptance remain unverified. Keep PR #371 and issue #171 open/draft.
+The user ran the rebuilt return-aware console runner twice. A user-provided screenshot shows its static ASCII pattern visible across the desktop behind icons; this is evidence of visible pixels from the harness, not interactive playback, nonactivation, or full acceptance. Both outputs contain repeated `HostLost`/surface-retirement and replacement generations; Ctrl+C returns `Lease(RetiredLease)`. The runner creates one frame and presents it once, and the console belongs to this temporary test binary. No production application/frame producer is wired in this workspace. Detailed interpretation follows. Task View/virtual-desktop behavior and icon selection/menus, typing/focus remain unverified. Keep PR #371 and issue #171 open/draft.
 
 #### User-run popup lifecycle retry (two failures; no visible acceptance)
 
@@ -219,6 +219,29 @@ Microsoft's [`SetWindowLongPtrW` contract](https://learn.microsoft.com/en-us/win
 The runner's `FAILED_PARENT: hwnd=0x0` and `ABLATION: skipped because failed parent is invalid` do **not** show that Progman was invalid: the runner read the initial popup's `CREATESTRUCT.hwndParent`, expected to be null, rather than the eventual `SetParent` target. Its post-error ablation did not run. No shell-target conclusion or production root cause is established by these lines.
 
 At the time of the runs, the executable SHA-256 was `10fa26ee9e66d2497c059ee02403760468c4ccec7c440f0431df632a83e3ca19` (runner source SHA-256 `f63288ab49c5bd4c5d0d07fa146fbe4d8d85f12707586fca6ed51b834551dea5`). The corrected runner now reports the post-unwind HWND separately and no longer calls the popup's null creation parent the shell target. Its rebuilt source and executable hashes are listed above. The assistant has not launched the new binary.
+
+#### User-run visible frame and recovery trace
+
+The user ran the rebuilt return-aware runner twice and supplied a screenshot. It shows the ASCII pattern visibly rendered across the desktop with desktop icons in front. The screenshot is not committed because it includes the user's desktop and shortcuts.
+
+Both runs printed `ATTACH: host completed a post-reveal renderer presentation`, `FOLLOW-UP PRESENT OUTCOME: Skipped(Unchanged)`, and `READY`. The first run attached generation 0, retired it with `HostLost`, attached generation 1, then retired again and reached `Faulted`; the second attached generations 0, 1, and 2 with intervening `HostLost` retirements. Ctrl+C in both runs ended with `Error: Lease(RetiredLease)`.
+
+`HostLost` means the adapter invalidated shell state; it does not name the triggering condition. The host can invalidate on Explorer restart or owned-window destruction, topology failure, shell-process death, periodic shell-hierarchy mismatch, or placement verification failure. A virtual-desktop switch is **not established** as the cause: the output contains no timestamped switch event, and the host does not subscribe to a virtual-desktop notification. The user's report that the wallpaper and terminal return when switching desktops is recorded, not causally attributed.
+
+The `RetiredLease` is explained by the temporary runner retaining its original generation-0 lease and calling `detach` after the host had retired it. `WindowsHost::detach` correctly rejects that stale token; the runner had not consumed replacement `SurfaceAttached` events. The rebuilt diagnostic runner now follows retire/attach lease events, detaches only the current lease, and generates changing frames at a bounded 100 ms cadence. This is test-harness animation only, not a production frame producer or pointer interaction.
+
+The two user-run executions used the previous runner source: it generated one synthetic `AsciiFrame`, called `present` at attach and once again with the unchanged frame, then only polled and slept. The `Skipped(Unchanged)` outcome and static screenshot are therefore expected for that harness version. Its console is also expected: this is a temporary console test binary, not the AsciiWall desktop application. This workspace has no application executable or production caller of `WindowsHost::present`; PR #371 is the host-surface layer, not Lively-like playback.
+
+#### Refreshed animated host diagnostic (built; user run pending)
+
+The temporary runner now generates a changed frame every 100 ms, submits it through `WindowsHost::present`, and follows `SurfaceRetired`/replacement `SurfaceAttached` leases so shutdown does not detach the original retired token. It preserves the 180-second hold and diagnostic logging. This tests changing-frame presentation and lease recovery only; it does not add pointer input, hide the console, or implement a production application.
+
+- `cargo +1.100.0 fmt --manifest-path 'C:/Users/gskne/AppData/Local/Temp/wnd002-manual-check/Cargo.toml' --check` — passed.
+- `cargo +1.100.0 build --offline --locked --release --manifest-path 'C:/Users/gskne/AppData/Local/Temp/wnd002-manual-check/Cargo.toml'` — passed (with `CARGO_HOME=D:/tmp/cargo-cor008-acl-20261127`, `CARGO_TARGET_DIR=D:/tmp/target-cor008-acl-20261127`).
+- Source SHA-256: `3fb360a4be61f85e64193af354cae5bb4c0cd2040161ee73b2b510e4c6b02c7a`; `Cargo.lock`: `91bc65be2e89983c92f0157bb124178a147fdd114e04e054dec46a0232e0abf6`; executable: `88ca186a2e6c838c667587283bcb9ae512367f73019cc333e4633e6c5cd7541a`.
+- PowerShell command: `& "D:\tmp\target-cor008-acl-20261127\release\wnd002-manual-check.exe"`.
+
+The assistant has not launched this runner because it attaches a surface to the user's desktop. The binary remains a console harness; production no-console behavior and Lively-like scene/input integration are separate, unimplemented application scope.
 
 #### Lively Wallpaper source comparison (reference only)
 
