@@ -296,16 +296,18 @@ unsafe fn scan_root(scan_ptr: *mut NativeScan, window: Hwnd, is_shell_window: bo
             let parameter = scan_ptr as Lparam;
             // SAFETY: EnumChildWindows is synchronous; `scan_ptr` remains valid and all callbacks
             // are bounded by the shared deadline, work ceiling, and fixed-size snapshot.
-            let succeeded = unsafe { EnumChildWindows(window, Some(child_callback), parameter) };
-            if succeeded == 0 {
-                // SAFETY: GetLastError has no pointer arguments and records the immediately preceding API failure.
-                unsafe { set_native_failure(scan_ptr, last_error()) };
-                return false;
-            }
+            let enumeration_result =
+                unsafe { EnumChildWindows(window, Some(child_callback), parameter) };
+            // EnumChildWindows' return value is not meaningful; callbacks record bounded/native
+            // failures explicitly in the shared snapshot.
             // SAFETY: the scan remains live until enumerate_hierarchy returns.
-            unsafe { (&*scan_ptr).snapshot.failure.is_none() }
+            unsafe { child_scan_continues(&*scan_ptr, enumeration_result) }
         }
     }
+}
+
+fn child_scan_continues(scan: &NativeScan, _enumeration_result: Bool) -> bool {
+    scan.snapshot.failure.is_none()
 }
 
 unsafe fn scan_child(scan_ptr: *mut NativeScan, window: Hwnd) -> bool {
@@ -477,7 +479,7 @@ fn version_tuple() -> Option<WindowsVersion> {
 mod tests {
     use super::super::{ObservationReason, ProbeStatus, classify_snapshot};
     use super::{
-        MAX_ENUMERATION_WORK, NativeScan, RootScanAction, WindowClass,
+        MAX_ENUMERATION_WORK, NativeScan, RootScanAction, WindowClass, child_scan_continues,
         note_shell_window_enumerated, record_child, record_root, scan_shell_before_top_level,
     };
     use std::cell::RefCell;
@@ -502,6 +504,16 @@ mod tests {
                 })
             }
         }
+    }
+
+    #[test]
+    fn zero_child_enumeration_return_only_continues_without_callback_failure() {
+        let mut scan = NativeScan::new(std::ptr::null_mut(), 1, WindowClass::Progman);
+        assert!(child_scan_continues(&scan, 0));
+
+        scan.work_units = MAX_ENUMERATION_WORK;
+        assert!(!scan.reserve_work());
+        assert!(!child_scan_continues(&scan, 0));
     }
 
     #[test]
