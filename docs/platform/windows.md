@@ -28,6 +28,8 @@ The adapter reports `session.lock-state` and a low-confidence `wallpaper.surface
 
 Native/manual acceptance is **INCOMPLETE**. The first user-run diagnostic found that the probe treated an empty `WorkerW`'s unused `EnumChildWindows` BOOL as an error; that defect is fixed. The newest corrected-GUI screenshot then reported `Unavailable/WorkBudgetExceeded` despite one shell-owned view directly under Progman. Commit `a173acc` fixes unrelated top-level roots exhausting the read-only probe's budget. The rebuilt GUI has not been run; no Windows support claim is promoted.
 
+A relevant Lively report on Windows 11 26100 describes the static system wallpaper briefly appearing during a virtual-desktop switch before the live wallpaper returns; its maintainer attributes the flash to Windows and suggests enabling the Windows “Desktop picture” option. This is a plausible explanation for a brief background flash, not evidence of AsciiWall behavior or a remedy for the separate console diagnostic. Verify the actual GUI before attributing the report. [S64](../research/source-register.md#s64)
+
 ## Passive pointer and window observation
 
 `ascii_platform::WindowsObserver` is a Windows-only observer, separate from wallpaper-surface ownership. `WindowsObserverConsent::default()` is disabled and starts no worker or hooks. The application must obtain explicit user consent before granting pointer/button or window-metadata observation; desktop-click classification additionally requires both grants. `revoke()` synchronously stops this observer, unregisters only its own raw-input registration, unhooks, and clears retained observations. It does not stop or own wallpaper rendering.
