@@ -22,7 +22,7 @@ The adapter reports `session.lock-state` and a low-confidence `wallpaper.surface
 
 ## Native acceptance status
 
-Native/manual acceptance is **INCOMPLETE: the user-run diagnostic GUI's preflight rejected attach** with `Unavailable/NativeEnumerationFailed`, despite one shell-owned `SHELLDLL_DefView` directly under `Progman`. Root cause confirmed: the read-only probe treated `EnumChildWindows`'s unused BOOL as a native error on an empty same-process `WorkerW`. The source now ignores that return while retaining callback/budget failures; visual wallpaper acceptance remains unverified.
+Native/manual acceptance is **INCOMPLETE**. The user-run diagnostic build rejected its preflight because the probe treated an empty `WorkerW`'s unused `EnumChildWindows` BOOL as an error. That defect is fixed and the corrected GUI release binary is rebuilt; it still needs a user-run attach and visible-response check. No Windows support claim is promoted.
 
 ## Passive pointer and window observation
 
@@ -53,7 +53,7 @@ The observer registers for current-session WTS notifications and independently c
 
 ## Acceptance evidence
 
-The Windows x64 baseline suite below passed before the hierarchy-diagnostic and false-return fixes. For the current source, the focused regression, format, and strict `ascii-platform` Clippy checks pass. The corrected GUI release binary has not been rebuilt; the previously run diagnostic artifact remains unchanged.
+The Windows x64 baseline suite below passed before the hierarchy-diagnostic and false-return fixes. For the current source, the focused regression, format, strict `ascii-platform` Clippy, and corrected release GUI build pass. Automation has not launched the corrected GUI.
 
 ```text
 PASS cargo +1.100.0 fmt --all -- --check
@@ -78,9 +78,10 @@ Current source after the false-return fix:
 PASS cargo +1.100.0 fmt --all -- --check
 PASS cargo +1.100.0 test --locked --target x86_64-pc-windows-msvc -p ascii-platform probe::windows::tests::zero_child_enumeration_return_only_continues_without_callback_failure (1 passed)
 PASS cargo +1.100.0 clippy --locked --target x86_64-pc-windows-msvc -p ascii-platform --all-targets -- -D warnings
+PASS cargo +1.100.0 build --locked --release --target x86_64-pc-windows-msvc -p asciiwall-windows --bin asciiwall-desktop
 ```
 
-The user-run initial diagnostic build reported `Unavailable/NativeEnumerationFailed; shell-owned views 1; Progman parents 1; WorkerW parents 0; other parents 0`. Screenshot SHA-256: `93ffafa0ea846d061d39a64f8b331647195c9b9d8c6d852d9cab2d7e10ffb4ac`. A hidden read-only scan of the current shell found the direct same-process `Progman`/`SHELLDLL_DefView` candidate with per-monitor DPI awareness; empty same-process `WorkerW` enumeration returned false. [Microsoft documents that EnumChildWindows' return value is not used](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumchildwindows). The probe source now uses callback-recorded failures and bounds instead. The corrected release binary has not been built/run on the desktop. Task View/switch behavior, lock/recovery, icon interactions/click delivery, native 1000-Hz event-storm behavior, mixed-DPI calibration and monitor movement, Explorer restart, and a complete named OS/GPU/session/monitor acceptance tuple remain unverified.
+The user's initial diagnostic GUI run reported `Unavailable/NativeEnumerationFailed; shell-owned views 1; Progman parents 1; WorkerW parents 0; other parents 0`. Screenshot SHA-256: `93ffafa0ea846d061d39a64f8b331647195c9b9d8c6d852d9cab2d7e10ffb4ac`. A hidden read-only scan found the direct same-process `Progman`/`SHELLDLL_DefView` candidate with per-monitor DPI awareness; empty same-process `WorkerW` enumeration returned false. [Microsoft documents that EnumChildWindows' return value is not used](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumchildwindows). The probe now uses callback-recorded failures and bounds instead. The corrected GUI release build is ready for user-run verification; it has not been launched by automation. Task View/switch behavior, lock/recovery, icon interactions/click delivery, native 1000-Hz event-storm behavior, mixed-DPI calibration and monitor movement, Explorer restart, and a complete named OS/GPU/session/monitor acceptance tuple remain unverified.
 
 ## INT-001 implementation record (not native acceptance)
 
@@ -97,4 +98,4 @@ SHA-256 source/test evidence:
 
 - `crates/ascii-platform/src/probe/windows.rs` (ignores undocumented child-enumeration BOOL; bounded callback failures retained): `178d40f8d8ddeeaa135f7daea5249e44316de70213d0391255bd5cb7fe32ee52`
 
-Previously documented pre-diagnostic GUI binary: `D:/tmp/asciiwall-int001-manual.TEb74x/asciiwall-desktop.exe`, SHA-256 `b8a143db1492a274db9ae2eca02abfeb8ee58c1a8986e0c31ff42ee4d790fb26`. User-run initial diagnostic binary: `D:/tmp/target-cor008-acl-20261127/x86_64-pc-windows-msvc/release/asciiwall-desktop.exe`, SHA-256 `bdfa880237249f9ab1376889fe3e64846714ba8b6012a6d00de98e95f4aefc7c`; this is the version that reported `NativeEnumerationFailed`. The corrected release binary has not yet been rebuilt. Pointer position is the only input currently producing a visible particle response; ordered click/button transitions are carried through snapshots, but no click-triggered visual effect is claimed. Preview is a synthetic API tested through the desktop scene snapshot path; this GUI has no separate editor surface/control. Native opt-in UX and visual response, lock/recovery, icon interactions, mixed-DPI behavior, and complete named-tuple acceptance remain manual gates.
+Previously documented pre-diagnostic GUI binary: `D:/tmp/asciiwall-int001-manual.TEb74x/asciiwall-desktop.exe`, SHA-256 `b8a143db1492a274db9ae2eca02abfeb8ee58c1a8986e0c31ff42ee4d790fb26`. Initial diagnostic binary (user-run, before the fix): `D:/tmp/target-cor008-acl-20261127/x86_64-pc-windows-msvc/release/asciiwall-desktop.exe`, SHA-256 `bdfa880237249f9ab1376889fe3e64846714ba8b6012a6d00de98e95f4aefc7c` (superseded). Corrected diagnostic binary: same path, SHA-256 `e818217f5f4557a5314c24547ddfce779b7391d3a2633ac77e72c19e81d83876`; built from the fixed source, not launched by automation. Pointer position is the only input currently producing a visible particle response; ordered click/button transitions are carried through snapshots, but no click-triggered visual effect is claimed. Preview is a synthetic API tested through the desktop scene snapshot path; this GUI has no separate editor surface/control. Native opt-in UX and visual response, lock/recovery, icon interactions, mixed-DPI behavior, and complete named-tuple acceptance remain manual gates.
