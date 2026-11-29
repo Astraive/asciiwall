@@ -11,6 +11,8 @@ use crate::{
     WindowRectangle, WindowState,
 };
 use ascii_core::{Generation, MonitorFallbackMatch, MonitorId, MonitorIdentity};
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::Gdi::EnumDisplayMonitors;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::{MaybeUninit, size_of};
@@ -2627,7 +2629,7 @@ impl NativeMonitor {
 unsafe extern "system" fn monitor_collector_proc(
     monitor: Hmonitor,
     _dc: Hdc,
-    rect: *mut NativeRect,
+    rect: *mut RECT,
     parameter: isize,
 ) -> i32 {
     let collector = parameter as *mut MonitorCollector;
@@ -2644,7 +2646,12 @@ unsafe extern "system" fn monitor_collector_proc(
     let rect = unsafe { *rect };
     collector.records[collector.len] = NativeMonitor {
         handle: monitor as usize,
-        rect,
+        rect: NativeRect {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        },
     };
     collector.len += 1;
     1
@@ -2768,7 +2775,6 @@ type Hdesktop = *mut c_void;
 type HwinEventHook = *mut c_void;
 type WinEventCallback = unsafe extern "system" fn(HwinEventHook, u32, Hwnd, i32, i32, u32, u32);
 type EnumWindowsCallback = unsafe extern "system" fn(Hwnd, isize) -> i32;
-type EnumMonitorsCallback = unsafe extern "system" fn(Hmonitor, Hdc, *mut NativeRect, isize) -> i32;
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -2829,12 +2835,6 @@ unsafe extern "system" {
     fn IsZoomed(window: Hwnd) -> i32;
     fn GetWindowRect(window: Hwnd, rect: *mut NativeRect) -> i32;
     fn EnumWindows(callback: Option<EnumWindowsCallback>, parameter: isize) -> i32;
-    fn EnumDisplayMonitors(
-        dc: Hdc,
-        clip: *const NativeRect,
-        callback: Option<EnumMonitorsCallback>,
-        parameter: isize,
-    ) -> i32;
     fn MonitorFromPoint(point: Point, flags: u32) -> Hmonitor;
     fn GetRegisteredRawInputDevices(
         devices: *mut RawInputDevice,

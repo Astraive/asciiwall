@@ -322,6 +322,8 @@ mod native {
         WindowsOutputBounds, WindowsOutputDescriptor, WindowsSurfaceWindow, build_windows_topology,
         native_surface_rotation,
     };
+    use windows_sys::Win32::Foundation::RECT as Rect;
+    use windows_sys::Win32::Graphics::Gdi::EnumDisplayMonitors;
     use core::ffi::c_void;
     use core::mem::size_of;
 
@@ -334,14 +336,6 @@ mod native {
     const DPI_AWARENESS_PER_MONITOR: i32 = 2;
     const MONITOR_DEFAULTTONULL: u32 = 0;
 
-    #[repr(C)]
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    struct Rect {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    }
     #[repr(C)]
     struct MonitorInfoExW {
         size: u32,
@@ -463,12 +457,6 @@ mod native {
 
     #[link(name = "user32")]
     unsafe extern "system" {
-        fn EnumDisplayMonitors(
-            dc: Handle,
-            clip: *const Rect,
-            callback: Option<unsafe extern "system" fn(Handle, Handle, *mut Rect, Lparam) -> Bool>,
-            data: Lparam,
-        ) -> Bool;
         fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfoExW) -> Bool;
         fn GetDisplayConfigBufferSizes(
             flags: u32,
