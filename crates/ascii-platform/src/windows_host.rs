@@ -387,7 +387,8 @@ impl WindowsHost {
             instance_id,
         )
         .ok_or(WindowsHostError::RevisionExhausted)?;
-        let leases = SurfaceLeaseRegistry::new(host_identity).map_err(WindowsHostError::Lease)?;
+        let leases = SurfaceLeaseRegistry::new(host_identity, HostRestrictions::empty())
+            .map_err(WindowsHostError::Lease)?;
         let class =
             native::WindowClass::register(format!("AsciiWall.WindowsHost.{instance_id:016x}"))
                 .map_err(map_native)?;
