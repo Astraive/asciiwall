@@ -71,4 +71,4 @@ GPU golden tests use perceptual tolerances and known fonts; CPU character-grid t
 
 ## Host-native presentation bridges
 
-A shell-owned QML/GJS background is not automatically a native wgpu surface. Such adapters may present bounded offscreen frames or a compact glyph grid through host-native drawing. Treat these as separately tested presenters implementing the same visual contract, not as evidence of zero-copy cross-API texture sharing. [S56](../research/source-register.md#s56) [S57](../research/source-register.md#s57)
+A shell-owned QML/GJS background is not automatically a native wgpu surface. Such adapters may present bounded offscreen frames or a compact glyph grid through host-native drawing. `ascii-platform::PresentationRoute::ShellOwnedFrameGlyph` identifies that path separately from `NativeSurfaceLease`; it requires its own effective presenter capability and never implies wgpu embedding or zero-copy cross-API texture sharing. Treat shell presenters as separately tested adapters implementing the same visual contract. [S56](../research/source-register.md#s56) [S57](../research/source-register.md#s57)

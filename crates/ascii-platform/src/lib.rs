@@ -4,6 +4,8 @@ mod capability;
 mod events;
 mod host;
 #[cfg(windows)]
+mod observer;
+#[cfg(windows)]
 mod probe;
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -15,7 +17,7 @@ pub use capability::{
     CapabilityResolution, CapabilityScope, CapabilitySet, CapabilitySnapshot, Confidence,
     ContractVersion, DowngradeReason, EffectiveCapability, Freshness, FreshnessState, HostHealth,
     HostIdentity, HostRestrictions, MAX_CAPABILITY_RECORDS, PresentationMode, PresentationRequest,
-    PresentationResolution, resolve_capability, resolve_presentation,
+    PresentationResolution, PresentationRoute, resolve_capability, resolve_presentation,
 };
 pub use events::{
     BatteryUpdate, FeedEvent, HostEvent, HostEventBatch, HostEventQueue, HostStateSnapshot,
@@ -25,7 +27,14 @@ pub use events::{
 };
 pub use host::{
     HostAdapter, ReconciliationError, SurfaceLease, SurfaceLeaseError, SurfaceLeaseRegistry,
-    SurfaceRetirementReason,
+    SurfaceLeaseRetirementBatch, SurfaceRetirementReason,
+};
+#[cfg(windows)]
+pub use observer::{
+    DesktopClickBatch, DesktopClickObservation, DesktopHitClassification, FullscreenCandidate,
+    MAX_DESKTOP_CLICK_OBSERVATIONS, MAX_FULLSCREEN_OBSERVATIONS, MAX_WINDOWS_OBSERVED,
+    ObservedWindowBounds, WindowBoundsSource, WindowsObserver, WindowsObserverConsent,
+    WindowsObserverError, WindowsObserverSnapshot,
 };
 #[cfg(windows)]
 pub use probe::{
