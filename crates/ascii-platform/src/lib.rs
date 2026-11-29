@@ -7,6 +7,7 @@ mod host;
 mod observer;
 #[cfg(windows)]
 mod probe;
+#[cfg(windows)]
 mod windows_display;
 #[cfg(windows)]
 #[allow(unsafe_code)]
