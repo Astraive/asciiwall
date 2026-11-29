@@ -99,7 +99,7 @@ A fresh release GUI build produced `D:/tmp/asciiwall-probe-budget.EjAtJC/asciiwa
 
 ## INT-001 implementation record (not native acceptance)
 
-Named implementation host tuple: Windows 10.0.26300, x64. GPU/driver, session, monitor geometry, and calibration details were not captured. The diagnostic screenshot records a failed preflight; the read-only structure probe is not app attach acceptance.
+Read-only host inventory for this report: Windows 11 Home Single Language, version `10.0.26300` / build `26300`, 64-bit; the PowerShell process used for inventory was in session ID `2` (console vs. remote session not determined); display reported as `1920x1080`; adapters present: Intel(R) UHD Graphics driver `32.0.101.7026` and NVIDIA GeForce RTX 3050 6GB Laptop GPU driver `32.0.16.2124`. The desktop GUI was not launched for this inventory, so the WGPU-selected adapter, monitor DPI/calibration, and pointer-response timing remain unknown. The diagnostic screenshot records a failed preflight; the read-only structure probe is not app attach acceptance.
 
 SHA-256 source/test evidence:
 
