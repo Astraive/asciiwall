@@ -5,6 +5,15 @@ mod events;
 mod host;
 #[cfg(windows)]
 mod probe;
+#[cfg(windows)]
+mod windows_display;
+
+#[cfg(windows)]
+pub use windows_display::{
+    MAX_WINDOWS_OUTPUTS, WindowsDisplayError, WindowsOutputBounds, WindowsOutputDescriptor,
+    WindowsSurfaceWindow, build_windows_topology, ensure_windows_generation,
+    enumerate_active_windows_topology,
+};
 
 pub use capability::{
     AdapterVersion, CAPABILITY_CONTRACT_VERSION, CapabilityAvailability, CapabilityChange,
