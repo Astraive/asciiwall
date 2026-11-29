@@ -10,7 +10,11 @@ Before attach, establish the intended DPI-awareness context, styles, non-activat
 
 ## Surface lifecycle
 
-`ascii-platform` now contains an experimental `WindowsHost` library adapter; it is not wired to an application/runtime owner. `WindowsHost::new` requires the caller's UI thread, confirms the input desktop is `Default`, validates the initial frame, creates a hidden disabled controller HWND, and requests a WGPU device compatible with a temporary surface for that HWND. No wallpaper surface is created until `attach`.
+`ascii-platform` contains an experimental `WindowsHost` library adapter. The Windows-only `asciiwall-desktop` GUI wires it to a bounded scene runtime; native visual acceptance remains incomplete.
+
+The desktop GUI creates a visible `AsciiWall Desktop` controls window and starts `ParticleFieldGenerator` with `SceneParameters::DEFAULT` (60 Hz background motion). Its loop advances and presents changed glyph frames; pointer attraction requires the explicit opt-in described below. `wnd002-manual-check.exe` is a separate console diagnostic with a synthetic frame, not the animated GUI.
+
+`WindowsHost::new` requires the caller's UI thread, confirms the input desktop is `Default`, validates the initial frame, creates a hidden disabled controller HWND, and requests a WGPU device compatible with a temporary surface for that HWND. No wallpaper surface is created until `attach`.
 
 `displays` performs a complete bounded `EnumDisplayMonitors` pass under per-monitor DPI awareness. The fixed-capacity public snapshot reports physical-pixel geometry and opaque local monitor identities, not HWNDs or OS device names. Topology is re-enumerated periodically and on display-change messages; message dimensions alone are never treated as a topology.
 
