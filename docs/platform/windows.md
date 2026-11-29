@@ -22,7 +22,7 @@ The adapter reports `session.lock-state` and a low-confidence `wallpaper.surface
 
 ## Native acceptance status
 
-Native/manual acceptance is **NOT RUN**. No evidence is available for visible below-icon placement, the 20-cycle requirement, icon clicks/selection/context menus, focus preservation, Win+D/Show Desktop/Task View, Explorer restart recovery, mixed-DPI hotplug, lock/disconnect behavior on a fully named Windows/GPU tuple, or stopping from an application controller. INT-001's focused deterministic tests and release build passed, but actual-GUI pointer response has not been observed. The implementation remains experimental; no Windows support tier or production placement claim is promoted. Do not run these gates on an unattended or unrelated user desktop.
+Native/manual acceptance is **INCOMPLETE: the user-run pre-diagnostic GUI failed at shell attachment**, displaying `no supported shell desktop-view parent was found`. This does not satisfy visible placement. Updated diagnostics distinguish preflight rejection from production discovery; no Windows support claim is promoted.
 
 ## Passive pointer and window observation
 
@@ -53,7 +53,7 @@ The observer registers for current-session WTS notifications and independently c
 
 ## Acceptance evidence
 
-Final Windows x64 verification completed successfully; exact commands and outcomes are recorded below. The desktop GUI binary was built but not launched.
+Windows x64 baseline verification below passed before the hierarchy-diagnostic edit. The changed source has focused test/format checks and a rebuilt diagnostic binary; automation has not launched the updated GUI.
 
 ```text
 PASS cargo +1.100.0 fmt --all -- --check
@@ -64,11 +64,19 @@ PASS cargo +1.100.0 clippy --locked --target x86_64-pc-windows-msvc -p ascii-pla
 PASS cargo +1.100.0 build --locked --release --target x86_64-pc-windows-msvc -p asciiwall-windows --bin asciiwall-desktop
 ```
 
-Native/manual acceptance remains unverified: the desktop app was not launched, so visible pointer response and opt-in UX were not observed. Task View/switch behavior, lock/recovery, icon interactions/click delivery, native 1000-Hz event-storm behavior, mixed-DPI calibration and monitor movement, Explorer restart, and a complete named OS/GPU/session/monitor acceptance tuple remain unverified. Automated tests and a successful build do not establish these native gates.
+Current hierarchy-diagnostic source:
+
+```text
+PASS cargo +1.100.0 fmt --all -- --check
+PASS cargo +1.100.0 test --locked --target x86_64-pc-windows-msvc -p ascii-platform windows_host::tests::hierarchy_attach_errors_identify_probe_and_native_discovery_stages (1 passed)
+PASS cargo +1.100.0 build --locked --release --target x86_64-pc-windows-msvc -p asciiwall-windows --bin asciiwall-desktop
+```
+
+Native/manual acceptance: the user-run pre-diagnostic GUI attempt displayed `no supported shell desktop-view parent was found`. Screenshot SHA-256: `ae77f1bcf9c692b23dacb6a9ac0274d5dfd89b269b39db2a415a70133ead7ece`. This is a failed attach, not visible-wallpaper acceptance; the ambiguous old message cannot identify whether the preflight probe or production discovery rejected the hierarchy. The updated diagnostic executable has not been run on the user's desktop. Task View/switch behavior, lock/recovery, icon interactions/click delivery, native 1000-Hz event-storm behavior, mixed-DPI calibration and monitor movement, Explorer restart, and a complete named OS/GPU/session/monitor acceptance tuple remain unverified.
 
 ## INT-001 implementation record (not native acceptance)
 
-Named implementation host tuple: Windows 10.0.26300, x64. GPU/driver, session, monitor geometry, and calibration details were not captured; this is not a complete native acceptance tuple. No desktop app was launched.
+Named implementation host tuple: Windows 10.0.26300, x64. GPU/driver, session, monitor geometry, and calibration details were not captured. The screenshot confirms an attach failure but does not supply a complete native acceptance tuple.
 
 SHA-256 source/test evidence:
 
@@ -77,4 +85,6 @@ SHA-256 source/test evidence:
 - `crates/ascii-platform/src/observer/windows.rs`: `20dd0bd67b9126fac44f79afc96d1a15364f955f5191465937cf11214e4f5cda`
 - `crates/ascii-platform/src/lib.rs`: `6055d27f6fed5e28bf3459793d75d1015fe8f2c6e8e0f061d7f3ab0920f1203a`
 
-Standalone fixture: none; the deterministic topology fixture is declared in the pointer test source above. Built Windows GUI binary: `D:/tmp/asciiwall-int001-manual.TEb74x/asciiwall-desktop.exe`, SHA-256 `b8a143db1492a274db9ae2eca02abfeb8ee58c1a8986e0c31ff42ee4d790fb26`. Pointer position is the only input currently producing a visible particle response; ordered click/button transitions are carried through snapshots, but no click-triggered visual effect is claimed. Preview is a synthetic API tested through the desktop scene snapshot path; this GUI has no separate editor surface/control. Native opt-in UX and visual response, lock/recovery, icon interactions, mixed-DPI behavior, and complete named-tuple acceptance remain manual gates.
+- `crates/ascii-platform/src/windows_host.rs` (stage-specific attach diagnostics and regression): `1e86643a32d432922c774247d0fd598a6a6f19a3c10b8db4c1ab84387a9e633d`
+
+Previously documented pre-diagnostic GUI binary: `D:/tmp/asciiwall-int001-manual.TEb74x/asciiwall-desktop.exe`, SHA-256 `b8a143db1492a274db9ae2eca02abfeb8ee58c1a8986e0c31ff42ee4d790fb26`. Current diagnostic binary: `D:/tmp/target-cor008-acl-20261127/x86_64-pc-windows-msvc/release/asciiwall-desktop.exe`, SHA-256 `bdfa880237249f9ab1376889fe3e64846714ba8b6012a6d00de98e95f4aefc7c`; built from the changed source, not launched by automation. The screenshot is not cryptographically bound to a binary hash. Pointer position is the only input currently producing a visible particle response; ordered click/button transitions are carried through snapshots, but no click-triggered visual effect is claimed. Preview is a synthetic API tested through the desktop scene snapshot path; this GUI has no separate editor surface/control. Native opt-in UX and visual response, lock/recovery, icon interactions, mixed-DPI behavior, and complete named-tuple acceptance remain manual gates.
