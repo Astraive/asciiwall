@@ -322,10 +322,10 @@ mod native {
         WindowsOutputBounds, WindowsOutputDescriptor, WindowsSurfaceWindow, build_windows_topology,
         native_surface_rotation,
     };
-    use windows_sys::Win32::Foundation::RECT as Rect;
-    use windows_sys::Win32::Graphics::Gdi::EnumDisplayMonitors;
     use core::ffi::c_void;
     use core::mem::size_of;
+    use windows_sys::Win32::Foundation::RECT as Rect;
+    use windows_sys::Win32::Graphics::Gdi::EnumDisplayMonitors;
 
     type Handle = *mut c_void;
     type Bool = i32;

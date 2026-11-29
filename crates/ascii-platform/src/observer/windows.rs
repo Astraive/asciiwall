@@ -11,8 +11,6 @@ use crate::{
     WindowRectangle, WindowState,
 };
 use ascii_core::{Generation, MonitorFallbackMatch, MonitorId, MonitorIdentity};
-use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::EnumDisplayMonitors;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::{MaybeUninit, size_of};
@@ -21,6 +19,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::Gdi::EnumDisplayMonitors;
 
 const NATIVE_QUEUE_CAPACITY: usize = 128;
 const MAX_ENUMERATED_WINDOWS: usize = 128;
