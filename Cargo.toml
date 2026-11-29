@@ -1,5 +1,4 @@
 [workspace]
-[workspace]
 members = ["apps/asciiwall", "crates/ascii-core", "crates/ascii-convert", "crates/ascii-media", "crates/ascii-render", "crates/ascii-scene", "crates/ascii-platform", "crates/ascii-runtime", "crates/ascii-config"]
 resolver = "3"
 
