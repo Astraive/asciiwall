@@ -46,7 +46,7 @@ mod desktop {
 
     const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
     const MAX_GLYPH_RASTER_BYTES: u64 = 32 * 1024 * 1024;
-    const MAX_ASCII_FRAME_BYTES: u64 = 256 * 1024;
+    const MAX_ASCII_FRAME_BYTES: u64 = 512 * 1024;
     const MAX_SCENE_RUNTIME_BYTES: u64 = 1024 * 1024;
     const MAX_WORK_UNITS: u64 = 1_000_000_000;
     const SCENE_COLUMNS: u32 = 120;
@@ -1225,11 +1225,11 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::{
-            ParticleFieldGenerator, PlaybackState, SceneDimensions, SceneParameters,
-            SceneResourceBudget, SceneRuntime, approved_pointer_snapshots, detach_all,
-            fill_pointer_button_events, new_lease_set, pointer_sample_is_fresh,
-            reduce_lease_events, replace_leases_from_snapshot, topology_refresh_required,
-            topology_revision_changed,
+            MAX_ASCII_FRAME_BYTES, ParticleFieldGenerator, PlaybackState, SCENE_COLUMNS,
+            SCENE_ROWS, SceneDimensions, SceneParameters, SceneResourceBudget, SceneRuntime,
+            approved_pointer_snapshots, detach_all, fill_pointer_button_events, new_lease_set,
+            pointer_sample_is_fresh, reduce_lease_events, replace_leases_from_snapshot,
+            topology_refresh_required, topology_revision_changed,
         };
         use ascii_core::{Generation, MonitorFallbackMatch, MonitorId, MonitorIdentity};
         use ascii_platform::{
@@ -1259,6 +1259,20 @@ mod desktop {
                 MonitorId::new([id; 16]).unwrap(),
                 MonitorFallbackMatch::new(0, 0, 1920, 1080).unwrap(),
             )
+        }
+
+        #[test]
+        fn frame_budget_covers_initial_scene_renderer_peak() {
+            // Mirrors renderer::plan and ensure_frame_budget: a 16-byte GPU cell and the CPU,
+            // GPU, and staging copies coexist during the first presentation.
+            let cell_bytes = u64::from(SCENE_COLUMNS)
+                .checked_mul(u64::from(SCENE_ROWS))
+                .and_then(|cells| cells.checked_mul(16))
+                .expect("fixed desktop scene cell bytes fit");
+            let required_frame_bytes = cell_bytes
+                .checked_mul(3)
+                .expect("fixed desktop scene renderer peak fits");
+            assert!(MAX_ASCII_FRAME_BYTES >= required_frame_bytes);
         }
 
         #[test]
