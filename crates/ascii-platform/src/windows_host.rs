@@ -372,7 +372,6 @@ pub struct WindowsHost {
     device_status: ascii_render::DeviceStatus,
     current_frame: Arc<AsciiFrame>,
     cancellation: Arc<CancellationToken>,
-    capabilities: CapabilitySnapshot,
     events: HostEventQueue,
     leases: SurfaceLeaseRegistry<MAX_WINDOWS_HOST_DISPLAYS>,
     surfaces: [Option<ActiveSurface>; MAX_WINDOWS_HOST_DISPLAYS],
@@ -507,7 +506,6 @@ impl WindowsHost {
             device_status,
             current_frame: config.initial_frame,
             cancellation: config.cancellation,
-            capabilities: CapabilitySnapshot::unknown(host_identity, HostRestrictions::empty()),
             events: HostEventQueue::new(),
             leases,
             surfaces: std::array::from_fn(|_| None),
@@ -669,6 +667,14 @@ impl WindowsHost {
         remember: bool,
     ) -> Result<SurfaceLease, WindowsHostError> {
         self.ensure_session_available()?;
+        if !matches!(
+            self.leases.capabilities().health(),
+            HostHealth::Healthy | HostHealth::Degraded
+        ) {
+            return Err(WindowsHostError::Lease(
+                SurfaceLeaseError::HostNotPresentable,
+            ));
+        }
         if !self.topology_available {
             return Err(WindowsHostError::DisplayEnumerationFailed);
         }
@@ -1068,6 +1074,7 @@ impl WindowsHost {
             self.fail_device();
             return;
         }
+        self.set_health(HostHealth::Degraded);
         self.recovery_pending = false;
         let desired = self.desired;
         let mut failed = false;
@@ -1181,9 +1188,6 @@ impl WindowsHost {
         }
         self.session_locked = locked;
         if locked {
-            for active in self.surfaces.iter().flatten() {
-                active.hosted.window.hide();
-            }
             self.renderer.invalidate();
         }
         let state = if locked {
@@ -1195,7 +1199,7 @@ impl WindowsHost {
             state,
             observed_at_ms: self.elapsed_ms(),
         };
-        if let Ok(revision) = self.capabilities.advance_revision() {
+        if let Ok(revision) = self.leases.advance_revision() {
             let _ = self.events.push(HostEvent::Feed(feed), revision);
         } else {
             self.fail_device();
@@ -1392,7 +1396,7 @@ impl WindowsHost {
     }
 
     fn replace_capability(&mut self, record: CapabilityRecord) {
-        if let Ok(changes) = self.capabilities.replace(record) {
+        if let Ok(changes) = self.leases.replace_capability_record(record) {
             let revision = changes.revision();
             for change in changes.iter() {
                 let _ = self
@@ -1403,31 +1407,66 @@ impl WindowsHost {
     }
 
     fn set_health(&mut self, health: HostHealth) {
-        let previous = self.capabilities.health();
+        let previous = self.leases.capabilities().health();
         if previous == health {
             return;
         }
-        if let Ok(changes) = self.capabilities.set_health(health) {
-            let revision = changes.revision();
-            for change in changes.iter() {
-                let _ = self
-                    .events
-                    .push(HostEvent::CapabilityChanged(*change), revision);
-            }
-            let _ = self.events.push(
-                HostEvent::HealthChanged {
-                    previous,
-                    current: health,
-                    revision,
-                },
+        let Ok((changes, retired)) = self.leases.update_host_health(health) else {
+            return;
+        };
+        let revision = changes.revision();
+        for change in changes.iter() {
+            let _ = self
+                .events
+                .push(HostEvent::CapabilityChanged(*change), revision);
+        }
+        let _ = self.events.push(
+            HostEvent::HealthChanged {
+                previous,
+                current: health,
                 revision,
-            );
+            },
+            revision,
+        );
+
+        let retirement_reason = if health == HostHealth::Faulted {
+            SurfaceRetirementReason::AdapterShutdown
+        } else {
+            SurfaceRetirementReason::SurfaceRecreated
+        };
+        for lease in retired.iter().copied() {
+            if let Some(index) = self
+                .surfaces
+                .iter()
+                .position(|entry| entry.as_ref().is_some_and(|active| active.lease == lease))
+                && let Some(active) = self.surfaces[index].take()
+            {
+                active.hosted.window.hide();
+                drop(active);
+            }
+            let _ = self.queue_event(HostEvent::SurfaceRetired {
+                lease,
+                reason: retirement_reason,
+            });
+        }
+        if !matches!(health, HostHealth::Healthy | HostHealth::Degraded) {
+            for index in 0..MAX_WINDOWS_HOST_DISPLAYS {
+                if let Some(active) = self.surfaces[index].take() {
+                    active.hosted.window.hide();
+                    let lease = active.lease;
+                    drop(active);
+                    let _ = self.queue_event(HostEvent::SurfaceRetired {
+                        lease,
+                        reason: retirement_reason,
+                    });
+                }
+            }
         }
     }
 
     fn queue_event(&mut self, event: HostEvent) -> Result<(), WindowsHostError> {
         let revision = self
-            .capabilities
+            .leases
             .advance_revision()
             .map_err(|_| WindowsHostError::RevisionExhausted)?;
         let _ = self.events.push(event, revision);
@@ -1444,11 +1483,11 @@ impl WindowsHost {
 
 impl HostAdapter for WindowsHost {
     fn capabilities(&self) -> CapabilitySnapshot {
-        self.capabilities
+        *self.leases.capabilities()
     }
 
     fn reconciliation_snapshot(&self) -> HostStateSnapshot {
-        let mut snapshot = HostStateSnapshot::new(self.capabilities);
+        let mut snapshot = HostStateSnapshot::new(*self.leases.capabilities());
         let _ = snapshot.set_feed(FeedEvent::SessionLock {
             state: if self.session_locked {
                 SessionLockState::Locked
