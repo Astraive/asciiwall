@@ -481,6 +481,28 @@ mod tests {
     }
 
     #[test]
+    fn default_scene_changes_visible_frame_over_time() {
+        let parameters = SceneParameters::DEFAULT;
+        let dimensions = SceneDimensions::new(120, 68).unwrap();
+        let mut scene = SceneRuntime::try_new(
+            parameters,
+            dimensions,
+            ParticleFieldGenerator::default(),
+            &SceneResourceBudget::default(),
+        )
+        .unwrap();
+        let initial_frame = scene.frame().to_vec();
+
+        for _ in 0..60 {
+            scene
+                .advance(Duration::from_millis(17), &ApprovedSnapshots::empty())
+                .unwrap();
+        }
+
+        assert_ne!(scene.frame(), initial_frame.as_slice());
+    }
+
+    #[test]
     fn failed_generator_preparation_releases_its_resource_reservation() {
         let budget = SceneResourceBudget::default();
         let step_count = Cell::new(0);

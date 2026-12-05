@@ -169,7 +169,15 @@ pub enum WindowsHostError {
     SessionUnavailable,
     SecureDesktop,
     ShellUnavailable,
-    UnsupportedHierarchy,
+    ProbeRejectedHierarchy {
+        status: crate::ProbeStatus,
+        reason: crate::ObservationReason,
+        summary: crate::HierarchySummary,
+    },
+    ShellTargetNotFound {
+        probe_reason: Option<crate::ObservationReason>,
+        probe_summary: Option<crate::HierarchySummary>,
+    },
     AmbiguousHierarchy,
     HierarchyBoundExceeded,
     DisplayEnumerationFailed,
@@ -188,7 +196,10 @@ pub enum WindowsHostError {
     FirstFrameNotPresented,
     RecoveryCircuitOpen,
     RevisionExhausted,
-    Win32 { operation: &'static str, code: u32 },
+    Win32 {
+        operation: &'static str,
+        code: u32,
+    },
     Renderer(ascii_render::Error),
     Lease(SurfaceLeaseError),
 }
@@ -210,8 +221,36 @@ impl std::fmt::Display for WindowsHostError {
             }
             Self::SecureDesktop => formatter.write_str("the active input desktop is not Default"),
             Self::ShellUnavailable => formatter.write_str("Explorer shell is unavailable"),
-            Self::UnsupportedHierarchy => {
-                formatter.write_str("no supported shell desktop-view parent was found")
+            Self::ProbeRejectedHierarchy {
+                status,
+                reason,
+                summary,
+            } => write!(
+                formatter,
+                "read-only shell hierarchy probe rejected attach ({status:?}/{reason:?}; shell-owned views {}, Progman parents {}, WorkerW parents {}, other parents {})",
+                summary.shell_owned_desktop_view_count,
+                summary.desktop_views_parented_by_progman,
+                summary.desktop_views_parented_by_workerw,
+                summary.desktop_views_with_other_parent,
+            ),
+            Self::ShellTargetNotFound {
+                probe_reason,
+                probe_summary,
+            } => {
+                formatter.write_str(
+                    "production shell-target discovery found no supported desktop-view parent",
+                )?;
+                if let (Some(reason), Some(summary)) = (probe_reason, probe_summary) {
+                    write!(
+                        formatter,
+                        " (read-only probe {reason:?}; shell-owned views {}, Progman parents {}, WorkerW parents {}, other parents {})",
+                        summary.shell_owned_desktop_view_count,
+                        summary.desktop_views_parented_by_progman,
+                        summary.desktop_views_parented_by_workerw,
+                        summary.desktop_views_with_other_parent,
+                    )?;
+                }
+                Ok(())
             }
             Self::AmbiguousHierarchy => {
                 formatter.write_str("multiple shell desktop-view parents were found")
@@ -333,7 +372,6 @@ pub struct WindowsHost {
     device_status: ascii_render::DeviceStatus,
     current_frame: Arc<AsciiFrame>,
     cancellation: Arc<CancellationToken>,
-    capabilities: CapabilitySnapshot,
     events: HostEventQueue,
     leases: SurfaceLeaseRegistry<MAX_WINDOWS_HOST_DISPLAYS>,
     surfaces: [Option<ActiveSurface>; MAX_WINDOWS_HOST_DISPLAYS],
@@ -468,7 +506,6 @@ impl WindowsHost {
             device_status,
             current_frame: config.initial_frame,
             cancellation: config.cancellation,
-            capabilities: CapabilitySnapshot::unknown(host_identity, HostRestrictions::empty()),
             events: HostEventQueue::new(),
             leases,
             surfaces: std::array::from_fn(|_| None),
@@ -630,6 +667,14 @@ impl WindowsHost {
         remember: bool,
     ) -> Result<SurfaceLease, WindowsHostError> {
         self.ensure_session_available()?;
+        if !matches!(
+            self.leases.capabilities().health(),
+            HostHealth::Healthy | HostHealth::Degraded
+        ) {
+            return Err(WindowsHostError::Lease(
+                SurfaceLeaseError::HostNotPresentable,
+            ));
+        }
         if !self.topology_available {
             return Err(WindowsHostError::DisplayEnumerationFailed);
         }
@@ -673,14 +718,16 @@ impl WindowsHost {
             return Err(WindowsHostError::CapacityExhausted);
         }
         let report = crate::probe_host();
-        if report.hierarchy.observation.status != crate::ProbeStatus::Experimental
-            || report.hierarchy.observation.reason
-                != crate::ObservationReason::ShellHierarchyObserved
+        let observation = report.hierarchy.observation;
+        let summary = report.hierarchy.summary;
+        if observation.status != crate::ProbeStatus::Experimental
+            || observation.reason != crate::ObservationReason::ShellHierarchyObserved
         {
-            return Err(WindowsHostError::UnsupportedHierarchy);
+            return Err(probe_rejected_hierarchy(observation, summary));
         }
 
-        let target = native::discover_shell_target().map_err(map_native)?;
+        let target = native::discover_shell_target()
+            .map_err(|error| map_native_after_probe(error, observation, summary))?;
         if !target.process.is_alive().map_err(map_native)? {
             return Err(WindowsHostError::ShellUnavailable);
         }
@@ -1027,6 +1074,7 @@ impl WindowsHost {
             self.fail_device();
             return;
         }
+        self.set_health(HostHealth::Degraded);
         self.recovery_pending = false;
         let desired = self.desired;
         let mut failed = false;
@@ -1140,9 +1188,6 @@ impl WindowsHost {
         }
         self.session_locked = locked;
         if locked {
-            for active in self.surfaces.iter().flatten() {
-                active.hosted.window.hide();
-            }
             self.renderer.invalidate();
         }
         let state = if locked {
@@ -1154,7 +1199,7 @@ impl WindowsHost {
             state,
             observed_at_ms: self.elapsed_ms(),
         };
-        if let Ok(revision) = self.capabilities.advance_revision() {
+        if let Ok(revision) = self.leases.advance_revision() {
             let _ = self.events.push(HostEvent::Feed(feed), revision);
         } else {
             self.fail_device();
@@ -1181,14 +1226,16 @@ impl WindowsHost {
             self.schedule_recovery(true);
             return;
         }
-        let target = match crate::probe_host().hierarchy.observation {
-            observation
-                if observation.status == crate::ProbeStatus::Experimental
-                    && observation.reason == crate::ObservationReason::ShellHierarchyObserved =>
-            {
-                native::discover_shell_target()
-            }
-            _ => Err(native::NativeError::UnsupportedHierarchy),
+        let report = crate::probe_host();
+        let observation = report.hierarchy.observation;
+        let summary = report.hierarchy.summary;
+        let target = if observation.status == crate::ProbeStatus::Experimental
+            && observation.reason == crate::ObservationReason::ShellHierarchyObserved
+        {
+            native::discover_shell_target()
+                .map_err(|error| map_native_after_probe(error, observation, summary))
+        } else {
+            Err(probe_rejected_hierarchy(observation, summary))
         };
         let Ok(shell_target) = target else {
             self.invalidate_shell();
@@ -1349,7 +1396,7 @@ impl WindowsHost {
     }
 
     fn replace_capability(&mut self, record: CapabilityRecord) {
-        if let Ok(changes) = self.capabilities.replace(record) {
+        if let Ok(changes) = self.leases.replace_capability_record(record) {
             let revision = changes.revision();
             for change in changes.iter() {
                 let _ = self
@@ -1360,31 +1407,66 @@ impl WindowsHost {
     }
 
     fn set_health(&mut self, health: HostHealth) {
-        let previous = self.capabilities.health();
+        let previous = self.leases.capabilities().health();
         if previous == health {
             return;
         }
-        if let Ok(changes) = self.capabilities.set_health(health) {
-            let revision = changes.revision();
-            for change in changes.iter() {
-                let _ = self
-                    .events
-                    .push(HostEvent::CapabilityChanged(*change), revision);
-            }
-            let _ = self.events.push(
-                HostEvent::HealthChanged {
-                    previous,
-                    current: health,
-                    revision,
-                },
+        let Ok((changes, retired)) = self.leases.update_host_health(health) else {
+            return;
+        };
+        let revision = changes.revision();
+        for change in changes.iter() {
+            let _ = self
+                .events
+                .push(HostEvent::CapabilityChanged(*change), revision);
+        }
+        let _ = self.events.push(
+            HostEvent::HealthChanged {
+                previous,
+                current: health,
                 revision,
-            );
+            },
+            revision,
+        );
+
+        let retirement_reason = if health == HostHealth::Faulted {
+            SurfaceRetirementReason::AdapterShutdown
+        } else {
+            SurfaceRetirementReason::SurfaceRecreated
+        };
+        for lease in retired.iter().copied() {
+            if let Some(index) = self
+                .surfaces
+                .iter()
+                .position(|entry| entry.as_ref().is_some_and(|active| active.lease == lease))
+                && let Some(active) = self.surfaces[index].take()
+            {
+                active.hosted.window.hide();
+                drop(active);
+            }
+            let _ = self.queue_event(HostEvent::SurfaceRetired {
+                lease,
+                reason: retirement_reason,
+            });
+        }
+        if !matches!(health, HostHealth::Healthy | HostHealth::Degraded) {
+            for index in 0..MAX_WINDOWS_HOST_DISPLAYS {
+                if let Some(active) = self.surfaces[index].take() {
+                    active.hosted.window.hide();
+                    let lease = active.lease;
+                    drop(active);
+                    let _ = self.queue_event(HostEvent::SurfaceRetired {
+                        lease,
+                        reason: retirement_reason,
+                    });
+                }
+            }
         }
     }
 
     fn queue_event(&mut self, event: HostEvent) -> Result<(), WindowsHostError> {
         let revision = self
-            .capabilities
+            .leases
             .advance_revision()
             .map_err(|_| WindowsHostError::RevisionExhausted)?;
         let _ = self.events.push(event, revision);
@@ -1401,11 +1483,11 @@ impl WindowsHost {
 
 impl HostAdapter for WindowsHost {
     fn capabilities(&self) -> CapabilitySnapshot {
-        self.capabilities
+        *self.leases.capabilities()
     }
 
     fn reconciliation_snapshot(&self) -> HostStateSnapshot {
-        let mut snapshot = HostStateSnapshot::new(self.capabilities);
+        let mut snapshot = HostStateSnapshot::new(*self.leases.capabilities());
         let _ = snapshot.set_feed(FeedEvent::SessionLock {
             state: if self.session_locked {
                 SessionLockState::Locked
@@ -1553,6 +1635,32 @@ fn recovery_delay(attempt: u8) -> Duration {
         .min(RECOVERY_MAX_DELAY)
 }
 
+fn probe_rejected_hierarchy(
+    observation: crate::Observation,
+    summary: crate::HierarchySummary,
+) -> WindowsHostError {
+    WindowsHostError::ProbeRejectedHierarchy {
+        status: observation.status,
+        reason: observation.reason,
+        summary,
+    }
+}
+
+fn map_native_after_probe(
+    error: native::NativeError,
+    observation: crate::Observation,
+    summary: crate::HierarchySummary,
+) -> WindowsHostError {
+    if error == native::NativeError::UnsupportedHierarchy {
+        WindowsHostError::ShellTargetNotFound {
+            probe_reason: Some(observation.reason),
+            probe_summary: Some(summary),
+        }
+    } else {
+        map_native(error)
+    }
+}
+
 fn map_native(error: native::NativeError) -> WindowsHostError {
     match error {
         native::NativeError::Win32 { operation, code } => {
@@ -1562,7 +1670,10 @@ fn map_native(error: native::NativeError) -> WindowsHostError {
         native::NativeError::DisplayCapacityExceeded => WindowsHostError::DisplayCapacityExceeded,
         native::NativeError::InvalidDisplayBounds => WindowsHostError::InvalidDisplayBounds,
         native::NativeError::ShellUnavailable => WindowsHostError::ShellUnavailable,
-        native::NativeError::UnsupportedHierarchy => WindowsHostError::UnsupportedHierarchy,
+        native::NativeError::UnsupportedHierarchy => WindowsHostError::ShellTargetNotFound {
+            probe_reason: None,
+            probe_summary: None,
+        },
         native::NativeError::AmbiguousHierarchy => WindowsHostError::AmbiguousHierarchy,
         native::NativeError::HierarchyBoundExceeded => WindowsHostError::HierarchyBoundExceeded,
         native::NativeError::DpiContextUnavailable => WindowsHostError::DpiContextUnavailable,
@@ -1632,5 +1743,34 @@ mod tests {
             Err(WindowsHostError::SecureDesktop)
         );
         assert_eq!(require_default_input_desktop(true), Ok(()));
+    }
+    #[test]
+    fn hierarchy_attach_errors_identify_probe_and_native_discovery_stages() {
+        let observation = crate::Observation {
+            status: crate::ProbeStatus::Experimental,
+            reason: crate::ObservationReason::ShellHierarchyObserved,
+            error: None,
+            win32_error: None,
+        };
+        let summary = crate::HierarchySummary {
+            shell_owned_desktop_view_count: 1,
+            desktop_views_parented_by_progman: 1,
+            ..crate::HierarchySummary::default()
+        };
+
+        let probe_error = probe_rejected_hierarchy(observation, summary);
+        let probe_message = probe_error.to_string();
+        assert!(probe_message.contains("read-only shell hierarchy probe rejected attach"));
+        assert!(probe_message.contains("shell-owned views 1"));
+
+        let discovery_error = map_native_after_probe(
+            native::NativeError::UnsupportedHierarchy,
+            observation,
+            summary,
+        );
+        let discovery_message = discovery_error.to_string();
+        assert!(discovery_message.contains("production shell-target discovery"));
+        assert!(discovery_message.contains("read-only probe ShellHierarchyObserved"));
+        assert!(discovery_message.contains("Progman parents 1"));
     }
 }

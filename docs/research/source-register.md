@@ -747,3 +747,27 @@ Source type: Primary tool documentation.
 Used for: Checks dependency versions against reported advisories. A passing scan does not establish absence of vulnerabilities.
 
 Snapshot checked: 2026-11-11. A `latest` URL may resolve to different content after this date.
+
+## S63
+
+**Lively: Windows 11 Progman/WorkerW fallback (PR #2050)**
+
+Reference: <https://github.com/rocksdanister/lively/pull/2050>
+
+Source type: Merged primary project pull request and maintainer discussion; implementation evidence, not a Windows API contract.
+
+Used for: Records a Windows 11 layout where a `WorkerW` is a child of `Progman`, a structural fallback when the prior top-level search fails, and manual checks for wallpaper input, Task View/app switching, and Explorer recovery. Avoid treating a build number or this project implementation as a stable shell contract.
+
+Snapshot checked: 2026-11-29. The hierarchy and project behavior may change.
+
+## S64
+
+**Lively: virtual desktop wallpaper flash (issue #2904)**
+
+Reference: <https://github.com/rocksdanister/lively/issues/2904>
+
+Source type: Primary project issue and maintainer response; user observation, not a Windows API contract.
+
+Used for: Reports Windows 11 26100 briefly showing the system wallpaper during virtual-desktop switching before the live wallpaper returns. The maintainer attributes the flash to Windows and suggests enabling “Desktop picture”. This does not prove AsciiWall behaves the same.
+
+Snapshot checked: 2026-11-29. User reports and project guidance may change.

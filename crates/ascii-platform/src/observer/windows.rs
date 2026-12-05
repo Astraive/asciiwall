@@ -380,7 +380,9 @@ impl WindowsObserver {
         lock_data(&self.shared).click_events.drain()
     }
 
-    fn now_ms(&self) -> u64 {
+    /// Current monotonic milliseconds in this observer instance's clock domain.
+    #[must_use]
+    pub fn now_ms(&self) -> u64 {
         elapsed_ms(self.shared.started)
     }
 }
@@ -1451,10 +1453,15 @@ fn process_pointer_event(
 
 fn refresh_pointer_position(shared: &SharedInner) {
     let now_ms = elapsed_ms(shared.started);
-    if let Some(position) = current_pointer_position(shared, now_ms) {
-        let mut data = lock_data(shared);
+    let position = current_pointer_position(shared, now_ms);
+    let mut data = lock_data(shared);
+    if let Some(position) = position {
         data.position = Some(position);
+        set_pointer_position_status(&mut data, now_ms);
         publish_feed(&mut data, FeedEvent::PointerPosition(position));
+    } else {
+        data.position = None;
+        set_pointer_position_status(&mut data, now_ms);
     }
 }
 
@@ -2127,24 +2134,45 @@ fn set_pointer_position_status(data: &mut ObserverData, now_ms: u64) {
             Some(CapabilityReason::TemporaryFailure),
             Confidence::Unknown,
         )
-    } else if outputs_available {
-        (CapabilityAvailability::Available, None, Confidence::High)
-    } else {
+    } else if !outputs_available {
         (
             CapabilityAvailability::Unavailable,
             Some(CapabilityReason::OutputUnavailable),
             Confidence::Unknown,
         )
+    } else if data.position.is_some() {
+        (CapabilityAvailability::Available, None, Confidence::High)
+    } else {
+        (
+            CapabilityAvailability::Unavailable,
+            Some(CapabilityReason::FeedUnavailable),
+            Confidence::Unknown,
+        )
     };
-    set_capability_and_publish(
-        data,
-        CapabilityFeature::PointerPosition,
-        CapabilityScope::Desktop,
-        availability,
-        reason,
-        confidence,
-        now_ms,
-    );
+    let current = data
+        .capabilities
+        .record(CapabilityFeature::PointerPosition, CapabilityScope::Desktop)
+        .copied();
+    let refresh_due = current.is_none_or(|record| {
+        record
+            .freshness()
+            .observed_at_ms()
+            .is_none_or(|last| now_ms.saturating_sub(last) >= u64::from(FEATURE_MAX_AGE_MS / 2))
+    });
+    let status_changed = current.is_none_or(|record| {
+        record.availability() != availability || record.confidence() != confidence
+    });
+    if status_changed || refresh_due {
+        set_capability_and_publish(
+            data,
+            CapabilityFeature::PointerPosition,
+            CapabilityScope::Desktop,
+            availability,
+            reason,
+            confidence,
+            now_ms,
+        );
+    }
 }
 
 fn monitor_identity(instance_id: u64, serial: u64, rect: NativeRect) -> Option<MonitorIdentity> {

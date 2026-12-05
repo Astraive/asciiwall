@@ -8,9 +8,12 @@ mod observer;
 #[cfg(windows)]
 mod probe;
 #[cfg(windows)]
+mod windows_display;
+#[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows_host;
-mod windows_display;
+
+mod pointer;
 
 #[cfg(windows)]
 pub use windows_display::{
@@ -43,6 +46,10 @@ pub use observer::{
     MAX_DESKTOP_CLICK_OBSERVATIONS, MAX_FULLSCREEN_OBSERVATIONS, MAX_WINDOWS_OBSERVED,
     ObservedWindowBounds, WindowBoundsSource, WindowsObserver, WindowsObserverConsent,
     WindowsObserverError, WindowsObserverSnapshot,
+};
+pub use pointer::{
+    MAX_POINTER_TRANSITIONS, PointerButton, PointerEvent, PointerEventKind, PointerInputSource,
+    PointerInteraction, PointerLocation, PointerStep,
 };
 #[cfg(windows)]
 pub use probe::{

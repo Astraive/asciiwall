@@ -14,6 +14,8 @@ The `SurfaceLeaseRegistry` owns one canonical capability snapshot. Its `update_h
 
 The WPH-001 contract and deterministic lifecycle model are portable. WND-002 adds an experimental Windows `WindowsHost` implementation that reports the session-lock feed and a low-confidence wallpaper-surface capability after structural checks; it does not establish support for any named OS/session/GPU tuple. Below-icon placement, focus preservation, Win+D, Explorer restart/recovery, icon interaction, and application-level Stop remain unverified or unavailable. No Linux or macOS adapter is included.
 
+INT-001 adds a portable bounded `PointerInteraction` reducer and wires the Windows desktop GUI to the consent-gated WND-003 observer. Global observation remains disabled until the UI action explicitly labeled passive pointer position and mouse-button observation; revocation stops the observer and clears retained interaction state. The Windows adapter's per-instance display IDs are not used for output lookup: absolute physical desktop coordinates are routed through the current MON-001 topology and generation-checked `OutputTransform`. Missing/stale points fail closed. Synthetic `PreviewOnly` input remains usable with global observation denied and is distinguished from observer input. This is an experimental interaction path, not a native support claim.
+
 ## Fallback order
 
 For pointer effects, prefer approved passive observation; otherwise use host-forwarded/local events where compatible with desktop input; otherwise use a documented idle animation or disable the node. Do not create an invisible input-catching overlay to fake click-through interaction.

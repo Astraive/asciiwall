@@ -30,6 +30,8 @@ Application -> assignment -> source/decode job -> frame/conversion/export job. C
 
 Permission revocation cancels observer work immediately and clears sensitive history; it does not wait for a visual transition. Stop has higher priority than cosmetic scene events.
 
+The Windows desktop pointer owner keeps only a bounded normalized interaction state: one latest motion position and at most 32 ordered transitions. It starts `WindowsObserver` only after the explicit application consent action, and revocation clears held buttons and scene position before synchronously stopping/joining the observer. Pause/resume, host lock, topology/lease changes, feed loss, output teleport, and stalls over 250 ms advance the observer-clock barrier and clear stale interaction; fixed-step catch-up remains capped by `ascii-scene`. Lock revokes the observer and requires a fresh UI opt-in after unlock. Observer feed IDs/coordinates are consumed transiently and never persisted or logged.
+
 ## Shutdown sequence
 
 Stop accepting commands; mark assignments stopping; cancel nonessential jobs; unsubscribe observers; request host detach on the appropriate native thread; drain or abandon bounded in-flight buffers safely; terminate unresponsive workers; persist already validated state; close IPC and controller resources.

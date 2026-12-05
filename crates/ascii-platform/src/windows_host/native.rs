@@ -906,13 +906,55 @@ struct HierarchyScan {
     failure: Option<NativeError>,
 }
 
+fn hierarchy_deadline_available(scan: &mut HierarchyScan) -> bool {
+    if scan.failure.is_some() {
+        return false;
+    }
+    if Instant::now() >= scan.deadline {
+        scan.failure = Some(NativeError::HierarchyBoundExceeded);
+        return false;
+    }
+    true
+}
+
 fn reserve_hierarchy_work(scan: &mut HierarchyScan) -> bool {
-    if Instant::now() >= scan.deadline || scan.work >= MAX_HIERARCHY_RECORDS {
+    if !hierarchy_deadline_available(scan) {
+        return false;
+    }
+    if scan.work >= MAX_HIERARCHY_RECORDS {
         scan.failure = Some(NativeError::HierarchyBoundExceeded);
         return false;
     }
     scan.work += 1;
     true
+}
+
+fn is_candidate_root_class(class: Option<WindowKind>) -> bool {
+    matches!(class, Some(WindowKind::Progman | WindowKind::WorkerW))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TopLevelRootDecision {
+    Skip,
+    Inspect,
+    Abort,
+}
+
+fn consider_top_level_root(
+    scan: &mut HierarchyScan,
+    class: Option<WindowKind>,
+) -> TopLevelRootDecision {
+    if !hierarchy_deadline_available(scan) {
+        return TopLevelRootDecision::Abort;
+    }
+    if !is_candidate_root_class(class) {
+        return TopLevelRootDecision::Skip;
+    }
+    if reserve_hierarchy_work(scan) {
+        TopLevelRootDecision::Inspect
+    } else {
+        TopLevelRootDecision::Abort
+    }
 }
 
 fn scan_root(pointer: *mut HierarchyScan, root: HWND, known_shell: bool) -> bool {
@@ -924,6 +966,20 @@ fn scan_root(pointer: *mut HierarchyScan, root: HWND, known_shell: bool) -> bool
     if !reserve_hierarchy_work(scan) {
         return false;
     }
+    // SAFETY: the root's work unit was reserved above.
+    unsafe { scan_root_with_reserved_work(pointer, root, known_shell) }
+}
+
+unsafe fn scan_root_with_reserved_work(
+    pointer: *mut HierarchyScan,
+    root: HWND,
+    known_shell: bool,
+) -> bool {
+    if pointer.is_null() {
+        return false;
+    }
+    // SAFETY: pointer refers to the live stack scan used by the synchronous Win32 enumeration.
+    let scan = unsafe { &mut *pointer };
     let kind = class_of(root);
     let mut process_id = 0;
     // SAFETY: root is a borrowed live HWND from GetShellWindow/EnumWindows.
@@ -976,25 +1032,30 @@ unsafe extern "system" fn top_level_callback(window: HWND, parameter: LPARAM) ->
     if parameter == 0 {
         return 0;
     }
-    // SAFETY: EnumWindows invokes the callback synchronously with the live scan pointer.
+    // SAFETY: EnumWindows invokes this callback synchronously with the live scan pointer.
     let scan = unsafe { &mut *(parameter as *mut HierarchyScan) };
+    if !hierarchy_deadline_available(scan) {
+        return 0;
+    }
     if window == scan.shell {
         return 1;
     }
-    if !reserve_hierarchy_work(scan) {
-        return 0;
+    let class = class_of(window);
+    match consider_top_level_root(scan, class) {
+        TopLevelRootDecision::Abort => 0,
+        TopLevelRootDecision::Skip => 1,
+        TopLevelRootDecision::Inspect => {
+            // SAFETY: consider_top_level_root reserved this root's work unit; EnumWindows invokes
+            // callbacks synchronously while the scan remains live.
+            if unsafe {
+                scan_root_with_reserved_work(parameter as *mut HierarchyScan, window, false)
+            } {
+                1
+            } else {
+                0
+            }
+        }
     }
-    if !matches!(
-        class_of(window),
-        Some(WindowKind::Progman | WindowKind::WorkerW)
-    ) {
-        return 1;
-    }
-    // SAFETY: scan remains live for the nested synchronous child enumeration.
-    if !scan_root(parameter as *mut HierarchyScan, window, false) {
-        return 0;
-    }
-    1
 }
 
 pub(super) fn foreground_window() -> HWND {
@@ -1134,5 +1195,45 @@ mod tests {
         assert_eq!(MAX_NATIVE_DISPLAYS, 16);
         assert_eq!(MAX_HIERARCHY_RECORDS, 512);
         assert_eq!(HIERARCHY_DEADLINE, Duration::from_millis(250));
+    }
+
+    #[test]
+    fn unrelated_top_level_roots_do_not_consume_hierarchy_work() {
+        let mut scan = HierarchyScan {
+            shell: core::ptr::null_mut(),
+            shell_pid: 1,
+            candidate: core::ptr::null_mut(),
+            work: 0,
+            deadline: Instant::now()
+                .checked_add(Duration::from_secs(5))
+                .expect("test deadline fits"),
+            failure: None,
+        };
+
+        for _ in 0..=MAX_HIERARCHY_RECORDS {
+            assert_eq!(
+                consider_top_level_root(&mut scan, Some(WindowKind::Other)),
+                TopLevelRootDecision::Skip
+            );
+        }
+        assert_eq!(scan.work, 0);
+        assert!(scan.failure.is_none());
+
+        assert_eq!(
+            consider_top_level_root(&mut scan, Some(WindowKind::Progman)),
+            TopLevelRootDecision::Inspect
+        );
+        for _ in 1..MAX_HIERARCHY_RECORDS {
+            assert_eq!(
+                consider_top_level_root(&mut scan, Some(WindowKind::WorkerW)),
+                TopLevelRootDecision::Inspect
+            );
+        }
+        assert_eq!(scan.work, MAX_HIERARCHY_RECORDS);
+        assert_eq!(
+            consider_top_level_root(&mut scan, Some(WindowKind::Progman)),
+            TopLevelRootDecision::Abort
+        );
+        assert!(scan.failure.is_some());
     }
 }

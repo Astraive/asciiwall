@@ -142,9 +142,18 @@ impl NativeScan {
         }
     }
 
-    fn reserve_work(&mut self) -> bool {
+    fn check_deadline(&mut self) -> bool {
         if Instant::now() >= self.deadline {
-            self.snapshot.failure = Some(ScanFailure::TimedOut);
+            if self.snapshot.failure.is_none() {
+                self.snapshot.failure = Some(ScanFailure::TimedOut);
+            }
+            return false;
+        }
+        self.snapshot.failure.is_none()
+    }
+
+    fn reserve_work(&mut self) -> bool {
+        if !self.check_deadline() {
             return false;
         }
         if self.work_units >= self.budget.max_work_units() {
@@ -256,15 +265,14 @@ fn scan_shell_before_top_level(
 
 unsafe extern "system" fn top_level_callback(window: Hwnd, parameter: Lparam) -> Bool {
     let scan_ptr = parameter as *mut NativeScan;
-    if scan_ptr.is_null() {
+    if scan_ptr.is_null() || !check_deadline(scan_ptr) {
         return 0;
     }
     // SAFETY: the caller supplies a live NativeScan pointer for the duration of synchronous EnumWindows.
     if window == unsafe { (*scan_ptr).shell_window } {
         // The known shell root and its descendants were already inspected before EnumWindows.
         // SAFETY: scan_ptr is live and this callback owns its sequential mutation window.
-        unsafe { note_shell_window_enumerated(&mut *scan_ptr) };
-        return 1;
+        return unsafe { note_shell_window_callback(&mut *scan_ptr) as Bool };
     }
     // SAFETY: scan_ptr is live for this synchronous callback.
     unsafe { scan_root(scan_ptr, window, false) as Bool }
@@ -280,15 +288,15 @@ unsafe extern "system" fn child_callback(window: Hwnd, parameter: Lparam) -> Boo
 }
 
 unsafe fn scan_root(scan_ptr: *mut NativeScan, window: Hwnd, is_shell_window: bool) -> bool {
-    if !reserve_work(scan_ptr) {
+    if !check_deadline(scan_ptr) {
         return false;
     }
     let class = class_of(window);
     let Some(shell_owned) = belongs_to_shell_process(scan_ptr, window) else {
         return false;
     };
-    // SAFETY: scan_ptr was validated by reserve_work and is live for the synchronous callback.
-    let action = unsafe { record_root(&mut *scan_ptr, class, shell_owned, is_shell_window) };
+    // SAFETY: scan_ptr is live for this synchronous traversal.
+    let action = unsafe { prepare_root(&mut *scan_ptr, class, shell_owned, is_shell_window) };
     match action {
         RootScanAction::Abort => false,
         RootScanAction::SkipChildren => true,
@@ -296,16 +304,18 @@ unsafe fn scan_root(scan_ptr: *mut NativeScan, window: Hwnd, is_shell_window: bo
             let parameter = scan_ptr as Lparam;
             // SAFETY: EnumChildWindows is synchronous; `scan_ptr` remains valid and all callbacks
             // are bounded by the shared deadline, work ceiling, and fixed-size snapshot.
-            let succeeded = unsafe { EnumChildWindows(window, Some(child_callback), parameter) };
-            if succeeded == 0 {
-                // SAFETY: GetLastError has no pointer arguments and records the immediately preceding API failure.
-                unsafe { set_native_failure(scan_ptr, last_error()) };
-                return false;
-            }
+            let enumeration_result =
+                unsafe { EnumChildWindows(window, Some(child_callback), parameter) };
+            // EnumChildWindows' return value is not meaningful; callbacks record bounded/native
+            // failures explicitly in the shared snapshot.
             // SAFETY: the scan remains live until enumerate_hierarchy returns.
-            unsafe { (&*scan_ptr).snapshot.failure.is_none() }
+            unsafe { child_scan_continues(&*scan_ptr, enumeration_result) }
         }
     }
+}
+
+fn child_scan_continues(scan: &NativeScan, _enumeration_result: Bool) -> bool {
+    scan.snapshot.failure.is_none()
 }
 
 unsafe fn scan_child(scan_ptr: *mut NativeScan, window: Hwnd) -> bool {
@@ -339,6 +349,36 @@ enum RootScanAction {
     EnumerateChildren,
 }
 
+fn prepare_root(
+    scan: &mut NativeScan,
+    class: WindowClass,
+    shell_owned: bool,
+    is_shell_window: bool,
+) -> RootScanAction {
+    // Class/process inspection can take time; check again before skipping an unrelated root or
+    // charging a relevant one.
+    if !scan.check_deadline() {
+        return RootScanAction::Abort;
+    }
+    if !is_shell_window
+        && !shell_owned
+        && !matches!(class, WindowClass::Progman | WindowClass::WorkerW)
+    {
+        return RootScanAction::SkipChildren;
+    }
+    if !scan.reserve_work() {
+        return RootScanAction::Abort;
+    }
+    record_root(scan, class, shell_owned, is_shell_window)
+}
+
+fn note_shell_window_callback(scan: &mut NativeScan) -> bool {
+    if !scan.check_deadline() {
+        return false;
+    }
+    note_shell_window_enumerated(scan);
+    true
+}
 fn record_root(
     scan: &mut NativeScan,
     class: WindowClass,
@@ -386,6 +426,14 @@ fn record_child(
 
 fn note_shell_window_enumerated(scan: &mut NativeScan) {
     scan.snapshot.shell_window_enumerated = true;
+}
+
+fn check_deadline(scan_ptr: *mut NativeScan) -> bool {
+    if scan_ptr.is_null() {
+        return false;
+    }
+    // SAFETY: only the active synchronous enumeration callback mutates this context.
+    unsafe { (&mut *scan_ptr).check_deadline() }
 }
 
 fn reserve_work(scan_ptr: *mut NativeScan) -> bool {
@@ -477,10 +525,11 @@ fn version_tuple() -> Option<WindowsVersion> {
 mod tests {
     use super::super::{ObservationReason, ProbeStatus, classify_snapshot};
     use super::{
-        MAX_ENUMERATION_WORK, NativeScan, RootScanAction, WindowClass,
-        note_shell_window_enumerated, record_child, record_root, scan_shell_before_top_level,
+        MAX_ENUMERATION_WORK, NativeScan, RootScanAction, WindowClass, child_scan_continues,
+        note_shell_window_callback, prepare_root, record_child, scan_shell_before_top_level,
     };
     use std::cell::RefCell;
+    use std::time::{Duration, Instant};
 
     fn visit_synthetic_root(
         scan: &mut NativeScan,
@@ -489,10 +538,7 @@ mod tests {
         is_shell_window: bool,
         descendants: &[WindowClass],
     ) -> bool {
-        if !scan.reserve_work() {
-            return false;
-        }
-        match record_root(scan, class, shell_owned, is_shell_window) {
+        match prepare_root(scan, class, shell_owned, is_shell_window) {
             RootScanAction::Abort => false,
             RootScanAction::SkipChildren => true,
             RootScanAction::EnumerateChildren => {
@@ -502,6 +548,16 @@ mod tests {
                 })
             }
         }
+    }
+
+    #[test]
+    fn zero_child_enumeration_return_only_continues_without_callback_failure() {
+        let mut scan = NativeScan::new(std::ptr::null_mut(), 1, WindowClass::Progman);
+        assert!(child_scan_continues(&scan, 0));
+
+        scan.work_units = MAX_ENUMERATION_WORK;
+        assert!(!scan.reserve_work());
+        assert!(!child_scan_continues(&scan, 0));
     }
 
     #[test]
@@ -548,7 +604,7 @@ mod tests {
                         false,
                         &[WindowClass::ShellDefView],
                     );
-                note_shell_window_enumerated(&mut scan);
+                assert!(note_shell_window_callback(&mut scan));
                 folder_view_scanned
             },
         );
@@ -556,8 +612,8 @@ mod tests {
 
         assert!(succeeded);
         assert_eq!(scan.snapshot.failure, None);
-        assert_eq!(scan.work_units, 7);
-        assert_eq!(scan.snapshot.record_count, 7);
+        assert_eq!(scan.work_units, 6);
+        assert_eq!(scan.snapshot.record_count, 6);
         assert!(scan.snapshot.shell_window_enumerated);
         assert!(scan.snapshot.records[0].root_is_shell_window);
         assert_eq!(scan.snapshot.records[1].class, WindowClass::ShellDefView);
@@ -571,5 +627,72 @@ mod tests {
         assert_eq!(hierarchy.summary.shell_owned_desktop_view_count, 2);
         assert_eq!(hierarchy.summary.desktop_views_parented_by_workerw, 1);
         assert_eq!(hierarchy.summary.non_desktop_shell_view_count, 1);
+    }
+
+    #[test]
+    fn over_512_unrelated_roots_do_not_hide_later_shell_candidate() {
+        let shell_window = std::ptr::NonNull::<std::ffi::c_void>::dangling().as_ptr();
+        let mut scan = NativeScan::new(shell_window, 1, WindowClass::Progman);
+        assert!(visit_synthetic_root(
+            &mut scan,
+            WindowClass::Progman,
+            true,
+            true,
+            &[WindowClass::ShellDefView],
+        ));
+
+        for _ in 0..=MAX_ENUMERATION_WORK {
+            assert_eq!(
+                prepare_root(&mut scan, WindowClass::Other, false, false),
+                RootScanAction::SkipChildren
+            );
+        }
+        assert_eq!(scan.work_units, 2);
+        assert_eq!(scan.snapshot.record_count, 2);
+
+        assert!(visit_synthetic_root(
+            &mut scan,
+            WindowClass::WorkerW,
+            false,
+            false,
+            &[WindowClass::ShellDefView],
+        ));
+        assert!(note_shell_window_callback(&mut scan));
+
+        assert_eq!(scan.snapshot.failure, None);
+        assert_eq!(scan.work_units, 4);
+        assert_eq!(scan.snapshot.record_count, 4);
+        let hierarchy = classify_snapshot(&scan.snapshot);
+        assert_eq!(hierarchy.observation.status, ProbeStatus::Experimental);
+        assert_eq!(
+            hierarchy.observation.reason,
+            ObservationReason::ShellHierarchyObserved
+        );
+        assert_eq!(hierarchy.summary.desktop_views_parented_by_workerw, 1);
+    }
+
+    #[test]
+    fn ignored_and_duplicate_shell_callbacks_honor_deadline() {
+        let mut ignored_scan = NativeScan::new(std::ptr::null_mut(), 1, WindowClass::Progman);
+        ignored_scan.deadline = Instant::now() - Duration::from_millis(1);
+        assert_eq!(
+            prepare_root(&mut ignored_scan, WindowClass::Other, false, false),
+            RootScanAction::Abort
+        );
+        assert_eq!(
+            ignored_scan.snapshot.failure,
+            Some(super::super::ScanFailure::TimedOut)
+        );
+        assert_eq!(ignored_scan.work_units, 0);
+        assert_eq!(ignored_scan.snapshot.record_count, 0);
+
+        let mut duplicate_scan = NativeScan::new(std::ptr::null_mut(), 1, WindowClass::Progman);
+        duplicate_scan.deadline = Instant::now() - Duration::from_millis(1);
+        assert!(!note_shell_window_callback(&mut duplicate_scan));
+        assert_eq!(
+            duplicate_scan.snapshot.failure,
+            Some(super::super::ScanFailure::TimedOut)
+        );
+        assert!(!duplicate_scan.snapshot.shell_window_enumerated);
     }
 }

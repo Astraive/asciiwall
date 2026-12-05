@@ -14,15 +14,20 @@ mod desktop {
 
     use ascii_convert::{GlyphConfig, GlyphRepertoire, GlyphTable, build_glyph_table};
     use ascii_core::{
-        AsciiCell, AsciiFrame, Budget, CancellationToken, FrameMetadata, GlyphTableId,
+        AsciiCell, AsciiFrame, Budget, CancellationToken, FrameMetadata, Generation, GlyphTableId,
+        coordinates::{DisplayRoutingMode, OutputRotation, TopologySnapshot},
     };
     use ascii_platform::{
-        HostAdapter, HostEvent, HostEventBatch, HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS,
-        SurfaceLease, WindowsHost, WindowsHostConfig,
+        CapabilityFeature, CapabilityScope, Confidence, FeedEvent, HostAdapter, HostEvent,
+        HostEventBatch, HostStateSnapshot, MAX_POINTER_TRANSITIONS, MAX_WINDOWS_HOST_DISPLAYS,
+        PointerInputSource, PointerInteraction, PointerStep, SurfaceLease, WindowsDisplayError,
+        WindowsHost, WindowsHostConfig, WindowsObserver, WindowsObserverConsent,
+        WindowsOutputBounds, WindowsOutputDescriptor, build_windows_topology,
     };
     use ascii_scene::{
-        ApprovedSnapshots, ParticleFieldGenerator, SceneDimensions, SceneParameters,
-        SceneResourceBudget, SceneRuntime,
+        ApprovedSnapshots, NormalizedButtonEvent, NormalizedPoint, ParticleFieldGenerator,
+        SceneDimensions, SceneParameters, SceneResourceBudget, SceneRuntime, SnapshotCandidates,
+        SnapshotCapabilities,
     };
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -41,15 +46,16 @@ mod desktop {
 
     const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
     const MAX_GLYPH_RASTER_BYTES: u64 = 32 * 1024 * 1024;
-    const MAX_ASCII_FRAME_BYTES: u64 = 256 * 1024;
+    const MAX_ASCII_FRAME_BYTES: u64 = 512 * 1024;
     const MAX_SCENE_RUNTIME_BYTES: u64 = 1024 * 1024;
     const MAX_WORK_UNITS: u64 = 1_000_000_000;
     const SCENE_COLUMNS: u32 = 120;
     const SCENE_ROWS: u32 = 68;
-    const WINDOW_WIDTH: i32 = 390;
-    const WINDOW_HEIGHT: i32 = 160;
+    const WINDOW_WIDTH: i32 = 460;
+    const WINDOW_HEIGHT: i32 = 220;
     const PAUSE_CONTROL_ID: u16 = 1001;
     const STOP_CONTROL_ID: u16 = 1002;
+    const POINTER_CONTROL_ID: u16 = 1003;
 
     pub fn run() -> Result<(), Box<dyn Error>> {
         let font_path = match std::env::args_os().nth(1) {
@@ -95,7 +101,7 @@ mod desktop {
             budget: frame_budget,
             cancellation: &cancellation,
         };
-        let mut next_frame_id = 0_u64;
+        let next_frame_id = 0_u64;
         let initial_frame = build_ascii_frame(
             scene.frame(),
             scene_dimensions,
@@ -117,21 +123,106 @@ mod desktop {
                 io::Error::new(io::ErrorKind::NotFound, "Windows reported no displays").into(),
             );
         }
-        let mut leases = attach_displays(&mut host, &displays)?;
+        let leases = attach_displays(&mut host, &displays)?;
+        let topology = build_pointer_topology(&displays)?;
+        let mut frames = DesktopFrameState {
+            context: frame_context,
+            next_frame_id,
+            current_frame: initial_frame,
+            leases,
+        };
+        let mut pointer = PointerRuntime {
+            interaction: PointerInteraction::new(),
+            observer: None,
+            topology,
+        };
 
         let run_result = animate(
             &mut host,
             &mut controls,
             &mut scene,
-            &frame_context,
-            &mut next_frame_id,
-            initial_frame,
-            &mut leases,
+            &mut frames,
+            &mut pointer,
         );
-        let detach_result = detach_all(&mut leases, |lease| host.detach(lease));
+        let detach_result = detach_all(&mut frames.leases, |lease| host.detach(lease));
         run_result?;
         detach_result?;
         Ok(())
+    }
+
+    fn build_pointer_topology(
+        displays: &ascii_platform::DisplaySnapshot,
+    ) -> Result<TopologySnapshot<MAX_WINDOWS_HOST_DISPLAYS>, Box<dyn Error>> {
+        let generation = Generation::from_value(displays.revision());
+        let mut records = displays.iter();
+        let first = records.next().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "Windows reported no displays")
+        })?;
+        let descriptor = |display: &ascii_platform::DisplayInfo| {
+            WindowsOutputDescriptor::new(
+                *display.identity().id().as_bytes(),
+                WindowsOutputBounds::new(
+                    display.left_px(),
+                    display.top_px(),
+                    display.width_px(),
+                    display.height_px(),
+                ),
+                100,
+                OutputRotation::None,
+                SCENE_COLUMNS,
+                SCENE_ROWS,
+            )
+        };
+        let mut outputs = [descriptor(first); MAX_WINDOWS_HOST_DISPLAYS];
+        let mut count = 1;
+        for display in records {
+            if count == MAX_WINDOWS_HOST_DISPLAYS {
+                return Err(io::Error::other("Windows display capacity exceeded").into());
+            }
+            outputs[count] = descriptor(display);
+            count += 1;
+        }
+        build_windows_topology(
+            generation,
+            DisplayRoutingMode::PerDisplay,
+            &outputs[..count],
+        )
+        .map_err(|error: WindowsDisplayError| {
+            io::Error::other(format!("invalid output topology: {error:?}")).into()
+        })
+    }
+
+    fn fill_pointer_button_events(
+        step: &PointerStep,
+        events: &mut [NormalizedButtonEvent; MAX_POINTER_TRANSITIONS],
+    ) -> usize {
+        let mut count = 0;
+        for event in step.transitions[..step.transition_count].iter().flatten() {
+            let pressed = match event.kind {
+                ascii_platform::PointerEventKind::ButtonPressed => true,
+                ascii_platform::PointerEventKind::ButtonReleased => false,
+                _ => continue,
+            };
+            let Some(button) = event.button else {
+                continue;
+            };
+            events[count] = NormalizedButtonEvent::new(button as u8, pressed);
+            count += 1;
+        }
+        count
+    }
+
+    fn approved_pointer_snapshots<'a>(
+        step: &PointerStep,
+        buttons: &'a [NormalizedButtonEvent],
+    ) -> ApprovedSnapshots<'a> {
+        let point = step
+            .position
+            .map(|position| NormalizedPoint::new(position.x_q16(), position.y_q16()));
+        ApprovedSnapshots::filter(
+            SnapshotCapabilities::new(point.is_some(), !buttons.is_empty(), false, false),
+            SnapshotCandidates::new(point, Some(buttons), None, None),
+        )
     }
 
     fn default_font_path() -> PathBuf {
@@ -207,6 +298,19 @@ mod desktop {
         glyph_table: &'a GlyphTable,
         budget: Budget,
         cancellation: &'a CancellationToken,
+    }
+
+    struct DesktopFrameState<'a> {
+        context: FrameContext<'a>,
+        next_frame_id: u64,
+        current_frame: Arc<AsciiFrame>,
+        leases: Vec<SurfaceLease>,
+    }
+
+    struct PointerRuntime {
+        interaction: PointerInteraction,
+        observer: Option<WindowsObserver>,
+        topology: TopologySnapshot<MAX_WINDOWS_HOST_DISPLAYS>,
     }
     fn glyph_position(table: &GlyphTable, character: char) -> io::Result<u32> {
         table
@@ -296,8 +400,9 @@ mod desktop {
             Ok(())
         })();
         if let Err(error) = attached {
+            let context = host_failure_context(host, "initial display attach", error);
             let _ = detach_all(&mut leases, |lease| host.detach(lease));
-            return Err(error.into());
+            return Err(context.into());
         }
         Ok(leases)
     }
@@ -448,40 +553,298 @@ mod desktop {
             reduce_lease_events(leases, batch)?
         };
         for &lease in leases.iter() {
-            if !baseline.contains(lease) {
-                host.present(lease, Arc::clone(current_frame))?;
+            if !baseline.contains(lease)
+                && let Err(error) = host.present(lease, Arc::clone(current_frame))
+            {
+                return Err(
+                    host_failure_context(host, "wallpaper surface presentation", error).into(),
+                );
             }
         }
         Ok(())
+    }
+
+    fn host_failure_context(
+        host: &WindowsHost,
+        operation: &str,
+        error: impl std::fmt::Display,
+    ) -> io::Error {
+        let snapshot = host.capabilities();
+        let executable = std::env::current_exe()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|_| String::from("<unavailable>"));
+        io::Error::other(format!(
+            "{operation} failed; host_health={:?}; capability_revision={}; executable={executable}; cause={error}",
+            snapshot.health(),
+            snapshot.revision()
+        ))
+    }
+
+    const POINTER_SAMPLE_MAX_AGE_MS: u64 = 2_000;
+
+    fn topology_revision_changed(current_generation: Generation, display_revision: u64) -> bool {
+        current_generation.value() != display_revision
+    }
+    fn topology_refresh_required(
+        surface_lifecycle_changed: bool,
+        reconciliation_required: bool,
+    ) -> bool {
+        surface_lifecycle_changed || reconciliation_required
+    }
+    fn pointer_sample_is_fresh(observed_at_ms: u64, now_ms: u64) -> bool {
+        observed_at_ms <= now_ms && now_ms - observed_at_ms <= POINTER_SAMPLE_MAX_AGE_MS
+    }
+
+    fn poll_pointer_feed(
+        observer: &mut WindowsObserver,
+        pointer: &mut PointerInteraction,
+        topology: &TopologySnapshot<MAX_WINDOWS_HOST_DISPLAYS>,
+        current_generation: Generation,
+    ) {
+        let events = observer.poll();
+        let capabilities = observer.capabilities();
+        let position_confidence = capabilities
+            .record(CapabilityFeature::PointerPosition, CapabilityScope::Desktop)
+            .map_or(Confidence::Unknown, |record| record.confidence());
+        let button_confidence = capabilities
+            .record(CapabilityFeature::PointerButtons, CapabilityScope::Desktop)
+            .map_or(Confidence::Unknown, |record| record.confidence());
+        if events.reconciliation_revision().is_none() {
+            for event in events.iter() {
+                if let HostEvent::Feed(feed) = event {
+                    match feed {
+                        FeedEvent::PointerPosition(position) => {
+                            let _ = pointer.observe_global_position(
+                                position.observed_at_ms,
+                                position.x,
+                                position.y,
+                                position_confidence,
+                                topology,
+                                current_generation,
+                            );
+                        }
+                        FeedEvent::PointerButtons(update) => {
+                            let _ = pointer.observe_buttons(
+                                update.observed_at_ms,
+                                update.buttons.bits(),
+                                button_confidence,
+                                PointerInputSource::GlobalObserver,
+                            );
+                        }
+                        FeedEvent::SessionLock {
+                            state: ascii_platform::SessionLockState::Locked,
+                            ..
+                        } => pointer
+                            .unavailable(observer.now_ms(), PointerInputSource::GlobalObserver),
+                        _ => {}
+                    }
+                }
+            }
+        } else {
+            let snapshot = observer.reconciliation_snapshot();
+            let now_ms = observer.now_ms();
+            let mut position_seen = false;
+            let mut buttons_seen = false;
+            if snapshot.is_complete() {
+                for feed in snapshot.feeds() {
+                    match feed {
+                        FeedEvent::PointerPosition(position)
+                            if pointer_sample_is_fresh(position.observed_at_ms, now_ms) =>
+                        {
+                            position_seen |= pointer.observe_global_position(
+                                position.observed_at_ms,
+                                position.x,
+                                position.y,
+                                position_confidence,
+                                topology,
+                                current_generation,
+                            );
+                        }
+                        FeedEvent::PointerButtons(update)
+                            if pointer_sample_is_fresh(update.observed_at_ms, now_ms) =>
+                        {
+                            buttons_seen |= pointer.observe_buttons(
+                                update.observed_at_ms,
+                                update.buttons.bits(),
+                                button_confidence,
+                                PointerInputSource::GlobalObserver,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !position_seen || !buttons_seen {
+                pointer.unavailable(now_ms, PointerInputSource::GlobalObserver);
+            }
+        }
+        let now_ms = observer.now_ms();
+        let position_available = capabilities
+            .effective_at(
+                CapabilityFeature::PointerPosition,
+                CapabilityScope::Desktop,
+                now_ms,
+            )
+            .is_available();
+        let buttons_available = capabilities
+            .effective_at(
+                CapabilityFeature::PointerButtons,
+                CapabilityScope::Desktop,
+                now_ms,
+            )
+            .is_available();
+        if !position_available || !buttons_available {
+            pointer.unavailable(now_ms, PointerInputSource::GlobalObserver);
+        }
+    }
+
+    fn observer_error_to_io(error: ascii_platform::WindowsObserverError) -> io::Error {
+        io::Error::other(format!("Windows observer operation failed: {error:?}"))
     }
 
     fn animate(
         host: &mut WindowsHost,
         controls: &mut ControlWindow,
         scene: &mut SceneRuntime<ParticleFieldGenerator<'static>>,
-        context: &FrameContext<'_>,
-        next_frame_id: &mut u64,
-        mut current_frame: Arc<AsciiFrame>,
-        leases: &mut Vec<SurfaceLease>,
+        frames: &mut DesktopFrameState<'_>,
+        pointer: &mut PointerRuntime,
     ) -> Result<(), Box<dyn Error>> {
+        let result = animate_loop(host, controls, scene, frames, pointer);
+        let revoke_result = if let Some(mut active) = pointer.observer.take() {
+            let barrier = active.now_ms();
+            pointer.interaction.set_global_enabled(false, barrier);
+            active.revoke().map_err(observer_error_to_io)
+        } else {
+            Ok(())
+        };
+        result?;
+        revoke_result?;
+        Ok(())
+    }
+
+    fn animate_loop(
+        host: &mut WindowsHost,
+        controls: &mut ControlWindow,
+        scene: &mut SceneRuntime<ParticleFieldGenerator<'static>>,
+        frames: &mut DesktopFrameState<'_>,
+        pointer_runtime: &mut PointerRuntime,
+    ) -> Result<(), Box<dyn Error>> {
+        let context = &frames.context;
+        let next_frame_id = &mut frames.next_frame_id;
+        let current_frame = &mut frames.current_frame;
+        let leases = &mut frames.leases;
+        let pointer = &mut pointer_runtime.interaction;
+        let observer = &mut pointer_runtime.observer;
+        let topology = &mut pointer_runtime.topology;
         let mut last_update = Instant::now();
+        let mut last_topology_check = Instant::now();
+        let mut current_generation = topology.generation();
+        let mut last_paused = controls.is_paused();
         while !controls.is_stopped() {
             controls.pump_messages();
+            if controls.pointer_observation_enabled() != observer.is_some() {
+                if controls.pointer_observation_enabled() {
+                    let started = WindowsObserver::start(
+                        WindowsObserverConsent::disabled().approve_pointer_buttons(),
+                    )
+                    .map_err(observer_error_to_io)?;
+                    pointer.set_global_enabled(true, started.now_ms());
+                    *observer = Some(started);
+                } else if let Some(mut active) = observer.take() {
+                    let barrier = active.now_ms();
+                    pointer.set_global_enabled(false, barrier);
+                    active.revoke().map_err(observer_error_to_io)?;
+                } else {
+                    pointer.set_global_enabled(false, 0);
+                }
+            }
             let events = host.poll();
-            update_host_leases(host, leases, &events, &current_frame)?;
+            let surface_lifecycle_changed = events.iter().any(|event| {
+                matches!(
+                    event,
+                    HostEvent::SurfaceRetired { .. } | HostEvent::SurfaceAttached(_)
+                )
+            });
+            let topology_lifecycle_changed = topology_refresh_required(
+                surface_lifecycle_changed,
+                events.reconciliation_revision().is_some(),
+            );
+            let lock_boundary = events
+                .iter()
+                .any(|event| matches!(event, HostEvent::Feed(FeedEvent::SessionLock { .. })));
+            let session_locked = events.iter().any(|event| {
+                matches!(
+                    event,
+                    HostEvent::Feed(FeedEvent::SessionLock {
+                        state: ascii_platform::SessionLockState::Locked,
+                        ..
+                    })
+                )
+            });
+            update_host_leases(host, leases, &events, current_frame)?;
+            let topology_check_due = Instant::now().saturating_duration_since(last_topology_check)
+                >= Duration::from_secs(1);
+            if topology_lifecycle_changed || topology_check_due {
+                let displays = host.displays()?;
+                last_topology_check = Instant::now();
+                let revision_changed =
+                    topology_revision_changed(current_generation, displays.revision());
+                if revision_changed {
+                    *topology = build_pointer_topology(&displays)?;
+                    current_generation = Generation::from_value(displays.revision());
+                }
+                if revision_changed || topology_lifecycle_changed {
+                    let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
+                    pointer.unavailable(barrier, PointerInputSource::GlobalObserver);
+                }
+            }
+            if session_locked {
+                controls.set_pointer_observation_enabled(false);
+                if let Some(mut active) = observer.take() {
+                    let barrier = active.now_ms();
+                    pointer.set_global_enabled(false, barrier);
+                    active.revoke().map_err(observer_error_to_io)?;
+                } else {
+                    pointer.set_global_enabled(false, 0);
+                }
+            } else if lock_boundary && !topology_lifecycle_changed {
+                let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
+                pointer.unavailable(barrier, PointerInputSource::GlobalObserver);
+            }
             if controls.is_stopped() {
                 break;
             }
 
+            let paused = controls.is_paused();
+            if paused != last_paused {
+                let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
+                pointer.clear(barrier);
+                last_paused = paused;
+            }
+            if !paused && let Some(active) = observer.as_mut() {
+                poll_pointer_feed(active, pointer, topology, current_generation);
+            }
             let now = Instant::now();
-            if controls.is_paused() {
+            if paused {
                 last_update = now;
             } else {
                 let elapsed = now.saturating_duration_since(last_update);
                 last_update = now;
-                let report = scene.advance(elapsed, &ApprovedSnapshots::empty())?;
+                if elapsed > Duration::from_millis(250) {
+                    let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
+                    pointer.clear(barrier);
+                }
+                let step = pointer.pending_step();
+                let mut button_events =
+                    [NormalizedButtonEvent::new(0, false); MAX_POINTER_TRANSITIONS];
+                let button_count = fill_pointer_button_events(&step, &mut button_events);
+                let snapshots = approved_pointer_snapshots(&step, &button_events[..button_count]);
+                let report = scene.advance(elapsed, &snapshots)?;
+                if report.simulation_steps() > 0 {
+                    pointer.consume_step();
+                }
                 if report.output_refreshed()
-                    && has_visible_change(scene.frame(), &current_frame, context.glyphs)?
+                    && has_visible_change(scene.frame(), current_frame, context.glyphs)?
                 {
                     *next_frame_id = next_frame_id
                         .checked_add(1)
@@ -494,9 +857,16 @@ mod desktop {
                         scene.simulation_step_count(),
                     )?;
                     for &lease in leases.iter() {
-                        host.present(lease, Arc::clone(&next_frame))?;
+                        if let Err(error) = host.present(lease, Arc::clone(&next_frame)) {
+                            return Err(host_failure_context(
+                                host,
+                                "animated-frame presentation",
+                                error,
+                            )
+                            .into());
+                        }
                     }
-                    current_frame = next_frame;
+                    *current_frame = next_frame;
                 }
             }
             std::thread::sleep(Duration::from_millis(8));
@@ -522,6 +892,7 @@ mod desktop {
     struct PlaybackState {
         paused: bool,
         stopped: bool,
+        pointer_observation_enabled: bool,
     }
 
     impl PlaybackState {
@@ -532,14 +903,23 @@ mod desktop {
             self.paused
         }
 
+        fn toggle_pointer_observation(&mut self) -> bool {
+            if !self.stopped {
+                self.pointer_observation_enabled = !self.pointer_observation_enabled;
+            }
+            self.pointer_observation_enabled
+        }
+
         fn request_stop(&mut self) {
             self.stopped = true;
+            self.pointer_observation_enabled = false;
         }
     }
 
     struct ControlWindowState {
         playback: PlaybackState,
         pause_button: HWND,
+        pointer_button: HWND,
         alive: bool,
     }
 
@@ -607,6 +987,7 @@ mod desktop {
             let mut state = Box::new(ControlWindowState {
                 playback: PlaybackState::default(),
                 pause_button: null_mut(),
+                pointer_button: null_mut(),
                 alive: false,
             });
             let title = wide("AsciiWall Desktop");
@@ -641,6 +1022,20 @@ mod desktop {
 
         fn is_stopped(&self) -> bool {
             self.state.playback.stopped
+        }
+
+        fn pointer_observation_enabled(&self) -> bool {
+            self.state.playback.pointer_observation_enabled
+        }
+
+        fn set_pointer_observation_enabled(&mut self, enabled: bool) {
+            self.state.playback.pointer_observation_enabled = enabled;
+            let text = wide(if enabled {
+                "Disable global pointer + button observation"
+            } else {
+                "Enable global passive pointer + mouse-button observation"
+            });
+            unsafe { SetWindowTextW(self.state.pointer_button, text.as_ptr()) };
         }
 
         fn pump_messages(&mut self) {
@@ -700,10 +1095,13 @@ mod desktop {
             WM_CREATE => {
                 let instance = unsafe { GetModuleHandleW(null()) };
                 let label_class = wide("STATIC");
-                let label = wide("Animated ASCII wallpaper. Pointer input is not observed.");
+                let label = wide(
+                    "Global pointer/button observation is OFF by default; opt in to enable.\r\nNo keyboard capture or screenshots.\r\nNo input injection or replay.",
+                );
                 let button_class = wide("BUTTON");
                 let pause_text = wide("Pause");
                 let stop_text = wide("Stop and exit");
+                let pointer_text = wide("Enable global passive pointer + mouse-button observation");
                 let label_window = unsafe {
                     CreateWindowExW(
                         WS_EX_NOPARENTNOTIFY,
@@ -712,10 +1110,26 @@ mod desktop {
                         WS_CHILD | WS_VISIBLE,
                         16,
                         16,
-                        350,
-                        24,
+                        420,
+                        54,
                         hwnd,
                         null_mut(),
+                        instance,
+                        null_mut(),
+                    )
+                };
+                let pointer_button = unsafe {
+                    CreateWindowExW(
+                        WS_EX_NOPARENTNOTIFY,
+                        button_class.as_ptr(),
+                        pointer_text.as_ptr(),
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                        16,
+                        76,
+                        420,
+                        32,
+                        hwnd,
+                        POINTER_CONTROL_ID as usize as _,
                         instance,
                         null_mut(),
                     )
@@ -727,7 +1141,7 @@ mod desktop {
                         pause_text.as_ptr(),
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
                         16,
-                        56,
+                        120,
                         120,
                         32,
                         hwnd,
@@ -743,7 +1157,7 @@ mod desktop {
                         stop_text.as_ptr(),
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
                         152,
-                        56,
+                        120,
                         140,
                         32,
                         hwnd,
@@ -752,10 +1166,17 @@ mod desktop {
                         null_mut(),
                     )
                 };
-                if label_window.is_null() || pause_button.is_null() || stop_button.is_null() {
+                if label_window.is_null()
+                    || pointer_button.is_null()
+                    || pause_button.is_null()
+                    || stop_button.is_null()
+                {
                     return -1;
                 }
-                unsafe { (*state_pointer).pause_button = pause_button };
+                unsafe {
+                    (*state_pointer).pause_button = pause_button;
+                    (*state_pointer).pointer_button = pointer_button;
+                }
                 0
             }
             WM_COMMAND if ((wparam >> 16) & 0xffff) as u32 == BN_CLICKED => {
@@ -766,6 +1187,18 @@ mod desktop {
                         let text = wide(if paused { "Resume" } else { "Pause" });
                         let pause_button = unsafe { (*state_pointer).pause_button };
                         unsafe { SetWindowTextW(pause_button, text.as_ptr()) };
+                        0
+                    }
+                    POINTER_CONTROL_ID => {
+                        let enabled =
+                            unsafe { (*state_pointer).playback.toggle_pointer_observation() };
+                        let text = wide(if enabled {
+                            "Disable global pointer + button observation"
+                        } else {
+                            "Enable global passive pointer + mouse-button observation"
+                        });
+                        let pointer_button = unsafe { (*state_pointer).pointer_button };
+                        unsafe { SetWindowTextW(pointer_button, text.as_ptr()) };
                         0
                     }
                     STOP_CONTROL_ID => {
@@ -820,17 +1253,20 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::{
-            ParticleFieldGenerator, PlaybackState, SceneDimensions, SceneParameters,
-            SceneResourceBudget, SceneRuntime, detach_all, new_lease_set, reduce_lease_events,
-            replace_leases_from_snapshot,
+            MAX_ASCII_FRAME_BYTES, ParticleFieldGenerator, PlaybackState, SCENE_COLUMNS,
+            SCENE_ROWS, SceneDimensions, SceneParameters, SceneResourceBudget, SceneRuntime,
+            approved_pointer_snapshots, detach_all, fill_pointer_button_events, new_lease_set,
+            pointer_sample_is_fresh, reduce_lease_events, replace_leases_from_snapshot,
+            topology_refresh_required, topology_revision_changed,
         };
-        use ascii_core::{MonitorFallbackMatch, MonitorId, MonitorIdentity};
+        use ascii_core::{Generation, MonitorFallbackMatch, MonitorId, MonitorIdentity};
         use ascii_platform::{
-            AdapterVersion, CapabilitySnapshot, HostEvent, HostEventQueue, HostHealth,
-            HostIdentity, HostRestrictions, HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS,
-            SurfaceLeaseRegistry, SurfaceRetirementReason,
+            AdapterVersion, CapabilitySnapshot, HostEvent, HostEventQueue, HostIdentity,
+            HostRestrictions, HostStateSnapshot, MAX_POINTER_TRANSITIONS,
+            MAX_WINDOWS_HOST_DISPLAYS, PointerButton, PointerInputSource, PointerInteraction,
+            PointerLocation, SurfaceLeaseRegistry, SurfaceRetirementReason,
         };
-        use ascii_scene::ApprovedSnapshots;
+        use ascii_scene::{ApprovedSnapshots, NormalizedButtonEvent};
         use std::time::Duration;
 
         fn fixture_host() -> HostIdentity {
@@ -851,6 +1287,63 @@ mod desktop {
                 MonitorId::new([id; 16]).unwrap(),
                 MonitorFallbackMatch::new(0, 0, 1920, 1080).unwrap(),
             )
+        }
+
+        #[test]
+        fn frame_budget_covers_initial_scene_renderer_peak() {
+            // Mirrors renderer::plan and ensure_frame_budget: a 16-byte GPU cell and the CPU,
+            // GPU, and staging copies coexist during the first presentation.
+            let cell_bytes = u64::from(SCENE_COLUMNS)
+                .checked_mul(u64::from(SCENE_ROWS))
+                .and_then(|cells| cells.checked_mul(16))
+                .expect("fixed desktop scene cell bytes fit");
+            let required_frame_bytes = cell_bytes
+                .checked_mul(3)
+                .expect("fixed desktop scene renderer peak fits");
+            assert!(MAX_ASCII_FRAME_BYTES >= required_frame_bytes);
+        }
+
+        #[test]
+        fn topology_revision_reconciliation_and_sample_freshness_are_checked_independently() {
+            assert!(!topology_revision_changed(Generation::from_value(7), 7));
+            assert!(topology_revision_changed(Generation::from_value(7), 8));
+            assert!(!topology_refresh_required(false, false));
+            assert!(topology_refresh_required(false, true));
+            assert!(topology_refresh_required(true, false));
+            assert!(!pointer_sample_is_fresh(100, 2_101));
+            assert!(pointer_sample_is_fresh(101, 2_101));
+            assert!(!pointer_sample_is_fresh(3_000, 2_101));
+        }
+
+        #[test]
+        fn approved_snapshots_preserve_ordered_button_edges() {
+            let mut pointer = PointerInteraction::new();
+            assert!(pointer.preview_position(
+                1,
+                MonitorId::new([1; 16]).unwrap(),
+                PointerLocation::new(100, 200),
+            ));
+            assert!(pointer.observe_buttons(
+                2,
+                PointerButton::Left as u8,
+                ascii_platform::Confidence::High,
+                PointerInputSource::PreviewOnly,
+            ));
+            assert!(pointer.observe_buttons(
+                3,
+                0,
+                ascii_platform::Confidence::High,
+                PointerInputSource::PreviewOnly,
+            ));
+            let step = pointer.take_step();
+            let mut button_events = [NormalizedButtonEvent::new(0, false); MAX_POINTER_TRANSITIONS];
+            let count = fill_pointer_button_events(&step, &mut button_events);
+            let snapshots = approved_pointer_snapshots(&step, &button_events[..count]);
+            let events = snapshots.pointer_buttons().unwrap();
+            assert_eq!(events.len(), 2);
+            assert!(events[0].pressed());
+            assert!(!events[1].pressed());
+            assert_eq!(events[0].button(), events[1].button());
         }
 
         #[test]
@@ -882,10 +1375,57 @@ mod desktop {
         }
 
         #[test]
+        fn editor_local_preview_input_reaches_the_desktop_scene_without_global_consent() {
+            let budget = SceneResourceBudget::new(4_194_304);
+            let parameters = SceneParameters::new(0xA51C_2026, 1.0, 128, 60, true).unwrap();
+            let dimensions = SceneDimensions::new(64, 36).unwrap();
+            let mut baseline = SceneRuntime::try_new(
+                parameters,
+                dimensions,
+                ParticleFieldGenerator::default(),
+                &budget,
+            )
+            .unwrap();
+            let mut interactive = SceneRuntime::try_new(
+                parameters,
+                dimensions,
+                ParticleFieldGenerator::default(),
+                &budget,
+            )
+            .unwrap();
+            let initial = baseline.frame().to_vec();
+            let mut pointer = ascii_platform::PointerInteraction::new();
+            assert!(pointer.preview_position(
+                1,
+                MonitorId::new([1; 16]).unwrap(),
+                ascii_platform::PointerLocation::new(u16::MAX - 1, 1),
+            ));
+            let step = pointer.take_step();
+            assert!(step.preview_only);
+            let snapshots = approved_pointer_snapshots(&step, &[]);
+            for _ in 0..240 {
+                baseline
+                    .advance(Duration::from_millis(17), &ApprovedSnapshots::empty())
+                    .unwrap();
+                interactive
+                    .advance(Duration::from_millis(17), &snapshots)
+                    .unwrap();
+            }
+            assert_ne!(interactive.frame(), initial);
+            assert_ne!(interactive.frame(), baseline.frame());
+        }
+
+        #[test]
         fn lifecycle_events_and_reconciliation_replace_retired_leases() {
             let host = fixture_host();
-            let mut registry =
-                SurfaceLeaseRegistry::<MAX_WINDOWS_HOST_DISPLAYS>::new(host).unwrap();
+            let mut registry = SurfaceLeaseRegistry::<MAX_WINDOWS_HOST_DISPLAYS>::new(
+                host,
+                HostRestrictions::empty(),
+            )
+            .unwrap();
+            registry
+                .update_host_health(ascii_platform::HostHealth::Healthy)
+                .unwrap();
             let retired = registry.attach(fixture_display(1)).unwrap();
             registry.retire(retired).unwrap();
             let replacement = registry.attach(fixture_display(1)).unwrap();
@@ -909,8 +1449,7 @@ mod desktop {
 
             registry.retire(replacement).unwrap();
             let restored = registry.attach(fixture_display(2)).unwrap();
-            let mut capabilities = CapabilitySnapshot::unknown(host, HostRestrictions::empty());
-            capabilities.set_health(HostHealth::Healthy).unwrap();
+            let capabilities = CapabilitySnapshot::unknown(host, HostRestrictions::empty());
             let mut snapshot = HostStateSnapshot::new(capabilities);
             snapshot.set_lease(restored).unwrap();
             let revision = snapshot.revision();
