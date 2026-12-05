@@ -400,8 +400,9 @@ mod desktop {
             Ok(())
         })();
         if let Err(error) = attached {
+            let context = host_failure_context(host, "initial display attach", error);
             let _ = detach_all(&mut leases, |lease| host.detach(lease));
-            return Err(error.into());
+            return Err(context.into());
         }
         Ok(leases)
     }
@@ -552,11 +553,31 @@ mod desktop {
             reduce_lease_events(leases, batch)?
         };
         for &lease in leases.iter() {
-            if !baseline.contains(lease) {
-                host.present(lease, Arc::clone(current_frame))?;
+            if !baseline.contains(lease)
+                && let Err(error) = host.present(lease, Arc::clone(current_frame))
+            {
+                return Err(
+                    host_failure_context(host, "wallpaper surface presentation", error).into(),
+                );
             }
         }
         Ok(())
+    }
+
+    fn host_failure_context(
+        host: &WindowsHost,
+        operation: &str,
+        error: impl std::fmt::Display,
+    ) -> io::Error {
+        let snapshot = host.capabilities();
+        let executable = std::env::current_exe()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|_| String::from("<unavailable>"));
+        io::Error::other(format!(
+            "{operation} failed; host_health={:?}; capability_revision={}; executable={executable}; cause={error}",
+            snapshot.health(),
+            snapshot.revision()
+        ))
     }
 
     const POINTER_SAMPLE_MAX_AGE_MS: u64 = 2_000;
@@ -836,7 +857,14 @@ mod desktop {
                         scene.simulation_step_count(),
                     )?;
                     for &lease in leases.iter() {
-                        host.present(lease, Arc::clone(&next_frame))?;
+                        if let Err(error) = host.present(lease, Arc::clone(&next_frame)) {
+                            return Err(host_failure_context(
+                                host,
+                                "animated-frame presentation",
+                                error,
+                            )
+                            .into());
+                        }
                     }
                     *current_frame = next_frame;
                 }
