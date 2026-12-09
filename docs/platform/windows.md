@@ -121,6 +121,10 @@ Independent cursor sampler build: `D:/tmp/asciiwall-cursor-sampling/asciiwall-de
 
 Resolution retest GUI: `D:/tmp/asciiwall-resolution/asciiwall-desktop.exe`, SHA-256 `4ae13abe0e94e387664381dba8def4ab72d6985475965731552393c1d075abe2`. The hidden Win32 control test measured the actual privacy label, and Vulkan pixel readback validated glyph fitting on wide and tall targets. Windows platform and desktop tests (80 total), strict Clippy, and the optimized build passed. Live resolution changes and mixed-DPI monitor moves still need a desktop retest.
 
+The user accepted the resolution build after the cursor retest. This confirms the tested desktop experience, not a separately observed live mode switch, mixed-DPI monitor move, or virtual-desktop recovery. The cursor screenshot SHA-256 is `64517cd35a30e6089436a3fb8ddacf188210ba2aa6ba2511265e98833b564a4e`.
+
+This artifact is a standalone Windows x64 GUI, not Setup. Windows SDK SignTool `verify /pa /v` returned `No signature found`; the default startup uses the system `Consolas` font or an explicit licensed font path. No clean-account install/uninstall or production signing was exercised. The per-user installer and portable release are tracked in [REL-003](https://github.com/Astraive/asciiwall/issues/101), gated by [protected release signing](https://github.com/Astraive/asciiwall/issues/36) and [redistribution inventory](https://github.com/Astraive/asciiwall/issues/69).
+
 ## INT-001 implementation record (not native acceptance)
 
 Read-only host inventory for this report: Windows 11 Home Single Language, version `10.0.26300` / build `26300`, 64-bit; the PowerShell process used for inventory was in session ID `2` (console vs. remote session not determined); display reported as `1920x1080`; adapters present: Intel(R) UHD Graphics driver `32.0.101.7026` and NVIDIA GeForce RTX 3050 6GB Laptop GPU driver `32.0.16.2124`. The desktop GUI was not launched for this inventory, so the WGPU-selected adapter, monitor DPI/calibration, and pointer-response timing remain unknown. The diagnostic screenshot records a failed preflight; the read-only structure probe is not app attach acceptance.
