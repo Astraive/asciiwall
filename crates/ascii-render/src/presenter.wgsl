@@ -1,4 +1,4 @@
-// Engine-owned presenter shader, revision ascii-presenter-1. No package WGSL is accepted.
+// Engine-owned presenter shader, revision ascii-presenter-2. No package WGSL is accepted.
 struct Cell {
     @align(16) glyph: u32,
     foreground: u32,
@@ -11,8 +11,8 @@ struct Parameters {
     atlas_columns: u32,
     cell_width: u32,
     cell_height: u32,
-    reserved0: u32,
-    reserved1: u32,
+    glyph_scale_x: f32,
+    glyph_scale_y: f32,
     reserved2: u32,
 }
 @group(0) @binding(0) var<uniform> params: Parameters;
@@ -68,7 +68,12 @@ fn glyph_main(input: VertexOut) -> @location(0) vec4<f32> {
     let glyph_origin = vec2<u32>((glyph % params.atlas_columns) * params.cell_width,
                                  (glyph / params.atlas_columns) * params.cell_height);
     let extent = vec2<u32>(params.cell_width, params.cell_height);
-    let offset = min(vec2<u32>(max(input.local, vec2<f32>(0.0)) * vec2<f32>(extent)), extent - vec2<u32>(1u));
+    let local = (input.local - vec2<f32>(0.5)) *
+        vec2<f32>(params.glyph_scale_x, params.glyph_scale_y) + vec2<f32>(0.5);
+    if any(local < vec2<f32>(0.0)) || any(local >= vec2<f32>(1.0)) {
+        return vec4<f32>(0.0);
+    }
+    let offset = min(vec2<u32>(local * vec2<f32>(extent)), extent - vec2<u32>(1u));
     let coverage = textureLoad(masks, vec2<i32>(glyph_origin + offset), 0).r;
     return premultiplied_color(cells[input.cell_index].foreground, coverage);
 }
