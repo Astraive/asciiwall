@@ -27,6 +27,7 @@ const MAX_ENUMERATED_WINDOWS: usize = 128;
 const MAX_NATIVE_OUTPUTS: usize = 8;
 const FEATURE_MAX_AGE_MS: u32 = 2_000;
 const INPUT_DESKTOP_POLL_MS: u32 = 250;
+const POINTER_POSITION_POLL_MS: u32 = 16;
 const OUTPUT_POLL_MS: u64 = 1_000;
 const CLICK_MAX_AGE_MS: u32 = 50;
 const CLICK_HIT_TEST_TIMEOUT_MS: u32 = 25;
@@ -530,7 +531,6 @@ struct NativeQueue {
     len: usize,
     window_overflow: bool,
     button_state_uncertain: bool,
-    position_uncertain: bool,
     session_boundary_uncertain: bool,
 }
 
@@ -542,7 +542,6 @@ impl NativeQueue {
             len: 0,
             window_overflow: false,
             button_state_uncertain: false,
-            position_uncertain: false,
             session_boundary_uncertain: false,
         }
     }
@@ -582,7 +581,6 @@ impl NativeQueue {
             match event {
                 NativeEvent::Window { .. } => self.window_overflow = true,
                 NativeEvent::RawInput { button_flags, .. } => {
-                    self.position_uncertain = true;
                     if button_flags != 0 {
                         self.button_state_uncertain = true;
                     }
@@ -810,12 +808,7 @@ fn refresh_active_capabilities(shared: &SharedInner) {
     let mut data = lock_data(shared);
     let now_ms = elapsed_ms(shared.started);
     if shared.consent.pointer_buttons() {
-        refresh_capability(
-            &mut data,
-            CapabilityFeature::PointerPosition,
-            CapabilityScope::Desktop,
-            now_ms,
-        );
+        // The position sampler owns position freshness, independently of Raw Input.
         refresh_capability(
             &mut data,
             CapabilityFeature::PointerButtons,
@@ -1066,6 +1059,9 @@ unsafe fn worker_setup_and_loop(
         let _ = ready.send(Ok(thread_id));
     } else {
         update_outputs(shared);
+        if shared.consent.pointer_buttons() {
+            refresh_pointer_position(shared);
+        }
 
         if shared.consent.window_metadata() {
             reconcile_windows(shared);
@@ -1078,6 +1074,12 @@ unsafe fn worker_setup_and_loop(
 
         if stop_reason == SESSION_ACTIVE {
             let mut last_boundary = unsafe { GetTickCount() };
+            let mut last_position_poll = last_boundary;
+            let wait_ms = if shared.consent.pointer_buttons() {
+                POINTER_POSITION_POLL_MS
+            } else {
+                INPUT_DESKTOP_POLL_MS
+            };
             let mut last_output_poll = elapsed_ms(shared.started);
             'message_loop: loop {
                 if shared.stop_requested.load(Ordering::Acquire) {
@@ -1088,7 +1090,7 @@ unsafe fn worker_setup_and_loop(
                     MsgWaitForMultipleObjectsEx(
                         0,
                         null(),
-                        INPUT_DESKTOP_POLL_MS,
+                        wait_ms,
                         QS_ALLINPUT,
                         MWMO_INPUTAVAILABLE,
                     )
@@ -1127,7 +1129,6 @@ unsafe fn worker_setup_and_loop(
                 let input_uncertain = shared.input_overflow.swap(false, Ordering::AcqRel);
                 if input_uncertain {
                     mark_click_history_uncertain(shared);
-                    refresh_pointer_position(shared);
                 }
                 if let Err(reason) = process_native_queue(shared, context, input_uncertain) {
                     stop_reason = reason;
@@ -1147,6 +1148,12 @@ unsafe fn worker_setup_and_loop(
                             break;
                         }
                     }
+                }
+                if shared.consent.pointer_buttons()
+                    && tick.wrapping_sub(last_position_poll) >= POINTER_POSITION_POLL_MS
+                {
+                    last_position_poll = tick;
+                    refresh_pointer_position(shared);
                 }
                 if elapsed_ms(shared.started).saturating_sub(last_output_poll) >= OUTPUT_POLL_MS {
                     last_output_poll = elapsed_ms(shared.started);
@@ -1216,7 +1223,7 @@ fn process_native_queue(
     context: &CallbackContext,
     input_uncertain: bool,
 ) -> Result<(), u8> {
-    let (window_overflow, mut buttons_uncertain, position_uncertain, session_uncertain) = {
+    let (window_overflow, mut buttons_uncertain, session_uncertain) = {
         let Ok(mut queue) = context.native_events.try_borrow_mut() else {
             shared.callback_overflow.store(true, Ordering::Release);
             return Ok(());
@@ -1224,12 +1231,10 @@ fn process_native_queue(
         let flags = (
             queue.window_overflow,
             queue.button_state_uncertain,
-            queue.position_uncertain,
             queue.session_boundary_uncertain,
         );
         queue.window_overflow = false;
         queue.button_state_uncertain = false;
-        queue.position_uncertain = false;
         queue.session_boundary_uncertain = false;
         flags
     };
@@ -1243,9 +1248,6 @@ fn process_native_queue(
     }
     if buttons_uncertain {
         mark_click_history_uncertain(shared);
-    }
-    if position_uncertain {
-        refresh_pointer_position(shared);
     }
     if window_overflow {
         invalidate_window_identities(shared, elapsed_ms(shared.started));
@@ -1414,10 +1416,6 @@ fn process_pointer_event(
     let mut data = lock_data(shared);
     let previous = data.buttons.map(|update| update.buttons.bits());
     let (next, down) = apply_button_flags(previous, button_flags);
-    if let Some(position) = point {
-        data.position = Some(position);
-        publish_feed(&mut data, FeedEvent::PointerPosition(position));
-    }
     if let Some(next) = next
         && previous != Some(next)
         && let Some(buttons) = PointerButtons::new(next)
@@ -1455,19 +1453,34 @@ fn refresh_pointer_position(shared: &SharedInner) {
     let now_ms = elapsed_ms(shared.started);
     let position = current_pointer_position(shared, now_ms);
     let mut data = lock_data(shared);
-    if let Some(position) = position {
-        data.position = Some(position);
-        set_pointer_position_status(&mut data, now_ms);
-        publish_feed(&mut data, FeedEvent::PointerPosition(position));
-    } else {
-        data.position = None;
-        set_pointer_position_status(&mut data, now_ms);
+    publish_sampled_position(&mut data, position, now_ms);
+}
+
+fn publish_sampled_position(
+    data: &mut ObserverData,
+    position: Option<PointerPosition>,
+    now_ms: u64,
+) {
+    let changed_or_due = match (data.position, position) {
+        (Some(old), Some(new)) => {
+            (old.display, old.x, old.y) != (new.display, new.x, new.y)
+                || now_ms.saturating_sub(old.observed_at_ms) >= u64::from(FEATURE_MAX_AGE_MS / 2)
+        }
+        (None, None) => false,
+        _ => true,
+    };
+    if changed_or_due {
+        data.position = position;
+    }
+    set_pointer_position_status(data, now_ms);
+    if changed_or_due && let Some(position) = position {
+        publish_feed(data, FeedEvent::PointerPosition(position));
     }
 }
 
 fn current_pointer_position(shared: &SharedInner, observed_at_ms: u64) -> Option<PointerPosition> {
     let mut point = Point { x: 0, y: 0 };
-    if unsafe { GetCursorPos(&mut point) } == 0 {
+    if unsafe { GetPhysicalCursorPos(&mut point) } == 0 {
         return None;
     }
     pointer_position_at(shared, point, observed_at_ms)
@@ -2117,18 +2130,8 @@ fn update_outputs(shared: &SharedInner) -> bool {
 }
 
 fn set_pointer_position_status(data: &mut ObserverData, now_ms: u64) {
-    let raw_input_available = data
-        .capabilities
-        .record(CapabilityFeature::PointerButtons, CapabilityScope::Desktop)
-        .is_some_and(|record| record.availability() == CapabilityAvailability::Available);
     let outputs_available = data.outputs.iter().any(Option::is_some);
-    let (availability, reason, confidence) = if !raw_input_available {
-        (
-            CapabilityAvailability::Unavailable,
-            Some(CapabilityReason::FeedUnavailable),
-            Confidence::Unknown,
-        )
-    } else if data.outputs_truncated {
+    let (availability, reason, confidence) = if data.outputs_truncated {
         (
             CapabilityAvailability::TemporarilyUnavailable,
             Some(CapabilityReason::TemporaryFailure),
@@ -2505,7 +2508,9 @@ unsafe extern "system" fn observer_window_proc(
                         Some(button_flags) => {
                             let message_time = unsafe { GetMessageTime() } as u32;
                             let mut point = Point { x: 0, y: 0 };
-                            let position = if unsafe { GetCursorPos(&mut point) } != 0 {
+                            let position = if context.shared.consent.desktop_click_classification()
+                                && unsafe { GetCursorPos(&mut point) } != 0
+                            {
                                 Some(point)
                             } else {
                                 None
@@ -2841,6 +2846,7 @@ unsafe extern "system" {
     fn GetMessageTime() -> i32;
     fn GetTickCount() -> u32;
     fn GetCursorPos(point: *mut Point) -> i32;
+    fn GetPhysicalCursorPos(point: *mut Point) -> i32;
     fn WindowFromPoint(point: Point) -> Hwnd;
     fn GetAncestor(window: Hwnd, flags: u32) -> Hwnd;
     fn GetParent(window: Hwnd) -> Hwnd;
@@ -2937,6 +2943,103 @@ unsafe extern "system" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampled_cursor_moves_without_raw_input_and_withdraws_on_sample_failure() {
+        let host = HostIdentity::new(
+            "test.windows-observer",
+            AdapterVersion {
+                major: 1,
+                minor: 0,
+                patch: 0,
+            },
+            1,
+        )
+        .unwrap();
+        let mut data = ObserverData::new(
+            host,
+            WindowsObserverConsent::disabled().approve_pointer_buttons(),
+        );
+        let rect = NativeRect {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let display = monitor_identity(1, 1, rect).unwrap();
+        data.outputs[0] = Some(OutputRecord {
+            handle: 1,
+            rect,
+            identity: display,
+        });
+        let position = PointerPosition {
+            display,
+            x: -500,
+            y: 250,
+            observed_at_ms: 20,
+        };
+        publish_sampled_position(&mut data, Some(position), 20);
+        assert!(
+            data.capabilities
+                .effective_at(
+                    CapabilityFeature::PointerPosition,
+                    CapabilityScope::Desktop,
+                    20
+                )
+                .is_available()
+        );
+        assert!(
+            !data
+                .capabilities
+                .effective_at(
+                    CapabilityFeature::PointerButtons,
+                    CapabilityScope::Desktop,
+                    20
+                )
+                .is_available()
+        );
+        assert!(data.events.drain().iter().any(|event| matches!(event,
+            HostEvent::Feed(FeedEvent::PointerPosition(sample)) if sample.x == -500
+        )));
+
+        let moved = PointerPosition {
+            x: -450,
+            observed_at_ms: 36,
+            ..position
+        };
+        publish_sampled_position(&mut data, Some(moved), 36);
+        assert!(data.events.drain().iter().any(|event| matches!(event,
+            HostEvent::Feed(FeedEvent::PointerPosition(sample)) if sample.x == -450
+        )));
+        publish_sampled_position(
+            &mut data,
+            Some(PointerPosition {
+                observed_at_ms: 52,
+                ..moved
+            }),
+            52,
+        );
+        assert!(
+            !data
+                .events
+                .drain()
+                .iter()
+                .any(|event| matches!(event, HostEvent::Feed(FeedEvent::PointerPosition(_))))
+        );
+
+        publish_sampled_position(&mut data, None, 68);
+        assert!(data.position.is_none());
+        assert!(
+            !data
+                .capabilities
+                .effective_at(
+                    CapabilityFeature::PointerPosition,
+                    CapabilityScope::Desktop,
+                    68
+                )
+                .is_available()
+        );
+    }
 
     #[test]
     fn fullscreen_overlap_is_per_output_and_requires_ninety_eight_percent() {
@@ -3083,7 +3186,6 @@ mod tests {
         });
         assert_eq!(queue.len, NATIVE_QUEUE_CAPACITY);
         assert!(queue.button_state_uncertain);
-        assert!(queue.position_uncertain);
     }
 
     #[test]

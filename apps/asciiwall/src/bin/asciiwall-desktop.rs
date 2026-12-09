@@ -659,6 +659,24 @@ mod desktop {
     ) {
         let events = observer.poll();
         let capabilities = observer.capabilities();
+        let now_ms = observer.now_ms();
+        let position_available = capabilities
+            .effective_at(
+                CapabilityFeature::PointerPosition,
+                CapabilityScope::Desktop,
+                now_ms,
+            )
+            .is_available();
+        let buttons_available = capabilities
+            .effective_at(
+                CapabilityFeature::PointerButtons,
+                CapabilityScope::Desktop,
+                now_ms,
+            )
+            .is_available();
+        if !buttons_available {
+            pointer.forget_buttons();
+        }
         let position_confidence = capabilities
             .record(CapabilityFeature::PointerPosition, CapabilityScope::Desktop)
             .map_or(Confidence::Unknown, |record| record.confidence());
@@ -669,7 +687,7 @@ mod desktop {
             for event in events.iter() {
                 if let HostEvent::Feed(feed) = event {
                     match feed {
-                        FeedEvent::PointerPosition(position) => {
+                        FeedEvent::PointerPosition(position) if position_available => {
                             let _ = pointer.observe_global_position(
                                 position.observed_at_ms,
                                 position.x,
@@ -679,7 +697,7 @@ mod desktop {
                                 current_generation,
                             );
                         }
-                        FeedEvent::PointerButtons(update) => {
+                        FeedEvent::PointerButtons(update) if buttons_available => {
                             let _ = pointer.observe_buttons(
                                 update.observed_at_ms,
                                 update.buttons.bits(),
@@ -698,14 +716,14 @@ mod desktop {
             }
         } else {
             let snapshot = observer.reconciliation_snapshot();
-            let now_ms = observer.now_ms();
             let mut position_seen = false;
             let mut buttons_seen = false;
             if snapshot.is_complete() {
                 for feed in snapshot.feeds() {
                     match feed {
                         FeedEvent::PointerPosition(position)
-                            if pointer_sample_is_fresh(position.observed_at_ms, now_ms) =>
+                            if position_available
+                                && pointer_sample_is_fresh(position.observed_at_ms, now_ms) =>
                         {
                             position_seen |= pointer.observe_global_position(
                                 position.observed_at_ms,
@@ -717,7 +735,8 @@ mod desktop {
                             );
                         }
                         FeedEvent::PointerButtons(update)
-                            if pointer_sample_is_fresh(update.observed_at_ms, now_ms) =>
+                            if buttons_available
+                                && pointer_sample_is_fresh(update.observed_at_ms, now_ms) =>
                         {
                             buttons_seen |= pointer.observe_buttons(
                                 update.observed_at_ms,
@@ -730,26 +749,14 @@ mod desktop {
                     }
                 }
             }
-            if !position_seen || !buttons_seen {
+            if !buttons_seen {
+                pointer.forget_buttons();
+            }
+            if !position_seen {
                 pointer.unavailable(now_ms, PointerInputSource::GlobalObserver);
             }
         }
-        let now_ms = observer.now_ms();
-        let position_available = capabilities
-            .effective_at(
-                CapabilityFeature::PointerPosition,
-                CapabilityScope::Desktop,
-                now_ms,
-            )
-            .is_available();
-        let buttons_available = capabilities
-            .effective_at(
-                CapabilityFeature::PointerButtons,
-                CapabilityScope::Desktop,
-                now_ms,
-            )
-            .is_available();
-        if !position_available || !buttons_available {
+        if !position_available {
             pointer.unavailable(now_ms, PointerInputSource::GlobalObserver);
         }
     }

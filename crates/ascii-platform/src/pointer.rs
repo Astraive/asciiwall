@@ -313,6 +313,21 @@ impl PointerInteraction {
         true
     }
 
+    /// Discard uncertain button history without clearing a position from a healthy feed.
+    pub fn forget_buttons(&mut self) {
+        self.buttons = 0;
+        let mut kept = 0;
+        for index in 0..self.transition_count {
+            let event = self.transitions[index];
+            if event.is_some_and(|event| event.button.is_none()) {
+                self.transitions[kept] = event;
+                kept += 1;
+            }
+        }
+        self.transitions[kept..self.transition_count].fill(None);
+        self.transition_count = kept;
+    }
+
     /// Marks the feed unavailable and removes all stale spatial/button state.
     pub fn unavailable(&mut self, observed_at_ms: u64, source: PointerInputSource) {
         let observed_at_ms = observed_at_ms
