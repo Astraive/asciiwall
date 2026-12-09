@@ -21,7 +21,6 @@ use ascii_core::{
 use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
 };
-use windows_sys::Win32::Foundation::HWND;
 
 use crate::{
     AdapterVersion, CapabilityAvailability, CapabilityFeature, CapabilityRecord, CapabilityScope,
@@ -200,6 +199,33 @@ pub enum WindowsHostError {
         operation: &'static str,
         code: u32,
     },
+    StyleMutationFailed {
+        operation: &'static str,
+        code: u32,
+        hwnd: usize,
+        index: i32,
+        is_window_before: bool,
+        is_window_after: bool,
+        current_pid: u32,
+        current_tid: u32,
+        owner_pid: u32,
+        owner_tid: u32,
+        observed_style: isize,
+        observed_style_readable: bool,
+        api_return: isize,
+    },
+    CreateWindowFailed {
+        kind: &'static str,
+        code: u32,
+        parent: usize,
+        style: u32,
+        extended_style: u32,
+        left: i32,
+        top: i32,
+        width: i32,
+        height: i32,
+        stage: u32,
+    },
     Renderer(ascii_render::Error),
     Lease(SurfaceLeaseError),
 }
@@ -307,6 +333,42 @@ impl std::fmt::Display for WindowsHostError {
             Self::Win32 { operation, code } => {
                 write!(formatter, "{operation} failed with Win32 error {code}")
             }
+            Self::StyleMutationFailed {
+                operation,
+                code,
+                hwnd,
+                index,
+                is_window_before,
+                is_window_after,
+                current_pid,
+                current_tid,
+                owner_pid,
+                owner_tid,
+                observed_style,
+                observed_style_readable,
+                api_return,
+            } => write!(
+                formatter,
+                "{operation} failed with Win32 error {code}; hwnd=0x{hwnd:x}, index={index}, IsWindow(before/after)={is_window_before}/{is_window_after}, current_pid/tid={current_pid}/{current_tid}, owner_pid/tid={owner_pid}/{owner_tid}, observed_style=0x{:x} (readable={observed_style_readable}), api_return=0x{:x}",
+                *observed_style as usize, *api_return as usize
+            ),
+            Self::CreateWindowFailed {
+                kind,
+                code,
+                parent,
+                style,
+                extended_style,
+                left,
+                top,
+                width,
+                height,
+                stage,
+            } => write!(
+                formatter,
+                "CreateWindowExW {kind} failed with Win32 error {code}; parent=0x{parent:x}, style=0x{style:08x}, ex_style=0x{extended_style:08x}, bounds=({left},{top},{width},{height}), WM_NCCREATE={}, WM_CREATE={}",
+                stage & 1 != 0,
+                stage & 2 != 0,
+            ),
             Self::Renderer(error) => write!(formatter, "renderer failed: {error}"),
             Self::Lease(error) => write!(formatter, "surface lease failed: {error:?}"),
         }
@@ -335,8 +397,7 @@ struct HostedSurface {
     revision: u64,
     display: DisplayInfo,
     device_name: [u16; 32],
-    shell_parent: HWND,
-    shell_process_id: u32,
+    shell_hierarchy: native::ShellHierarchy,
 }
 
 impl Drop for HostedSurface {
@@ -353,9 +414,9 @@ struct ActiveSurface {
 
 /// Production Windows adapter for a bounded Explorer wallpaper-surface lifecycle.
 ///
-/// Construction creates only a hidden controller window. Wallpaper HWNDs are created hidden on
-/// the owning thread by `attach`, rendered once, converted to disabled/nonactivating children,
-/// structurally verified at the bottom of the shell view's direct parent, and only then revealed.
+/// Construction creates only a hidden controller window. Wallpaper HWNDs are created as hidden,
+/// disabled, nonactivating layered children of Progman during `attach`, rendered once, then
+/// positioned after DefView and before the unique WorkerW and structurally verified before reveal.
 /// This structural check is not visual/manual acceptance evidence; the host remains experimental
 /// until the documented Windows session gates have been exercised on a named machine.
 pub struct WindowsHost {
@@ -399,9 +460,7 @@ impl WindowsHost {
     pub async fn new(config: WindowsHostConfig) -> Result<Self, WindowsHostError> {
         let owner_thread = std::thread::current().id();
         require_default_input_desktop(native::default_input_desktop().map_err(map_native)?)?;
-        if config.cancellation.is_cancelled() {
-            return Err(WindowsHostError::InvalidFrame(ascii_core::Error::Cancelled));
-        }
+        check_cancellation(&config.cancellation)?;
         let glyph_count = u32::try_from(config.glyph_table.glyphs().len())
             .map_err(|_| WindowsHostError::InvalidFrame(ascii_core::Error::SizeOverflow))?;
         validate_frame(
@@ -446,20 +505,21 @@ impl WindowsHost {
             })
         }
         .map_err(|_| WindowsHostError::SurfaceCreationFailed)?;
-        let adapter = instance
+        let adapter_result = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 force_fallback_adapter: false,
                 compatible_surface: Some(&bootstrap_surface),
             })
-            .await
-            .ok_or(WindowsHostError::AdapterUnavailable)?;
+            .await;
+        check_cancellation(&config.cancellation)?;
+        let adapter = adapter_result.ok_or(WindowsHostError::AdapterUnavailable)?;
         if std::thread::current().id() != owner_thread {
             return Err(WindowsHostError::WrongThread);
         }
         let mut required_limits = wgpu::Limits::downlevel_defaults();
         required_limits.max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d;
-        let (device, queue) = adapter
+        let device_result = adapter
             .request_device(
                 &wgpu::DeviceDescriptor {
                     label: Some("AsciiWall Windows wallpaper host"),
@@ -468,8 +528,9 @@ impl WindowsHost {
                 },
                 None,
             )
-            .await
-            .map_err(|_| WindowsHostError::DeviceRequestFailed)?;
+            .await;
+        check_cancellation(&config.cancellation)?;
+        let (device, queue) = device_result.map_err(|_| WindowsHostError::DeviceRequestFailed)?;
         drop(bootstrap_surface);
         if std::thread::current().id() != owner_thread {
             return Err(WindowsHostError::WrongThread);
@@ -532,6 +593,7 @@ impl WindowsHost {
         host.set_health(HostHealth::Degraded);
         host.last_session_check = Instant::now();
         require_default_input_desktop(native::default_input_desktop().map_err(map_native)?)?;
+        check_cancellation(&host.cancellation)?;
         Ok(host)
     }
 
@@ -574,22 +636,23 @@ impl WindowsHost {
         else {
             return Err(WindowsHostError::Lease(SurfaceLeaseError::RetiredLease));
         };
-        let Some(active) = self.surfaces[index].as_ref() else {
-            return Err(WindowsHostError::Lease(SurfaceLeaseError::RetiredLease));
-        };
+        let display_identity = self.surfaces[index]
+            .as_ref()
+            .ok_or(WindowsHostError::Lease(SurfaceLeaseError::RetiredLease))?
+            .hosted
+            .display
+            .identity;
         self.leases
-            .validate_present(lease, active.hosted.display.identity)
+            .validate_present(lease, display_identity)
             .map_err(WindowsHostError::Lease)?;
-        if !active.hosted.window.is_visible()
-            || active
+        let placement_matches = self.surfaces[index].as_ref().is_some_and(|active| {
+            active
                 .hosted
                 .window
-                .verify_visible_placement(
-                    active.hosted.shell_parent,
-                    active.hosted.shell_process_id,
-                )
-                .is_err()
-        {
+                .verify_present_placement(&active.hosted.shell_hierarchy)
+                .is_ok()
+        });
+        if !placement_matches {
             self.invalidate_shell();
             return Err(WindowsHostError::PlacementVerificationFailed);
         }
@@ -726,17 +789,21 @@ impl WindowsHost {
             return Err(probe_rejected_hierarchy(observation, summary));
         }
 
-        let target = native::discover_shell_target()
+        check_cancellation(&self.cancellation)?;
+        require_default_input_desktop(native::default_input_desktop().map_err(map_native)?)?;
+        let existing_owned = self.owned_windows(None);
+        let target = native::discover_shell_target_for_attach(&existing_owned, &self.cancellation)
             .map_err(|error| map_native_after_probe(error, observation, summary))?;
         if !target.process.is_alive().map_err(map_native)? {
             return Err(WindowsHostError::ShellUnavailable);
         }
         if self.shell_process.as_ref().is_some_and(|current| {
-            current.process_id() != target.process_id
-                || self.surfaces.iter().flatten().any(|active| {
-                    active.hosted.shell_parent != target.parent
-                        || active.hosted.shell_process_id != target.process_id
-                })
+            current.process_id() != target.hierarchy.process_id
+                || self
+                    .surfaces
+                    .iter()
+                    .flatten()
+                    .any(|active| active.hosted.shell_hierarchy != target.hierarchy)
         }) {
             self.invalidate_shell();
             return Err(WindowsHostError::ShellUnavailable);
@@ -744,7 +811,7 @@ impl WindowsHost {
         let window = self
             .class
             .create_surface_window(
-                target.dpi_context,
+                &target.hierarchy,
                 display_record.info.left_px,
                 display_record.info.top_px,
                 display_record.info.width_px,
@@ -776,14 +843,15 @@ impl WindowsHost {
             revision: 1,
             display: display_record.info,
             device_name: display_record.native.device_name,
-            shell_parent: target.parent,
-            shell_process_id: target.process_id,
+            shell_hierarchy: target.hierarchy,
         };
         let first_target = render_target(&hosted, None);
-        let first_outcome = self
-            .renderer
-            .present(&self.current_frame, &first_target)
-            .map_err(WindowsHostError::Renderer)?;
+        let first_outcome = self.renderer.present(&self.current_frame, &first_target);
+        if let Err(error) = check_cancellation(&self.cancellation) {
+            hosted.window.hide();
+            return Err(error);
+        }
+        let first_outcome = first_outcome.map_err(WindowsHostError::Renderer)?;
         if !matches!(
             first_outcome,
             ascii_render::PresentOutcome::Presented { .. }
@@ -797,26 +865,30 @@ impl WindowsHost {
         hosted
             .window
             .attach_to(
-                target.parent,
-                target.process_id,
+                &target.hierarchy,
                 display_record.info.left_px,
                 display_record.info.top_px,
                 display_record.info.width_px,
                 display_record.info.height_px,
             )
             .map_err(map_native)?;
+        let owned_windows = self.owned_windows(Some(&hosted.window));
         hosted
             .window
-            .verify_hidden_placement(target.parent, target.process_id)
+            .verify_hidden_placement(&target.hierarchy, &owned_windows)
             .map_err(map_native)?;
-        let revalidated = native::discover_shell_target().map_err(map_native)?;
-        if revalidated.parent != target.parent
-            || revalidated.process_id != target.process_id
+        let revalidated =
+            native::discover_shell_target_read_only(&owned_windows).map_err(map_native)?;
+        if revalidated.hierarchy != target.hierarchy
             || !target.process.is_alive().map_err(map_native)?
         {
             return Err(WindowsHostError::PlacementVerificationFailed);
         }
         drop(revalidated);
+        if let Err(error) = check_cancellation(&self.cancellation) {
+            hosted.window.hide();
+            return Err(error);
+        }
         self.ensure_session_available()?;
         let foreground_before = native::foreground_window();
 
@@ -824,13 +896,49 @@ impl WindowsHost {
             .leases
             .attach(display_record.info.identity)
             .map_err(WindowsHostError::Lease)?;
-        if let Err(error) =
+        if let Err(error) = check_cancellation(&self.cancellation) {
+            hosted.window.hide();
+            let _ = self.leases.retire(lease);
+            return Err(error);
+        }
+        let owned_windows = self.owned_windows(Some(&hosted.window));
+        let reveal_result =
             hosted
                 .window
-                .show_no_activate(target.parent, target.process_id, foreground_before)
-        {
+                .show_no_activate(&target.hierarchy, &owned_windows, foreground_before);
+        if let Err(error) = check_cancellation(&self.cancellation) {
+            hosted.window.hide();
+            let _ = self.leases.retire(lease);
+            return Err(error);
+        }
+        if let Err(error) = reveal_result {
+            hosted.window.hide();
             let _ = self.leases.retire(lease);
             return Err(map_native(error));
+        }
+        // The initial frame was presented while this HWND was hidden. Force a redraw now
+        // that it is visible; otherwise the renderer's static-frame cache can skip it.
+        self.renderer.invalidate();
+        let visible_outcome = self
+            .renderer
+            .present(&self.current_frame, &render_target(&hosted, None));
+        if let Err(error) = check_cancellation(&self.cancellation) {
+            hosted.window.hide();
+            let _ = self.leases.retire(lease);
+            return Err(error);
+        }
+        match visible_outcome {
+            Ok(ascii_render::PresentOutcome::Presented { .. }) => {}
+            Ok(_) => {
+                hosted.window.hide();
+                let _ = self.leases.retire(lease);
+                return Err(WindowsHostError::FirstFrameNotPresented);
+            }
+            Err(error) => {
+                hosted.window.hide();
+                let _ = self.leases.retire(lease);
+                return Err(WindowsHostError::Renderer(error));
+            }
         }
         if let Err(error) = self.set_wallpaper_capability(CapabilityAvailability::Available) {
             hosted.window.hide();
@@ -870,6 +978,23 @@ impl WindowsHost {
 
     fn display_records(&self) -> impl Iterator<Item = &DisplayRecord> {
         self.displays[..self.display_count].iter().flatten()
+    }
+    fn owned_windows<'a>(
+        &'a self,
+        additional: Option<&'a native::Window>,
+    ) -> [Option<&'a native::Window>; MAX_WINDOWS_HOST_DISPLAYS] {
+        let mut windows = [None; MAX_WINDOWS_HOST_DISPLAYS];
+        let mut count = 0;
+        for active in self.surfaces.iter().flatten() {
+            windows[count] = Some(&active.hosted.window);
+            count += 1;
+        }
+        if let Some(window) = additional
+            && count < MAX_WINDOWS_HOST_DISPLAYS
+        {
+            windows[count] = Some(window);
+        }
+        windows
     }
 
     fn display_snapshot(&self) -> DisplaySnapshot {
@@ -1151,17 +1276,26 @@ impl WindowsHost {
             && self.surfaces.iter().any(Option::is_some)
         {
             self.last_hierarchy_check = Instant::now();
-            let hierarchy_matches = match native::discover_shell_target() {
-                Ok(target) => {
-                    let matches = target.process.is_alive().unwrap_or(false)
-                        && self.surfaces.iter().flatten().all(|active| {
-                            active.hosted.shell_parent == target.parent
-                                && active.hosted.shell_process_id == target.process_id
-                        });
-                    drop(target);
-                    matches
+            let hierarchy_matches = {
+                let owned_windows = self.owned_windows(None);
+                match native::discover_shell_target_read_only(&owned_windows) {
+                    Ok(target) => {
+                        let matches =
+                            target.process.is_alive().unwrap_or(false)
+                                && self.surfaces.iter().flatten().all(|active| {
+                                    active.hosted.shell_hierarchy == target.hierarchy
+                                })
+                                && native::verify_owned_windows(
+                                    &target.hierarchy,
+                                    &owned_windows,
+                                    true,
+                                )
+                                .is_ok();
+                        drop(target);
+                        matches
+                    }
+                    Err(_) => false,
                 }
-                Err(_) => false,
             };
             if !hierarchy_matches {
                 self.invalidate_shell();
@@ -1226,16 +1360,21 @@ impl WindowsHost {
             self.schedule_recovery(true);
             return;
         }
-        let report = crate::probe_host();
-        let observation = report.hierarchy.observation;
-        let summary = report.hierarchy.summary;
-        let target = if observation.status == crate::ProbeStatus::Experimental
-            && observation.reason == crate::ObservationReason::ShellHierarchyObserved
-        {
-            native::discover_shell_target()
-                .map_err(|error| map_native_after_probe(error, observation, summary))
-        } else {
-            Err(probe_rejected_hierarchy(observation, summary))
+        if self.cancellation.is_cancelled() {
+            return;
+        }
+        let target = {
+            let owned_windows = self.owned_windows(None);
+            match crate::probe_host().hierarchy.observation {
+                observation
+                    if observation.status == crate::ProbeStatus::Experimental
+                        && observation.reason
+                            == crate::ObservationReason::ShellHierarchyObserved =>
+                {
+                    native::discover_shell_target_for_attach(&owned_windows, &self.cancellation)
+                }
+                _ => Err(native::NativeError::UnsupportedHierarchy),
+            }
         };
         let Ok(shell_target) = target else {
             self.invalidate_shell();
@@ -1245,11 +1384,12 @@ impl WindowsHost {
             || self
                 .shell_process
                 .as_ref()
-                .is_some_and(|process| process.process_id() != shell_target.process_id)
-            || self.surfaces.iter().flatten().any(|active| {
-                active.hosted.shell_parent != shell_target.parent
-                    || active.hosted.shell_process_id != shell_target.process_id
-            })
+                .is_some_and(|process| process.process_id() != shell_target.hierarchy.process_id)
+            || self
+                .surfaces
+                .iter()
+                .flatten()
+                .any(|active| active.hosted.shell_hierarchy != shell_target.hierarchy)
         {
             drop(shell_target);
             self.invalidate_shell();
@@ -1261,12 +1401,15 @@ impl WindowsHost {
             let Some(active) = self.surfaces[index].as_ref() else {
                 continue;
             };
-            if active
-                .hosted
-                .window
-                .verify_hidden_placement(shell_target.parent, shell_target.process_id)
-                .is_err()
-            {
+            let hidden_placement_valid = {
+                let owned_windows = self.owned_windows(None);
+                active
+                    .hosted
+                    .window
+                    .verify_hidden_placement(&shell_target.hierarchy, &owned_windows)
+                    .is_ok()
+            };
+            if !hidden_placement_valid {
                 failed = true;
                 break;
             }
@@ -1287,21 +1430,19 @@ impl WindowsHost {
                 return;
             }
             let foreground_before = native::foreground_window();
-            if active
-                .hosted
-                .window
-                .show_no_activate(
-                    shell_target.parent,
-                    shell_target.process_id,
-                    foreground_before,
-                )
-                .is_err()
-            {
+            let reveal_succeeded = {
+                let owned_windows = self.owned_windows(None);
+                active
+                    .hosted
+                    .window
+                    .show_no_activate(&shell_target.hierarchy, &owned_windows, foreground_before)
+                    .is_ok()
+            };
+            if !reveal_succeeded {
                 failed = true;
                 break;
             }
         }
-        drop(shell_target);
         if failed {
             self.invalidate_shell();
             return;
@@ -1666,6 +1807,58 @@ fn map_native(error: native::NativeError) -> WindowsHostError {
         native::NativeError::Win32 { operation, code } => {
             WindowsHostError::Win32 { operation, code }
         }
+        native::NativeError::StyleMutationFailed {
+            operation,
+            code,
+            hwnd,
+            index,
+            is_window_before,
+            is_window_after,
+            current_pid,
+            current_tid,
+            owner_pid,
+            owner_tid,
+            observed_style,
+            observed_style_readable,
+            api_return,
+        } => WindowsHostError::StyleMutationFailed {
+            operation,
+            code,
+            hwnd,
+            index,
+            is_window_before,
+            is_window_after,
+            current_pid,
+            current_tid,
+            owner_pid,
+            owner_tid,
+            observed_style,
+            observed_style_readable,
+            api_return,
+        },
+        native::NativeError::CreateWindowFailed {
+            kind,
+            code,
+            parent,
+            style,
+            extended_style,
+            left,
+            top,
+            width,
+            height,
+            stage,
+        } => WindowsHostError::CreateWindowFailed {
+            kind,
+            code,
+            parent,
+            style,
+            extended_style,
+            left,
+            top,
+            width,
+            height,
+            stage,
+        },
         native::NativeError::DisplayEnumerationFailed => WindowsHostError::DisplayEnumerationFailed,
         native::NativeError::DisplayCapacityExceeded => WindowsHostError::DisplayCapacityExceeded,
         native::NativeError::InvalidDisplayBounds => WindowsHostError::InvalidDisplayBounds,
@@ -1682,6 +1875,10 @@ fn map_native(error: native::NativeError) -> WindowsHostError {
         native::NativeError::PlacementVerificationFailed => {
             WindowsHostError::PlacementVerificationFailed
         }
+        native::NativeError::SecureDesktop => WindowsHostError::SecureDesktop,
+        native::NativeError::Cancelled => {
+            WindowsHostError::InvalidFrame(ascii_core::Error::Cancelled)
+        }
         native::NativeError::IdentityExhausted => WindowsHostError::RevisionExhausted,
     }
 }
@@ -1690,6 +1887,14 @@ fn require_default_input_desktop(is_default: bool) -> Result<(), WindowsHostErro
         Ok(())
     } else {
         Err(WindowsHostError::SecureDesktop)
+    }
+}
+
+fn check_cancellation(cancellation: &CancellationToken) -> Result<(), WindowsHostError> {
+    if cancellation.is_cancelled() {
+        Err(WindowsHostError::InvalidFrame(ascii_core::Error::Cancelled))
+    } else {
+        Ok(())
     }
 }
 
