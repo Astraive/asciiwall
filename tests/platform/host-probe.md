@@ -108,4 +108,8 @@ This documents one Explorer process restart and host-level recovery with a repla
 - Desktop icon click/selection and typing into an application: **NOT VERIFIED**.
 - Explorer shell visual recovery: **UNKNOWN / NOT VERIFIED**; only process replacement and host-level recovery were observed once.
 
-These observations do not establish a support tier or complete acceptance. Do not merge/close the PR or promote support on this evidence.
+## Probe disposition
+
+The read-only probe records experimental feasibility or a bounded failure on the named Windows build. The clear-color run recorded above failed its visible-background gate; that negative result is allowed by WND-001 and is not a successful production-placement result. The bounded absent-shell, changed-hierarchy and timeout checks passed, and no platform support tier is promoted.
+
+A later product build in [INT-001](https://github.com/Astraive/asciiwall/pull/380) displayed animated ASCII and a cursor-response ring behind the icons on the same reported Windows build. The cursor screenshot SHA-256 is `64517cd35a30e6089436a3fb8ddacf188210ba2aa6ba2511265e98833b564a4e`. This is distinct from the failed clear-color runner and does not establish focus preservation, icon input, Win+D, or visible Explorer recovery. Those are production-wallpaper acceptance gates tracked in [WND-002](https://github.com/Astraive/asciiwall/issues/171).
