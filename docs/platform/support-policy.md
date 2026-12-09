@@ -15,9 +15,11 @@ Initial development order is Windows, macOS, then selected Linux hosts. Do not p
 
 ## Capability contract
 
-Expose wallpaper-surface, pointer-position, pointer-buttons, window-rectangles, window-state, lock-state, battery-state, per-output-scale, static-wallpaper-setting, and tray-availability independently. Permission refusal is a valid normal configuration. Core rendering must not depend on global input access.
+Expose wallpaper-surface, shell-owned frame/glyph presentation, pointer-position, pointer-buttons, window-rectangles, window-state, lock-state, battery-state, per-output-scale, static-wallpaper-setting, and tray-availability independently. Permission refusal is a valid normal configuration. Core rendering must not depend on global input access.
 
 Each integration supplies its identity/version, supported capabilities, restrictions, and health. The UI displays requested versus effective behavior. For example: 'Window repulsion disabled: compositor does not expose window rectangles.' It must not show an enabled control that silently does nothing.
+
+WPH-001 defines versioned capability metadata, bounded event batches, requested/effective resolution and health-revoked surface leases. Native leases and shell-owned frame/glyph presentation are different routes. This contract is not a native adapter or production support claim.
 
 ## Linux-specific policy
 
