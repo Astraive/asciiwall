@@ -997,7 +997,10 @@ impl WindowsHost {
         windows
     }
 
-    fn display_snapshot(&self) -> DisplaySnapshot {
+    /// Read the last discovered display geometry without retiring or reallocating surfaces.
+    /// Call [`HostAdapter::poll`] to process display changes and their lease events.
+    #[must_use]
+    pub fn display_snapshot(&self) -> DisplaySnapshot {
         let mut snapshot = DisplaySnapshot::empty(self.topology_revision);
         for record in self.display_records() {
             snapshot.records[usize::from(snapshot.len)] = Some(record.info);
@@ -1740,6 +1743,7 @@ fn render_target(
         hosted.configuration.format,
         status,
     )
+    .with_preserved_glyph_aspect()
 }
 
 fn same_topology(old: &[Option<DisplayRecord>], new: &[Option<DisplayRecord>]) -> bool {

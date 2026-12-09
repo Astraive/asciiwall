@@ -14,6 +14,8 @@ Before attach, establish the intended DPI-awareness context, styles, non-activat
 
 The desktop GUI creates a visible `AsciiWall Desktop` controls window and starts `ParticleFieldGenerator` with `SceneParameters::DEFAULT` (60 Hz background motion). Its loop advances and presents changed glyph frames; pointer attraction requires the explicit opt-in described below. `wnd002-manual-check.exe` is a separate console diagnostic with a synthetic frame, not the animated GUI.
 
+The control window sizes its client area before adding the Windows frame, leaving room for the full privacy notice and buttons. Wallpaper surfaces still cover the display; the presenter fits each glyph mask without stretching it. The app reads cached display geometry after applying lease events rather than triggering another topology refresh mid-frame.
+
 `WindowsHost::new` requires the caller's UI thread, confirms the input desktop is `Default`, validates the initial frame, creates a hidden disabled controller HWND, and requests a WGPU device compatible with a temporary surface for that HWND. No wallpaper surface is created until `attach`.
 
 `displays` performs a complete bounded `EnumDisplayMonitors` pass under per-monitor DPI awareness. The fixed-capacity public snapshot reports physical-pixel geometry and opaque local monitor identities, not HWNDs or OS device names. Topology is re-enumerated periodically and on display-change messages; message dimensions alone are never treated as a topology.
@@ -115,7 +117,9 @@ Cursor retest GUI: `D:/tmp/asciiwall-cursor-halo/asciiwall-desktop.exe`, SHA-256
 
 The user reported no cursor response with the ring build. That version depended on incoming Raw Input messages for absolute coordinates and discarded valid positions when the separate button feed was unavailable. The independent physical-position sampler and per-feed admission remove those dependencies. The native cause on the user's machine was not measured.
 
-Independent cursor sampler build: `D:/tmp/asciiwall-cursor-sampling/asciiwall-desktop.exe`, SHA-256 `15ed940bfbc9c1efd859f934cc0b204ff245a20a6cba1e39ea84ab16e2830f80`. Windows x64 platform and desktop tests (79 total), strict Clippy, and the optimized build passed. Native cursor response remains unverified.
+Independent cursor sampler build: `D:/tmp/asciiwall-cursor-sampling/asciiwall-desktop.exe`, SHA-256 `15ed940bfbc9c1efd859f934cc0b204ff245a20a6cba1e39ea84ab16e2830f80`. Windows x64 platform and desktop tests (79 total), strict Clippy, and the optimized build passed. The user confirmed cursor response and shared a screenshot showing the cyan ring behind the desktop icons. The same screenshot showed clipped privacy copy; it did not establish live resolution-switch, mixed-DPI, or multi-monitor recovery.
+
+Resolution retest GUI: `D:/tmp/asciiwall-resolution/asciiwall-desktop.exe`, SHA-256 `4ae13abe0e94e387664381dba8def4ab72d6985475965731552393c1d075abe2`. The hidden Win32 control test measured the actual privacy label, and Vulkan pixel readback validated glyph fitting on wide and tall targets. Windows platform and desktop tests (80 total), strict Clippy, and the optimized build passed. Live resolution changes and mixed-DPI monitor moves still need a desktop retest.
 
 ## INT-001 implementation record (not native acceptance)
 

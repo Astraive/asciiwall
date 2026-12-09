@@ -30,17 +30,17 @@ mod desktop {
         SnapshotCapabilities,
     };
     use windows_sys::Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{COLOR_WINDOW, HBRUSH},
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
-            BN_CLICKED, BS_PUSHBUTTON, CREATESTRUCTW, CreateWindowExW, DefWindowProcW,
-            DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetWindowLongPtrW, MB_ICONERROR, MB_OK,
-            MSG, MessageBoxW, PM_REMOVE, PeekMessageW, RegisterClassExW, SW_SHOW,
-            SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE, WM_COMMAND,
-            WM_CREATE, WM_DESTROY, WM_ENDSESSION, WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION,
-            WNDCLASSEXW, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOPARENTNOTIFY, WS_OVERLAPPEDWINDOW,
-            WS_TABSTOP, WS_VISIBLE,
+            AdjustWindowRectEx, BN_CLICKED, BS_PUSHBUTTON, CREATESTRUCTW, CreateWindowExW,
+            DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetWindowLongPtrW,
+            MB_ICONERROR, MB_OK, MSG, MessageBoxW, PM_REMOVE, PeekMessageW, RegisterClassExW,
+            SW_SHOW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE,
+            WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ENDSESSION, WM_NCCREATE, WM_NCDESTROY,
+            WM_QUERYENDSESSION, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
+            WS_EX_NOPARENTNOTIFY, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
         },
     };
 
@@ -51,11 +51,13 @@ mod desktop {
     const MAX_WORK_UNITS: u64 = 1_000_000_000;
     const SCENE_COLUMNS: u32 = 120;
     const SCENE_ROWS: u32 = 68;
-    const WINDOW_WIDTH: i32 = 460;
-    const WINDOW_HEIGHT: i32 = 220;
+    const CONTROL_STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    const CONTROL_CLIENT_WIDTH: i32 = 452;
+    const CONTROL_CLIENT_HEIGHT: i32 = 184;
     const PAUSE_CONTROL_ID: u16 = 1001;
     const STOP_CONTROL_ID: u16 = 1002;
     const POINTER_CONTROL_ID: u16 = 1003;
+    const PRIVACY_LABEL_ID: u16 = 1004;
 
     pub fn run() -> Result<(), Box<dyn Error>> {
         let font_path = match std::env::args_os().nth(1) {
@@ -112,6 +114,7 @@ mod desktop {
         )?;
 
         let mut controls = ControlWindow::new()?;
+        unsafe { ShowWindow(controls.hwnd, SW_SHOW) };
         let mut host = pollster::block_on(WindowsHost::new(WindowsHostConfig::new(
             Arc::clone(&glyph_table),
             Arc::clone(&initial_frame),
@@ -849,7 +852,9 @@ mod desktop {
             let topology_check_due = Instant::now().saturating_duration_since(last_topology_check)
                 >= Duration::from_secs(1);
             if topology_lifecycle_changed || topology_check_due {
-                let displays = host.displays()?;
+                // Poll owns topology mutations. Reading the snapshot cannot retire the leases
+                // just reconciled above before this iteration presents against them.
+                let displays = host.display_snapshot();
                 last_topology_check = Instant::now();
                 let revision_changed =
                     topology_revision_changed(current_generation, displays.revision());
@@ -1058,6 +1063,14 @@ mod desktop {
         state: Box<ControlWindowState>,
     }
 
+    fn pointer_observation_label(enabled: bool) -> &'static str {
+        if enabled {
+            "Disable global pointer and mouse buttons"
+        } else {
+            "Enable global pointer and mouse buttons"
+        }
+    }
+
     impl ControlWindow {
         fn new() -> io::Result<Self> {
             let class = WindowClass::new()?;
@@ -1068,16 +1081,25 @@ mod desktop {
                 alive: false,
             });
             let title = wide("AsciiWall Desktop");
+            let mut bounds = RECT {
+                left: 0,
+                top: 0,
+                right: CONTROL_CLIENT_WIDTH,
+                bottom: CONTROL_CLIENT_HEIGHT,
+            };
+            if unsafe { AdjustWindowRectEx(&mut bounds, CONTROL_STYLE, 0, WS_EX_APPWINDOW) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
             let hwnd = unsafe {
                 CreateWindowExW(
                     WS_EX_APPWINDOW,
                     class.name.as_ptr(),
                     title.as_ptr(),
-                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    CONTROL_STYLE,
                     100,
                     100,
-                    WINDOW_WIDTH,
-                    WINDOW_HEIGHT,
+                    bounds.right - bounds.left,
+                    bounds.bottom - bounds.top,
                     null_mut(),
                     null_mut(),
                     class.instance,
@@ -1086,9 +1108,6 @@ mod desktop {
             };
             if hwnd.is_null() {
                 return Err(io::Error::last_os_error());
-            }
-            unsafe {
-                ShowWindow(hwnd, SW_SHOW);
             }
             Ok(Self { class, hwnd, state })
         }
@@ -1107,11 +1126,7 @@ mod desktop {
 
         fn set_pointer_observation_enabled(&mut self, enabled: bool) {
             self.state.playback.pointer_observation_enabled = enabled;
-            let text = wide(if enabled {
-                "Disable global pointer + button observation"
-            } else {
-                "Enable global passive pointer + mouse-button observation"
-            });
+            let text = wide(pointer_observation_label(enabled));
             unsafe { SetWindowTextW(self.state.pointer_button, text.as_ptr()) };
         }
 
@@ -1173,12 +1188,12 @@ mod desktop {
                 let instance = unsafe { GetModuleHandleW(null()) };
                 let label_class = wide("STATIC");
                 let label = wide(
-                    "Global pointer/button observation is OFF by default; opt in to enable.\r\nNo keyboard capture or screenshots.\r\nNo input injection or replay.",
+                    "Global pointer and mouse-button observation is optional.\r\nNo keyboard capture or screenshots.\r\nNo input injection or replay.",
                 );
                 let button_class = wide("BUTTON");
                 let pause_text = wide("Pause");
                 let stop_text = wide("Stop and exit");
-                let pointer_text = wide("Enable global passive pointer + mouse-button observation");
+                let pointer_text = wide(pointer_observation_label(false));
                 let label_window = unsafe {
                     CreateWindowExW(
                         WS_EX_NOPARENTNOTIFY,
@@ -1188,9 +1203,9 @@ mod desktop {
                         16,
                         16,
                         420,
-                        54,
+                        66,
                         hwnd,
-                        null_mut(),
+                        PRIVACY_LABEL_ID as usize as _,
                         instance,
                         null_mut(),
                     )
@@ -1202,7 +1217,7 @@ mod desktop {
                         pointer_text.as_ptr(),
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
                         16,
-                        76,
+                        88,
                         420,
                         32,
                         hwnd,
@@ -1218,7 +1233,7 @@ mod desktop {
                         pause_text.as_ptr(),
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
                         16,
-                        120,
+                        132,
                         120,
                         32,
                         hwnd,
@@ -1234,7 +1249,7 @@ mod desktop {
                         stop_text.as_ptr(),
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
                         152,
-                        120,
+                        132,
                         140,
                         32,
                         hwnd,
@@ -1269,11 +1284,7 @@ mod desktop {
                     POINTER_CONTROL_ID => {
                         let enabled =
                             unsafe { (*state_pointer).playback.toggle_pointer_observation() };
-                        let text = wide(if enabled {
-                            "Disable global pointer + button observation"
-                        } else {
-                            "Enable global passive pointer + mouse-button observation"
-                        });
+                        let text = wide(pointer_observation_label(enabled));
                         let pointer_button = unsafe { (*state_pointer).pointer_button };
                         unsafe { SetWindowTextW(pointer_button, text.as_ptr()) };
                         0
@@ -1347,6 +1358,41 @@ mod desktop {
         use ascii_scene::NormalizedPoint;
         use ascii_scene::{ApprovedSnapshots, NormalizedButtonEvent};
         use std::time::Duration;
+
+        #[test]
+        fn native_privacy_label_fits_its_client_area() {
+            use super::{ControlWindow, PRIVACY_LABEL_ID, RECT};
+            use windows_sys::Win32::{
+                Graphics::Gdi::{DT_CALCRECT, DT_WORDBREAK, DrawTextW, GetDC, ReleaseDC},
+                UI::WindowsAndMessaging::{GetClientRect, GetDlgItem, GetWindowTextW},
+            };
+
+            let controls = ControlWindow::new().unwrap();
+            let label = unsafe { GetDlgItem(controls.hwnd, i32::from(PRIVACY_LABEL_ID)) };
+            assert!(!label.is_null());
+            let mut text = [0_u16; 256];
+            let chars = unsafe { GetWindowTextW(label, text.as_mut_ptr(), text.len() as i32) };
+            assert!(chars > 0);
+            let mut measured = RECT::default();
+            assert_ne!(unsafe { GetClientRect(label, &mut measured) }, 0);
+            let available_height = measured.bottom - measured.top;
+            let dc = unsafe { GetDC(label) };
+            assert!(!dc.is_null());
+            let required_height = unsafe {
+                DrawTextW(
+                    dc,
+                    text.as_ptr(),
+                    chars,
+                    &mut measured,
+                    DT_CALCRECT | DT_WORDBREAK,
+                )
+            };
+            unsafe { ReleaseDC(label, dc) };
+            assert!(
+                (1..=available_height).contains(&required_height),
+                "privacy copy needs {required_height}px; label has {available_height}px"
+            );
+        }
 
         fn fixture_host() -> HostIdentity {
             HostIdentity::new(
