@@ -105,6 +105,7 @@ mod desktop {
         let initial_frame = build_ascii_frame(
             scene.frame(),
             scene_dimensions,
+            None,
             &frame_context,
             next_frame_id,
             scene.simulation_step_count(),
@@ -321,9 +322,58 @@ mod desktop {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "scene glyph is missing"))
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct CursorHalo {
+        column: usize,
+        row: usize,
+    }
+
+    impl CursorHalo {
+        fn at(point: NormalizedPoint, dimensions: SceneDimensions) -> Self {
+            Self {
+                column: ((u32::from(point.x_q16()) * dimensions.columns()) >> 16) as usize,
+                row: ((u32::from(point.y_q16()) * dimensions.rows()) >> 16) as usize,
+            }
+        }
+
+        fn covers(self, column: usize, row: usize) -> bool {
+            let horizontal = self.column.abs_diff(column);
+            match self.row.abs_diff(row) {
+                0 | 1 => horizontal == 5,
+                2 => horizontal == 4,
+                3 => horizontal <= 3,
+                _ => false,
+            }
+        }
+    }
+
+    fn styled_cells(
+        characters: &[char],
+        columns: usize,
+        glyphs: SceneGlyphs,
+        halo: Option<CursorHalo>,
+    ) -> impl Iterator<Item = io::Result<AsciiCell>> + '_ {
+        let accent = AsciiCell::new(glyphs.plus, [80, 255, 229, 255], [0, 50, 59, 255]);
+        characters
+            .chunks(columns)
+            .enumerate()
+            .flat_map(move |(row, line)| {
+                line.iter().enumerate().map(move |(column, &character)| {
+                    glyphs.index(character).map(|glyph| {
+                        if halo.is_some_and(|halo| halo.covers(column, row)) {
+                            accent
+                        } else {
+                            AsciiCell::new(glyph, [224, 238, 255, 255], [0, 0, 0, 255])
+                        }
+                    })
+                })
+            })
+    }
+
     fn build_ascii_frame(
         characters: &[char],
         dimensions: SceneDimensions,
+        halo: Option<CursorHalo>,
         context: &FrameContext<'_>,
         frame_id: u64,
         simulation_step: u64,
@@ -342,12 +392,13 @@ mod desktop {
         cells
             .try_reserve_exact(characters.len())
             .map_err(|_| ascii_core::Error::AllocationFailed)?;
-        for &character in characters {
-            cells.push(AsciiCell::new(
-                context.glyphs.index(character)?,
-                [224, 238, 255, 255],
-                [0, 0, 0, 255],
-            ));
+        for cell in styled_cells(
+            characters,
+            dimensions.columns() as usize,
+            context.glyphs,
+            halo,
+        ) {
+            cells.push(cell?);
         }
         let frame_id_duration = u64::from(SceneParameters::DEFAULT.simulation_hz());
         let pts_us = simulation_step
@@ -376,11 +427,16 @@ mod desktop {
 
     fn has_visible_change(
         characters: &[char],
+        dimensions: SceneDimensions,
+        halo: Option<CursorHalo>,
         previous: &AsciiFrame,
         glyphs: SceneGlyphs,
     ) -> io::Result<bool> {
-        for (character, cell) in characters.iter().zip(previous.cells()) {
-            if glyphs.index(*character)? != cell.glyph() {
+        for (next, previous) in
+            styled_cells(characters, dimensions.columns() as usize, glyphs, halo)
+                .zip(previous.cells())
+        {
+            if next? != *previous {
                 return Ok(true);
             }
         }
@@ -740,6 +796,7 @@ mod desktop {
         let mut last_topology_check = Instant::now();
         let mut current_generation = topology.generation();
         let mut last_paused = controls.is_paused();
+        let mut presented_halo = None;
         while !controls.is_stopped() {
             controls.pump_messages();
             if controls.pointer_observation_enabled() != observer.is_some() {
@@ -825,8 +882,9 @@ mod desktop {
                 poll_pointer_feed(active, pointer, topology, current_generation);
             }
             let now = Instant::now();
-            if paused {
+            let (refreshed, halo) = if paused {
                 last_update = now;
+                (false, None)
             } else {
                 let elapsed = now.saturating_duration_since(last_update);
                 last_update = now;
@@ -839,35 +897,47 @@ mod desktop {
                     [NormalizedButtonEvent::new(0, false); MAX_POINTER_TRANSITIONS];
                 let button_count = fill_pointer_button_events(&step, &mut button_events);
                 let snapshots = approved_pointer_snapshots(&step, &button_events[..button_count]);
+                let halo = snapshots
+                    .pointer_position()
+                    .map(|point| CursorHalo::at(point, scene.dimensions()));
                 let report = scene.advance(elapsed, &snapshots)?;
                 if report.simulation_steps() > 0 {
                     pointer.consume_step();
                 }
-                if report.output_refreshed()
-                    && has_visible_change(scene.frame(), current_frame, context.glyphs)?
-                {
-                    *next_frame_id = next_frame_id
-                        .checked_add(1)
-                        .ok_or_else(|| io::Error::other("frame identifier exhausted"))?;
-                    let next_frame = build_ascii_frame(
-                        scene.frame(),
-                        scene.dimensions(),
-                        context,
-                        *next_frame_id,
-                        scene.simulation_step_count(),
-                    )?;
-                    for &lease in leases.iter() {
-                        if let Err(error) = host.present(lease, Arc::clone(&next_frame)) {
-                            return Err(host_failure_context(
-                                host,
-                                "animated-frame presentation",
-                                error,
-                            )
-                            .into());
-                        }
+                (report.output_refreshed(), halo)
+            };
+            if (refreshed || halo != presented_halo)
+                && has_visible_change(
+                    scene.frame(),
+                    scene.dimensions(),
+                    halo,
+                    current_frame,
+                    context.glyphs,
+                )?
+            {
+                *next_frame_id = next_frame_id
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("frame identifier exhausted"))?;
+                let next_frame = build_ascii_frame(
+                    scene.frame(),
+                    scene.dimensions(),
+                    halo,
+                    context,
+                    *next_frame_id,
+                    scene.simulation_step_count(),
+                )?;
+                for &lease in leases.iter() {
+                    if let Err(error) = host.present(lease, Arc::clone(&next_frame)) {
+                        return Err(host_failure_context(
+                            host,
+                            "animated-frame presentation",
+                            error,
+                        )
+                        .into());
                     }
-                    *current_frame = next_frame;
                 }
+                *current_frame = next_frame;
+                presented_halo = halo;
             }
             std::thread::sleep(Duration::from_millis(8));
         }
@@ -1253,10 +1323,11 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::{
-            MAX_ASCII_FRAME_BYTES, ParticleFieldGenerator, PlaybackState, SCENE_COLUMNS,
-            SCENE_ROWS, SceneDimensions, SceneParameters, SceneResourceBudget, SceneRuntime,
-            approved_pointer_snapshots, detach_all, fill_pointer_button_events, new_lease_set,
-            pointer_sample_is_fresh, reduce_lease_events, replace_leases_from_snapshot,
+            CursorHalo, MAX_ASCII_FRAME_BYTES, ParticleFieldGenerator, PlaybackState,
+            SCENE_COLUMNS, SCENE_ROWS, SceneDimensions, SceneGlyphs, SceneParameters,
+            SceneResourceBudget, SceneRuntime, approved_pointer_snapshots, detach_all,
+            fill_pointer_button_events, new_lease_set, pointer_sample_is_fresh,
+            reduce_lease_events, replace_leases_from_snapshot, styled_cells,
             topology_refresh_required, topology_revision_changed,
         };
         use ascii_core::{Generation, MonitorFallbackMatch, MonitorId, MonitorIdentity};
@@ -1266,6 +1337,7 @@ mod desktop {
             MAX_WINDOWS_HOST_DISPLAYS, PointerButton, PointerInputSource, PointerInteraction,
             PointerLocation, SurfaceLeaseRegistry, SurfaceRetirementReason,
         };
+        use ascii_scene::NormalizedPoint;
         use ascii_scene::{ApprovedSnapshots, NormalizedButtonEvent};
         use std::time::Duration;
 
@@ -1413,6 +1485,44 @@ mod desktop {
             }
             assert_ne!(interactive.frame(), initial);
             assert_ne!(interactive.frame(), baseline.frame());
+        }
+
+        #[test]
+        fn cursor_halo_moves_and_clips_over_unchanged_scene() {
+            let dimensions = SceneDimensions::new(24, 12).unwrap();
+            let glyphs = SceneGlyphs {
+                space: 0,
+                dot: 1,
+                plus: 2,
+                star: 3,
+            };
+            // The underlying '+' makes this exercise color as well as glyph changes.
+            let scene = ['+'; 24 * 12];
+            let render = |halo| {
+                styled_cells(&scene, 24, glyphs, halo)
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
+            };
+            let plain = render(None);
+            let center = render(Some(CursorHalo::at(
+                NormalizedPoint::new(32768, 32768),
+                dimensions,
+            )));
+            assert_ne!(center[3 * 24 + 12], plain[3 * 24 + 12]);
+            assert_eq!(center[3 * 24 + 12].glyph(), plain[3 * 24 + 12].glyph());
+            assert_eq!(center[6 * 24 + 12], plain[6 * 24 + 12]);
+
+            let corner = render(Some(CursorHalo::at(
+                NormalizedPoint::new(u16::MAX, u16::MAX),
+                dimensions,
+            )));
+            assert_eq!(corner[3 * 24 + 12], plain[3 * 24 + 12]);
+            assert_ne!(corner[8 * 24 + 23], plain[8 * 24 + 23]);
+            assert_eq!(
+                corner[8 * 24],
+                plain[8 * 24],
+                "must not wrap across the desktop"
+            );
         }
 
         #[test]
