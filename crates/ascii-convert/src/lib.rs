@@ -17,7 +17,7 @@ pub use color::{
 };
 pub use density::{
     ConversionSettings, DensityConversion, DensityConversionError, GridSizing, convert_density,
-    convert_density_detailed,
+    convert_density_detailed, preflight_sampling,
 };
 pub use font::{
     GlyphConfig, GlyphRecord, GlyphRepertoire, GlyphTable, build_glyph_table,
@@ -26,5 +26,5 @@ pub use font::{
 pub use glyphs::{Centroid, EdgeOrientation, GlyphBounds, GlyphMetrics};
 pub use sampling::{
     CropRect, FitMode, FitTransform, PatchDescriptors, PatchDimensions, QualityPatches,
-    SamplingFilter, SamplingIdentity, SamplingOptions, SamplingRect,
+    SamplingFilter, SamplingIdentity, SamplingOptions, SamplingPreflight, SamplingRect,
 };

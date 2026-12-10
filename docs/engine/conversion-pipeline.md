@@ -23,6 +23,20 @@ Normalize orientation, alpha interpretation, color transfer, and range first; ap
 
 Optional quality patches contain validated row-major per-cell linear-luminance samples (each dimension 1–64, at most 4096 values per cell) and mean-luminance/mean-absolute finite-difference descriptors. The stable sampling identity includes resolved source/display geometry, grid and cell dimensions, filter, and patch dimensions. The aggregate operation preflights normalized/input/patch byte bounds and total normalization, matching, sampling, patch-initialization/descriptor, and frame-validation work before allocating patch or output storage.
 
+`ascii_convert::preflight_sampling` returns the resolved grid, fit transform, and sampling identity
+before conversion, so a caller can include the identity in a prospective cache lookup. It shares
+density conversion's early checks for cancellation, glyph-table identity and count, raster
+dimensions, orientation, format, alpha and color metadata, row-stride and extent arithmetic, fit
+geometry, and per-operation frame-byte, aggregate raster-byte, and work limits.
+
+Preflight does not read pixel contents, reserve shared normalized-raster resources, or allocate
+conversion output. Normalization still checks the actual backing length, normalized allocation
+layout, and pixel values, and reserves shared resources. Conversion performs sampling, matching,
+and final frame validation. Sampling identity is only one component of a
+[conversion cache key](../architecture/storage-and-cache.md#cache-identity); it does not identify
+source contents, glyphs, colors, or pipeline versions. This API does not wire up runtime caching
+or preview.
+
 A fast mode uses calibrated glyph coverage. A quality mode shortlists masks by coverage and edge orientation, then minimizes bounded reconstruction error. A contour mode emphasizes structure and intentionally discards low-contrast texture; it must not be sold as universally more faithful.
 
 ## Parallelism

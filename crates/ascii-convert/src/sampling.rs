@@ -492,6 +492,37 @@ impl SamplingIdentity {
     }
 }
 
+/// Resolved grid, transform, and sampling identity, without a converted frame.
+///
+/// The identity describes only sampling. It is one component of a conversion cache key,
+/// not a substitute for source content, font, palette, or pipeline identities.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SamplingPreflight {
+    grid_size: GridSize,
+    transform: FitTransform,
+    identity: SamplingIdentity,
+}
+
+impl SamplingPreflight {
+    /// Returns the resolved output cell grid.
+    #[must_use]
+    pub const fn grid_size(&self) -> GridSize {
+        self.grid_size
+    }
+
+    /// Returns the exact source/display mapping used by density sampling.
+    #[must_use]
+    pub const fn transform(&self) -> FitTransform {
+        self.transform
+    }
+
+    /// Returns the stable identity of the resolved sampling geometry and policy.
+    #[must_use]
+    pub const fn sampling_identity(&self) -> SamplingIdentity {
+        self.identity
+    }
+}
+
 /// Per-cell luminance and mean absolute horizontal/vertical finite-difference descriptors.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PatchDescriptors {
@@ -668,24 +699,19 @@ fn zero_fill_patch_values(
 }
 
 /// Internal, fully preflighted geometry and sampling identity for one conversion.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub(crate) struct SamplingPlan {
-    transform: FitTransform,
+    preflight: SamplingPreflight,
     options: SamplingOptions,
-    identity: SamplingIdentity,
 }
 
 impl SamplingPlan {
-    pub(crate) const fn transform(self) -> FitTransform {
-        self.transform
-    }
-
-    pub(crate) const fn identity(self) -> SamplingIdentity {
-        self.identity
+    pub(crate) const fn preflight(&self) -> &SamplingPreflight {
+        &self.preflight
     }
 
     pub(crate) fn allocate_patches(
-        self,
+        &self,
         cell_count: usize,
         cancellation: &CancellationToken,
     ) -> Result<Option<QualityPatches>, Error> {
@@ -707,7 +733,7 @@ impl SamplingPlan {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn sample_cell(
-        self,
+        &self,
         raster: &NormalizedRaster,
         column: u32,
         row: u32,
@@ -790,7 +816,7 @@ impl SamplingPlan {
 
     #[allow(clippy::too_many_arguments)]
     fn sample_rect(
-        self,
+        &self,
         raster: &NormalizedRaster,
         display_x0: f64,
         display_y0: f64,
@@ -800,17 +826,16 @@ impl SamplingPlan {
         cancellation: &CancellationToken,
         work: &mut u64,
     ) -> Result<f64, Error> {
+        let transform = &self.preflight.transform;
         match self.options.filter {
             SamplingFilter::Nearest => {
                 let display_x = (display_x0 + display_x1) * 0.5;
                 let display_y = (display_y0 + display_y1) * 0.5;
-                let (source_x, source_y) = self
-                    .transform
-                    .source_point_for_display(display_x, display_y);
-                if source_x < self.transform.source_rect.x
-                    || source_y < self.transform.source_rect.y
-                    || source_x > self.transform.source_rect.right()
-                    || source_y > self.transform.source_rect.bottom()
+                let (source_x, source_y) = transform.source_point_for_display(display_x, display_y);
+                if source_x < transform.source_rect.x
+                    || source_y < transform.source_rect.y
+                    || source_x > transform.source_rect.right()
+                    || source_y > transform.source_rect.bottom()
                     || source_x < 0.0
                     || source_y < 0.0
                     || source_x > f64::from(raster.width())
@@ -836,8 +861,8 @@ impl SamplingPlan {
                 Ok(pixel_luminance(raster.pixels()[index], background))
             }
             SamplingFilter::Box => {
-                let source_rect = self.transform.source_rect;
-                let display_rect = self.transform.display_rect;
+                let source_rect = transform.source_rect;
+                let display_rect = transform.display_rect;
                 let source_origin_x = source_rect.x.floor() as u32;
                 let source_origin_y = source_rect.y.floor() as u32;
                 let source_fraction_x = source_rect.x - f64::from(source_origin_x);
@@ -868,7 +893,7 @@ impl SamplingPlan {
                     )?;
                     return sample_collapsed_box_footprint(
                         raster,
-                        self.transform,
+                        *transform,
                         display_sample,
                         background,
                         cancellation,
@@ -1435,9 +1460,12 @@ pub(crate) fn prepare_sampling(
 
     let identity = sampling_identity(transform, grid, cell_width, cell_height, options);
     Ok(SamplingPlan {
-        transform,
+        preflight: SamplingPreflight {
+            grid_size: grid,
+            transform,
+            identity,
+        },
         options,
-        identity,
     })
 }
 
