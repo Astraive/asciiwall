@@ -72,6 +72,11 @@ their validated immutable content plus registry update.
 The failure hooks model returned in-process errors; they do not establish process-kill or OS power-loss
 recovery guarantees. Parent-directory sync is implemented on Unix and is a no-op on other targets.
 
+The transactions above describe the generic COR-008 storage API. The CFG-001 typed settings
+controller instead owns its canonical TOML format, per-file lock, and `.bak` recovery path
+([validation and migrations](../settings/validation-and-migrations.md#cfg-001-implementation-boundary)).
+The two APIs are not integrated and must not independently write to the same settings path.
+
 ## Eviction
 
 A cache root uses a marked cache-owned subdirectory; generated-looking filenames at the root or in

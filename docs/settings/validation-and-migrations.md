@@ -10,7 +10,7 @@ Reject unknown configuration keys unless they occur inside an explicitly namespa
 
 Keep the last valid saved configuration and an explicit migration backup. Write to a same-directory temporary file, flush as appropriate, then atomically replace. Preserve restrictive local permissions. Disk-full errors keep the old file and show an actionable message.
 
-A corrupted main config starts in safe mode with defaults and a repair prompt. It must not delete library entries. On startup, validate the last wallpaper before enabling it; repeated failures suppress automatic restore.
+A supported-schema document whose recognized settings fail type, range, or cross-field validation may start with registry defaults in `RepairRequired`; that state permits only explicit repair. Future-schema, oversized, limit-exceeding, or otherwise unclassifiable documents open read-only and preserve their original bytes. Safe mode must not delete library entries. On startup, validate the last wallpaper before enabling it; repeated failures suppress automatic restore.
 
 ## Versioning
 
@@ -29,3 +29,17 @@ The controller owns active configuration. CLI and UI changes use a revision prec
 ## Tests
 
 Property-test range boundaries, overflow, nesting, duplicate keys, invalid UTF-8, unsupported versions, lost disk space, interrupted writes, stale revisions, and rollback. Golden migration fixtures include old defaults and explicit user overrides so upgrades do not erase intentional customization.
+
+## CFG-001 implementation boundary
+
+`ascii-config` owns typed descriptors, P/A/O/S layer authority, requested/effective resolution, validation, immutable snapshots, revisioned batch updates, and schema migration. `Registry::empty()` is the foundation default. Domain descriptors and their source-documented defaults remain assigned to CFG-004 through CFG-016; the proposed 172-key registry is not populated by this crate.
+
+The consumer chooses the path to `settings.toml`. Schema 2 uses the closed envelope `schema_version`, `revision`, and an inline `settings = { ... }` table with quoted dotted scalar keys. The decoder also accepts `[settings]` table input. It rejects unknown root fields and setting keys, invalid UTF-8, duplicate keys, non-finite numbers, unsupported older versions, and invalid scalar structures. The limits are 256 KiB, 16 levels of nesting, and 4,096 setting entries in addition to the two envelope assignments. There is no extension namespace.
+
+The `SettingsController` compares the expected revision and current bytes and serializes durable writes under a per-file OS lock. It syncs a same-directory temporary file, atomically publishes it, and syncs the parent directory where supported. On Unix, first publication uses a native no-replace operation where supported, then a no-replace hard-link fallback; it fails if neither operation is available. On Windows, first publication applies a restrictive DACL before publishing the file, and replacement uses `ReplaceFileW` to preserve the existing DACL. The controller publishes no candidate snapshot on a failed write. A failure after replacement either restores the old bytes or reports an indeterminate commit. `.bak` retains the previous valid bytes; explicit repair archives the replaced bytes without changing that backup.
+
+A bounded recovery scan permits explicit repair of malformed current-schema TOML or missing/invalid revisions only when it recognizes every setting key and can confirm the schema. Explicit repair resets settings and advances the stored revision, treating an absent or invalid revision as zero. Unknown keys, future schemas, invalid UTF-8, limit breaches, and unknown schemas stay read-only. Repair does not touch library content.
+
+No desktop or CLI consumer is wired, including startup restore and CLI `--config`. The `RestoreFailureState` API validates the candidate and suppresses retries; the host would need to persist that state and report activation or resource-preparation failures. The separate COR-008 generic storage API remains unchanged. It uses `.last-good` and a different lock; consumers must not use both APIs to write the same file.
+
+The focused suites (`cargo test --locked -p ascii-config`) exercise authority, endpoint and overflow validation, requested/effective constraints, parser bounds, synthetic migration and override preservation, concurrent revisions, batch rollback, repair and backup restore, and injected storage failures. Synthetic fixtures do not establish deployed historical-schema compatibility. Injected storage failures do not establish process-kill or power-loss recovery. Windows ACL regressions cover specific first-write and raced-publication paths, not broader native ACL acceptance. These gaps and the domain and consumer work above remain open; this implementation does not establish full CFG-001 or M1 acceptance.
