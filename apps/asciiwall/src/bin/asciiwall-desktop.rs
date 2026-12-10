@@ -14,43 +14,50 @@ mod desktop {
 
     use ascii_convert::{GlyphConfig, GlyphRepertoire, GlyphTable, build_glyph_table};
     use ascii_core::{
-        AsciiCell, AsciiFrame, Budget, CancellationToken, FrameMetadata, GlyphTableId,
+        AsciiCell, AsciiFrame, Budget, CancellationToken, FrameMetadata, Generation, GlyphTableId,
+        coordinates::{DisplayRoutingMode, OutputRotation, TopologySnapshot},
     };
     use ascii_platform::{
-        HostAdapter, HostEvent, HostEventBatch, HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS,
-        SurfaceLease, WindowsHost, WindowsHostConfig,
+        CapabilityFeature, CapabilityScope, Confidence, FeedEvent, HostAdapter, HostEvent,
+        HostEventBatch, HostStateSnapshot, MAX_POINTER_TRANSITIONS, MAX_WINDOWS_HOST_DISPLAYS,
+        PointerInputSource, PointerInteraction, PointerStep, SurfaceLease, WindowsDisplayError,
+        WindowsHost, WindowsHostConfig, WindowsObserver, WindowsObserverConsent,
+        WindowsOutputBounds, WindowsOutputDescriptor, build_windows_topology,
     };
     use ascii_scene::{
-        ApprovedSnapshots, ParticleFieldGenerator, SceneDimensions, SceneParameters,
-        SceneResourceBudget, SceneRuntime,
+        ApprovedSnapshots, NormalizedButtonEvent, NormalizedPoint, ParticleFieldGenerator,
+        SceneDimensions, SceneParameters, SceneResourceBudget, SceneRuntime, SnapshotCandidates,
+        SnapshotCapabilities,
     };
     use windows_sys::Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{COLOR_WINDOW, HBRUSH},
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
-            BN_CLICKED, BS_PUSHBUTTON, CREATESTRUCTW, CreateWindowExW, DefWindowProcW,
-            DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetWindowLongPtrW, MB_ICONERROR, MB_OK,
-            MSG, MessageBoxW, PM_REMOVE, PeekMessageW, RegisterClassExW, SW_SHOW,
-            SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE, WM_COMMAND,
-            WM_CREATE, WM_DESTROY, WM_ENDSESSION, WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION,
-            WNDCLASSEXW, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOPARENTNOTIFY, WS_OVERLAPPEDWINDOW,
-            WS_TABSTOP, WS_VISIBLE,
+            AdjustWindowRectEx, BN_CLICKED, BS_PUSHBUTTON, CREATESTRUCTW, CreateWindowExW,
+            DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetWindowLongPtrW,
+            MB_ICONERROR, MB_OK, MSG, MessageBoxW, PM_REMOVE, PeekMessageW, RegisterClassExW,
+            SW_SHOW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE,
+            WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ENDSESSION, WM_NCCREATE, WM_NCDESTROY,
+            WM_QUERYENDSESSION, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
+            WS_EX_NOPARENTNOTIFY, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
         },
     };
 
     const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
     const MAX_GLYPH_RASTER_BYTES: u64 = 32 * 1024 * 1024;
-    const MAX_ASCII_FRAME_BYTES: u64 = 256 * 1024;
+    const MAX_ASCII_FRAME_BYTES: u64 = 512 * 1024;
     const MAX_SCENE_RUNTIME_BYTES: u64 = 1024 * 1024;
     const MAX_WORK_UNITS: u64 = 1_000_000_000;
     const SCENE_COLUMNS: u32 = 120;
     const SCENE_ROWS: u32 = 68;
-    const WINDOW_WIDTH: i32 = 390;
-    const WINDOW_HEIGHT: i32 = 160;
+    const CONTROL_STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    const CONTROL_CLIENT_WIDTH: i32 = 452;
+    const CONTROL_CLIENT_HEIGHT: i32 = 184;
     const PAUSE_CONTROL_ID: u16 = 1001;
     const STOP_CONTROL_ID: u16 = 1002;
-
+    const POINTER_CONTROL_ID: u16 = 1003;
+    const PRIVACY_LABEL_ID: u16 = 1004;
     pub fn run() -> Result<(), Box<dyn Error>> {
         let font_path = match std::env::args_os().nth(1) {
             Some(path) if std::env::args_os().nth(2).is_none() => PathBuf::from(path),
@@ -95,16 +102,18 @@ mod desktop {
             budget: frame_budget,
             cancellation: &cancellation,
         };
-        let mut next_frame_id = 0_u64;
+        let next_frame_id = 0_u64;
         let initial_frame = build_ascii_frame(
             scene.frame(),
             scene_dimensions,
+            None,
             &frame_context,
             next_frame_id,
             scene.simulation_step_count(),
         )?;
 
         let mut controls = ControlWindow::new()?;
+        unsafe { ShowWindow(controls.hwnd, SW_SHOW) };
         let mut host = pollster::block_on(WindowsHost::new(WindowsHostConfig::new(
             Arc::clone(&glyph_table),
             Arc::clone(&initial_frame),
@@ -117,21 +126,106 @@ mod desktop {
                 io::Error::new(io::ErrorKind::NotFound, "Windows reported no displays").into(),
             );
         }
-        let mut leases = attach_displays(&mut host, &displays)?;
+        let leases = attach_displays(&mut host, &displays)?;
+        let topology = build_pointer_topology(&displays)?;
+        let mut frames = DesktopFrameState {
+            context: frame_context,
+            next_frame_id,
+            current_frame: initial_frame,
+            leases,
+        };
+        let mut pointer = PointerRuntime {
+            interaction: PointerInteraction::new(),
+            observer: None,
+            topology,
+        };
 
         let run_result = animate(
             &mut host,
             &mut controls,
             &mut scene,
-            &frame_context,
-            &mut next_frame_id,
-            initial_frame,
-            &mut leases,
+            &mut frames,
+            &mut pointer,
         );
-        let detach_result = detach_all(&mut leases, |lease| host.detach(lease));
+        let detach_result = detach_all(&mut frames.leases, |lease| host.detach(lease));
         run_result?;
         detach_result?;
         Ok(())
+    }
+
+    fn build_pointer_topology(
+        displays: &ascii_platform::DisplaySnapshot,
+    ) -> Result<TopologySnapshot<MAX_WINDOWS_HOST_DISPLAYS>, Box<dyn Error>> {
+        let generation = Generation::from_value(displays.revision());
+        let mut records = displays.iter();
+        let first = records.next().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "Windows reported no displays")
+        })?;
+        let descriptor = |display: &ascii_platform::DisplayInfo| {
+            WindowsOutputDescriptor::new(
+                *display.identity().id().as_bytes(),
+                WindowsOutputBounds::new(
+                    display.left_px(),
+                    display.top_px(),
+                    display.width_px(),
+                    display.height_px(),
+                ),
+                100,
+                OutputRotation::None,
+                SCENE_COLUMNS,
+                SCENE_ROWS,
+            )
+        };
+        let mut outputs = [descriptor(first); MAX_WINDOWS_HOST_DISPLAYS];
+        let mut count = 1;
+        for display in records {
+            if count == MAX_WINDOWS_HOST_DISPLAYS {
+                return Err(io::Error::other("Windows display capacity exceeded").into());
+            }
+            outputs[count] = descriptor(display);
+            count += 1;
+        }
+        build_windows_topology(
+            generation,
+            DisplayRoutingMode::PerDisplay,
+            &outputs[..count],
+        )
+        .map_err(|error: WindowsDisplayError| {
+            io::Error::other(format!("invalid output topology: {error:?}")).into()
+        })
+    }
+
+    fn fill_pointer_button_events(
+        step: &PointerStep,
+        events: &mut [NormalizedButtonEvent; MAX_POINTER_TRANSITIONS],
+    ) -> usize {
+        let mut count = 0;
+        for event in step.transitions[..step.transition_count].iter().flatten() {
+            let pressed = match event.kind {
+                ascii_platform::PointerEventKind::ButtonPressed => true,
+                ascii_platform::PointerEventKind::ButtonReleased => false,
+                _ => continue,
+            };
+            let Some(button) = event.button else {
+                continue;
+            };
+            events[count] = NormalizedButtonEvent::new(button as u8, pressed);
+            count += 1;
+        }
+        count
+    }
+
+    fn approved_pointer_snapshots<'a>(
+        step: &PointerStep,
+        buttons: &'a [NormalizedButtonEvent],
+    ) -> ApprovedSnapshots<'a> {
+        let point = step
+            .position
+            .map(|position| NormalizedPoint::new(position.x_q16(), position.y_q16()));
+        ApprovedSnapshots::filter(
+            SnapshotCapabilities::new(point.is_some(), !buttons.is_empty(), false, false),
+            SnapshotCandidates::new(point, Some(buttons), None, None),
+        )
     }
 
     fn default_font_path() -> PathBuf {
@@ -208,6 +302,67 @@ mod desktop {
         budget: Budget,
         cancellation: &'a CancellationToken,
     }
+
+    struct DesktopFrameState<'a> {
+        context: FrameContext<'a>,
+        next_frame_id: u64,
+        current_frame: Arc<AsciiFrame>,
+        leases: Vec<SurfaceLease>,
+    }
+
+    struct PointerRuntime {
+        interaction: PointerInteraction,
+        observer: Option<WindowsObserver>,
+        topology: TopologySnapshot<MAX_WINDOWS_HOST_DISPLAYS>,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct CursorHalo {
+        column: usize,
+        row: usize,
+    }
+
+    impl CursorHalo {
+        fn at(point: NormalizedPoint, dimensions: SceneDimensions) -> Self {
+            Self {
+                column: ((u32::from(point.x_q16()) * dimensions.columns()) >> 16) as usize,
+                row: ((u32::from(point.y_q16()) * dimensions.rows()) >> 16) as usize,
+            }
+        }
+
+        fn covers(self, column: usize, row: usize) -> bool {
+            let horizontal = self.column.abs_diff(column);
+            match self.row.abs_diff(row) {
+                0 | 1 => horizontal == 5,
+                2 => horizontal == 4,
+                3 => horizontal <= 3,
+                _ => false,
+            }
+        }
+    }
+
+    fn styled_cells(
+        characters: &[char],
+        columns: usize,
+        glyphs: SceneGlyphs,
+        halo: Option<CursorHalo>,
+    ) -> impl Iterator<Item = io::Result<AsciiCell>> + '_ {
+        let accent = AsciiCell::new(glyphs.plus, [80, 255, 229, 255], [0, 50, 59, 255]);
+        characters
+            .chunks(columns)
+            .enumerate()
+            .flat_map(move |(row, line)| {
+                line.iter().enumerate().map(move |(column, &character)| {
+                    glyphs.index(character).map(|glyph| {
+                        if halo.is_some_and(|halo| halo.covers(column, row)) {
+                            accent
+                        } else {
+                            AsciiCell::new(glyph, [224, 238, 255, 255], [0, 0, 0, 255])
+                        }
+                    })
+                })
+            })
+    }
     fn glyph_position(table: &GlyphTable, character: char) -> io::Result<u32> {
         table
             .glyphs()
@@ -220,6 +375,7 @@ mod desktop {
     fn build_ascii_frame(
         characters: &[char],
         dimensions: SceneDimensions,
+        halo: Option<CursorHalo>,
         context: &FrameContext<'_>,
         frame_id: u64,
         simulation_step: u64,
@@ -238,12 +394,13 @@ mod desktop {
         cells
             .try_reserve_exact(characters.len())
             .map_err(|_| ascii_core::Error::AllocationFailed)?;
-        for &character in characters {
-            cells.push(AsciiCell::new(
-                context.glyphs.index(character)?,
-                [224, 238, 255, 255],
-                [0, 0, 0, 255],
-            ));
+        for cell in styled_cells(
+            characters,
+            dimensions.columns() as usize,
+            context.glyphs,
+            halo,
+        ) {
+            cells.push(cell?);
         }
         let frame_id_duration = u64::from(SceneParameters::DEFAULT.simulation_hz());
         let pts_us = simulation_step
@@ -272,11 +429,16 @@ mod desktop {
 
     fn has_visible_change(
         characters: &[char],
+        dimensions: SceneDimensions,
+        halo: Option<CursorHalo>,
         previous: &AsciiFrame,
         glyphs: SceneGlyphs,
     ) -> io::Result<bool> {
-        for (character, cell) in characters.iter().zip(previous.cells()) {
-            if glyphs.index(*character)? != cell.glyph() {
+        for (next, previous) in
+            styled_cells(characters, dimensions.columns() as usize, glyphs, halo)
+                .zip(previous.cells())
+        {
+            if next? != *previous {
                 return Ok(true);
             }
         }
@@ -455,49 +617,331 @@ mod desktop {
         Ok(())
     }
 
+    const POINTER_SAMPLE_MAX_AGE_MS: u64 = 2_000;
+
+    fn topology_revision_changed(current_generation: Generation, display_revision: u64) -> bool {
+        current_generation.value() != display_revision
+    }
+
+    fn topology_refresh_required(
+        surface_lifecycle_changed: bool,
+        reconciliation_required: bool,
+    ) -> bool {
+        surface_lifecycle_changed || reconciliation_required
+    }
+
+    fn pointer_sample_is_fresh(observed_at_ms: u64, now_ms: u64) -> bool {
+        observed_at_ms <= now_ms && now_ms - observed_at_ms <= POINTER_SAMPLE_MAX_AGE_MS
+    }
+
+    fn poll_pointer_feed(
+        observer: &mut WindowsObserver,
+        pointer: &mut PointerInteraction,
+        topology: &TopologySnapshot<MAX_WINDOWS_HOST_DISPLAYS>,
+        current_generation: Generation,
+    ) {
+        let events = observer.poll();
+        let capabilities = observer.capabilities();
+        let now_ms = observer.now_ms();
+        let position_available = capabilities
+            .effective_at(
+                CapabilityFeature::PointerPosition,
+                CapabilityScope::Desktop,
+                now_ms,
+            )
+            .is_available();
+        let buttons_available = capabilities
+            .effective_at(
+                CapabilityFeature::PointerButtons,
+                CapabilityScope::Desktop,
+                now_ms,
+            )
+            .is_available();
+        if !buttons_available {
+            pointer.forget_buttons();
+        }
+        let position_confidence = capabilities
+            .record(CapabilityFeature::PointerPosition, CapabilityScope::Desktop)
+            .map_or(Confidence::Unknown, |record| record.confidence());
+        let button_confidence = capabilities
+            .record(CapabilityFeature::PointerButtons, CapabilityScope::Desktop)
+            .map_or(Confidence::Unknown, |record| record.confidence());
+        if events.reconciliation_revision().is_none() {
+            let mut position_seen = false;
+            for event in events.iter() {
+                if let HostEvent::Feed(feed) = event {
+                    match feed {
+                        FeedEvent::PointerPosition(position) if position_available => {
+                            if pointer_sample_is_fresh(position.observed_at_ms, now_ms) {
+                                position_seen |= pointer.observe_global_position(
+                                    position.observed_at_ms,
+                                    position.x,
+                                    position.y,
+                                    position_confidence,
+                                    topology,
+                                    current_generation,
+                                );
+                            } else {
+                                pointer.unavailable(now_ms, PointerInputSource::GlobalObserver);
+                            }
+                        }
+                        FeedEvent::PointerButtons(update) if buttons_available => {
+                            if pointer_sample_is_fresh(update.observed_at_ms, now_ms) {
+                                let _ = pointer.observe_buttons(
+                                    update.observed_at_ms,
+                                    update.buttons.bits(),
+                                    button_confidence,
+                                    PointerInputSource::GlobalObserver,
+                                );
+                            }
+                        }
+                        FeedEvent::SessionLock {
+                            state: ascii_platform::SessionLockState::Locked,
+                            ..
+                        } => pointer.unavailable(now_ms, PointerInputSource::GlobalObserver),
+                        _ => {}
+                    }
+                }
+            }
+            if position_available && !position_seen && pointer.pending_step().position.is_some() {
+                let position_age = capabilities
+                    .record(CapabilityFeature::PointerPosition, CapabilityScope::Desktop)
+                    .map_or(u64::MAX, |record| {
+                        now_ms.saturating_sub(record.freshness().observed_at_ms().unwrap_or(0))
+                    });
+                if position_age > POINTER_SAMPLE_MAX_AGE_MS {
+                    pointer.unavailable(now_ms, PointerInputSource::GlobalObserver);
+                }
+            }
+        } else {
+            let snapshot = observer.reconciliation_snapshot();
+            let mut position_seen = false;
+            let mut buttons_seen = false;
+            if snapshot.is_complete() {
+                for feed in snapshot.feeds() {
+                    match feed {
+                        FeedEvent::PointerPosition(position)
+                            if position_available
+                                && pointer_sample_is_fresh(position.observed_at_ms, now_ms) =>
+                        {
+                            position_seen |= pointer.observe_global_position(
+                                position.observed_at_ms,
+                                position.x,
+                                position.y,
+                                position_confidence,
+                                topology,
+                                current_generation,
+                            );
+                        }
+                        FeedEvent::PointerButtons(update)
+                            if buttons_available
+                                && pointer_sample_is_fresh(update.observed_at_ms, now_ms) =>
+                        {
+                            buttons_seen |= pointer.observe_buttons(
+                                update.observed_at_ms,
+                                update.buttons.bits(),
+                                button_confidence,
+                                PointerInputSource::GlobalObserver,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !buttons_seen {
+                pointer.forget_buttons();
+            }
+            if !position_seen {
+                pointer.unavailable(now_ms, PointerInputSource::GlobalObserver);
+            }
+        }
+        if !position_available {
+            pointer.unavailable(now_ms, PointerInputSource::GlobalObserver);
+        }
+    }
+
+    fn observer_error_to_io(error: ascii_platform::WindowsObserverError) -> io::Error {
+        io::Error::other(format!("Windows observer operation failed: {error:?}"))
+    }
+
     fn animate(
         host: &mut WindowsHost,
         controls: &mut ControlWindow,
         scene: &mut SceneRuntime<ParticleFieldGenerator<'static>>,
-        context: &FrameContext<'_>,
-        next_frame_id: &mut u64,
-        mut current_frame: Arc<AsciiFrame>,
-        leases: &mut Vec<SurfaceLease>,
+        frames: &mut DesktopFrameState<'_>,
+        pointer: &mut PointerRuntime,
     ) -> Result<(), Box<dyn Error>> {
+        let result = animate_loop(host, controls, scene, frames, pointer);
+        let revoke_result = if let Some(mut active) = pointer.observer.take() {
+            let barrier = active.now_ms();
+            pointer.interaction.set_global_enabled(false, barrier);
+            active.revoke().map_err(observer_error_to_io)
+        } else {
+            Ok(())
+        };
+        result?;
+        revoke_result?;
+        Ok(())
+    }
+
+    fn animate_loop(
+        host: &mut WindowsHost,
+        controls: &mut ControlWindow,
+        scene: &mut SceneRuntime<ParticleFieldGenerator<'static>>,
+        frames: &mut DesktopFrameState<'_>,
+        pointer_runtime: &mut PointerRuntime,
+    ) -> Result<(), Box<dyn Error>> {
+        let context = &frames.context;
+        let next_frame_id = &mut frames.next_frame_id;
+        let current_frame = &mut frames.current_frame;
+        let leases = &mut frames.leases;
+        let pointer = &mut pointer_runtime.interaction;
+        let observer = &mut pointer_runtime.observer;
+        let topology = &mut pointer_runtime.topology;
         let mut last_update = Instant::now();
+        let mut last_topology_check = Instant::now();
+        let mut current_generation = topology.generation();
+        let mut last_paused = controls.is_paused();
+        let mut presented_halo = None;
         while !controls.is_stopped() {
             controls.pump_messages();
+            if controls.pointer_observation_enabled() != observer.is_some() {
+                if controls.pointer_observation_enabled() {
+                    let started = WindowsObserver::start(
+                        WindowsObserverConsent::disabled().approve_pointer_buttons(),
+                    )
+                    .map_err(observer_error_to_io)?;
+                    pointer.set_global_enabled(true, started.now_ms());
+                    *observer = Some(started);
+                } else if let Some(mut active) = observer.take() {
+                    let barrier = active.now_ms();
+                    pointer.set_global_enabled(false, barrier);
+                    active.revoke().map_err(observer_error_to_io)?;
+                } else {
+                    pointer.set_global_enabled(false, 0);
+                }
+            }
             let events = host.poll();
-            update_host_leases(host, leases, &events, &current_frame)?;
+            let surface_lifecycle_changed = events.iter().any(|event| {
+                matches!(
+                    event,
+                    HostEvent::SurfaceRetired { .. } | HostEvent::SurfaceAttached(_)
+                )
+            });
+            let topology_lifecycle_changed = topology_refresh_required(
+                surface_lifecycle_changed,
+                events.reconciliation_revision().is_some(),
+            );
+            let lock_boundary = events
+                .iter()
+                .any(|event| matches!(event, HostEvent::Feed(FeedEvent::SessionLock { .. })));
+            let session_locked = events.iter().any(|event| {
+                matches!(
+                    event,
+                    HostEvent::Feed(FeedEvent::SessionLock {
+                        state: ascii_platform::SessionLockState::Locked,
+                        ..
+                    })
+                )
+            });
+            update_host_leases(host, leases, &events, current_frame)?;
+            let topology_check_due = Instant::now().saturating_duration_since(last_topology_check)
+                >= Duration::from_secs(1);
+            if topology_lifecycle_changed || topology_check_due {
+                let displays = host.display_snapshot();
+                last_topology_check = Instant::now();
+                let revision_changed =
+                    topology_revision_changed(current_generation, displays.revision());
+                if revision_changed {
+                    *topology = build_pointer_topology(&displays)?;
+                    current_generation = Generation::from_value(displays.revision());
+                }
+                if revision_changed || topology_lifecycle_changed {
+                    let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
+                    pointer.unavailable(barrier, PointerInputSource::GlobalObserver);
+                }
+            }
+            if session_locked {
+                controls.set_pointer_observation_enabled(false);
+                if let Some(mut active) = observer.take() {
+                    let barrier = active.now_ms();
+                    pointer.set_global_enabled(false, barrier);
+                    active.revoke().map_err(observer_error_to_io)?;
+                } else {
+                    pointer.set_global_enabled(false, 0);
+                }
+            } else if lock_boundary && !topology_lifecycle_changed {
+                let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
+                pointer.unavailable(barrier, PointerInputSource::GlobalObserver);
+            }
             if controls.is_stopped() {
                 break;
             }
 
+            let paused = controls.is_paused();
+            if paused != last_paused {
+                let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
+                pointer.clear(barrier);
+                last_paused = paused;
+            }
+            if !paused && let Some(active) = observer.as_mut() {
+                poll_pointer_feed(active, pointer, topology, current_generation);
+            }
             let now = Instant::now();
-            if controls.is_paused() {
+            let (refreshed, halo) = if paused {
                 last_update = now;
+                (false, None)
             } else {
                 let elapsed = now.saturating_duration_since(last_update);
                 last_update = now;
-                let report = scene.advance(elapsed, &ApprovedSnapshots::empty())?;
-                if report.output_refreshed()
-                    && has_visible_change(scene.frame(), &current_frame, context.glyphs)?
-                {
-                    *next_frame_id = next_frame_id
-                        .checked_add(1)
-                        .ok_or_else(|| io::Error::other("frame identifier exhausted"))?;
-                    let next_frame = build_ascii_frame(
-                        scene.frame(),
-                        scene.dimensions(),
-                        context,
-                        *next_frame_id,
-                        scene.simulation_step_count(),
-                    )?;
-                    for &lease in leases.iter() {
-                        host.present(lease, Arc::clone(&next_frame))?;
-                    }
-                    current_frame = next_frame;
+                if elapsed > Duration::from_millis(250) {
+                    let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
+                    pointer.clear(barrier);
                 }
+                let step = pointer.pending_step();
+                let mut button_events =
+                    [NormalizedButtonEvent::new(0, false); MAX_POINTER_TRANSITIONS];
+                let button_count = fill_pointer_button_events(&step, &mut button_events);
+                let snapshots = approved_pointer_snapshots(&step, &button_events[..button_count]);
+                let halo = snapshots
+                    .pointer_position()
+                    .map(|point| CursorHalo::at(point, scene.dimensions()));
+                let report = scene.advance(elapsed, &snapshots)?;
+                if report.simulation_steps() > 0 {
+                    pointer.consume_step();
+                }
+                (report.output_refreshed(), halo)
+            };
+            if (refreshed || halo != presented_halo)
+                && has_visible_change(
+                    scene.frame(),
+                    scene.dimensions(),
+                    halo,
+                    current_frame,
+                    context.glyphs,
+                )?
+            {
+                *next_frame_id = next_frame_id
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("frame identifier exhausted"))?;
+                let next_frame = build_ascii_frame(
+                    scene.frame(),
+                    scene.dimensions(),
+                    halo,
+                    context,
+                    *next_frame_id,
+                    scene.simulation_step_count(),
+                )?;
+                for &lease in leases.iter() {
+                    if let Err(error) = host.present(lease, Arc::clone(&next_frame)) {
+                        return Err(io::Error::other(format!(
+                            "animated-frame presentation failed: {error}"
+                        ))
+                        .into());
+                    }
+                }
+                *current_frame = next_frame;
+                presented_halo = halo;
             }
             std::thread::sleep(Duration::from_millis(8));
         }
@@ -522,6 +966,7 @@ mod desktop {
     struct PlaybackState {
         paused: bool,
         stopped: bool,
+        pointer_observation_enabled: bool,
     }
 
     impl PlaybackState {
@@ -532,14 +977,23 @@ mod desktop {
             self.paused
         }
 
+        fn toggle_pointer_observation(&mut self) -> bool {
+            if !self.stopped {
+                self.pointer_observation_enabled = !self.pointer_observation_enabled;
+            }
+            self.pointer_observation_enabled
+        }
+
         fn request_stop(&mut self) {
             self.stopped = true;
+            self.pointer_observation_enabled = false;
         }
     }
 
     struct ControlWindowState {
         playback: PlaybackState,
         pause_button: HWND,
+        pointer_button: HWND,
         alive: bool,
     }
 
@@ -601,25 +1055,43 @@ mod desktop {
         state: Box<ControlWindowState>,
     }
 
+    fn pointer_observation_label(enabled: bool) -> &'static str {
+        if enabled {
+            "Disable global pointer and mouse buttons"
+        } else {
+            "Enable global pointer and mouse buttons"
+        }
+    }
+
     impl ControlWindow {
         fn new() -> io::Result<Self> {
             let class = WindowClass::new()?;
             let mut state = Box::new(ControlWindowState {
                 playback: PlaybackState::default(),
                 pause_button: null_mut(),
+                pointer_button: null_mut(),
                 alive: false,
             });
             let title = wide("AsciiWall Desktop");
+            let mut bounds = RECT {
+                left: 0,
+                top: 0,
+                right: CONTROL_CLIENT_WIDTH,
+                bottom: CONTROL_CLIENT_HEIGHT,
+            };
+            if unsafe { AdjustWindowRectEx(&mut bounds, CONTROL_STYLE, 0, WS_EX_APPWINDOW) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
             let hwnd = unsafe {
                 CreateWindowExW(
                     WS_EX_APPWINDOW,
                     class.name.as_ptr(),
                     title.as_ptr(),
-                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    CONTROL_STYLE,
                     100,
                     100,
-                    WINDOW_WIDTH,
-                    WINDOW_HEIGHT,
+                    bounds.right - bounds.left,
+                    bounds.bottom - bounds.top,
                     null_mut(),
                     null_mut(),
                     class.instance,
@@ -628,9 +1100,6 @@ mod desktop {
             };
             if hwnd.is_null() {
                 return Err(io::Error::last_os_error());
-            }
-            unsafe {
-                ShowWindow(hwnd, SW_SHOW);
             }
             Ok(Self { class, hwnd, state })
         }
@@ -641,6 +1110,16 @@ mod desktop {
 
         fn is_stopped(&self) -> bool {
             self.state.playback.stopped
+        }
+
+        fn pointer_observation_enabled(&self) -> bool {
+            self.state.playback.pointer_observation_enabled
+        }
+
+        fn set_pointer_observation_enabled(&mut self, enabled: bool) {
+            self.state.playback.pointer_observation_enabled = enabled;
+            let text = wide(pointer_observation_label(enabled));
+            unsafe { SetWindowTextW(self.state.pointer_button, text.as_ptr()) };
         }
 
         fn pump_messages(&mut self) {
@@ -700,10 +1179,13 @@ mod desktop {
             WM_CREATE => {
                 let instance = unsafe { GetModuleHandleW(null()) };
                 let label_class = wide("STATIC");
-                let label = wide("Animated ASCII wallpaper. Pointer input is not observed.");
+                let label = wide(
+                    "Global pointer and mouse-button observation is optional.\r\nNo keyboard capture or screenshots.\r\nNo input injection or replay.",
+                );
                 let button_class = wide("BUTTON");
                 let pause_text = wide("Pause");
                 let stop_text = wide("Stop and exit");
+                let pointer_text = wide(pointer_observation_label(false));
                 let label_window = unsafe {
                     CreateWindowExW(
                         WS_EX_NOPARENTNOTIFY,
@@ -712,10 +1194,26 @@ mod desktop {
                         WS_CHILD | WS_VISIBLE,
                         16,
                         16,
-                        350,
-                        24,
+                        420,
+                        66,
                         hwnd,
+                        PRIVACY_LABEL_ID as usize as _,
+                        instance,
                         null_mut(),
+                    )
+                };
+                let pointer_button = unsafe {
+                    CreateWindowExW(
+                        WS_EX_NOPARENTNOTIFY,
+                        button_class.as_ptr(),
+                        pointer_text.as_ptr(),
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                        16,
+                        88,
+                        420,
+                        32,
+                        hwnd,
+                        POINTER_CONTROL_ID as usize as _,
                         instance,
                         null_mut(),
                     )
@@ -727,7 +1225,7 @@ mod desktop {
                         pause_text.as_ptr(),
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
                         16,
-                        56,
+                        132,
                         120,
                         32,
                         hwnd,
@@ -743,7 +1241,7 @@ mod desktop {
                         stop_text.as_ptr(),
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
                         152,
-                        56,
+                        132,
                         140,
                         32,
                         hwnd,
@@ -752,10 +1250,17 @@ mod desktop {
                         null_mut(),
                     )
                 };
-                if label_window.is_null() || pause_button.is_null() || stop_button.is_null() {
+                if label_window.is_null()
+                    || pointer_button.is_null()
+                    || pause_button.is_null()
+                    || stop_button.is_null()
+                {
                     return -1;
                 }
-                unsafe { (*state_pointer).pause_button = pause_button };
+                unsafe {
+                    (*state_pointer).pause_button = pause_button;
+                    (*state_pointer).pointer_button = pointer_button;
+                }
                 0
             }
             WM_COMMAND if ((wparam >> 16) & 0xffff) as u32 == BN_CLICKED => {
@@ -766,6 +1271,14 @@ mod desktop {
                         let text = wide(if paused { "Resume" } else { "Pause" });
                         let pause_button = unsafe { (*state_pointer).pause_button };
                         unsafe { SetWindowTextW(pause_button, text.as_ptr()) };
+                        0
+                    }
+                    POINTER_CONTROL_ID => {
+                        let enabled =
+                            unsafe { (*state_pointer).playback.toggle_pointer_observation() };
+                        let text = wide(pointer_observation_label(enabled));
+                        let pointer_button = unsafe { (*state_pointer).pointer_button };
+                        unsafe { SetWindowTextW(pointer_button, text.as_ptr()) };
                         0
                     }
                     STOP_CONTROL_ID => {
@@ -820,9 +1333,10 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::{
-            ParticleFieldGenerator, PlaybackState, SceneDimensions, SceneParameters,
-            SceneResourceBudget, SceneRuntime, detach_all, new_lease_set, reduce_lease_events,
-            replace_leases_from_snapshot,
+            CursorHalo, ParticleFieldGenerator, PlaybackState, SCENE_COLUMNS, SCENE_ROWS,
+            SceneDimensions, SceneGlyphs, SceneParameters, SceneResourceBudget, SceneRuntime,
+            detach_all, new_lease_set, reduce_lease_events, replace_leases_from_snapshot,
+            styled_cells,
         };
         use ascii_core::{MonitorFallbackMatch, MonitorId, MonitorIdentity};
         use ascii_platform::{
@@ -929,6 +1443,46 @@ mod desktop {
             );
         }
 
+        #[test]
+        fn pointer_observation_is_opt_in_and_independent_of_pause() {
+            let mut state = PlaybackState::default();
+            assert!(!state.pointer_observation_enabled);
+            assert!(state.toggle_pointer_observation());
+            assert!(state.pointer_observation_enabled);
+            assert!(state.toggle_pause());
+            assert!(state.pointer_observation_enabled);
+            assert!(!state.toggle_pause());
+            assert!(state.pointer_observation_enabled);
+            assert!(!state.toggle_pointer_observation());
+            assert!(!state.pointer_observation_enabled);
+        }
+
+        #[test]
+        fn cursor_halo_is_position_styled_without_button_input() {
+            let glyphs = SceneGlyphs {
+                space: 0,
+                dot: 1,
+                plus: 2,
+                star: 3,
+            };
+            let characters = [' '; 20 * 20];
+            let halo = CursorHalo {
+                column: 10,
+                row: 10,
+            };
+            let cells: Vec<_> = styled_cells(&characters, 20, glyphs, Some(halo))
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(
+                cells[10 * 20 + 15],
+                ascii_core::AsciiCell::new(2, [80, 255, 229, 255], [0, 50, 59, 255])
+            );
+            assert_eq!(
+                cells[10 * 20 + 10],
+                ascii_core::AsciiCell::new(0, [224, 238, 255, 255], [0, 0, 0, 255])
+            );
+            let _scene_size = SceneDimensions::new(SCENE_COLUMNS, SCENE_ROWS).unwrap();
+        }
         #[test]
         fn pause_resume_stop_and_lease_cleanup_are_owned() {
             let mut state = PlaybackState::default();
