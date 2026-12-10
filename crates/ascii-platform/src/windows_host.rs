@@ -1,6 +1,11 @@
 #[allow(unsafe_code)]
 mod native;
 
+#[cfg(test)]
+#[allow(dead_code, reason = "the shared font fixture also defines variants for converter tests")]
+#[path = "../../ascii-convert/tests/support/synthetic_font.rs"]
+mod synthetic_font;
+
 use std::{
     marker::PhantomData,
     num::NonZeroIsize,
@@ -420,6 +425,14 @@ enum SessionCheck {
     Fresh,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum AttachmentCheckpoint {
+    BeforeHiddenFrame,
+    BeforeReveal,
+    AfterReveal,
+    BeforePublish,
+}
+
 /// Experimental Windows adapter for a bounded Explorer wallpaper-surface lifecycle.
 ///
 /// Construction creates only a hidden controller window. Wallpaper HWNDs are created as hidden,
@@ -453,7 +466,7 @@ pub struct WindowsHost {
     shell_process: Option<native::ShellProcess>,
     session_locked: bool,
     session_notifications: native::SessionNotifications,
-    last_session_check: Instant,
+    last_session_check: Option<Instant>,
     last_hierarchy_check: Instant,
     last_topology_check: Instant,
     recovery_pending: bool,
@@ -588,7 +601,7 @@ impl WindowsHost {
             shell_process: None,
             session_locked: false,
             session_notifications,
-            last_session_check: now,
+            last_session_check: None,
             last_hierarchy_check: now,
             last_topology_check: now,
             recovery_pending: false,
@@ -740,6 +753,21 @@ impl WindowsHost {
         display: &DisplayInfo,
         remember: bool,
     ) -> Result<SurfaceLease, WindowsHostError> {
+        self.attach_with_checkpoints(display, remember, |host, _, _| {
+            host.check_session(SessionCheck::Fresh)
+        })
+    }
+
+    fn attach_with_checkpoints(
+        &mut self,
+        display: &DisplayInfo,
+        remember: bool,
+        mut checkpoint: impl FnMut(
+            &mut Self,
+            &native::Window,
+            AttachmentCheckpoint,
+        ) -> Result<(), WindowsHostError>,
+    ) -> Result<SurfaceLease, WindowsHostError> {
         self.check_session(SessionCheck::Poll)?;
         if !matches!(
             self.leases.capabilities().health(),
@@ -856,6 +884,11 @@ impl WindowsHost {
             device_name: display_record.native.device_name,
             shell_hierarchy: target.hierarchy,
         };
+        checkpoint(
+            self,
+            &hosted.window,
+            AttachmentCheckpoint::BeforeHiddenFrame,
+        )?;
         let first_target = render_target(&hosted, None);
         let first_outcome = self.renderer.present(&self.current_frame, &first_target);
         if let Err(error) = check_cancellation(&self.cancellation) {
@@ -900,31 +933,22 @@ impl WindowsHost {
             hosted.window.hide();
             return Err(error);
         }
-        self.check_session(SessionCheck::Fresh)?;
+        checkpoint(self, &hosted.window, AttachmentCheckpoint::BeforeReveal)?;
         let foreground_before = native::foreground_window();
 
-        let lease = self
-            .leases
-            .attach(display_record.info.identity)
-            .map_err(WindowsHostError::Lease)?;
-        if let Err(error) = check_cancellation(&self.cancellation) {
-            hosted.window.hide();
-            let _ = self.leases.retire(lease);
-            return Err(error);
-        }
+        check_cancellation(&self.cancellation)?;
         let owned_windows = self.owned_windows(Some(&hosted.window));
         let reveal_result =
             hosted
                 .window
                 .show_no_activate(&target.hierarchy, &owned_windows, foreground_before);
-        if let Err(error) = check_cancellation(&self.cancellation) {
+        let session = checkpoint(self, &hosted.window, AttachmentCheckpoint::AfterReveal);
+        if let Err(error) = session.and_then(|()| check_cancellation(&self.cancellation)) {
             hosted.window.hide();
-            let _ = self.leases.retire(lease);
             return Err(error);
         }
         if let Err(error) = reveal_result {
             hosted.window.hide();
-            let _ = self.leases.retire(lease);
             return Err(map_native(error));
         }
         // The initial frame was presented while this HWND was hidden. Force a redraw now
@@ -933,24 +957,31 @@ impl WindowsHost {
         let visible_outcome = self
             .renderer
             .present(&self.current_frame, &render_target(&hosted, None));
-        if let Err(error) = check_cancellation(&self.cancellation) {
+        let session = checkpoint(self, &hosted.window, AttachmentCheckpoint::BeforePublish);
+        if let Err(error) = session.and_then(|()| check_cancellation(&self.cancellation)) {
             hosted.window.hide();
-            let _ = self.leases.retire(lease);
             return Err(error);
         }
         match visible_outcome {
             Ok(ascii_render::PresentOutcome::Presented { .. }) => {}
             Ok(_) => {
                 hosted.window.hide();
-                let _ = self.leases.retire(lease);
                 return Err(WindowsHostError::FirstFrameNotPresented);
             }
             Err(error) => {
                 hosted.window.hide();
-                let _ = self.leases.retire(lease);
                 return Err(WindowsHostError::Renderer(error));
             }
         }
+        // Do not register a provisional lease: a session loss during native window work
+        // must retire the published leases only, not emit retirement for an unknown lease.
+        let lease = match self.leases.attach(display_record.info.identity) {
+            Ok(lease) => lease,
+            Err(error) => {
+                hosted.window.hide();
+                return Err(WindowsHostError::Lease(error));
+            }
+        };
         if let Err(error) = self.set_wallpaper_capability(CapabilityAvailability::Available) {
             hosted.window.hide();
             let _ = self.leases.retire(lease);
@@ -1203,6 +1234,13 @@ impl WindowsHost {
     }
 
     fn run_recovery_if_due(&mut self) {
+        self.run_recovery_with(|host, display| host.attach_internal(display, false));
+    }
+
+    fn run_recovery_with(
+        &mut self,
+        mut attach: impl FnMut(&mut Self, &DisplayInfo) -> Result<SurfaceLease, WindowsHostError>,
+    ) {
         if !self.recovery_pending
             || self.session_locked
             || !self.topology_available
@@ -1227,7 +1265,7 @@ impl WindowsHost {
             {
                 continue;
             }
-            if self.attach_internal(&output.info, false).is_err() {
+            if attach(self, &output.info).is_err() {
                 if self.session_locked || self.recovery_circuit_open {
                     return;
                 }
@@ -1375,11 +1413,38 @@ impl WindowsHost {
     }
 
     fn check_session(&mut self, check: SessionCheck) -> Result<(), WindowsHostError> {
-        let notifications = native::session_notifications();
+        self.check_session_with(
+            check,
+            Instant::now,
+            native::session_notifications,
+            native::current_session_active,
+            native::default_input_desktop,
+        )
+    }
+
+    fn check_session_with(
+        &mut self,
+        check: SessionCheck,
+        now: impl Fn() -> Instant,
+        read_notifications: impl Fn() -> native::SessionNotifications,
+        active: impl FnOnce() -> Result<bool, native::NativeError>,
+        input_desktop: impl FnOnce() -> Result<bool, native::NativeError>,
+    ) -> Result<(), WindowsHostError> {
+        let started_at = now();
+        let notifications = read_notifications();
         let previous = self.session_notifications;
         if notifications.blocked_since(previous) {
             self.session_notifications = notifications;
-            self.last_session_check = Instant::now();
+            self.last_session_check = Some(started_at);
+            self.set_session_locked(true);
+            return Err(WindowsHostError::SessionUnavailable);
+        }
+        if !self.session_locked
+            && self.last_session_check.is_some()
+            && self.session_observation_expired(started_at)
+        {
+            // Retire this session's leases before accepting a new observation. Otherwise
+            // a successful query after an unobserved gap could keep the old leases alive.
             self.set_session_locked(true);
             return Err(WindowsHostError::SessionUnavailable);
         }
@@ -1387,33 +1452,63 @@ impl WindowsHost {
         let result = if check == SessionCheck::Present {
             // A frame never queries WTS. Polling or a fresh attach check must establish
             // connectivity; the inexpensive desktop check still guards each presentation.
-            if self.session_locked
-                || self.last_session_check.elapsed() >= MAX_SESSION_OBSERVATION_AGE
+            if self.session_locked || self.last_session_check.is_none() || notifications != previous
             {
-                Err(WindowsHostError::SessionUnavailable)
-            } else if notifications != previous {
-                // A wake notification asks the owner to recheck; it does not authorize rendering.
                 return Err(WindowsHostError::SessionUnavailable);
-            } else {
-                native::default_input_desktop()
-                    .map_err(map_native)
-                    .and_then(require_default_input_desktop)
             }
+            input_desktop()
+                .map_err(map_native)
+                .and_then(require_default_input_desktop)
         } else if check == SessionCheck::Fresh
             || notifications != previous
-            || self.last_session_check.elapsed() >= SESSION_CHECK_INTERVAL
+            || self.last_session_check.is_none_or(|last| {
+                started_at.saturating_duration_since(last) >= SESSION_CHECK_INTERVAL
+            })
         {
             self.session_notifications = notifications;
-            let result = query_session();
-            self.last_session_check = Instant::now();
-            result
-        } else if self.session_locked {
+            // Bound the age of the WTS observation conservatively, not the time elapsed
+            // since the desktop check completed.
+            self.last_session_check = Some(started_at);
+            require_active_session(active(), input_desktop)
+        } else {
+            return if self.session_locked {
+                Err(WindowsHostError::SessionUnavailable)
+            } else {
+                Ok(())
+            };
+        };
+        let after = read_notifications();
+        let result = if after.blocked_since(notifications) {
+            self.session_notifications = after;
+            self.last_session_check = Some(now());
+            Err(WindowsHostError::SessionUnavailable)
+        } else if after != notifications || self.session_observation_expired(now()) {
             Err(WindowsHostError::SessionUnavailable)
         } else {
-            Ok(())
+            result
         };
+        let resuming = self.session_locked && result.is_ok();
         self.set_session_locked(result.is_err());
+        // Resuming can enumerate monitors and dispatch native window messages.
+        if resuming {
+            let after_resume = read_notifications();
+            if after_resume.blocked_since(after) {
+                self.session_notifications = after_resume;
+                self.last_session_check = Some(now());
+                self.set_session_locked(true);
+                return Err(WindowsHostError::SessionUnavailable);
+            }
+            if after_resume != after || self.session_observation_expired(now()) {
+                self.set_session_locked(true);
+                return Err(WindowsHostError::SessionUnavailable);
+            }
+        }
         result
+    }
+
+    fn session_observation_expired(&self, now: Instant) -> bool {
+        self.last_session_check
+            .is_none_or(|last| now.saturating_duration_since(last) >= MAX_SESSION_OBSERVATION_AGE)
     }
 
     fn ensure_owner_thread(&self) -> Result<(), WindowsHostError> {
@@ -1850,6 +1945,183 @@ fn check_cancellation(cancellation: &CancellationToken) -> Result<(), WindowsHos
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn native_host() -> WindowsHost {
+        let budget = Budget::new(32 * 1024 * 1024, 32 * 1024 * 1024, 20_000_000);
+        let cancellation = Arc::new(CancellationToken::new());
+        let glyph_table = Arc::new(
+            ascii_convert::build_glyph_table(
+                &synthetic_font::synthetic_font(false),
+                &ascii_convert::GlyphRepertoire::new(" AB").unwrap(),
+                &ascii_convert::GlyphConfig::new(8.0, 8, 12, 9).unwrap(),
+                &budget,
+                &cancellation,
+            )
+            .unwrap(),
+        );
+        let frame = Arc::new(
+            AsciiFrame::try_new(
+                ascii_core::GridSize::new(1, 1),
+                ascii_core::FrameMetadata::new(
+                    GlyphTableId::new(*glyph_table.fingerprint()),
+                    1,
+                    1,
+                    0,
+                    0,
+                ),
+                vec![ascii_core::AsciiCell::new(1, [255; 4], [0, 0, 0, 255])],
+                glyph_table.glyphs().len() as u32,
+                &budget,
+                &cancellation,
+            )
+            .unwrap(),
+        );
+        pollster::block_on(WindowsHost::new(WindowsHostConfig::new(
+            glyph_table,
+            frame,
+            budget,
+            cancellation,
+        )))
+        .expect("requires an active default desktop and compatible GPU")
+    }
+
+    #[test]
+    #[ignore = "requires compatible Explorer placement and GPU; creates visible wallpaper briefly"]
+    fn session_lease_freshness_retires_before_poll_can_refresh() {
+        let mut host = native_host();
+        let display = *host.display_snapshot().iter().next().unwrap();
+        let old = host
+            .attach(&display)
+            .expect("requires a supported Explorer hierarchy");
+        let _ = host.events.drain();
+
+        host.last_session_check = Some(Instant::now() - MAX_SESSION_OBSERVATION_AGE);
+        let expired = host.poll();
+        assert_eq!(host.leases.active_count(), 0);
+        assert!(host.surfaces.iter().all(Option::is_none));
+        assert_eq!(
+            expired
+                .iter()
+                .filter(
+                    |event| matches!(event, HostEvent::SurfaceRetired { lease, .. } if *lease == old)
+                )
+                .count(),
+            1
+        );
+        assert!(
+            !expired
+                .iter()
+                .any(|event| matches!(event, HostEvent::SurfaceAttached(_)))
+        );
+
+        let resumed = host.poll();
+        let mut attached = resumed.iter().filter_map(|event| match event {
+            HostEvent::SurfaceAttached(lease) => Some(*lease),
+            _ => None,
+        });
+        let replacement = attached.next().expect("fresh session recovers the display");
+        assert!(attached.next().is_none());
+        assert_ne!(old, replacement);
+        assert_eq!(host.leases.active_count(), 1);
+        assert_eq!(
+            host.present(old, host.current_frame.clone()),
+            Err(WindowsHostError::Lease(SurfaceLeaseError::RetiredLease))
+        );
+
+        let started = Instant::now();
+        host.last_session_check = Some(started - SESSION_CHECK_INTERVAL);
+        let clock = std::cell::Cell::new(started);
+        assert_eq!(
+            host.check_session_with(
+                SessionCheck::Poll,
+                || clock.get(),
+                native::session_notifications,
+                || Ok(true),
+                || {
+                    clock.set(started + MAX_SESSION_OBSERVATION_AGE);
+                    Ok(true)
+                },
+            ),
+            Err(WindowsHostError::SessionUnavailable)
+        );
+        assert_eq!(host.leases.active_count(), 0);
+        assert!(host.surfaces.iter().all(Option::is_none));
+        assert!(host.events.drain().iter().any(
+            |event| matches!(event, HostEvent::SurfaceRetired { lease, .. } if *lease == replacement)
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires compatible Explorer placement, GPU and two outputs; reveals wallpaper"]
+    fn session_lease_checkpoint_lock_aborts_recovery_without_spending_attempt() {
+        let mut host = native_host();
+        let displays = host.display_snapshot();
+        let mut displays = displays.iter();
+        let first = *displays.next().unwrap();
+        let second = *displays.next().expect("requires two active outputs");
+        for display in [first, second] {
+            host.attach(&display)
+                .expect("requires a supported Explorer hierarchy");
+        }
+
+        for stop in [
+            AttachmentCheckpoint::BeforeHiddenFrame,
+            AttachmentCheckpoint::AfterReveal,
+            AttachmentCheckpoint::BeforePublish,
+        ] {
+            host.check_session(SessionCheck::Fresh).unwrap();
+            host.recovery_attempts = 2;
+            host.schedule_recovery(true);
+            let _ = host.events.drain();
+            let mut aborted_window = None;
+            host.run_recovery_with(|host, display| {
+                host.attach_with_checkpoints(display, false, |host, window, stage| {
+                    assert!(
+                        aborted_window.is_none(),
+                        "ran another stage after observing lock"
+                    );
+                    if *display == second && stage == stop {
+                        assert_eq!(
+                            window.is_visible(),
+                            stop != AttachmentCheckpoint::BeforeHiddenFrame
+                        );
+                        aborted_window = Some(window.raw_handle());
+                        native::send_test_session_lock(host.controller.as_ref().unwrap());
+                    }
+                    host.check_session(SessionCheck::Fresh)
+                })
+            });
+            assert!(!native::test_window_exists(
+                aborted_window.expect("recovery reached the interrupted stage")
+            ));
+            assert!(host.session_locked);
+            assert!(!host.recovery_pending);
+            assert_eq!(host.recovery_attempts, 2);
+            assert_eq!(host.leases.active_count(), 0);
+            assert!(host.surfaces.iter().all(Option::is_none));
+            let events = host.events.drain();
+            let mut published = events.iter().filter_map(|event| match event {
+                HostEvent::SurfaceAttached(lease) => Some(*lease),
+                _ => None,
+            });
+            let first_lease = published
+                .next()
+                .expect("first recovery attachment succeeded");
+            assert!(
+                published.next().is_none(),
+                "interrupted attachment published a lease"
+            );
+            let mut retired = events.iter().filter_map(|event| match event {
+                HostEvent::SurfaceRetired { lease, .. } => Some(*lease),
+                _ => None,
+            });
+            assert_eq!(retired.next(), Some(first_lease));
+            assert!(
+                retired.next().is_none(),
+                "interrupted attachment retired an unpublished lease"
+            );
+        }
+    }
 
     #[test]
     fn recovery_backoff_is_finite_and_capped() {
