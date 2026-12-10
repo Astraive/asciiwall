@@ -4,7 +4,12 @@ mod capability;
 mod events;
 mod host;
 #[cfg(windows)]
+mod observer;
+mod pointer;
+#[cfg(windows)]
 mod probe;
+#[cfg(windows)]
+mod windows_display;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows_host;
@@ -28,10 +33,27 @@ pub use host::{
     SurfaceLeaseRetirementBatch, SurfaceRetirementReason,
 };
 #[cfg(windows)]
+pub use observer::{
+    DesktopClickBatch, DesktopClickObservation, DesktopHitClassification, FullscreenCandidate,
+    MAX_DESKTOP_CLICK_OBSERVATIONS, MAX_FULLSCREEN_OBSERVATIONS, MAX_WINDOWS_OBSERVED,
+    ObservedWindowBounds, WindowBoundsSource, WindowsObserver, WindowsObserverConsent,
+    WindowsObserverError, WindowsObserverSnapshot,
+};
+pub use pointer::{
+    MAX_POINTER_TRANSITIONS, PointerButton, PointerEvent, PointerEventKind, PointerInputSource,
+    PointerInteraction, PointerLocation, PointerStep,
+};
+#[cfg(windows)]
 pub use probe::{
     Architecture, EnvironmentTuple, GateObservations, GpuBackend, HierarchyObservation,
     HierarchySummary, HostProbeReport, Observation, ObservationReason, ProbeStatus, SessionKind,
     WindowClass, WindowsVersion, probe_host,
+};
+#[cfg(windows)]
+pub use windows_display::{
+    MAX_WINDOWS_OUTPUTS, WindowsDisplayError, WindowsOutputBounds, WindowsOutputDescriptor,
+    WindowsSurfaceWindow, build_windows_topology, ensure_windows_generation,
+    enumerate_active_windows_topology,
 };
 #[cfg(windows)]
 pub use windows_host::{
