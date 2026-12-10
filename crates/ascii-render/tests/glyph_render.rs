@@ -328,6 +328,86 @@ fn pinned_golden_and_static_invalidation() {
     println!("presenter_stats={stats:?}; presenter-owned full-resolution/effect targets=0");
 }
 
+fn pixel_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("native aspect-fit evidence target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter for proportional-fit pixel readback"]
+fn glyph_aspect_fit_preserves_background_and_updates_for_each_output() {
+    let (device, queue) = native_device();
+    let (table, budget, token) = fixtures();
+    let size = GridSize::new(1, 1);
+    let cell = AsciiCell::new(1, [255, 255, 255, 255], [16, 32, 64, 255]);
+    let frame = AsciiFrame::try_new(
+        size,
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+        vec![cell],
+        table.glyphs().len() as u32,
+        &budget,
+        &token,
+    )
+    .unwrap();
+    let mut renderer = Renderer::new(
+        device.clone(),
+        queue.clone(),
+        table,
+        budget,
+        token,
+        DeviceStatus::new(),
+    );
+    let natural = texture(&device, size);
+    renderer
+        .present(&frame, &RenderTarget::texture(&natural, 1, 1))
+        .unwrap();
+    let (natural_pixels, natural_stride) = read_pixels(&device, &queue, &natural);
+    let background = reference_pixel(cell, 0.0);
+    assert!(natural_pixels.as_chunks::<4>().0.contains(&[255; 4]));
+
+    for (identity, width, height, left, top) in [(2, 24, 12, 8, 0), (3, 8, 36, 0, 12)] {
+        let output = pixel_texture(&device, width, height);
+        let stretched = RenderTarget::texture(&output, identity, 1);
+        assert_eq!(
+            renderer.present(&frame, &stretched).unwrap(),
+            PresentOutcome::Presented { suboptimal: false }
+        );
+        let fitted = stretched.with_preserved_glyph_aspect();
+        assert_eq!(
+            renderer.present(&frame, &fitted).unwrap(),
+            PresentOutcome::Presented { suboptimal: false }
+        );
+        let (pixels, stride) = read_pixels(&device, &queue, &output);
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let expected = if (left..left + 8).contains(&x) && (top..top + 12).contains(&y) {
+                    let offset = (y - top) * natural_stride + (x - left) * 4;
+                    &natural_pixels[offset..offset + 4]
+                } else {
+                    &background
+                };
+                assert_eq!(
+                    &pixels[y * stride + x * 4..y * stride + x * 4 + 4],
+                    expected,
+                    "target {identity}, pixel {x},{y}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires a real wgpu adapter for source-generated font golden comparisons"]
 fn source_font_masks_render_without_crossing_glyph_table_identity() {
