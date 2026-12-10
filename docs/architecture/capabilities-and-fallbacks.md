@@ -14,6 +14,8 @@ The host computes effective capabilities from native support, granted permission
 
 Verification: Windows x64 (`x86_64-pc-windows-msvc`, Rust 1.100.0) passed 37 platform tests and strict Clippy on the main-target integration. The synthetic contract fixture `crates/ascii-platform/tests/capabilities.rs` (SHA-256 `7b69ede6e88a9398a0147c9c98194c00facd479cb8c417049430900ccdc178ca`) covers denied pointer input, state without geometry, stale generations, and bounded overflow reconciliation. The [WND-001 report](../../tests/platform/host-probe.md) records the named host, probe binaries, and visual limitations separately; WPH-001 does not ship a native executable.
 
+The experimental [Windows wallpaper host](../platform/windows.md#surface-lifecycle) uses this registry as its only health and capability state. Session or host loss retires native leases; resuming requires new attachments. This does not establish native support.
+
 ## Fallback order
 
 For pointer effects, prefer approved passive observation; otherwise use host-forwarded/local events where compatible with desktop input; otherwise use a documented idle animation or disable the node. Do not create an invisible input-catching overlay to fake click-through interaction.
