@@ -89,6 +89,8 @@ jobs:
         run: cargo test --locked --package ascii-core --no-default-features
       - name: Inspect core dependency boundary
         run: cargo tree --locked --package ascii-core --edges all
+      - name: Run CLI tests
+        run: cargo test --locked --package asciiwall-cli
 
   windows-host-probe:
     name: Windows host hierarchy probe
