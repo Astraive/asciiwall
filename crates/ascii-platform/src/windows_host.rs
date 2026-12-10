@@ -34,6 +34,7 @@ pub const MAX_WINDOWS_HOST_DISPLAYS: usize = native::MAX_NATIVE_DISPLAYS;
 const MAX_RECOVERY_ATTEMPTS: u8 = 5;
 const MAX_MESSAGES_PER_POLL: usize = 256;
 const SESSION_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+const MAX_SESSION_OBSERVATION_AGE: Duration = Duration::from_millis(500);
 const RECOVERY_BASE_DELAY: Duration = Duration::from_millis(100);
 const RECOVERY_MAX_DELAY: Duration = Duration::from_millis(1_600);
 const TOPOLOGY_CHECK_INTERVAL: Duration = Duration::from_secs(5);
@@ -412,6 +413,13 @@ struct ActiveSurface {
     hosted: HostedSurface,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SessionCheck {
+    Poll,
+    Present,
+    Fresh,
+}
+
 /// Experimental Windows adapter for a bounded Explorer wallpaper-surface lifecycle.
 ///
 /// Construction creates only a hidden controller window. Wallpaper HWNDs are created as hidden,
@@ -444,6 +452,7 @@ pub struct WindowsHost {
     next_surface_identity: u64,
     shell_process: Option<native::ShellProcess>,
     session_locked: bool,
+    session_notifications: native::SessionNotifications,
     last_session_check: Instant,
     last_hierarchy_check: Instant,
     last_topology_check: Instant,
@@ -459,7 +468,7 @@ impl WindowsHost {
     /// No wallpaper surface is created until `attach` is called.
     pub async fn new(config: WindowsHostConfig) -> Result<Self, WindowsHostError> {
         let owner_thread = std::thread::current().id();
-        require_default_input_desktop(native::default_input_desktop().map_err(map_native)?)?;
+        query_session()?;
         check_cancellation(&config.cancellation)?;
         let glyph_count = u32::try_from(config.glyph_table.glyphs().len())
             .map_err(|_| WindowsHostError::InvalidFrame(ascii_core::Error::SizeOverflow))?;
@@ -548,8 +557,8 @@ impl WindowsHost {
             config.cancellation.clone(),
             device_status.clone(),
         );
-        require_default_input_desktop(native::default_input_desktop().map_err(map_native)?)?;
         let taskbar_created_message = native::register_taskbar_created().map_err(map_native)?;
+        let session_notifications = native::session_notifications();
         native::register_session_notifications(controller.hwnd()).map_err(map_native)?;
 
         let now = Instant::now();
@@ -578,6 +587,7 @@ impl WindowsHost {
             next_surface_identity: 1,
             shell_process: None,
             session_locked: false,
+            session_notifications,
             last_session_check: now,
             last_hierarchy_check: now,
             last_topology_check: now,
@@ -591,8 +601,7 @@ impl WindowsHost {
         host.set_lock_capability();
         host.refresh_topology(false)?;
         host.set_health(HostHealth::Degraded);
-        host.last_session_check = Instant::now();
-        require_default_input_desktop(native::default_input_desktop().map_err(map_native)?)?;
+        host.check_session(SessionCheck::Fresh)?;
         check_cancellation(&host.cancellation)?;
         Ok(host)
     }
@@ -609,7 +618,6 @@ impl WindowsHost {
     /// nonactivation checks succeed. A failure destroys only the HWND created for this attempt.
     pub fn attach(&mut self, display: &DisplayInfo) -> Result<SurfaceLease, WindowsHostError> {
         self.ensure_owner_thread()?;
-        self.ensure_session_available()?;
         let lease = self.attach_internal(display, true)?;
         self.recovery_attempts = 0;
         Ok(lease)
@@ -617,13 +625,14 @@ impl WindowsHost {
 
     /// Presents a current immutable frame against the exact active lease. The `Arc` is retained as
     /// the recovery frame; callers cannot leave Explorer recovery rendering an older scene.
+    /// `HostAdapter::poll` must keep the session connectivity observation fresh.
     pub fn present(
         &mut self,
         lease: SurfaceLease,
         frame: Arc<AsciiFrame>,
     ) -> Result<ascii_render::PresentOutcome, WindowsHostError> {
         self.ensure_owner_thread()?;
-        self.ensure_session_available()?;
+        self.check_session(SessionCheck::Present)?;
         if self.cancellation.is_cancelled() {
             return Err(WindowsHostError::InvalidFrame(ascii_core::Error::Cancelled));
         }
@@ -719,7 +728,7 @@ impl WindowsHost {
     /// Resets the bounded Explorer recovery circuit breaker after an explicit controller action.
     pub fn retry_recovery(&mut self) -> Result<(), WindowsHostError> {
         self.ensure_owner_thread()?;
-        self.ensure_session_available()?;
+        self.check_session(SessionCheck::Fresh)?;
         self.recovery_attempts = 0;
         self.recovery_circuit_open = false;
         self.schedule_recovery(true);
@@ -731,7 +740,7 @@ impl WindowsHost {
         display: &DisplayInfo,
         remember: bool,
     ) -> Result<SurfaceLease, WindowsHostError> {
-        self.ensure_session_available()?;
+        self.check_session(SessionCheck::Poll)?;
         if !matches!(
             self.leases.capabilities().health(),
             HostHealth::Healthy | HostHealth::Degraded
@@ -792,7 +801,7 @@ impl WindowsHost {
         }
 
         check_cancellation(&self.cancellation)?;
-        require_default_input_desktop(native::default_input_desktop().map_err(map_native)?)?;
+        self.check_session(SessionCheck::Fresh)?;
         let existing_owned = self.owned_windows(None);
         let target = native::discover_shell_target_for_attach(&existing_owned, &self.cancellation)
             .map_err(|error| map_native_after_probe(error, observation, summary))?;
@@ -891,7 +900,7 @@ impl WindowsHost {
             hosted.window.hide();
             return Err(error);
         }
-        self.ensure_session_available()?;
+        self.check_session(SessionCheck::Fresh)?;
         let foreground_before = native::foreground_window();
 
         let lease = self
@@ -1219,7 +1228,7 @@ impl WindowsHost {
                 continue;
             }
             if self.attach_internal(&output.info, false).is_err() {
-                if self.recovery_circuit_open {
+                if self.session_locked || self.recovery_circuit_open {
                     return;
                 }
                 failed = true;
@@ -1258,11 +1267,7 @@ impl WindowsHost {
                 &mut signals,
             );
         }
-        if signals.locked == Some(true) {
-            self.set_session_locked(true);
-        } else if signals.locked == Some(false) {
-            self.set_session_locked(false);
-        }
+        let _ = self.check_session(SessionCheck::Poll);
         if signals.explorer_restarted || signals.owned_window_destroyed {
             self.invalidate_shell();
         }
@@ -1311,15 +1316,6 @@ impl WindowsHost {
                 self.invalidate_shell();
             }
         }
-        if self.last_session_check.elapsed() >= SESSION_CHECK_INTERVAL {
-            self.last_session_check = Instant::now();
-            match native::default_input_desktop() {
-                Ok(true) if self.session_locked => self.set_session_locked(false),
-                Ok(false) if !self.session_locked => self.set_session_locked(true),
-                Err(_) if !self.session_locked => self.set_session_locked(true),
-                _ => {}
-            }
-        }
         self.run_recovery_if_due();
     }
 
@@ -1327,11 +1323,9 @@ impl WindowsHost {
         if self.session_locked == locked {
             return;
         }
-        if !locked && !matches!(native::default_input_desktop(), Ok(true)) {
-            return;
-        }
         self.session_locked = locked;
         if locked {
+            self.recovery_pending = false;
             self.renderer.invalidate();
         }
         let state = if locked {
@@ -1366,27 +1360,60 @@ impl WindowsHost {
             self.fail_device();
             return;
         }
-        if self.refresh_topology(true).is_err() {
+        if self.refresh_topology(false).is_err() {
             self.invalidate_shell();
             return;
         }
         // Non-presentable health retired the previous leases. Resume only with fresh attachments.
-        self.schedule_recovery(true);
+        if self.desired.iter().all(Option::is_none) {
+            if !self.recovery_circuit_open {
+                self.set_health(HostHealth::Degraded);
+            }
+        } else {
+            self.schedule_recovery(true);
+        }
     }
 
-    fn ensure_session_available(&mut self) -> Result<(), WindowsHostError> {
-        match native::default_input_desktop() {
-            Ok(true) if !self.session_locked => Ok(()),
-            Ok(true) => Err(WindowsHostError::SessionUnavailable),
-            Ok(false) => {
-                self.set_session_locked(true);
-                Err(WindowsHostError::SecureDesktop)
-            }
-            Err(error) => {
-                self.set_session_locked(true);
-                Err(map_native(error))
-            }
+    fn check_session(&mut self, check: SessionCheck) -> Result<(), WindowsHostError> {
+        let notifications = native::session_notifications();
+        let previous = self.session_notifications;
+        if notifications.blocked_since(previous) {
+            self.session_notifications = notifications;
+            self.last_session_check = Instant::now();
+            self.set_session_locked(true);
+            return Err(WindowsHostError::SessionUnavailable);
         }
+
+        let result = if check == SessionCheck::Present {
+            // A frame never queries WTS. Polling or a fresh attach check must establish
+            // connectivity; the inexpensive desktop check still guards each presentation.
+            if self.session_locked
+                || self.last_session_check.elapsed() >= MAX_SESSION_OBSERVATION_AGE
+            {
+                Err(WindowsHostError::SessionUnavailable)
+            } else if notifications != previous {
+                // A wake notification asks the owner to recheck; it does not authorize rendering.
+                return Err(WindowsHostError::SessionUnavailable);
+            } else {
+                native::default_input_desktop()
+                    .map_err(map_native)
+                    .and_then(require_default_input_desktop)
+            }
+        } else if check == SessionCheck::Fresh
+            || notifications != previous
+            || self.last_session_check.elapsed() >= SESSION_CHECK_INTERVAL
+        {
+            self.session_notifications = notifications;
+            let result = query_session();
+            self.last_session_check = Instant::now();
+            result
+        } else if self.session_locked {
+            Err(WindowsHostError::SessionUnavailable)
+        } else {
+            Ok(())
+        };
+        self.set_session_locked(result.is_err());
+        result
     }
 
     fn ensure_owner_thread(&self) -> Result<(), WindowsHostError> {
@@ -1786,6 +1813,24 @@ fn map_native(error: native::NativeError) -> WindowsHostError {
         native::NativeError::IdentityExhausted => WindowsHostError::RevisionExhausted,
     }
 }
+
+fn query_session() -> Result<(), WindowsHostError> {
+    require_active_session(
+        native::current_session_active(),
+        native::default_input_desktop,
+    )
+}
+
+fn require_active_session(
+    active: Result<bool, native::NativeError>,
+    input_desktop: impl FnOnce() -> Result<bool, native::NativeError>,
+) -> Result<(), WindowsHostError> {
+    if !active.map_err(map_native)? {
+        return Err(WindowsHostError::SessionUnavailable);
+    }
+    require_default_input_desktop(input_desktop().map_err(map_native)?)
+}
+
 fn require_default_input_desktop(is_default: bool) -> Result<(), WindowsHostError> {
     if is_default {
         Ok(())
@@ -1846,12 +1891,30 @@ mod tests {
     }
 
     #[test]
-    fn startup_session_gate_fails_closed_without_default_input_desktop() {
+    fn disconnected_session_cannot_resume_on_default_input_desktop() {
         assert_eq!(
-            require_default_input_desktop(false),
+            require_active_session(Ok(false), || Ok(true)),
+            Err(WindowsHostError::SessionUnavailable)
+        );
+        assert!(matches!(
+            require_active_session(
+                Err(native::NativeError::Win32 {
+                    operation: "WTSQuerySessionInformationW(WTSConnectState)",
+                    code: 5,
+                }),
+                || panic!("unknown connection state must not consult the desktop")
+            ),
+            Err(WindowsHostError::Win32 { .. })
+        ));
+    }
+
+    #[test]
+    fn active_reconnection_still_requires_default_input_desktop() {
+        assert_eq!(
+            require_active_session(Ok(true), || Ok(false)),
             Err(WindowsHostError::SecureDesktop)
         );
-        assert_eq!(require_default_input_desktop(true), Ok(()));
+        assert_eq!(require_active_session(Ok(true), || Ok(true)), Ok(()));
     }
     #[test]
     fn hierarchy_attach_errors_identify_probe_and_native_discovery_stages() {
