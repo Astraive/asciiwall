@@ -34,7 +34,31 @@ Write a temporary file in the destination filesystem, validate the completed res
 
 ## Terminal safety
 
-Plain-text export removes control bytes and terminal escape sequences. ANSI export emits only engine-generated approved color sequences and printable glyph data; package metadata is never printed as raw escape codes. Do not embed OSC hyperlinks, clipboard sequences, terminal title changes, or arbitrary control strings from user content.
+Plain-text output contains only supported printable glyphs and structural LFs; unsafe glyph-table entries are rejected rather than copied into output. ANSI output emits only engine-generated approved color sequences and printable glyph data. Package metadata is never printed as raw escape codes. Do not embed OSC hyperlinks, clipboard sequences, terminal title changes, or arbitrary control strings from user content.
+
+`ascii-render` implements headless `.txt` and `.ans` serialization from an `ascii-core` frame and its bound `ascii-convert` glyph table. It returns a complete owned byte buffer, logical `GridSize`, and static target-loss notice. Frame/table identity, glyph indices, and glyph safety are rechecked at the export boundary. Metadata, identifiers, and source names are not serialized. The library does not select or write a destination or wire a CLI command.
+
+Both targets preserve one glyph per grid column, use LF between rows, and include exactly one final LF. Glyph records carry individual Unicode scalars, not strings. The strict repertoire is printable ASCII (`U+0020`–`U+007E`), block elements (`U+2580`–`U+259F`), and Braille patterns (`U+2800`–`U+28FF`); C0/C1 controls, bidi formatting controls, combining marks, and out-of-repertoire multi-cell characters are rejected. Export rechecks each glyph through the public `ascii_convert::is_supported_single_cell_scalar` predicate. The table builder also rejects a supported glyph whose measured advance exceeds the configured cell width.
+
+ANSI emits only engine-generated SGR color sequences (`ESC [` … `m`), begins with `ESC[0m` to clear inherited styles, and resets with `ESC[0m` before each row's LF. Supported modes are ANSI16, xterm-256, and truecolor. ANSI16 uses its conventional 16-color palette. ANSI256 selects from those 16 colors, the xterm 6×6×6 cube, and the 24-step grayscale ramp. In linear-light sRGB, the exporter composites the background over opaque black, then the foreground over that flattened background before encoding both results as sRGB8. Truecolor emits these channel values directly; palette modes choose the nearest entry in encoded-sRGB RGB distance, breaking ties by lower palette index. No ANSI mode retains alpha. Target notices disclose source-font and motion/live-effect loss and viewer/terminal cell-aspect dependence; ANSI notices also report alpha flattening and, where applicable, quantization and terminal-palette dependence.
+
+Each export checks the complete output length against `Budget::max_frame_bytes`, checks work against `Budget::max_work_units`, polls the shared cancellation token, and returns typed errors without exposing partial bytes. For `n` cells and `g` glyph entries, estimated work is `3n + g` for text and truecolor, `67n + g` for ANSI16, and `75n + g` for ANSI256. These estimates include frame validation, sizing, serialization, glyph validation, and palette candidate-distance evaluations in both ANSI encoding passes (16 candidates per ANSI16 color and 18 per ANSI256 color).
+
+### Focused export-boundary guard verification
+
+The original VID-010 draft recorded the following focused run at `e58ce4e`:
+
+```sh
+CARGO_HOME='D:/.worktrees/asciiwall/cargo-home-vid010' CARGO_TARGET_DIR='D:/.worktrees/asciiwall/target-vid010-export-guard-tests' cargo +1.100.0 test --locked -p ascii-render --lib export::tests::invalid_export_glyphs_return_indexed_errors -- --exact
+```
+
+Result: 1 passed (1 suite, 2 filtered, 0.01s).
+
+Environment: Windows 11 build 10.0.26300.9974, x86_64; `rustc 1.100.0 (0ef1bc386 2026-11-09)`, host `x86_64-pc-windows-msvc`; Cargo `1.100.0 (3acc79c0c 2026-11-05)`.
+
+SHA-256 of the historical sources:
+- `crates/ascii-render/src/export.rs` (validator and focused test): `f70ad4cafdc3234c550ddc1583a63e822721cac1e6ec20ee148d16aaa8f03bfb`
+- `crates/ascii-render/tests/support/synthetic_font.rs` (included unit-test fixture source): `4a1baa8158dee1addcae7a7edafeee1c5bdecc3e1ad51e07cee0b597717fd34f`
 
 ## Package export
 
