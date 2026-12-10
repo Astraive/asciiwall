@@ -10,8 +10,8 @@ use ascii_core::{
     MalformedReason,
 };
 use ascii_render::{
-    AtlasCache, DeviceStatus, Error, PresentOutcome, RecoverableReason, RenderTarget, Renderer,
-    SHADER_REVISION, SkippedReason,
+    AtlasCache, AtlasSamplingMode, DeviceStatus, Error, PresentOutcome, RecoverableReason,
+    RenderTarget, Renderer, SHADER_REVISION, SkippedReason,
 };
 use sha2::{Digest, Sha256};
 
@@ -197,10 +197,10 @@ fn pixel_candidates(value: f32, extent: usize) -> ([usize; 2], usize) {
 }
 
 // Reference includes quantization between the background and glyph passes in the sRGB target.
-fn reference_pixel(cell: AsciiCell, coverage: u8) -> [u8; 4] {
+fn reference_pixel(cell: AsciiCell, coverage: f32) -> [u8; 4] {
     let fg = cell.fg_srgba8();
     let bg = cell.bg_srgba8();
-    let fa = f32::from(fg[3]) / 255.0 * f32::from(coverage) / 255.0;
+    let fa = f32::from(fg[3]) / 255.0 * coverage;
     let ba = f32::from(bg[3]) / 255.0;
     let mut out = [0; 4];
     for c in 0..3 {
@@ -225,7 +225,7 @@ fn compare_golden(frame: &AsciiFrame, table: &GlyphTable, pixels: &[u8], stride:
             let index = (y / 12) * frame.size().columns() as usize + x / 8;
             let cell = frame.cells()[index];
             let coverage = table.glyphs()[cell.glyph() as usize].mask()[(y % 12) * 8 + x % 8];
-            let expected = reference_pixel(cell, coverage);
+            let expected = reference_pixel(cell, f32::from(coverage) / 255.0);
             let actual = &pixels[y * stride + x * 4..y * stride + x * 4 + 4];
             let delta = |channel: usize| f64::from(actual[channel].abs_diff(expected[channel]));
             let weighted =
@@ -583,6 +583,22 @@ fn same_device_cache_reuses_fingerprints_and_rejects_generation_without_replacem
     assert_eq!(second.stats().atlas_textures, 0);
     assert_eq!(cache.resident_bytes(), cache_bytes);
 
+    let mut filtered = Renderer::new_with_cache_and_sampling(
+        cache.clone(),
+        table.clone(),
+        budget,
+        token.clone(),
+        DeviceStatus::new(),
+        AtlasSamplingMode::Linear,
+    );
+    assert_eq!(
+        filtered.present(&original_frame, &second_target),
+        Err(Error::Core(ascii_core::Error::BudgetExceeded(
+            ascii_core::BudgetKind::RasterBytes
+        )))
+    );
+    assert_eq!(cache.resident_bytes(), cache_bytes);
+
     let alternate = Arc::new(
         build_glyph_table(
             &synthetic_font::synthetic_font(false),
@@ -701,7 +717,7 @@ fn adjacent_glyph_masks_have_no_bleed_at_integer_and_fractional_target_scales() 
                     (0..mask_x_count).any(|mask_x| {
                         let coverage = table.glyphs()[cells[column].glyph() as usize].mask()
                             [mask_ys[mask_y] * 8 + mask_xs[mask_x]];
-                        let expected = reference_pixel(cells[column], coverage);
+                        let expected = reference_pixel(cells[column], f32::from(coverage) / 255.0);
                         (0..4).all(|channel| actual[channel].abs_diff(expected[channel]) <= 4)
                     })
                 });
@@ -711,6 +727,151 @@ fn adjacent_glyph_masks_have_no_bleed_at_integer_and_fractional_target_scales() 
                 );
             }
         }
+    }
+    assert_eq!(renderer.stats().atlas_textures, 1);
+}
+
+// Evaluate the four neighboring samples against the original mask, never a packed atlas.
+// The glyph cell starts at (0, 0), with texel centers at (column + 0.5, row + 0.5).
+fn bilinear_mask(mask: &[u8], width: usize, height: usize, x: f32, y: f32) -> f32 {
+    let left = (x - 0.5).floor() as isize;
+    let top = (y - 0.5).floor() as isize;
+    let mut coverage = 0.0;
+    for row in top..=top + 1 {
+        for column in left..=left + 1 {
+            if row >= 0 && column >= 0 && (row as usize) < height && (column as usize) < width {
+                let wx = 1.0 - (x - (column as f32 + 0.5)).abs();
+                let wy = 1.0 - (y - (row as f32 + 0.5)).abs();
+                coverage += wx * wy * f32::from(mask[row as usize * width + column as usize]);
+            }
+        }
+    }
+    coverage / 255.0
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter for the filtered sampling golden"]
+fn linear_sampling_matches_bilinear_reference_without_adjacent_glyph_bleed() {
+    let (device, queue) = native_device();
+    let budget = Budget::new(32 * 1024 * 1024, 32 * 1024 * 1024, 20_000_000);
+    let token = Arc::new(CancellationToken::new());
+    let (mask_width, mask_height) = (8, 12);
+    // Rasterize a diagonal and a rectangle large enough to clip at the cell edges.
+    let font = synthetic_font::diagonal_font(false);
+    let table = Arc::new(
+        build_glyph_table(
+            &font,
+            &GlyphRepertoire::new("AB").unwrap(),
+            &GlyphConfig::new(19.0, mask_width, mask_height, 11).unwrap(),
+            &budget,
+            &token,
+        )
+        .unwrap(),
+    );
+    println!(
+        "sampling=linear; font_sha256={:x}; table_fingerprint={:02x?}; raster=19 cell=8x12 baseline=11 repertoire=A,B",
+        Sha256::digest(&font),
+        table.fingerprint()
+    );
+    let (mw, mh) = (mask_width as usize, mask_height as usize);
+    let a = table.glyphs()[0].mask();
+    let b = table.glyphs()[1].mask();
+    assert_ne!(a, b);
+    for mask in [a, b] {
+        let rows = mask.chunks_exact(mw);
+        assert!(rows.clone().any(|row| !row.iter().eq(row.iter().rev())));
+        assert!(!rows.clone().eq(rows.rev()));
+    }
+    assert!(b[..mw].contains(&255));
+    assert!(
+        b.chunks_exact(mw)
+            .any(|row| row[0] != 0 && row[mw - 1] != 0)
+    );
+
+    let red = AsciiCell::new(0, [255, 24, 16, 255], [16, 32, 16, 80]);
+    let blue = AsciiCell::new(1, [16, 48, 255, 255], [32, 16, 16, 80]);
+    let frame = AsciiFrame::try_new(
+        GridSize::new(2, 2),
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+        vec![red, blue, blue, red],
+        2,
+        &budget,
+        &token,
+    )
+    .unwrap();
+    let cache = Arc::new(AtlasCache::new(
+        device.clone(),
+        queue.clone(),
+        budget.max_raster_bytes(),
+    ));
+    let mut renderer = Renderer::new_with_cache_and_sampling(
+        cache,
+        table.clone(),
+        budget,
+        token,
+        DeviceStatus::new(),
+        AtlasSamplingMode::Linear,
+    );
+    for (cell_width, cell_height) in [(8, 12), (10, 15), (12, 18), (16, 24)] {
+        let (width, height) = (2 * cell_width, 2 * cell_height);
+        let output = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("filtered adjacent-glyph atlas golden"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target = RenderTarget::texture(&output, u64::from(width), 1);
+        assert_eq!(
+            renderer.present(&frame, &target),
+            Ok(PresentOutcome::Presented { suboptimal: false })
+        );
+        let (pixels, stride) = read_pixels(&device, &queue, &output);
+        let mut max_delta = 0;
+        let mut distinguishes_integer_load = false;
+        for y in 0..height {
+            for x in 0..width {
+                let row = y / cell_height;
+                let column = x / cell_width;
+                let cell = frame.cells()[(row * 2 + column) as usize];
+                let mask = table.glyphs()[cell.glyph() as usize].mask();
+                let sx = (x % cell_width) as f32 + 0.5;
+                let sy = (y % cell_height) as f32 + 0.5;
+                let sx = sx * mask_width as f32 / cell_width as f32;
+                let sy = sy * mask_height as f32 / cell_height as f32;
+                let coverage = bilinear_mask(mask, mw, mh, sx, sy);
+                let expected = reference_pixel(cell, coverage);
+                // Ignore exact integer-load texel boundaries when establishing that the
+                // filtered oracle is detectably different from the unfiltered one.
+                if sx.fract() != 0.0 && sy.fract() != 0.0 {
+                    let integer = f32::from(mask[sy as usize * mw + sx as usize]) / 255.0;
+                    let unfiltered = reference_pixel(cell, integer);
+                    distinguishes_integer_load |= expected
+                        .iter()
+                        .zip(unfiltered)
+                        .any(|(&linear, integer)| linear.abs_diff(integer) > 8);
+                }
+                let start = y as usize * stride + x as usize * 4;
+                let actual = &pixels[start..start + 4];
+                for (&actual, expected) in actual.iter().zip(expected) {
+                    let delta = actual.abs_diff(expected);
+                    max_delta = max_delta.max(delta);
+                    assert!(
+                        delta <= 4,
+                        "filtered golden at {width}x{height}, ({x}, {y}): {actual} vs {expected}"
+                    );
+                }
+            }
+        }
+        assert_eq!(distinguishes_integer_load, cell_width != mask_width);
+        println!("filtered_golden={width}x{height} max_channel_delta={max_delta}");
     }
     assert_eq!(renderer.stats().atlas_textures, 1);
 }

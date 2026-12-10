@@ -1,4 +1,4 @@
-// Engine-owned presenter shader, revision ascii-presenter-2. No package WGSL is accepted.
+// Engine-owned presenter shader, revision ascii-presenter-3. No package WGSL is accepted.
 struct Cell {
     @align(16) glyph: u32,
     foreground: u32,
@@ -18,6 +18,7 @@ struct Parameters {
 @group(0) @binding(0) var<uniform> params: Parameters;
 @group(0) @binding(1) var<storage, read> cells: array<Cell>;
 @group(0) @binding(2) var masks: texture_2d<f32>;
+@group(0) @binding(3) var mask_sampler: sampler;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -62,14 +63,30 @@ fn background_main(input: VertexOut) -> @location(0) vec4<f32> {
     return premultiplied_color(cells[input.cell_index].background, 1.0);
 }
 
+fn glyph_origin(glyph: u32) -> vec2<u32> {
+    return vec2<u32>((glyph % params.atlas_columns) * params.atlas_tile_width,
+                     (glyph / params.atlas_columns) * params.atlas_tile_height)
+        + vec2<u32>(params.atlas_padding);
+}
+
 @fragment
 fn glyph_main(input: VertexOut) -> @location(0) vec4<f32> {
-    let glyph = cells[input.cell_index].glyph;
-    let glyph_origin = vec2<u32>((glyph % params.atlas_columns) * params.atlas_tile_width,
-                                 (glyph / params.atlas_columns) * params.atlas_tile_height)
-        + vec2<u32>(params.atlas_padding);
+    let origin = glyph_origin(cells[input.cell_index].glyph);
     let extent = vec2<u32>(params.cell_width, params.cell_height);
     let offset = min(vec2<u32>(max(input.local, vec2<f32>(0.0)) * vec2<f32>(extent)), extent - vec2<u32>(1u));
-    let coverage = textureLoad(masks, vec2<i32>(glyph_origin + offset), 0).r;
+    let coverage = textureLoad(masks, vec2<i32>(origin + offset), 0).r;
+    return premultiplied_color(cells[input.cell_index].foreground, coverage);
+}
+
+@fragment
+fn glyph_linear_main(input: VertexOut) -> @location(0) vec4<f32> {
+    let origin = glyph_origin(cells[input.cell_index].glyph);
+    let extent = vec2<f32>(f32(params.cell_width), f32(params.cell_height));
+    let local = clamp(input.local, vec2<f32>(0.0), vec2<f32>(1.0));
+    // Normalized sampling centers texel i at (i + 0.5) / atlas_extent. At native size,
+    // pixel centers therefore hit mask centers, while each cell edge is halfway between
+    // the outer mask texel and its zero guard. The footprint cannot reach another tile.
+    let uv = (vec2<f32>(origin) + local * extent) / vec2<f32>(textureDimensions(masks));
+    let coverage = textureSampleLevel(masks, mask_sampler, uv, 0.0).r;
     return premultiplied_color(cells[input.cell_index].foreground, coverage);
 }

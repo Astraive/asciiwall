@@ -19,7 +19,7 @@ use crate::surface::{
 };
 
 /// Revision of the engine-owned shader, for evidence records.
-pub const SHADER_REVISION: &str = "ascii-presenter-2";
+pub const SHADER_REVISION: &str = "ascii-presenter-3";
 const CELL_BYTES: u64 = 16;
 const PARAM_BYTES: u64 = 32;
 const ATLAS_PADDING: u32 = 1;
@@ -140,6 +140,7 @@ struct PlanInput {
     glyph_width: u32,
     glyph_height: u32,
     target_size: (u32, u32),
+    sampling_mode: AtlasSamplingMode,
 }
 
 fn plan(input: PlanInput, limits: &wgpu::Limits, budget: &Budget) -> Result<Plan, Error> {
@@ -149,18 +150,21 @@ fn plan(input: PlanInput, limits: &wgpu::Limits, budget: &Budget) -> Result<Plan
         glyph_width,
         glyph_height,
         target_size,
+        sampling_mode,
     } = input;
     let count = u32::try_from(size.cell_count()).map_err(|_| ascii_core::Error::SizeOverflow)?;
     let cell_bytes = u64::from(count)
         .checked_mul(CELL_BYTES)
         .ok_or(ascii_core::Error::SizeOverflow)?;
     let _ = isize::try_from(cell_bytes).map_err(|_| ascii_core::Error::SizeOverflow)?;
+    let sampler_count = u32::from(sampling_mode == AtlasSamplingMode::Linear);
     if limits.max_bind_groups < 1
-        || limits.max_bindings_per_bind_group < 3
+        || limits.max_bindings_per_bind_group < 3 + sampler_count
         || limits.max_non_sampler_bindings < 3
         || limits.max_storage_buffers_per_shader_stage < 1
         || limits.max_uniform_buffers_per_shader_stage < 1
         || limits.max_sampled_textures_per_shader_stage < 1
+        || limits.max_samplers_per_shader_stage < sampler_count
         || limits.max_inter_stage_shader_components < 3
         || u64::from(limits.max_uniform_buffer_binding_size) < PARAM_BYTES
         || limits.max_buffer_size < PARAM_BYTES
@@ -302,12 +306,17 @@ fn ensure_frame_budget(
 struct Atlas {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    sampler: Option<wgpu::Sampler>,
     bytes: u64,
 }
 
+/// Sampling policy fixed for the lifetime of a renderer and included in its atlas cache key.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum AtlasSamplingMode {
+pub enum AtlasSamplingMode {
+    /// Load the mask texel covering each fragment, without filtering.
     IntegerTextureLoad,
+    /// Bilinearly sample mip level zero, allowing the one-texel zero guard at glyph edges.
+    Linear,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -372,6 +381,7 @@ impl AtlasCache {
         &self,
         table: &GlyphTable,
         plan: Plan,
+        sampling_mode: AtlasSamplingMode,
         cancellation: &CancellationToken,
     ) -> Result<(Arc<Atlas>, bool), Error> {
         let key = AtlasKey {
@@ -384,7 +394,7 @@ impl AtlasCache {
             cell_width: table.cell_width(),
             cell_height: table.cell_height(),
             padding: ATLAS_PADDING,
-            sampling_mode: AtlasSamplingMode::IntegerTextureLoad,
+            sampling_mode,
             format: AtlasFormat::R8Unorm,
         };
         let mut entries = self
@@ -454,9 +464,18 @@ impl AtlasCache {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = (sampling_mode == AtlasSamplingMode::Linear).then(|| {
+            self.device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("ascii linear glyph atlas sampler"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            })
+        });
         let atlas = Arc::new(Atlas {
             texture,
             view,
+            sampler,
             bytes: plan.atlas_bytes,
         });
         let mut encoder = self
@@ -521,6 +540,7 @@ pub struct Renderer {
     budget: Budget,
     cancellation: Arc<CancellationToken>,
     status: DeviceStatus,
+    sampling_mode: AtlasSamplingMode,
     atlas: Option<Arc<Atlas>>,
     resources: Option<GpuResources>,
     packed: Vec<u8>,
@@ -546,7 +566,7 @@ impl Renderer {
         Self::new_with_cache(cache, table, budget, cancellation, status)
     }
 
-    /// Creates a lazy renderer using a host-shared same-device atlas cache.
+    /// Creates a lazy renderer using a host-shared same-device atlas cache and integer loads.
     #[must_use]
     pub fn new_with_cache(
         atlas_cache: Arc<AtlasCache>,
@@ -554,6 +574,26 @@ impl Renderer {
         budget: Budget,
         cancellation: Arc<CancellationToken>,
         status: DeviceStatus,
+    ) -> Self {
+        Self::new_with_cache_and_sampling(
+            atlas_cache,
+            table,
+            budget,
+            cancellation,
+            status,
+            AtlasSamplingMode::IntegerTextureLoad,
+        )
+    }
+
+    /// Creates a lazy renderer using a host-shared same-device atlas cache and explicit sampling.
+    #[must_use]
+    pub fn new_with_cache_and_sampling(
+        atlas_cache: Arc<AtlasCache>,
+        table: Arc<GlyphTable>,
+        budget: Budget,
+        cancellation: Arc<CancellationToken>,
+        status: DeviceStatus,
+        sampling_mode: AtlasSamplingMode,
     ) -> Self {
         Self {
             device: atlas_cache.device.clone(),
@@ -563,6 +603,7 @@ impl Renderer {
             budget,
             cancellation,
             status,
+            sampling_mode,
             atlas: None,
             resources: None,
             packed: Vec::new(),
@@ -620,6 +661,7 @@ impl Renderer {
                 glyph_width: self.table.cell_width(),
                 glyph_height: self.table.cell_height(),
                 target_size: (target.width, target.height),
+                sampling_mode: self.sampling_mode,
             },
             &self.device.limits(),
             &self.budget,
@@ -710,9 +752,12 @@ impl Renderer {
             return Ok(PresentOutcome::Recoverable(RecoverableReason::DeviceLost));
         }
         if self.atlas.is_none() {
-            let (atlas, created) =
-                self.atlas_cache
-                    .acquire(&self.table, plan, &self.cancellation)?;
+            let (atlas, created) = self.atlas_cache.acquire(
+                &self.table,
+                plan,
+                self.sampling_mode,
+                &self.cancellation,
+            )?;
             self.atlas = Some(atlas);
             if created {
                 self.stats.atlas_textures += 1;
@@ -880,6 +925,7 @@ impl Renderer {
     fn ensure_resources(&mut self, cell_bytes: u64, format: wgpu::TextureFormat) {
         let atlas = self.atlas.as_ref().expect("atlas exists");
         if self.resources.is_none() {
+            let filterable = atlas.sampler.is_some();
             let layout = self
                 .device
                 .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -909,13 +955,19 @@ impl Renderer {
                             binding: 2,
                             visibility: wgpu::ShaderStages::FRAGMENT,
                             ty: wgpu::BindingType::Texture {
-                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                                sample_type: wgpu::TextureSampleType::Float { filterable },
                                 view_dimension: wgpu::TextureViewDimension::D2,
                                 multisampled: false,
                             },
                             count: None,
                         },
-                    ],
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 3,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                    ][..3 + usize::from(filterable)],
                 });
             let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ascii geometry"),
@@ -924,8 +976,9 @@ impl Renderer {
                 mapped_at_creation: false,
             });
             let cells = create_cell_buffer(&self.device, cell_bytes);
-            let group = create_group(&self.device, &layout, &uniform, &cells, &atlas.view);
-            let (background, glyph) = create_pipelines(&self.device, &layout, format);
+            let group = create_group(&self.device, &layout, &uniform, &cells, atlas);
+            let (background, glyph) =
+                create_pipelines(&self.device, &layout, format, self.sampling_mode);
             self.stats.cell_buffers += 1;
             self.stats.pipelines += 2;
             self.resources = Some(GpuResources {
@@ -948,13 +1001,13 @@ impl Renderer {
                     &resources.layout,
                     &resources.uniform,
                     &resources.cells,
-                    &atlas.view,
+                    atlas,
                 );
                 self.stats.cell_buffers += 1;
             }
             if resources.format != format {
                 (resources.background, resources.glyph) =
-                    create_pipelines(&self.device, &resources.layout, format);
+                    create_pipelines(&self.device, &resources.layout, format, self.sampling_mode);
                 resources.format = format;
                 self.stats.pipelines += 2;
             }
@@ -975,31 +1028,46 @@ fn create_group(
     layout: &wgpu::BindGroupLayout,
     uniform: &wgpu::Buffer,
     cells: &wgpu::Buffer,
-    atlas: &wgpu::TextureView,
+    atlas: &Atlas,
 ) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("ascii resources"),
-        layout,
-        entries: &[
+    let create = |entries: &[wgpu::BindGroupEntry<'_>]| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ascii resources"),
+            layout,
+            entries,
+        })
+    };
+    let uniform = wgpu::BindGroupEntry {
+        binding: 0,
+        resource: uniform.as_entire_binding(),
+    };
+    let cells = wgpu::BindGroupEntry {
+        binding: 1,
+        resource: cells.as_entire_binding(),
+    };
+    let texture = wgpu::BindGroupEntry {
+        binding: 2,
+        resource: wgpu::BindingResource::TextureView(&atlas.view),
+    };
+    if let Some(sampler) = &atlas.sampler {
+        create(&[
+            uniform,
+            cells,
+            texture,
             wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(sampler),
             },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: cells.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(atlas),
-            },
-        ],
-    })
+        ])
+    } else {
+        create(&[uniform, cells, texture])
+    }
 }
 fn create_pipelines(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
+    sampling_mode: AtlasSamplingMode,
 ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(SHADER_REVISION),
@@ -1037,7 +1105,10 @@ fn create_pipelines(
     (
         create("background_main", None),
         create(
-            "glyph_main",
+            match sampling_mode {
+                AtlasSamplingMode::IntegerTextureLoad => "glyph_main",
+                AtlasSamplingMode::Linear => "glyph_linear_main",
+            },
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         ),
     )
@@ -1139,6 +1210,7 @@ mod tests {
             glyph_width: 8,
             glyph_height: 12,
             target_size: (32, 48),
+            sampling_mode: AtlasSamplingMode::IntegerTextureLoad,
         };
         assert!(matches!(
             plan(input, &limits, &generous),
@@ -1150,6 +1222,18 @@ mod tests {
             plan(input, &limits, &small).unwrap_err(),
             Error::Core(ascii_core::Error::BudgetExceeded(BudgetKind::RasterBytes))
         );
+        limits.max_samplers_per_shader_stage = 0;
+        assert!(plan(input, &limits, &generous).is_ok());
+        let filtered = PlanInput {
+            sampling_mode: AtlasSamplingMode::Linear,
+            ..input
+        };
+        assert!(matches!(
+            plan(filtered, &limits, &generous),
+            Err(Error::DeviceLimit("required shader bindings"))
+        ));
+        limits.max_samplers_per_shader_stage = 1;
+        assert!(plan(filtered, &limits, &generous).is_ok());
     }
 
     #[test]
@@ -1313,6 +1397,7 @@ mod tests {
             glyph_width: 1,
             glyph_height: 2,
             target_size: (1, 1),
+            sampling_mode: AtlasSamplingMode::IntegerTextureLoad,
         };
         let mut limits = wgpu::Limits::downlevel_defaults();
         let too_small = Budget::new(10_000, 513, 10_000);
@@ -1341,6 +1426,7 @@ mod tests {
             glyph_width: 1,
             glyph_height: 2,
             target_size: (1, 1),
+            sampling_mode: AtlasSamplingMode::IntegerTextureLoad,
         };
         let mut limits = wgpu::Limits::downlevel_defaults();
         // Two target passes + two padded-atlas copies + 1024 staging bytes + three cell traversals.
@@ -1374,6 +1460,7 @@ mod tests {
             glyph_width: 256,
             glyph_height: 2,
             target_size: (1, 1),
+            sampling_mode: AtlasSamplingMode::IntegerTextureLoad,
         };
         let generous = Budget::new(10_000, 10_000, 10_000);
         let mut limits = wgpu::Limits::downlevel_defaults();
@@ -1435,6 +1522,7 @@ mod tests {
                 glyph_width: table.cell_width(),
                 glyph_height: table.cell_height(),
                 target_size: (1, 1),
+                sampling_mode: AtlasSamplingMode::IntegerTextureLoad,
             },
             &limits,
             &budget,
