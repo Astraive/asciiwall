@@ -24,7 +24,7 @@ The current `convert` command returns success `0` and emits usage `2`, validatio
 
 Cancellation before destination commit returns `10`; decode, conversion, export, or publication failures before commit leave an existing destination unchanged. The output helper stages in the destination directory, checks cancellation before commit, and publishes with a no-clobber operation unless overwrite was explicitly requested.
 
-Successful `--json` conversion writes one schema-versioned status object on stdout and keeps progress/target-loss diagnostics on stderr. The object reports only command, format, and grid dimensions, not local paths. Error JSON also uses `schema_version: 1`, with a stable category/code and a null result.
+Successful `--json` conversion writes one schema-versioned status object on stdout and keeps progress/target-loss diagnostics on stderr. The object reports `schema_version`, `command`, `status`, `format`, `columns`, `rows`, and `loss_notice`, not local paths. Error JSON also uses `schema_version: 1`, with a stable category/code and a null result.
 
 ## Structured result example
 
