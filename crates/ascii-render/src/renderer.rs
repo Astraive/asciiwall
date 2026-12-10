@@ -17,7 +17,7 @@ use crate::surface::{
 };
 
 /// Revision of the engine-owned shader, for evidence records.
-pub const SHADER_REVISION: &str = "ascii-presenter-1";
+pub const SHADER_REVISION: &str = "ascii-presenter-2";
 const CELL_BYTES: u64 = 16;
 const PARAM_BYTES: u64 = 32;
 const POLL_INTERVAL: usize = 1024;
@@ -323,7 +323,7 @@ pub struct Renderer {
     resources: Option<GpuResources>,
     packed: Vec<u8>,
     packed_valid: bool,
-    uniform_size: Option<GridSize>,
+    uniform_key: Option<(GridSize, [u32; 2])>,
     last: Option<(TargetKey, GridSize)>,
     in_flight: Option<InFlight>,
     stats: PresenterStats,
@@ -351,7 +351,7 @@ impl Renderer {
             resources: None,
             packed: Vec::new(),
             packed_valid: false,
-            uniform_size: None,
+            uniform_key: None,
             last: None,
             in_flight: None,
             stats: PresenterStats::default(),
@@ -568,7 +568,7 @@ impl Renderer {
             if atlas_staging.is_some() {
                 self.resources = None;
                 self.atlas = None;
-                self.uniform_size = None;
+                self.uniform_key = None;
             }
             self.last = None;
             if self.cancellation.is_cancelled() {
@@ -582,7 +582,19 @@ impl Renderer {
             self.stats.uploads += 1;
             self.stats.uploaded_bytes += plan.cell_bytes;
         }
-        if self.uniform_size != Some(frame.size()) {
+        let glyph_scale = if target.preserve_glyph_aspect {
+            let horizontal = f64::from(target.width)
+                / (f64::from(frame.size().columns()) * f64::from(self.table.cell_width()));
+            let vertical = f64::from(target.height)
+                / (f64::from(frame.size().rows()) * f64::from(self.table.cell_height()));
+            let fit = horizontal.min(vertical);
+            [(horizontal / fit) as f32, (vertical / fit) as f32]
+        } else {
+            [1.0; 2]
+        }
+        .map(f32::to_bits);
+        let uniform_key = (frame.size(), glyph_scale);
+        if self.uniform_key != Some(uniform_key) {
             let mut params = [0u8; 32];
             for (index, value) in [
                 frame.size().columns(),
@@ -590,6 +602,8 @@ impl Renderer {
                 plan.atlas_columns,
                 self.table.cell_width(),
                 self.table.cell_height(),
+                glyph_scale[0],
+                glyph_scale[1],
             ]
             .into_iter()
             .enumerate()
@@ -599,7 +613,7 @@ impl Renderer {
             self.queue.write_buffer(&resources.uniform, 0, &params);
             self.stats.uploads += 1;
             self.stats.uploaded_bytes += PARAM_BYTES;
-            self.uniform_size = Some(frame.size());
+            self.uniform_key = Some(uniform_key);
         }
         let texture = match (&target.kind, &surface_frame) {
             (TargetKind::Texture(texture), _) => *texture,
@@ -769,7 +783,7 @@ impl Renderer {
                 glyph,
                 format,
             });
-            self.uniform_size = None;
+            self.uniform_key = None;
         } else if let Some(resources) = self.resources.as_mut() {
             if resources.capacity < cell_bytes {
                 resources.cells = create_cell_buffer(&self.device, cell_bytes);

@@ -1781,6 +1781,7 @@ fn render_target(
         hosted.configuration.format,
         status,
     )
+    .with_preserved_glyph_aspect()
 }
 
 fn same_topology(old: &[Option<DisplayRecord>], new: &[Option<DisplayRecord>]) -> bool {

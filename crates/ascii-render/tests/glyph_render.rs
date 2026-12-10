@@ -313,6 +313,68 @@ fn pinned_golden_and_static_invalidation() {
 }
 
 #[test]
+#[ignore = "requires a real wgpu adapter for pixel readback"]
+fn glyph_aspect_fit_preserves_background_and_updates_for_each_output() {
+    let (device, queue) = native_device();
+    let (table, budget, token) = fixtures();
+    let size = GridSize::new(1, 1);
+    let cell = AsciiCell::new(1, [255, 255, 255, 255], [16, 32, 64, 255]);
+    let frame = AsciiFrame::try_new(
+        size,
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+        vec![cell],
+        table.glyphs().len() as u32,
+        &budget,
+        &token,
+    )
+    .unwrap();
+    let mut renderer = Renderer::new(
+        device.clone(),
+        queue.clone(),
+        table,
+        budget,
+        token,
+        DeviceStatus::new(),
+    );
+    let natural = texture(&device, size);
+    renderer
+        .present(&frame, &RenderTarget::texture(&natural, 1, 1))
+        .unwrap();
+    let (natural, natural_stride) = read_pixels(&device, &queue, &natural);
+    let background = reference_pixel(cell, 0);
+    assert!(natural.as_chunks::<4>().0.contains(&[255; 4]));
+    for (id, size, left, top) in [
+        (2, GridSize::new(3, 1), 8, 0),
+        (3, GridSize::new(1, 3), 0, 12),
+    ] {
+        let output = texture(&device, size);
+        let target = RenderTarget::texture(&output, id, 1);
+        renderer.present(&frame, &target).unwrap();
+        let target = target.with_preserved_glyph_aspect();
+        assert_eq!(
+            renderer.present(&frame, &target),
+            Ok(PresentOutcome::Presented { suboptimal: false })
+        );
+        let (pixels, stride) = read_pixels(&device, &queue, &output);
+        for y in 0..output.height() as usize {
+            for x in 0..output.width() as usize {
+                let expected = if (left..left + 8).contains(&x) && (top..top + 12).contains(&y) {
+                    let offset = (y - top) * natural_stride + (x - left) * 4;
+                    &natural[offset..offset + 4]
+                } else {
+                    &background
+                };
+                assert_eq!(
+                    &pixels[y * stride + x * 4..y * stride + x * 4 + 4],
+                    expected,
+                    "target {id}, pixel {x},{y}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires a real wgpu adapter for source-generated font golden comparisons"]
 fn source_font_masks_render_without_crossing_glyph_table_identity() {
     let (device, queue) = native_device();
