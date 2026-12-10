@@ -22,6 +22,8 @@ The host re-enumerates the full physical-pixel topology instead of trusting disp
 
 A consent-gated `WindowsObserver` offers passive Raw Input mouse-button state and separately sampled absolute cursor coordinates. It never captures or suppresses input, logs coordinates, or retains host positions after normalization. The desktop app starts with observation disabled; the user must explicitly enable it in the visible control window. Revocation, lock, stale/unavailable feeds, or topology changes clear the pointer effect. Motion is normalized independently of button state, and the cyan halo does not require a click.
 
+If the input desktop becomes secure or unavailable, the observer worker terminates and the desktop app clears its opt-in control; restarting observation requires a new explicit user action. Ordinary absent or stale position samples clear the halo without silently changing the consent setting.
+
 The observer has no wallpaper-surface control. Its bounded message-thread queues publish fresh observations through the platform feed contract; window metadata and desktop-click classification require separate explicit grants and are not enabled by the desktop app. Native Windows observer behavior and input preservation still require interactive-session acceptance.
 
 Use an out-of-context WinEvent hook plus an initial snapshot to maintain window metadata. Callbacks enqueue bounded events and return immediately; they never perform conversion or GPU work. The observer needs a functioning message loop. [S04](../research/source-register.md#s04)

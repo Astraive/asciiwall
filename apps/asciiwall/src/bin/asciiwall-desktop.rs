@@ -634,14 +634,25 @@ mod desktop {
         observed_at_ms <= now_ms && now_ms - observed_at_ms <= POINTER_SAMPLE_MAX_AGE_MS
     }
 
+    fn observer_session_suspended(snapshot: &HostStateSnapshot) -> bool {
+        snapshot
+            .capabilities()
+            .record(CapabilityFeature::PointerPosition, CapabilityScope::Desktop)
+            .is_some_and(|record| {
+                record.reason() == Some(ascii_platform::CapabilityReason::SessionUnavailable)
+            })
+    }
+
     fn poll_pointer_feed(
         observer: &mut WindowsObserver,
         pointer: &mut PointerInteraction,
         topology: &TopologySnapshot<MAX_WINDOWS_HOST_DISPLAYS>,
         current_generation: Generation,
-    ) {
+    ) -> bool {
         let events = observer.poll();
-        let capabilities = observer.capabilities();
+        let snapshot = observer.reconciliation_snapshot();
+        let capabilities = *snapshot.capabilities();
+        let session_suspended = observer_session_suspended(&snapshot);
         let now_ms = observer.now_ms();
         let position_available = capabilities
             .effective_at(
@@ -714,7 +725,6 @@ mod desktop {
                 }
             }
         } else {
-            let snapshot = observer.reconciliation_snapshot();
             let mut position_seen = false;
             let mut buttons_seen = false;
             if snapshot.is_complete() {
@@ -758,6 +768,7 @@ mod desktop {
         if !position_available {
             pointer.unavailable(now_ms, PointerInputSource::GlobalObserver);
         }
+        session_suspended
     }
 
     fn observer_error_to_io(error: ascii_platform::WindowsObserverError) -> io::Error {
@@ -884,8 +895,20 @@ mod desktop {
                 pointer.clear(barrier);
                 last_paused = paused;
             }
-            if !paused && let Some(active) = observer.as_mut() {
-                poll_pointer_feed(active, pointer, topology, current_generation);
+            let observer_suspended = if let Some(active) = observer.as_mut() {
+                poll_pointer_feed(active, pointer, topology, current_generation)
+            } else {
+                false
+            };
+            if observer_suspended {
+                controls.set_pointer_observation_enabled(false);
+                if let Some(mut active) = observer.take() {
+                    let barrier = active.now_ms();
+                    pointer.set_global_enabled(false, barrier);
+                    active.revoke().map_err(observer_error_to_io)?;
+                } else {
+                    pointer.set_global_enabled(false, 0);
+                }
             }
             let now = Instant::now();
             let (refreshed, halo) = if paused {
@@ -1335,14 +1358,15 @@ mod desktop {
         use super::{
             CursorHalo, ParticleFieldGenerator, PlaybackState, SCENE_COLUMNS, SCENE_ROWS,
             SceneDimensions, SceneGlyphs, SceneParameters, SceneResourceBudget, SceneRuntime,
-            detach_all, new_lease_set, reduce_lease_events, replace_leases_from_snapshot,
-            styled_cells,
+            detach_all, new_lease_set, observer_session_suspended, reduce_lease_events,
+            replace_leases_from_snapshot, styled_cells,
         };
         use ascii_core::{MonitorFallbackMatch, MonitorId, MonitorIdentity};
         use ascii_platform::{
-            AdapterVersion, HostEvent, HostEventQueue, HostHealth, HostIdentity, HostRestrictions,
-            HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS, SurfaceLeaseRegistry,
-            SurfaceRetirementReason,
+            AdapterVersion, CapabilityAvailability, CapabilityFeature, CapabilityRecord,
+            CapabilityScope, CapabilitySet, Confidence, Freshness, HostEvent, HostEventQueue,
+            HostHealth, HostIdentity, HostRestrictions, HostStateSnapshot,
+            MAX_WINDOWS_HOST_DISPLAYS, SurfaceLeaseRegistry, SurfaceRetirementReason,
         };
         use ascii_scene::ApprovedSnapshots;
         use std::time::Duration;
@@ -1365,6 +1389,45 @@ mod desktop {
                 MonitorId::new([id; 16]).unwrap(),
                 MonitorFallbackMatch::new(0, 0, 1920, 1080).unwrap(),
             )
+        }
+
+        fn pointer_snapshot(
+            availability: CapabilityAvailability,
+            reason: Option<ascii_platform::CapabilityReason>,
+        ) -> HostStateSnapshot {
+            let mut capabilities = ascii_platform::CapabilitySnapshot::unknown(
+                fixture_host(),
+                HostRestrictions::empty(),
+            );
+            let pointer_record = CapabilityRecord::new(
+                CapabilityFeature::PointerPosition,
+                CapabilityScope::Desktop,
+                availability,
+                reason,
+                Freshness::observed_at(10, 2_000),
+                Confidence::Unknown,
+                CapabilitySet::empty(),
+            )
+            .unwrap();
+            capabilities.replace(pointer_record).unwrap();
+            HostStateSnapshot::new(capabilities)
+        }
+
+        #[test]
+        fn secure_desktop_capability_is_terminal_but_missing_position_is_not() {
+            let secure_desktop = pointer_snapshot(
+                CapabilityAvailability::Unavailable,
+                Some(ascii_platform::CapabilityReason::SessionUnavailable),
+            );
+            assert!(secure_desktop.feeds().next().is_none());
+            assert!(observer_session_suspended(&secure_desktop));
+
+            let transient_absence = pointer_snapshot(
+                CapabilityAvailability::Unavailable,
+                Some(ascii_platform::CapabilityReason::FeedUnavailable),
+            );
+            assert!(transient_absence.feeds().next().is_none());
+            assert!(!observer_session_suspended(&transient_absence));
         }
 
         #[test]

@@ -1209,10 +1209,11 @@ fn mark_session_suspended(shared: &SharedInner) {
     let mut data = lock_data(shared);
     let now_ms = elapsed_ms(shared.started);
     clear_observations(&mut data);
+    // This worker exits on session suspension; restart requires a fresh user opt-in.
     set_consent_capability_status(
         &mut data,
         shared.consent,
-        CapabilityAvailability::TemporarilyUnavailable,
+        CapabilityAvailability::Unavailable,
         Some(CapabilityReason::SessionUnavailable),
         now_ms,
     );
