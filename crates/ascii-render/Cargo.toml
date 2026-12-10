@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 ascii-core = { path = "../ascii-core" }
 ascii-convert = { path = "../ascii-convert" }
+png = "=0.18.0"
 wgpu = { version = "=0.19.4", features = ["wgsl"] }
 
 [dev-dependencies]

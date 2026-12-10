@@ -89,7 +89,25 @@ Color fitting compares each glyph using its own mask and resolved colors. For ro
 
 Palette storage, source sampling, candidate fitting, and frame construction are preflighted against checked operation budgets; cancellation or a failed limit publishes no partial frame. Fixed palettes are capped at 4,096 colors, gradients at 128 stops, and one color-fit patch at 65,536 samples, with lower effective limits where the work budget requires them. A detailed conversion retains the palette kind and cache identity, selected strategy, and—when using ANSI palettes—a notice that names in the xterm table do not determine actual terminal appearance.
 
-The frame stores explicit resolved sRGBA8 foreground and background colors, so downstream image encoders can consume those colors directly. This conversion contract does not implement a PNG exporter, GUI, terminal renderer, or promise of terminal appearance; the ANSI notice is metadata, not a display guarantee.
+The frame stores explicit resolved sRGBA8 foreground and background colors. `ascii-render`'s
+`Renderer::write_png` uses those colors and the glyph masks in the normal render passes, not the
+source image. It renders one pixel per glyph-mask sample into an owned offscreen sRGB RGBA8
+attachment, reads it back in the same submission, and streams top-down scanlines without their GPU
+row padding to the pinned `png` 0.18.0 encoder. Density conversion supplies opaque backgrounds;
+the exporter rejects non-opaque backgrounds rather than writing premultiplied pixels to PNG.
+
+Construct a dedicated renderer on the caller's device and queue for synchronous exports. It can
+reuse its atlas, pipelines, and cells across exports without disturbing a live presenter. Before
+allocating the attachment or readback, the exporter checks the grid × glyph dimensions, device
+texture/buffer limits, and the operation budget. The raster charge covers the attachment's
+logical RGBA8 byte extent, padded mapped readback, codec scratch, and the normal renderer's atlas
+and staging footprint. Driver and caller-owned output storage are outside that accounting. Callers
+must discard incomplete output on cancellation or error; no storage or path policy is imposed by
+the renderer. The opt-in `fitted_density_png_decodes_resolved_foreground_and_background`
+offscreen test decodes the production PNG and checks the resolved colors and asymmetric coverage.
+
+The ANSI palette notice remains metadata, not a terminal display guarantee. This PNG path does not
+implement ANSI export or desktop integration.
 
 ## Filtering and edges
 
