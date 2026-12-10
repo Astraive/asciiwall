@@ -18,21 +18,21 @@ Validate Win+D, Show Desktop, Task View, virtual-desktop changes, desktop icon t
 
 ## Pointer and window feeds
 
-A passive raw-input registration is a candidate for background mouse button observation. Do not use flags that suppress normal legacy delivery or capture the device. Raw relative movement is not a global cursor location; obtain and transform desktop coordinates separately. [S07](../research/source-register.md#s07) [S08](../research/source-register.md#s08)
+`ascii_platform::WindowsObserver` is Windows-only and separate from wallpaper-surface ownership. Consent is disabled by default; the application must explicitly grant pointer/button or window-metadata observation. Desktop-click classification requires both grants. Revocation synchronously stops this observer, unregisters only its own raw-input registration, removes its hooks, and clears retained observations; it does not stop wallpaper rendering.
 
-Use an out-of-context WinEvent hook plus an initial snapshot to maintain window metadata. Callbacks enqueue bounded events and return immediately; they never perform conversion or GPU work. The observer needs a functioning message loop. [S04](../research/source-register.md#s04)
+Mouse buttons use passive `RIDEV_INPUTSINK` registration only. Existing process mouse Raw Input registration prevents a second registration; capture, `RIDEV_NOLEGACY`, suppression, and input replay are never used. Raw Input supplies button transitions. The independently sampled physical cursor position uses `GetPhysicalCursorPos` on the bounded worker and is associated with a known output; unavailable coordinates remain unavailable. Native window procedures and WinEvent callbacks enqueue bounded data only. An initial window snapshot and subsequent out-of-context WinEvent updates use a functioning message loop.
 
-Normalize window rectangles deliberately: `GetWindowRect` can be DPI-virtualized and include invisible resize borders; DWM attributes offer different bounds. [S05](../research/source-register.md#s05) [S06](../research/source-register.md#s06) Exclude own windows, shell chrome, cloaked/minimized/off-desktop windows where reliably detectable. Fullscreen is a heuristic over output overlap/state, not an infallible game detector.
+Window metadata excludes own-process windows and shell windows only when their process identity is known. Hidden, minimized, and reliably cloaked windows retain state-only observations; uncertain cloak or virtual-desktop status does not fabricate exclusion. Bounds prefer DWM extended-frame coordinates; `GetWindowRect` is used only when per-monitor-v2 thread DPI context is verified. Each local snapshot labels its bounds source. Window identities rotate on reuse and overflow invalidates stale identities before resynchronization. Fullscreen candidates are per-output overlap heuristics, not universal game detection.
 
 ## Desktop-only clicks
 
-Passive observation sees more than the wallpaper. A desktop-only reaction requires a trustworthy hit-policy result. Desktop icons, context menus, drag-selection, and app windows must still receive their original input. Never capture then replay clicks to emulate pass-through. When hit testing is uncertain, suppress the reaction; do not guess that the click was on empty wallpaper.
+Desktop-click classification is a Windows-local passive observation, not an instruction to deliver input. Only a verified empty-wallpaper hit is positive; occupied, stale, failed, timed-out, or ambiguous hit tests suppress reaction. No click is captured, changed, or replayed. Pointer-bearing list-view messages are not sent to foreign processes, so an Explorer icon-list hit that cannot be checked safely remains unknown.
 
 ## Session and recovery constraints
 
-Stop observation/rendering at lock, suspend, secure-desktop transitions where detectable, and session disconnect. Do not attempt to render into UAC/login desktops. Power events inform the scheduler; the app must not keep the computer awake. [S59](../research/source-register.md#s59)
+The observer independently checks the input desktop and responds to current-session lock/disconnect notifications. Lock, disconnect/logoff, a non-default desktop, or inability to verify the default desktop stops observation and clears retained observations. It does not observe UAC/login desktops, publish a shared session-lock feed, resume itself, or control wallpaper rendering. An application may create a new observer only after its consent policy permits it.
 
-On normal exit, destroy only owned surfaces and restore only settings the app actually changed. If the user changed static wallpaper independently, do not overwrite their newer choice. Forced termination cannot guarantee an exit animation or restoration callback. Keep a safe static background configured only with explicit user consent.
+Automated Windows observer tests do not establish native acceptance. Original icon/menu/application input delivery, high-rate input/event storms, mixed-DPI calibration, lock/secure-desktop transitions, Explorer restart, and revocation while wallpaper rendering continues remain native validation blockers; issue #172 remains open pending these gates, and no native support claim is made here.
 
 ## Acceptance gate
 
