@@ -56,6 +56,7 @@ pub struct RenderTarget<'a> {
     pub(crate) height: u32,
     pub(crate) format: wgpu::TextureFormat,
     pub(crate) surface_status: Option<RecoverableReason>,
+    pub(crate) preserve_glyph_aspect: bool,
 }
 
 impl<'a> RenderTarget<'a> {
@@ -80,6 +81,7 @@ impl<'a> RenderTarget<'a> {
             height,
             format,
             surface_status,
+            preserve_glyph_aspect: false,
         }
     }
 
@@ -94,7 +96,15 @@ impl<'a> RenderTarget<'a> {
             height: texture.height(),
             format: texture.format(),
             surface_status: None,
+            preserve_glyph_aspect: false,
         }
+    }
+
+    /// Fits glyph masks uniformly inside each cell while keeping the grid and backgrounds full-size.
+    #[must_use]
+    pub fn with_preserved_glyph_aspect(mut self) -> Self {
+        self.preserve_glyph_aspect = true;
+        self
     }
 
     pub(crate) fn key(&self) -> TargetKey {
@@ -105,6 +115,7 @@ impl<'a> RenderTarget<'a> {
             height: self.height,
             format: self.format,
             surface: matches!(&self.kind, TargetKind::Surface(_)),
+            preserve_glyph_aspect: self.preserve_glyph_aspect,
         }
     }
 }
@@ -117,6 +128,7 @@ pub(crate) struct TargetKey {
     height: u32,
     format: wgpu::TextureFormat,
     surface: bool,
+    preserve_glyph_aspect: bool,
 }
 
 // Host reports take precedence over a static-scene cache hit.
@@ -158,6 +170,7 @@ mod tests {
             height: 24,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             surface: true,
+            preserve_glyph_aspect: false,
         };
         let record = (key, ascii_core::GridSize::new(4, 4));
         for reason in [
