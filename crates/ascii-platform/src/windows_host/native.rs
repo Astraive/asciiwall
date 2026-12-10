@@ -1638,6 +1638,25 @@ pub(super) fn session_notifications() -> SessionNotifications {
     SESSION_NOTIFICATIONS.with(Cell::get)
 }
 
+#[cfg(test)]
+pub(super) fn send_test_session_lock(controller: &Window) {
+    // SAFETY: the controller is owned by the test host on the same thread.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(
+            controller.hwnd(),
+            WM_WTSSESSION_CHANGE,
+            WTS_SESSION_LOCK,
+            0,
+        )
+    };
+}
+
+#[cfg(test)]
+pub(super) fn test_window_exists(raw_handle: isize) -> bool {
+    // SAFETY: IsWindow only checks whether the handle is still a live HWND.
+    unsafe { IsWindow(raw_handle as HWND) != 0 }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct NativeSignals {
     pub display_changed: bool,

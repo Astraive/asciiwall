@@ -34,7 +34,12 @@ Passive observation sees more than the wallpaper. A desktop-only reaction requir
 
 Stop observation/rendering at lock, suspend, secure-desktop transitions where detectable, and session disconnect. Do not attempt to render into UAC/login desktops. Power events inform the scheduler; the app must not keep the computer awake. [S59](../research/source-register.md#s59)
 
-The host checks both the current session's [`WTSConnectState`](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsquerysessioninformationw) (`WTSActive` required) and the default input desktop. [`OpenInputDesktop`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openinputdesktop) alone cannot prove connectivity: in a disconnected session it can return the desktop that would become active on reconnect. Startup and native attachment take fresh observations. The owner-thread poll refreshes connectivity on session wake notifications or at the 250 ms polling interval; presentation uses that observation, rejects it when 500 ms old, and still checks the input desktop without a WTS query on each frame. Disconnect, lock, stale observations, or a failed query stop presentation and retire leases. A reconnect notification does not itself authorize rendering; it takes an active session and the default desktop to recover with a new lease.
+The host checks both the current session's [`WTSConnectState`](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsquerysessioninformationw) (`WTSActive` required) and the default input desktop. [`OpenInputDesktop`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openinputdesktop) alone cannot prove connectivity: in a disconnected session it can return the desktop that would become active on reconnect. The owner-thread poll refreshes connectivity on session wake notifications or at the 250 ms polling interval. Frame presentation checks the input desktop but does not query WTS. Once the owner observes a disconnect, lock, failed query, or an observation at least 500 ms old, it blocks rendering and retires existing leases before accepting a fresh session observation. Attachment checks the session before the hidden frame, around reveal, and before publishing the new lease.
+
+Two limits are separate from that rendering gate:
+
+- The adapter's `SessionLock` feed currently reflects the rendering gate, not independently verified interactive-session lock state. Disconnect, stale observations, and query errors can all report `Locked`, and reconciliation timestamps the gate value when the snapshot is read. Do not treat the feed or its timestamp as proof of an observed Windows lock/unlock.
+- Recovery can replace a lease only for an output still in the desired set. An enumeration while blocked can discard a temporarily absent output, and a failed resume enumeration can leave an unattached host unavailable even after enumeration succeeds. Automatic recovery across those cases is not established.
 
 This source change fixes the default-desktop-only resume path, but **native RDP lifecycle acceptance remains unverified**. On the named Windows tuple, disconnect an active remote session, verify the old lease is retired and that continued polling does not recreate or reveal a surface while disconnected, then reconnect. Verify no recovery on a locked or secure desktop, exactly one current replacement lease after the default desktop is active, and rejection of the old lease. Keep the production host draft until that and the remaining native gates pass.
 
@@ -53,6 +58,12 @@ The Windows `ascii-platform` suite covers portable lease/capability contracts, t
 
 ```powershell
 cargo test --locked -p ascii-platform --test layered_wgpu_compat -- --ignored --nocapture --test-threads=1
+```
+
+To exercise the host's real attachment, retirement and recovery paths with injected session observations, run the opt-in `session_lease_` unit tests on an interactive Windows session with a compatible GPU, Explorer hierarchy and two active outputs. These tests briefly show wallpaper and do not simulate actual RDP disconnect/reconnect.
+
+```powershell
+cargo test --locked -p ascii-platform --lib session_lease_ -- --ignored --nocapture --test-threads=1
 ```
 
 The isolated test does not attach to Explorer, reveal wallpaper, or prove application behavior. On a named interactive Windows tuple, record the OS/build, session, GPU/driver/backend, monitors/DPI, and exact source, lockfile, runner, and fixture hashes. Record pass/fail for visible placement below the icons, focus/typing, icon clicks/menus/drag-selection, normal-app input, Win+D/Show Desktop, Task View and virtual-desktop changes, icon toggling, taskbar auto-hide, desktop refresh, Explorer restart and visible recovery, topology/hotplug/mixed DPI, lock and secure desktop, disconnect/reconnect, native surface/device loss, and circuit exhaustion. Run 20 attach/detach cycles, rapid Apply, and application Stop with independent owned HWND/resource counts and no topmost frame. No new native acceptance or support promotion is claimed.

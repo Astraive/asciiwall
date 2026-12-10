@@ -48,7 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- [WND-002] Require an active Windows session as well as the default input desktop before attaching or resuming wallpaper; presenting uses a fresh, polled connectivity observation rather than querying WTS each frame. Native RDP lifecycle acceptance remains pending.
+- [WND-002] Require an active Windows session and the default input desktop before attaching or resuming wallpaper. Retire leases before refreshing an expired connectivity observation, and recheck the session during attachment before drawing or publishing the new lease. Native RDP lifecycle acceptance remains pending.
 - [COR-009] Continue cache eviction past lock-blocked entries sharing an LRU tick; test identity
   changes for every GPU uniform independently.
 - [COR-009] Reject symlink output destinations and retain dangling recovery paths; roll back
