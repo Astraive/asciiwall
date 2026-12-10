@@ -720,6 +720,7 @@ fn shared_decoder_density_and_text_ansi_export_are_wired_end_to_end() {
 
     let json_path = dir.path().join("machine-readable output.txt");
     let json_output = run([
+        OsStr::new("--quiet"),
         OsStr::new("--json"),
         OsStr::new("convert"),
         source_path.as_os_str(),
@@ -740,10 +741,40 @@ fn shared_decoder_density_and_text_ansi_export_are_wired_end_to_end() {
     assert_eq!(json["schema_version"], 1);
     assert_eq!(json["command"], "convert");
     assert_eq!(json["status"], "ok");
-    assert_eq!(json["format"], "txt");
     assert_eq!(json["columns"], 12);
+    assert_eq!(
+        json["loss_notice"],
+        "Plain text preserves the printable character grid but loses the source font, colors, and motion; character-cell aspect depends on the viewer's font and layout."
+    );
     assert_eq!(fs::read(&json_path).unwrap(), text.as_bytes());
 
+    let ansi_json_path = dir.path().join("machine-readable output.ans");
+    let ansi_json_output = run([
+        OsStr::new("--json"),
+        OsStr::new("--quiet"),
+        OsStr::new("convert"),
+        source_path.as_os_str(),
+        OsStr::new("--font"),
+        font_path.as_os_str(),
+        OsStr::new("--columns"),
+        OsStr::new("12"),
+        OsStr::new("--charset"),
+        OsStr::new(" AB"),
+        OsStr::new("--format"),
+        OsStr::new("ansi"),
+        OsStr::new("--output"),
+        ansi_json_path.as_os_str(),
+    ]);
+    assert_eq!(status(&ansi_json_output), 0);
+    assert!(ansi_json_output.stderr.is_empty());
+    let ansi_json: serde_json::Value = serde_json::from_slice(&ansi_json_output.stdout).unwrap();
+    assert_eq!(ansi_json["status"], "ok");
+    assert_eq!(ansi_json["format"], "ansi");
+    assert_eq!(
+        ansi_json["loss_notice"],
+        "ANSI true-color output flattens background alpha against black and foreground alpha against the flattened background; it uses direct sRGB color parameters but loses the source font and live effects, and character-cell aspect depends on the terminal font and layout."
+    );
+    assert_eq!(fs::read(&ansi_json_path).unwrap(), ansi_output.stdout);
     for (format, destination) in [("txt", &text_path), ("ansi", &ansi_path)] {
         fs::write(destination, b"preserve this output").unwrap();
         let failed = run([

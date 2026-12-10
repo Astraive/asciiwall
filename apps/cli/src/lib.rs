@@ -513,6 +513,7 @@ fn report_success(
             "status": "ok",
             "format": format_name(format),
             "columns": columns,
+            "loss_notice": loss_notice,
             "rows": rows,
         });
         status_writer(&status)?;
