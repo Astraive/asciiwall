@@ -3218,6 +3218,86 @@ mod tests {
         assert_eq!(down, [None; 5]);
     }
 
+    fn test_shared(consent: WindowsObserverConsent) -> Arc<SharedInner> {
+        let host = HostIdentity::new(
+            "test.windows-observer",
+            AdapterVersion {
+                major: 1,
+                minor: 0,
+                patch: 0,
+            },
+            1,
+        )
+        .unwrap();
+        Arc::new(SharedInner {
+            data: Mutex::new(ObserverData::new(host, consent)),
+            started: Instant::now(),
+            stop_requested: AtomicBool::new(false),
+            session_state: AtomicU8::new(SESSION_ACTIVE),
+            consent,
+            callback_overflow: AtomicBool::new(false),
+            input_overflow: AtomicBool::new(false),
+            window_hooks_available: AtomicBool::new(false),
+            session_boundary_uncertain: AtomicBool::new(false),
+        })
+    }
+
+    #[test]
+    fn session_lock_or_lost_boundary_blocks_pending_raw_input_from_public_feed() {
+        let consent = WindowsObserverConsent::disabled().approve_pointer_buttons();
+        for lost_boundary in [false, true] {
+            let shared = test_shared(consent);
+            let context = CallbackContext {
+                shared: Arc::clone(&shared),
+                native_events: RefCell::new(NativeQueue::new()),
+            };
+            {
+                let mut queue = context.native_events.borrow_mut();
+                if lost_boundary {
+                    queue.session_boundary_uncertain = true;
+                } else {
+                    queue.push(NativeEvent::SessionChange {
+                        code: WTS_SESSION_LOCK,
+                    });
+                }
+                queue.push(NativeEvent::RawInput {
+                    button_flags: RI_MOUSE_LEFT_BUTTON_DOWN,
+                    message_time: 1,
+                    position: None,
+                });
+            }
+
+            assert_eq!(
+                process_native_queue(&shared, &context, false),
+                Err(if lost_boundary {
+                    SESSION_SUSPENDED
+                } else {
+                    SESSION_LOCKED
+                })
+            );
+            {
+                let mut data = lock_data(&shared);
+                assert!(data.buttons.is_none());
+                assert!(
+                    !data.events.drain().iter().any(|event| matches!(
+                        event,
+                        HostEvent::Feed(FeedEvent::PointerButtons(_))
+                    ))
+                );
+            }
+            mark_session_suspended(&shared);
+            let mut data = lock_data(&shared);
+            assert!(data.buttons.is_none());
+            assert!(
+                !data
+                    .events
+                    .drain()
+                    .iter()
+                    .any(|event| matches!(event, HostEvent::Feed(FeedEvent::PointerButtons(_))))
+            );
+        }
+    }
+
     fn test_window_record(
         handle: usize,
         owner: WindowOwner,
