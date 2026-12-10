@@ -344,6 +344,20 @@ struct AtlasCacheEntries {
     bytes: u64,
 }
 
+impl AtlasCacheEntries {
+    fn reclaim_unused(&mut self) -> u64 {
+        let previous_bytes = self.bytes;
+        self.atlases.retain(|_, atlas| {
+            if Arc::strong_count(atlas) > 1 {
+                return true;
+            }
+            self.bytes -= atlas.bytes;
+            false
+        });
+        previous_bytes - self.bytes
+    }
+}
+
 /// Same-device owner of immutable glyph atlases. Construct one per host device and share its
 /// `Arc` between renderers for preview and wallpaper targets.
 pub struct AtlasCache {
@@ -375,6 +389,18 @@ impl AtlasCache {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .bytes
+    }
+
+    /// Drops cache-only atlases and returns their logical texture bytes.
+    ///
+    /// Atlases referenced by renderers or submitted work remain resident. This does not poll
+    /// the device or wait for the GPU; retire unneeded renderers and drive queue completion
+    /// before reclaiming their entries.
+    pub fn reclaim_unused(&self) -> u64 {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reclaim_unused()
     }
 
     fn acquire(
@@ -423,14 +449,7 @@ impl AtlasCache {
             .atlases
             .try_reserve(1)
             .map_err(|_| ascii_core::Error::AllocationFailed)?;
-        entries
-            .atlases
-            .retain(|_, atlas| Arc::strong_count(atlas) > 1);
-        entries.bytes = entries
-            .atlases
-            .values()
-            .try_fold(0u64, |bytes, atlas| bytes.checked_add(atlas.bytes))
-            .ok_or(ascii_core::Error::SizeOverflow)?;
+        entries.reclaim_unused();
 
         if cancellation.is_cancelled() {
             return Err(ascii_core::Error::Cancelled.into());

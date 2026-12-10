@@ -52,19 +52,24 @@ fn native_device() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
 }
 
 fn fixtures() -> (Arc<GlyphTable>, Budget, Arc<CancellationToken>) {
-    let font = synthetic_font::synthetic_font(false);
     let budget = Budget::new(32 * 1024 * 1024, 32 * 1024 * 1024, 20_000_000);
     let token = Arc::new(CancellationToken::new());
+    let table = synthetic_table(false, &budget, &token);
+    (table, budget, token)
+}
+
+fn synthetic_table(narrow_b: bool, budget: &Budget, token: &CancellationToken) -> Arc<GlyphTable> {
+    let font = synthetic_font::synthetic_font(narrow_b);
     let config = GlyphConfig::new(8.0, 8, 12, 9).unwrap();
     let repertoire = GlyphRepertoire::new(" AB").unwrap();
-    let table = build_glyph_table(&font, &repertoire, &config, &budget, &token)
+    let table = build_glyph_table(&font, &repertoire, &config, budget, token)
         .expect("pinned synthetic font builds");
     println!(
         "font_sha256={:x}; table_fingerprint={:02x?}; raster=8 cell=8x12 baseline=9 repertoire=space,A,B",
         Sha256::digest(&font),
         table.fingerprint()
     );
-    (Arc::new(table), budget, token)
+    Arc::new(table)
 }
 
 fn frame(
@@ -643,6 +648,148 @@ fn same_device_cache_reuses_fingerprints_and_rejects_generation_without_replacem
     );
     assert_eq!(third.stats().atlas_textures, 1);
     assert_eq!(cache.resident_bytes(), cache_bytes);
+}
+
+#[test]
+#[ignore = "requires two real wgpu devices for offscreen atlas isolation and retirement"]
+fn two_device_font_switch_rejects_stale_frames_and_reclaims_retired_atlases() {
+    let (device_a, queue_a) = native_device();
+    let (device_b, queue_b) = native_device();
+    let (table_a, budget, token) = fixtures();
+    let table_b = synthetic_table(true, &budget, &token);
+    assert_ne!(table_a.fingerprint(), table_b.fingerprint());
+
+    let size = GridSize::new(1, 1);
+    // Tables sort by mean coverage. Narrowing B moves it ahead of A, so the same slot
+    // addresses wide A in the original table and narrow B in the replacement table.
+    let glyph_index = table_b
+        .glyphs()
+        .iter()
+        .position(|glyph| glyph.character() == 'B')
+        .unwrap();
+    assert_eq!(table_a.glyphs()[glyph_index].character(), 'A');
+    let make_frame = |table: &GlyphTable| {
+        AsciiFrame::try_new(
+            size,
+            FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+            vec![AsciiCell::new(glyph_index as u32, [255; 4], [0; 4])],
+            table.glyphs().len() as u32,
+            &budget,
+            &token,
+        )
+        .unwrap()
+    };
+    // The frames contain identical cells and differ only in which table defines their glyph.
+    let frame_a = make_frame(&table_a);
+    let frame_b = make_frame(&table_b);
+    let mask_a = table_a.glyphs()[glyph_index].mask();
+    let mask_b = table_b.glyphs()[glyph_index].mask();
+    let distinct_pixel = mask_a
+        .iter()
+        .zip(mask_b)
+        .position(|(&a, &b)| a.abs_diff(b) > 8)
+        .expect("the alpha goldens must differ by more than both tolerances");
+
+    let atlas_bytes = |table: &GlyphTable| {
+        table.glyphs().len() as u64
+            * u64::from(table.cell_width() + 2)
+            * u64::from(table.cell_height() + 2)
+    };
+    let bytes_a = atlas_bytes(&table_a);
+    let bytes_b = atlas_bytes(&table_b);
+    let cache_a = Arc::new(AtlasCache::new(device_a.clone(), queue_a.clone(), bytes_a));
+    let cache_b = Arc::new(AtlasCache::new(
+        device_b.clone(),
+        queue_b.clone(),
+        bytes_a + bytes_b,
+    ));
+    let renderer = |cache: &Arc<AtlasCache>, table: &Arc<GlyphTable>| {
+        Renderer::new_with_cache(
+            cache.clone(),
+            table.clone(),
+            budget,
+            token.clone(),
+            DeviceStatus::new(),
+        )
+    };
+    let draw = |renderer: &mut Renderer, frame: &AsciiFrame, target: &RenderTarget<'_>| {
+        assert_eq!(
+            renderer.present(frame, target),
+            Ok(PresentOutcome::Presented { suboptimal: false })
+        );
+    };
+    let reject_stale = |renderer: &mut Renderer,
+                        stale: &AsciiFrame,
+                        current: &AsciiFrame,
+                        target: &RenderTarget<'_>| {
+        let before = renderer.stats();
+        assert_eq!(
+            renderer.present(stale, target),
+            Err(Error::Core(ascii_core::Error::Malformed(
+                MalformedReason::GlyphTableMismatch
+            )))
+        );
+        assert_eq!(
+            renderer.present(current, target),
+            Ok(PresentOutcome::Skipped(SkippedReason::Unchanged))
+        );
+        assert_eq!(renderer.stats(), before);
+    };
+
+    let output_a = texture(&device_a, size);
+    let output_b = texture(&device_b, size);
+    let target_a = RenderTarget::texture(&output_a, 1, 1);
+    let mut renderer_a = renderer(&cache_a, &table_a);
+    draw(&mut renderer_a, &frame_a, &target_a);
+    assert_eq!(renderer_a.stats().atlas_textures, 1);
+    let (pixels_a, stride_a) = read_pixels(&device_a, &queue_a, &output_a);
+    compare_golden(&frame_a, &table_a, &pixels_a, stride_a);
+
+    // The same table on B must allocate a B-local atlas, not hit A's live cache.
+    let mut control_b = renderer(&cache_b, &table_a);
+    let target_b = RenderTarget::texture(&output_b, 2, 1);
+    draw(&mut control_b, &frame_a, &target_b);
+    assert_eq!(control_b.stats().atlas_textures, 1);
+    assert_eq!(control_b.stats().atlas_cache_hits, 0);
+    let (pixels, stride) = read_pixels(&device_b, &queue_b, &output_b);
+    compare_golden(&frame_a, &table_a, &pixels, stride);
+
+    let mut renderer_b = renderer(&cache_b, &table_b);
+    let target_b = RenderTarget::texture(&output_b, 2, 2);
+    draw(&mut renderer_b, &frame_b, &target_b);
+    reject_stale(&mut renderer_b, &frame_a, &frame_b, &target_b);
+    assert_eq!(cache_b.resident_bytes(), bytes_a + bytes_b);
+    drop(renderer_b);
+    assert_eq!(cache_b.reclaim_unused(), 0);
+    drop(control_b);
+    // No further submit or poll on B yet: only the completed control's slot is cache-only.
+    assert_eq!(cache_b.reclaim_unused(), bytes_a);
+    assert_eq!(cache_b.resident_bytes(), bytes_b);
+
+    let (pixels_b, stride_b) = read_pixels(&device_b, &queue_b, &output_b);
+    compare_golden(&frame_b, &table_b, &pixels_b, stride_b);
+    let alpha_offset = |stride| (distinct_pixel / 8) * stride + (distinct_pixel % 8) * 4 + 3;
+    assert_ne!(
+        pixels_a[alpha_offset(stride_a)],
+        pixels_b[alpha_offset(stride_b)]
+    );
+    assert_eq!(cache_b.reclaim_unused(), bytes_b);
+    assert_eq!(cache_b.resident_bytes(), 0);
+
+    // Returning to A leaves the earlier live image and renderer-owned atlas intact.
+    assert_eq!(cache_a.reclaim_unused(), 0);
+    assert_eq!(cache_a.resident_bytes(), bytes_a);
+    reject_stale(&mut renderer_a, &frame_b, &frame_a, &target_a);
+    let (pixels, stride) = read_pixels(&device_a, &queue_a, &output_a);
+    assert_eq!((pixels, stride), (pixels_a, stride_a));
+    renderer_a.invalidate();
+    draw(&mut renderer_a, &frame_a, &target_a);
+    assert_eq!(renderer_a.stats().atlas_textures, 1);
+    let (pixels, stride) = read_pixels(&device_a, &queue_a, &output_a);
+    compare_golden(&frame_a, &table_a, &pixels, stride);
+    drop(renderer_a);
+    assert_eq!(cache_a.reclaim_unused(), bytes_a);
+    assert_eq!(cache_a.resident_bytes(), 0);
 }
 
 #[test]
