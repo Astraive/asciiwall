@@ -66,7 +66,7 @@ The [repository layout](../architecture/repository-structure.md) defines crate b
 
 ## D03: Windows production host
 
-**Files:** Create or modify `crates/ascii-platform/src/windows/{desktop.rs,events.rs}`. Test file: `crates/ascii-platform/tests/windows_host.rs`. Any necessary crate manifest/setup belongs to this unit, not an untestable separate scaffold ticket.
+**Files:** `crates/ascii-platform/src/windows_host.rs` and `crates/ascii-platform/src/windows_host/native.rs`; Win32 lifecycle checks live in the host unit tests, and isolated WGPU compatibility is checked in `crates/ascii-platform/tests/layered_wgpu_compat.rs`.
 
 **Consumes and owns:** D02 E06; defines SurfaceLease lifetime and verified placement/cleanup.
 
@@ -74,10 +74,8 @@ The [repository layout](../architecture/repository-structure.md) defines crate b
 
 **Dependencies:** D02 E06.
 
-- [ ] Write the failing contract test in `crates/ascii-platform/tests/windows_host.rs`. Assertions: 20 attach/detach cycles; Explorer restart; mixed-DPI coordinates; lock/secure desktop stop; failed placement detaches rather than becoming topmost.
-- [ ] Run `cargo test -p ascii-platform --test windows_host -- --nocapture` and confirm the new assertion fails for the intended missing behavior, not an unrelated environment/setup failure. Native-only evidence uses an ignored/feature-gated test plus the named manual script; do not fabricate a CI pass.
-- [ ] Implement the stated interface in the owned files with validated inputs, explicit error categories, cancellation/resource limits where relevant, and no package-controlled OS/network actions.
-- [ ] Run `cargo test -p ascii-platform --test windows_host -- --nocapture` again, then affected workspace regressions. Expected: all applicable assertions pass; record unsupported native environments separately, not as success.
+- [ ] Run `cargo test --locked -p ascii-platform --lib windows_host:: -- --nocapture` and `cargo test --locked -p ascii-platform --test layered_wgpu_compat -- --ignored --nocapture --test-threads=1` on Windows. These checks do not exercise visible Explorer placement.
+- [ ] Run the [named Windows acceptance matrix](../platform/windows.md#checks-required-on-the-restack), including 20 attach/detach cycles, Explorer restart/recovery, mixed-DPI topology, lock/secure desktop and nonactivation. Record unsupported environments separately, not as a pass.
 - [ ] Review the diff and commit this independently testable unit with its fixtures/spec changes. Do not amend a failing unrelated test merely to make the suite green.
 
 ## D04: macOS host
