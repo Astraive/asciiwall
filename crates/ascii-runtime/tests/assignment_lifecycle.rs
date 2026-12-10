@@ -306,6 +306,21 @@ fn forced_stop_invalidates_pending_work_and_releases_active_resource() {
 }
 
 #[test]
+fn user_stop_has_distinct_reason_and_releases_active_resource() {
+    let mut controller = AssignmentController::<Active>::new();
+    let mut host = Host::default();
+    install_initial(&mut controller, &mut host);
+
+    let token = controller.begin_stop(StopKind::User);
+    assert_eq!(controller.snapshot().state, AssignmentState::Stopping);
+    assert_eq!(controller.snapshot().reason, Some(ReasonCode::UserStop));
+    assert!(controller.complete_stop(token));
+    assert_eq!(controller.snapshot().state, AssignmentState::Detached);
+    assert_eq!(controller.snapshot().active_assignment, None);
+    assert_eq!(host.drops.count(), 1);
+}
+
+#[test]
 fn hard_blockers_during_preparation_never_switch_replacement() {
     for (blocker, reason) in [
         (Blocker::SessionLocked, ReasonCode::SessionLocked),
@@ -440,6 +455,17 @@ fn blockers_are_independent_and_expose_the_strongest_current_state() {
     let mut controller = AssignmentController::<Active>::new();
     let mut host = Host::default();
     install_initial(&mut controller, &mut host);
+    controller.set_blocker(Blocker::ThermalPolicy, true);
+    assert_eq!(controller.snapshot().state, AssignmentState::Throttled);
+    assert_eq!(
+        controller.snapshot().reason,
+        Some(ReasonCode::ThermalPolicy)
+    );
+    assert_eq!(controller.snapshot().active_assignment, Some(assignment(1)));
+    controller.set_blocker(Blocker::ThermalPolicy, false);
+    assert_eq!(controller.snapshot().state, AssignmentState::Running);
+    assert_eq!(controller.snapshot().reason, None);
+
     controller.set_blocker(Blocker::UserPause, true);
     controller.set_blocker(Blocker::SessionLocked, true);
     assert_eq!(controller.snapshot().state, AssignmentState::Suspended);
