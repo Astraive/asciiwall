@@ -556,6 +556,17 @@ impl<A> AssignmentController<A> {
         {
             return CompletionOutcome::Stale;
         }
+        if let Some(reason) = hard_blocker_reason(self.blockers) {
+            self.generation = self.generation.checked_next().unwrap_or(self.generation);
+            if self.active.is_some() {
+                self.state = AssignmentState::Suspended;
+                self.reason = Some(reason);
+            } else {
+                self.state = AssignmentState::Unloaded;
+                self.reason = None;
+            }
+            return CompletionOutcome::Stale;
+        }
         let prepared = match completion.result {
             Ok(prepared) => prepared,
             Err(reason) => {
