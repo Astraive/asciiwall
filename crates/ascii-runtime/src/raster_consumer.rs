@@ -13,12 +13,13 @@ use std::mem::size_of;
 use std::vec::Vec;
 
 use ascii_convert::{
-    ConversionSettings, GlyphTable, GridSizing, LinearRgb, NormalizedRasterResources,
-    convert_density,
+    ColorNormalizationError, ConversionSettings, DensityConversion, DensityConversionError,
+    FitTransform, GlyphTable, GridSizing, LinearRgb, NormalizedRasterResources, SamplingIdentity,
+    convert_density_detailed,
 };
 use ascii_core::{
     AsciiFrame, Budget, CancellationToken, Error as CoreError, FrameMetadata, GlyphTableId,
-    RasterFrameView, validate_raster_frame,
+    MalformedReason, RasterFrameView, UnsupportedReason, validate_raster_frame,
 };
 
 use crate::{
@@ -162,14 +163,14 @@ impl RasterToAsciiConsumer {
         let result = self.convert_lease(&lease, descriptor, glyphs, budget, cancellation);
 
         match result {
-            Ok((frame, output_permit)) => {
+            Ok((conversion, output_permit)) => {
                 token.acknowledge();
-                Ok(Some(ConvertedFrame {
-                    frame,
+                Ok(Some(ConvertedFrame::new(
+                    conversion,
                     descriptor,
-                    _lease: lease,
-                    _output_permit: output_permit,
-                }))
+                    lease,
+                    output_permit,
+                )))
             }
             Err(error) => {
                 token.acknowledge();
@@ -186,7 +187,7 @@ impl RasterToAsciiConsumer {
         glyphs: &GlyphTable,
         budget: &Budget,
         cancellation: &CancellationToken,
-    ) -> Result<(AsciiFrame, MemoryPermit), RasterConsumerError> {
+    ) -> Result<(DensityConversion, MemoryPermit), RasterConsumerError> {
         let byte_length =
             usize::try_from(descriptor.byte_length).map_err(|_| RuntimeError::MappingBounds)?;
         if byte_length > self.scratch_bound {
@@ -259,35 +260,82 @@ impl RasterToAsciiConsumer {
             self.foreground,
             self.background,
         )?;
-        let frame = convert_density(
+        let conversion = convert_density_detailed(
             validated.view(),
             glyphs,
             &settings,
             budget,
             &self.normalized_resources,
         )
-        .map_err(RasterConsumerError::Conversion)?;
-        Ok((frame, output_permit))
+        .map_err(|error| {
+            // Keep the same public error mapping as the frame-only density API.
+            let core = match error {
+                DensityConversionError::Core(error)
+                | DensityConversionError::ColorNormalization(ColorNormalizationError::Raster(
+                    error,
+                )) => error,
+                DensityConversionError::ColorNormalization(
+                    ColorNormalizationError::UnsupportedColor(_),
+                ) => CoreError::Unsupported(UnsupportedReason::ColorDescription),
+                DensityConversionError::ColorNormalization(
+                    ColorNormalizationError::InvalidSample(_),
+                ) => CoreError::Malformed(MalformedReason::InvalidConfiguration),
+            };
+            RasterConsumerError::Conversion(core)
+        })?;
+        Ok((conversion, output_permit))
     }
 }
 
-/// An owned ASCII result that retains its acknowledged source lease and output permit.
+/// An owned ASCII result with its sampling geometry, acknowledged source lease, and output permit.
 ///
 /// Only borrowed access to the [`AsciiFrame`] is exposed: consuming or moving its owned cell buffer
 /// out of this wrapper would detach it from the runtime's output accounting.
 #[derive(Debug)]
 pub struct ConvertedFrame {
     frame: AsciiFrame,
+    transform: FitTransform,
+    sampling_identity: SamplingIdentity,
     descriptor: FrameDescriptor,
     _lease: FrameLease,
     _output_permit: MemoryPermit,
 }
 
 impl ConvertedFrame {
+    fn new(
+        conversion: DensityConversion,
+        descriptor: FrameDescriptor,
+        lease: FrameLease,
+        output_permit: MemoryPermit,
+    ) -> Self {
+        Self {
+            transform: conversion.transform(),
+            sampling_identity: conversion.sampling_identity(),
+            frame: conversion.into_frame(),
+            descriptor,
+            _lease: lease,
+            _output_permit: output_permit,
+        }
+    }
+
     /// Borrows the converted ASCII frame while its runtime output permit remains held.
     #[must_use]
     pub const fn frame(&self) -> &AsciiFrame {
         &self.frame
+    }
+
+    /// Returns the exact mapping used to sample this frame.
+    ///
+    /// Source coordinates are pixel edges after raster orientation normalization.
+    #[must_use]
+    pub const fn transform(&self) -> FitTransform {
+        self.transform
+    }
+
+    /// Returns the stable sampling identity, not a complete conversion cache key.
+    #[must_use]
+    pub const fn sampling_identity(&self) -> SamplingIdentity {
+        self.sampling_identity
     }
 
     /// Returns the exact pool, generation, slot, and publication identity of the consumed raster.
@@ -311,12 +359,12 @@ mod tests {
         RuntimeError, SlotState,
     };
     use ascii_convert::{
-        GlyphConfig, GlyphRepertoire, GridSizing, LinearRgb, NormalizedRasterResources,
-        build_glyph_table,
+        ConversionSettings, GlyphConfig, GlyphRepertoire, GridSizing, LinearRgb,
+        NormalizedRasterResources, build_glyph_table, preflight_sampling,
     };
     use ascii_core::{
-        AlphaMode, Budget, CancellationToken, ColorDescription, GlyphTableId, PixelFormat,
-        RasterOrientation,
+        AlphaMode, Budget, CancellationToken, ColorDescription, FrameMetadata, GlyphTableId,
+        PixelFormat, RasterFrameView, RasterOrientation,
     };
     use std::mem::size_of;
 
@@ -400,6 +448,72 @@ mod tests {
         );
         assert_eq!(frame.duration_us(), 0);
         assert!(!frame.cells().is_empty());
+    }
+
+    #[test]
+    fn returned_sampling_geometry_maps_output_to_source() {
+        let resources = resource_budget();
+        let handoff = BoundedHandoff::new(&resources, 9, 1, 3, 1, 1).unwrap();
+        let sizing = GridSizing::fixed_pixel_surface(17, 13);
+        let mut consumer = RasterToAsciiConsumer::new(
+            &resources,
+            3,
+            sizing,
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+            NormalizedRasterResources::new(1 << 20),
+        )
+        .unwrap();
+        let table = glyph_table();
+        let budget = core_budget();
+        let cancellation = CancellationToken::new();
+        let descriptor = submit_one(&handoff, 123_456_789, &[255, 255, 255]);
+        let settings = ConversionSettings::new(
+            sizing,
+            FrameMetadata::new(
+                GlyphTableId::new(*table.fingerprint()),
+                descriptor.publication_id,
+                descriptor.generation,
+                123_456,
+                0,
+            ),
+            &cancellation,
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+        )
+        .unwrap();
+        let preflight = preflight_sampling(
+            RasterFrameView::new(
+                descriptor.width,
+                descriptor.height,
+                usize::try_from(descriptor.row_stride).unwrap(),
+                descriptor.format,
+                descriptor.color,
+                descriptor.orientation,
+                &[],
+            ),
+            &table,
+            &settings,
+            &budget,
+        )
+        .unwrap();
+
+        let output = consumer
+            .convert_next(&handoff, &table, &budget, &cancellation)
+            .unwrap()
+            .unwrap();
+        assert_output_is_bound(&output, descriptor, &table);
+        assert_eq!(output.sampling_identity(), preflight.sampling_identity());
+        let transform = output.transform();
+        assert_eq!(transform, preflight.transform());
+        assert_eq!(transform.display_dimensions(), (16, 12));
+        assert_eq!(
+            transform.map_display_to_source(5.0, 3.0),
+            Some((0.25, 0.25))
+        );
+        assert_eq!(transform.map_display_to_source(1.0, 6.0), None); // letterbox
+        assert_eq!(transform.map_display_to_source(16.5, 6.0), None); // right leftover
+        assert_eq!(transform.map_display_to_source(8.0, 12.5), None); // bottom leftover
     }
 
     #[test]
@@ -544,7 +658,7 @@ mod tests {
             .unwrap();
         lease.pin_output().unwrap();
         let token = lease.completion_token().unwrap();
-        let (frame, output_permit) = consumer
+        let (conversion, output_permit) = consumer
             .convert_lease(
                 &lease,
                 descriptor,
@@ -557,12 +671,7 @@ mod tests {
 
         handoff.invalidate_generation(10).unwrap();
         token.acknowledge();
-        let output = ConvertedFrame {
-            frame,
-            descriptor,
-            _lease: lease,
-            _output_permit: output_permit,
-        };
+        let output = ConvertedFrame::new(conversion, descriptor, lease, output_permit);
 
         assert_eq!(resources.snapshot().outputs, 1);
         assert_output_is_bound(&output, descriptor, &table);

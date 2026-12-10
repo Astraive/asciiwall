@@ -34,8 +34,27 @@ conversion output. Normalization still checks the actual backing length, normali
 layout, and pixel values, and reserves shared resources. Conversion performs sampling, matching,
 and final frame validation. Sampling identity is only one component of a
 [conversion cache key](../architecture/storage-and-cache.md#cache-identity); it does not identify
-source contents, glyphs, colors, or pipeline versions. This API does not wire up runtime caching
-or preview.
+source contents, glyphs, colors, or pipeline versions.
+
+`ascii_runtime::RasterToAsciiConsumer` retains the transform and sampling identity from the
+actual density conversion on `ConvertedFrame`. Consumers can call
+`output.transform().map_display_to_source(x, y)` with grid-local pixel-edge coordinates to map a
+point back to the orientation-normalized source. The mapping rejects contain letterboxes and
+unused right/bottom pixels on a fixed surface. The wrapper still holds the acknowledged source
+lease and output-cell memory permit until drop. Its descriptor keeps the exact nanosecond
+timestamp; the ASCII frame uses truncated microseconds and zero duration, since the descriptor has
+no duration.
+
+This handoff does not do cache lookup or storage, nor does it wire up preview. A real lookup needs
+complete metadata for the same source bytes that conversion would consume (dimensions, stride and
+extent, pixel format, orientation, alpha and color interpretation), a verified source content
+digest or the cache contract's explicit missing-source state, and the other conversion-key inputs
+such as effective settings, font and glyph identities, palette, and pipeline versions. A pool
+publication ID or timestamp is not a content digest. Durable reuse also needs a versioned, bounded,
+validated artifact schema for the ASCII cells, grid, glyph identity, transform, and sampling
+identity, plus a persistent mapping from the complete key to that artifact. The current cache
+does not restore semantic lookup after reopen. Serving a hit must preserve the current
+publication's frame and timing metadata and the same lease and output accounting as conversion.
 
 A fast mode uses calibrated glyph coverage. A quality mode shortlists masks by coverage and edge orientation, then minimizes bounded reconstruction error. A contour mode emphasizes structure and intentionally discards low-contrast texture; it must not be sold as universally more faithful.
 
