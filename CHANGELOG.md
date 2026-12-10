@@ -49,6 +49,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added Windows draft protocol 4 controller-to-owned-host frame sections: read-only handle duplication after kernel process verification, budgeted private snapshots, authenticated slot release, and bounded retirement of disconnected or ambiguous handoffs. Production frame routing and GPU completion are not implemented.
 - Kept Windows IPC section memory charged to the shared budget until the pinned host exits, even if the listener is replaced after a retirement timeout.
 - Added create-only Windows controller election, randomized first-instance pipe routes, and process-handle-pinned launcher rendezvous. Owned hosts inherit only the allow-listed query/wait handle. Independently launched CLI discovery still requires a trusted application authority.
+- Added SCN-003's deterministic depth-projected starfield generator through SCN-001, with validated artist-facing count/speed/depth/RGBA values, scene-cap reporting, bounded preflighted state, immutable borrowed glyph-table mapping, approved-snapshot attraction/warp inputs, a 256-event admission ceiling with checked per-step scan work, reduced-motion behavior, exact presets, and a dedicated 27-case simulation benchmark. This remains generator-core only: executable draft-v1 registry validation, rendered RGBA, generic export, accepted FNT mapping, and native consumer remain outstanding ([procedural-scene limitations](docs/engine/procedural-scenes.md#scn-003-depth-projected-starfield-generator-partial-issue-remains-blocked)).
+
 
 ### Changed
 
