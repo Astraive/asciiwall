@@ -1,7 +1,7 @@
 # AsciiWall
 
-> **Project status:** **Research, architecture specification, and repository-infrastructure baseline (pre-implementation).**
-> There are **no compiled application binaries, Rust crates (`Cargo.toml`), installers, or published wallpaper packages** in this repository yet. All application features, CLI commands, and native platform integrations described in `docs/` are planned engineering specifications tracked for implementation.
+> **Project status:** Early Rust implementation alongside repository infrastructure and product specifications.
+> The workspace contains a Windows-only one-shot image CLI and a separate persistent `asciiwall-desktop` GUI consuming the bounded scene runtime with native Pause/Resume/Stop controls. It does not observe global pointer input. The Windows host remains experimental; native transport/device completion is absent and native/manual acceptance is **NOT RUN**. No installer/distributable release exists; video, catalog, and profiling work remain outstanding. See [docs/development.md](docs/development.md) for boundaries and #23 gaps.
 
 AsciiWall is a planned open-source, local-first, offline-capable desktop wallpaper application and CLI powered by an original Rust ASCII conversion, procedural scene, and `wgpu`/`egui` rendering engine. It is designed around **capability-aware native desktop adapters** (targeting Windows first, followed by independently gated macOS and named Linux X11, layer-shell Wayland, KDE Plasma, and GNOME adapters) and **declarative `.asciiwall` packages** without accounts, telemetry, hosted servers, or executable package code.
 

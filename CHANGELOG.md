@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-**Repository status:** Design specification, repository-infrastructure baseline, and full `356`-issue planning backlog published on GitHub Project 4 (`278` in `Astraive/asciiwall`, `78` in `Astraive/asciiwall-library`). The Rust workspace contains portable `ascii-core` contracts, bounded `ascii-runtime` handoff and resource-ownership contracts, `ascii-convert` glyph-table and image-processing implementations, `ascii-media` PNG/JPEG decoding, and the bounded `ascii-scene` SCN-001 contract. **No application binary or published release tag exists yet.**
+**Repository status:** Early Rust implementation with Windows one-shot image CLI and separate persistent animated desktop GUI. Windows host remains experimental; native transport/device completion is absent and native/manual acceptance is **NOT RUN**. Installer/distributable release, video, catalog, profiling, and complete #23 feature acceptance remain outstanding.
 
 ### Added
 
@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added generation-checked coordinate transforms, bounded event ordering, clock mapping, and stale-input policies to `ascii-core` ([COR-007](docs/architecture/event-model-and-coordinate-spaces.md)).
 - Added `ascii-render`, a bounded wgpu presenter for host-owned targets with packed cell records, an engine glyph atlas, baseline background/glyph draws, and a static-frame cache ([RND-001](docs/engine/gpu-rendering.md)). This is not a native wallpaper host or support claim.
 - Added the experimental Windows `WindowsHost` library adapter with hidden-first-frame Explorer placement, generation-checked owned surfaces, and bounded recovery ([WND-002](docs/platform/windows.md#surface-lifecycle)). The read-only hierarchy probe is unchanged; application integration and native acceptance remain separate.
+- Added a separate `asciiwall-desktop` Windows GUI binary using the bounded deterministic scene runtime and experimental Windows host, with native Pause/Resume/Stop controls and explicit absence of pointer observation. Native/manual acceptance remains **NOT RUN**; transport/device completion is not implemented.
 - Initial repository MIT license ([LICENSE](LICENSE), `Copyright (c) 2026 Astraive`).
 - Frozen 100-document research and engineering specification pack (`docs/`, merged in PR `#1` at `3801d37`), plus documentation verification report ([docs/quality/documentation-verification.md](docs/quality/documentation-verification.md)).
 - External local-backlog validation and dry-run publication tooling (`scripts/validate-backlog.py`, `scripts/publish-issues.ps1`, [docs/backlog-validation.md](docs/backlog-validation.md), [docs/backlog-publication.md](docs/backlog-publication.md)); live issue creation requires explicit authorization for the requested scope.
