@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Added a bounded, read-only Windows desktop hierarchy probe in `ascii-platform`. The feasibility report records the failed clear-color attempt without promoting Windows support ([WND-001](tests/platform/host-probe.md)).
+- Added consent-gated Windows pointer and window observers with bounded event handling, safe unknown hit classifications, explicit revocation, and independent physical cursor sampling. Native acceptance remains unverified; no Windows support claim is made ([WND-003]).
 - Defined the portable WPH-001 v1.2 capability, event, fallback and surface-lease contract with bounded reconciliation, canonical host health and generation-checked retirement. No production host or platform support claim is added.
 - Added generation-checked coordinate transforms, bounded event ordering, clock mapping, and stale-input policies to `ascii-core` ([COR-007](docs/architecture/event-model-and-coordinate-spaces.md)).
 - Added `ascii-render`, a bounded wgpu presenter for host-owned targets with packed cell records, an engine glyph atlas, baseline background/glyph draws, and a static-frame cache ([RND-001](docs/engine/gpu-rendering.md)). This is not a native wallpaper host or support claim.
