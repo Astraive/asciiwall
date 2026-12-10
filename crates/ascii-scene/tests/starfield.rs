@@ -11,10 +11,10 @@ use std::time::Duration;
 use ascii_convert::{GlyphConfig, GlyphRepertoire, build_glyph_table};
 use ascii_core::{Budget, CancellationToken};
 use ascii_scene::{
-    MAX_APPROVED_BUTTON_EVENTS, STARFIELD_DESCRIPTOR, STARFIELD_PRESETS, SceneDimensions,
-    SceneParameters, SceneResourceBudget, SceneRuntime, StarfieldConfig, StarfieldGenerator,
+    ExportContext, ExportSignalTrack, MAX_APPROVED_BUTTON_EVENTS, RecordedEvent, RecordedEventKind,
+    STARFIELD_DESCRIPTOR, STARFIELD_PRESETS, SceneDimensions, SceneParameters, SceneResourceBudget,
+    SceneRuntime, StarfieldConfig, StarfieldGenerator,
 };
-
 fn table() -> ascii_convert::GlyphTable {
     let font = synthetic_font::synthetic_font(false);
     let repertoire = GlyphRepertoire::new("BA ").unwrap();
@@ -49,6 +49,30 @@ fn hash(frame: &[char]) -> u64 {
     frame.iter().fold(0xcbf2_9ce4_8422_2325, |hash, cell| {
         (hash ^ u64::from(*cell as u32)).wrapping_mul(0x0000_0100_0000_01b3)
     })
+}
+
+fn execute_starfield_export<'a>(
+    events: &'a [RecordedEvent],
+    glyphs: &'a ascii_convert::GlyphTable,
+    parameters: SceneParameters,
+    dimensions: SceneDimensions,
+    budget: &SceneResourceBudget,
+) -> ascii_scene::ExportedFrame<'a, StarfieldGenerator<'a>> {
+    ExportContext::new(
+        parameters,
+        1_735_689_600_000,
+        [0xA5; 32],
+        *glyphs.fingerprint(),
+        ExportSignalTrack::Recorded(events),
+    )
+    .unwrap()
+    .execute_frame_with(
+        dimensions,
+        600,
+        budget,
+        StarfieldGenerator::new("starfield", StarfieldConfig::warp(), glyphs),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -131,6 +155,64 @@ fn seeded_timeline_reproduces_depth_projection_and_cell_occupancy() {
         "4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0"
     );
     assert_eq!(hash(first.frame()), 0x0f70_90f8_c4d3_4773);
+}
+
+#[test]
+fn deterministic_export_replays_starfield_pointer_and_button_events() {
+    let glyphs = table();
+    let dimensions = SceneDimensions::new(80, 40).unwrap();
+    let parameters = SceneParameters::new(0x154, 1.0, 128, 60, true).unwrap();
+    let budget = SceneResourceBudget::default();
+
+    let pointer_track = [RecordedEvent::new(
+        0,
+        RecordedEventKind::PointerPosition(ascii_scene::NormalizedPoint::new(0, 0)),
+    )];
+    let mut button_track = Vec::with_capacity(121);
+    button_track.push(pointer_track[0]);
+    for step in 1..=120 {
+        button_track.push(RecordedEvent::new(
+            step,
+            RecordedEventKind::PointerButton {
+                button: 0,
+                pressed: true,
+            },
+        ));
+    }
+    let center_track = [RecordedEvent::new(
+        0,
+        RecordedEventKind::PointerPosition(ascii_scene::NormalizedPoint::new(
+            u16::MAX / 2,
+            u16::MAX / 2,
+        )),
+    )];
+
+    let pointer_frame =
+        execute_starfield_export(&pointer_track, &glyphs, parameters, dimensions, &budget);
+    let button_frame =
+        execute_starfield_export(&button_track, &glyphs, parameters, dimensions, &budget);
+    let repeated_button_frame =
+        execute_starfield_export(&button_track, &glyphs, parameters, dimensions, &budget);
+    let center_frame =
+        execute_starfield_export(&center_track, &glyphs, parameters, dimensions, &budget);
+    assert_eq!(button_frame.cells(), repeated_button_frame.cells());
+    assert_ne!(button_frame.cells(), pointer_frame.cells());
+    assert_ne!(pointer_frame.cells(), center_frame.cells());
+    let mut over_limit_track = Vec::with_capacity(MAX_APPROVED_BUTTON_EVENTS + 2);
+    over_limit_track.extend_from_slice(&pointer_track);
+    for _ in 0..=MAX_APPROVED_BUTTON_EVENTS {
+        over_limit_track.push(RecordedEvent::new(
+            0,
+            RecordedEventKind::PointerButton {
+                button: 0,
+                pressed: true,
+            },
+        ));
+    }
+    let over_limit_frame =
+        execute_starfield_export(&over_limit_track, &glyphs, parameters, dimensions, &budget);
+    assert_eq!(over_limit_frame.cells(), pointer_frame.cells());
+    assert_eq!(button_frame.step_index(), 600);
 }
 
 #[test]

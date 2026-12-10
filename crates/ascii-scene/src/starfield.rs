@@ -104,7 +104,7 @@ pub const STARFIELD_DESCRIPTOR: GeneratorDescriptor = GeneratorDescriptor {
     },
     supported_signals: &[SignalKind::PointerPosition, SignalKind::PointerButtons],
     reduced_motion: MotionPolicy::FreezeWhenBackgroundMotionDisabled,
-    deterministic_export: false,
+    deterministic_export: true,
     presets: &[],
     resource_estimate: ResourceEstimatePolicy {
         character_bytes_per_cell: core::mem::size_of::<char>() as u64,
@@ -287,7 +287,23 @@ impl<'a> StarfieldGenerator<'a> {
     }
 }
 
-impl crate::generator::sealed::Sealed for StarfieldGenerator<'_> {}
+impl crate::generator::sealed::Sealed for StarfieldGenerator<'_> {
+    fn additional_export_work_units(
+        &self,
+        _dimensions: SceneDimensions,
+        simulation_steps: u64,
+    ) -> Result<u64, Error> {
+        // Exact export performs one fixed step per advance; charge the single-step event-scan
+        // bound for each step. A stopped field performs no steps.
+        if self.config.speed_q16 == 0 {
+            return Ok(0);
+        }
+        let per_step = u64::try_from(MAX_APPROVED_BUTTON_EVENTS).map_err(|_| Error::SizeOverflow)?;
+        simulation_steps
+            .checked_mul(per_step)
+            .ok_or(Error::SizeOverflow)
+    }
+}
 
 impl SceneGenerator for StarfieldGenerator<'_> {
     fn descriptor(&self) -> &'static GeneratorDescriptor {
