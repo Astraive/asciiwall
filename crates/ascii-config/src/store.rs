@@ -1746,6 +1746,33 @@ mod tests {
             before
         );
     }
+    #[cfg(windows)]
+    #[test]
+    fn injected_pre_replace_failure_preserves_existing_windows_dacl() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("settings.toml");
+        fs::write(&path, b"last-valid-main").unwrap();
+        crate::windows_acl::protect_windows_dacl(&path).unwrap();
+        let before = crate::windows_acl::windows_dacl_snapshot(&path).unwrap();
+
+        let mut store = FileStore::new(&path);
+        store.inject_failure(PersistStage::MainReplace);
+        assert!(
+            store
+                .commit(
+                    Some(b"last-valid-main"),
+                    b"candidate-settings",
+                    BackupMode::PreserveLastGood,
+                )
+                .is_err()
+        );
+
+        assert_eq!(fs::read(&path).unwrap(), b"last-valid-main");
+        assert_eq!(
+            crate::windows_acl::windows_dacl_snapshot(&path).unwrap(),
+            before
+        );
+    }
 
     #[cfg(windows)]
     #[test]
