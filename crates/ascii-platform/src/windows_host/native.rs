@@ -15,7 +15,8 @@ use ascii_core::CancellationToken;
 use windows_sys::{
     Win32::{
         Foundation::{
-            CloseHandle, GetLastError, HANDLE, HWND, LPARAM, LRESULT, RECT, SetLastError, WPARAM,
+            CloseHandle, ERROR_INVALID_DATA, GetLastError, HANDLE, HWND, LPARAM, LRESULT, RECT,
+            SetLastError, WPARAM,
         },
         Graphics::Gdi::{
             ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
@@ -23,7 +24,11 @@ use windows_sys::{
         },
         System::{
             LibraryLoader::GetModuleHandleW,
-            RemoteDesktop::{WTSRegisterSessionNotification, WTSUnRegisterSessionNotification},
+            RemoteDesktop::{
+                WTS_CONNECTSTATE_CLASS, WTS_CURRENT_SESSION, WTSActive, WTSConnectState,
+                WTSFreeMemory, WTSQuerySessionInformationW, WTSRegisterSessionNotification,
+                WTSUnRegisterSessionNotification,
+            },
             StationsAndDesktops::{
                 CloseDesktop, DESKTOP_READOBJECTS, GetUserObjectInformationW, OpenInputDesktop,
                 UOI_NAME,
@@ -68,10 +73,14 @@ const WM_SPAWN_WORKERW: u32 = 0x052c;
 const WORKERW_REQUEST_TIMEOUT_MS: u32 = 250;
 const ERROR_GEN_FAILURE: u32 = 31;
 const WM_WTSSESSION_CHANGE: u32 = 0x02b1;
+const WTS_CONSOLE_CONNECT: usize = 0x1;
+const WTS_CONSOLE_DISCONNECT: usize = 0x2;
 const WTS_SESSION_REMOTE_CONNECT: usize = 0x3;
 const WTS_SESSION_REMOTE_DISCONNECT: usize = 0x4;
+const WTS_SESSION_LOGOFF: usize = 0x6;
 const WTS_SESSION_LOCK: usize = 0x7;
 const WTS_SESSION_UNLOCK: usize = 0x8;
+const WTS_SESSION_DESKTOP_READY: usize = 0xf;
 const NOTIFY_FOR_THIS_SESSION: u32 = 0;
 const DESKTOP_NAME_CAPACITY: usize = 64;
 const OWNED_CHILD_STYLE: u32 = WS_CHILD | WS_DISABLED | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
@@ -138,6 +147,10 @@ pub(super) enum NativeError {
 
 thread_local! {
     static CREATION_STAGE: Cell<u32> = const { Cell::new(0) };
+    // Every registered controller on this thread receives changes for the same process session.
+    static SESSION_NOTIFICATIONS: Cell<SessionNotifications> = const {
+        Cell::new(SessionNotifications { revision: 0, blocked_revision: 0 })
+    };
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -777,17 +790,11 @@ impl Window {
             *remaining -= 1;
             match message.message {
                 value if value == wm_displaychange => signals.display_changed = true,
-                WM_WTSSESSION_CHANGE => match message.wParam {
-                    WTS_SESSION_LOCK => signals.locked = Some(true),
-                    WTS_SESSION_UNLOCK | WTS_SESSION_REMOTE_CONNECT => signals.locked = Some(false),
-                    WTS_SESSION_REMOTE_DISCONNECT => signals.locked = Some(true),
-                    _ => {}
-                },
                 value if value == taskbar_created => signals.explorer_restarted = true,
                 _ => {}
             }
             // SAFETY: the MSG was removed from this window's queue and is dispatched to its
-            // registered WndProc, which only answers hit-test/activation/erase messages.
+            // registered WndProc.
             unsafe {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
@@ -1498,6 +1505,44 @@ pub(super) fn foreground_window() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
+pub(super) fn current_session_active() -> Result<bool, NativeError> {
+    const OPERATION: &str = "WTSQuerySessionInformationW(WTSConnectState)";
+    let mut buffer = null_mut();
+    let mut bytes = 0;
+    // SAFETY: null is WTS_CURRENT_SERVER_HANDLE (the local server). Both outputs are writable.
+    let queried = unsafe {
+        WTSQuerySessionInformationW(
+            null_mut(),
+            WTS_CURRENT_SESSION,
+            WTSConnectState,
+            &mut buffer,
+            &mut bytes,
+        )
+    };
+    if queried == 0 {
+        return Err(win32_error(OPERATION));
+    }
+    if buffer.is_null() {
+        return Err(NativeError::Win32 {
+            operation: OPERATION,
+            code: ERROR_INVALID_DATA,
+        });
+    }
+    let result = if bytes as usize == size_of::<WTS_CONNECTSTATE_CLASS>() {
+        // SAFETY: the successful query returned a live buffer of the documented state size.
+        let state = unsafe { buffer.cast::<WTS_CONNECTSTATE_CLASS>().read_unaligned() };
+        Ok(state == WTSActive)
+    } else {
+        Err(NativeError::Win32 {
+            operation: OPERATION,
+            code: ERROR_INVALID_DATA,
+        })
+    };
+    // SAFETY: this is the non-null buffer returned by the successful query above.
+    unsafe { WTSFreeMemory(buffer.cast()) };
+    result
+}
+
 pub(super) fn default_input_desktop() -> Result<bool, NativeError> {
     // SAFETY: opens the current input desktop for read-only name inspection; no desktop is switched.
     let desktop = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
@@ -1559,11 +1604,44 @@ pub(super) fn register_taskbar_created() -> Result<u32, NativeError> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct SessionNotifications {
+    revision: u64,
+    blocked_revision: u64,
+}
+
+impl SessionNotifications {
+    fn observe(&mut self, reason: WPARAM) {
+        let blocking = match reason {
+            WTS_CONSOLE_DISCONNECT
+            | WTS_SESSION_REMOTE_DISCONNECT
+            | WTS_SESSION_LOGOFF
+            | WTS_SESSION_LOCK => true,
+            WTS_CONSOLE_CONNECT
+            | WTS_SESSION_REMOTE_CONNECT
+            | WTS_SESSION_UNLOCK
+            | WTS_SESSION_DESKTOP_READY => false,
+            _ => return,
+        };
+        self.revision = self.revision.wrapping_add(1);
+        if blocking {
+            self.blocked_revision = self.revision;
+        }
+    }
+
+    pub(super) fn blocked_since(self, previous: Self) -> bool {
+        self.blocked_revision != previous.blocked_revision
+    }
+}
+
+pub(super) fn session_notifications() -> SessionNotifications {
+    SESSION_NOTIFICATIONS.with(Cell::get)
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct NativeSignals {
     pub display_changed: bool,
     pub explorer_restarted: bool,
-    pub locked: Option<bool>,
     pub owned_window_destroyed: bool,
 }
 
@@ -1636,14 +1714,21 @@ unsafe extern "system" fn window_proc(
         CREATION_STAGE.with(|stage| stage.set(stage.get() | CREATION_REACHED_NCCREATE));
     } else if message == WM_CREATE {
         CREATION_STAGE.with(|stage| stage.set(stage.get() | CREATION_REACHED_CREATE));
+    } else if message == WM_WTSSESSION_CHANGE {
+        SESSION_NOTIFICATIONS.with(|notifications| {
+            let mut state = notifications.get();
+            state.observe(wparam);
+            notifications.set(state);
+        });
+        return 0;
     }
     if message == wm_mouseactivate {
         MA_NOACTIVATE as LRESULT
     } else if message == wm_erasebkgnd {
         1
     } else {
-        // SAFETY: all other messages are delegated to the default procedure; this adapter has no
-        // callback state and never subclasses or invokes Explorer code.
+        // SAFETY: all other messages are delegated to the default procedure; this adapter never
+        // subclasses or invokes Explorer code.
         unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
     }
 }
@@ -1652,6 +1737,27 @@ unsafe extern "system" fn window_proc(
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::WS_VISIBLE;
+
+    #[test]
+    fn reconnect_notification_does_not_erase_batched_disconnect() {
+        let initial = SessionNotifications {
+            revision: 0,
+            blocked_revision: 0,
+        };
+        for (disconnect, reconnect) in [
+            (WTS_SESSION_REMOTE_DISCONNECT, WTS_SESSION_REMOTE_CONNECT),
+            (WTS_CONSOLE_DISCONNECT, WTS_CONSOLE_CONNECT),
+            (WTS_SESSION_LOCK, WTS_SESSION_UNLOCK),
+        ] {
+            let mut notifications = initial;
+            notifications.observe(disconnect);
+            let blocked = notifications;
+            notifications.observe(reconnect);
+            assert!(notifications.blocked_since(initial));
+            assert_ne!(notifications, blocked);
+            assert!(!notifications.blocked_since(blocked));
+        }
+    }
 
     #[test]
     fn set_window_long_failure_requires_zero_return_and_nonzero_error() {
