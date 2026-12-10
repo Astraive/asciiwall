@@ -611,7 +611,9 @@ mod lease_lifecycle_tests {
         active.push(retired);
 
         registry.retire(retired).unwrap();
+        let retired_revision = registry.advance_revision().unwrap();
         let replacement = registry.attach(fixture_display(1)).unwrap();
+        let replacement_revision = registry.advance_revision().unwrap();
         let capabilities = *registry.capabilities();
         let mut snapshot = HostStateSnapshot::new(capabilities);
         snapshot.set_lease(replacement).unwrap();
@@ -621,11 +623,11 @@ mod lease_lifecycle_tests {
                 lease: retired,
                 reason: SurfaceRetirementReason::SurfaceRecreated,
             },
-            capabilities.revision(),
+            retired_revision,
         ));
         assert!(events.push(
             HostEvent::SurfaceAttached(replacement),
-            capabilities.revision()
+            replacement_revision,
         ));
         let mut host = FixtureHost {
             capabilities,
@@ -639,33 +641,54 @@ mod lease_lifecycle_tests {
         assert!(!baseline.contains(replacement));
         assert_eq!(active.as_slice(), &[replacement]);
 
-        registry.retire(replacement).unwrap();
+        let stale_snapshot = host.snapshot;
+        let (_, retirement) = registry
+            .update_host_health(HostHealth::Unavailable)
+            .unwrap();
+        let retired_after_loss = *retirement
+            .iter()
+            .next()
+            .expect("unavailable host retires its current lease");
+        assert_eq!(retired_after_loss, replacement);
+        let (_, recovered) = registry.update_host_health(HostHealth::Healthy).unwrap();
+        assert!(recovered.is_empty());
         let current = registry.attach(fixture_display(1)).unwrap();
-        let capabilities = *registry.capabilities();
-        let mut snapshot = HostStateSnapshot::new(capabilities);
-        snapshot.set_lease(current).unwrap();
+        let current_revision = registry.advance_revision().unwrap();
+        assert!(current_revision > stale_snapshot.revision());
+
         let mut overflow = HostEventQueue::new();
         for _ in 0..ascii_platform::MAX_HOST_EVENTS {
             assert!(overflow.push(
                 HostEvent::SurfaceRetired {
-                    lease: replacement,
+                    lease: retired_after_loss,
                     reason: SurfaceRetirementReason::HostLost,
                 },
-                capabilities.revision(),
+                current_revision,
             ));
         }
-        assert!(!overflow.push(HostEvent::SurfaceAttached(current), capabilities.revision(),));
+        assert!(!overflow.push(HostEvent::SurfaceAttached(current), current_revision,));
         let mut host = FixtureHost {
-            capabilities,
-            snapshot,
+            capabilities: *registry.capabilities(),
+            snapshot: stale_snapshot,
             events: overflow,
         };
 
         let batch = host.poll();
-        assert_eq!(
-            batch.reconciliation_revision(),
-            Some(capabilities.revision())
+        assert_eq!(batch.reconciliation_revision(), Some(current_revision));
+        let unchanged = active.clone();
+        assert!(
+            reconcile_host_leases(&host, &mut active, &batch).is_err(),
+            "the pre-recovery snapshot must not cover the dropped attach revision"
         );
+        assert_eq!(
+            active, unchanged,
+            "a behind snapshot must not mutate the active leases"
+        );
+
+        let capabilities = *registry.capabilities();
+        let mut current_snapshot = HostStateSnapshot::new(capabilities);
+        current_snapshot.set_lease(current).unwrap();
+        host.snapshot = current_snapshot;
         let baseline = reconcile_host_leases(&host, &mut active, &batch).unwrap();
         assert!(baseline.contains(replacement));
         assert!(!baseline.contains(current));
