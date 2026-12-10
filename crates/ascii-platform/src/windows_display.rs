@@ -1140,6 +1140,86 @@ mod tests {
     }
 
     #[test]
+    fn scale_and_rotation_transform_all_orientations_consistently() {
+        let generation = Generation::INITIAL;
+        let width = 1000.0;
+        let height = 600.0;
+        let left = -1000.0;
+        let top = 200.0;
+        for (id, scale) in [(1, 50), (2, 100), (3, 125), (4, 150), (5, 200), (6, 500)] {
+            for rotation in [
+                OutputRotation::None,
+                OutputRotation::Clockwise90,
+                OutputRotation::Clockwise180,
+                OutputRotation::Clockwise270,
+            ] {
+                let output_descriptor = descriptor(
+                    id,
+                    left as i32,
+                    top as i32,
+                    width as u32,
+                    height as u32,
+                    scale,
+                    rotation,
+                );
+                let topology = build_windows_topology::<1>(
+                    generation,
+                    DisplayRoutingMode::PerDisplay,
+                    &[output_descriptor],
+                )
+                .unwrap();
+                let transform = topology
+                    .output_transform(output_descriptor.identity().unwrap().id(), generation)
+                    .unwrap();
+                let factor = f64::from(scale) / 100.0;
+                for (x, y) in [
+                    (0.0, 0.0),
+                    (width, 0.0),
+                    (0.0, height),
+                    (width, height),
+                    (123.0, 57.0),
+                ] {
+                    let desktop = DesktopLogicalPoint::new(left + x, top + y).unwrap();
+                    let local = transform
+                        .desktop_to_output_logical(generation, desktop)
+                        .unwrap();
+                    let surface = transform
+                        .output_logical_to_surface(generation, local)
+                        .unwrap();
+                    let expected = match rotation {
+                        OutputRotation::None => (x * factor, y * factor),
+                        OutputRotation::Clockwise90 => ((height - y) * factor, x * factor),
+                        OutputRotation::Clockwise180 => {
+                            ((width - x) * factor, (height - y) * factor)
+                        }
+                        OutputRotation::Clockwise270 => (y * factor, (width - x) * factor),
+                    };
+                    assert!(
+                        (surface.x() - expected.0).abs() < 1e-9
+                            && (surface.y() - expected.1).abs() < 1e-9,
+                        "scale {scale}%, rotation {rotation:?}, point ({x}, {y})"
+                    );
+                    let recovered = transform
+                        .surface_to_output_logical(generation, surface)
+                        .unwrap();
+                    assert!(
+                        (recovered.x() - x).abs() < 1e-9 && (recovered.y() - y).abs() < 1e-9,
+                        "inverse scale {scale}%, rotation {rotation:?}, point ({x}, {y})"
+                    );
+                    let round_trip = transform
+                        .output_logical_to_desktop(generation, recovered)
+                        .unwrap();
+                    assert!(
+                        (round_trip.x() - desktop.x()).abs() < 1e-9
+                            && (round_trip.y() - desktop.y()).abs() < 1e-9,
+                        "desktop round-trip scale {scale}%, rotation {rotation:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn native_portrait_bounds_are_not_rotated_a_second_time() {
         let generation = Generation::INITIAL;
         let rotation = native_surface_rotation(2).unwrap();
