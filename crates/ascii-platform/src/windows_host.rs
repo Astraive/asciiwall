@@ -2,7 +2,10 @@
 mod native;
 
 #[cfg(test)]
-#[allow(dead_code, reason = "the shared font fixture also defines variants for converter tests")]
+#[allow(
+    dead_code,
+    reason = "the shared font fixture also defines variants for converter tests"
+)]
 #[path = "../../ascii-convert/tests/support/synthetic_font.rs"]
 mod synthetic_font;
 
@@ -464,7 +467,7 @@ pub struct WindowsHost {
     topology_revision: u64,
     next_surface_identity: u64,
     shell_process: Option<native::ShellProcess>,
-    session_locked: bool,
+    session_blocked: bool,
     session_notifications: native::SessionNotifications,
     last_session_check: Option<Instant>,
     last_hierarchy_check: Instant,
@@ -599,7 +602,7 @@ impl WindowsHost {
             topology_revision: 0,
             next_surface_identity: 1,
             shell_process: None,
-            session_locked: false,
+            session_blocked: false,
             session_notifications,
             last_session_check: None,
             last_hierarchy_check: now,
@@ -611,10 +614,10 @@ impl WindowsHost {
             _not_send_or_sync: PhantomData,
         };
         host.set_health(HostHealth::Starting);
-        host.set_lock_capability();
-        host.refresh_topology(false)?;
+        host.set_lock_capability(None);
         host.set_health(HostHealth::Degraded);
         host.check_session(SessionCheck::Fresh)?;
+        host.refresh_topology(false)?;
         check_cancellation(&host.cancellation)?;
         Ok(host)
     }
@@ -623,6 +626,7 @@ impl WindowsHost {
     /// authoritative. A changed topology retires/rebuilds affected owned surfaces.
     pub fn displays(&mut self) -> Result<DisplaySnapshot, WindowsHostError> {
         self.ensure_owner_thread()?;
+        self.check_session(SessionCheck::Fresh)?;
         self.refresh_topology(true)?;
         Ok(self.display_snapshot())
     }
@@ -1050,15 +1054,48 @@ impl WindowsHost {
     }
 
     fn refresh_topology(&mut self, recover: bool) -> Result<bool, WindowsHostError> {
+        self.refresh_topology_with(recover, native::enumerate_monitors)
+    }
+
+    fn refresh_topology_with(
+        &mut self,
+        recover: bool,
+        enumerate: impl FnOnce() -> Result<native::NativeMonitorSnapshot, native::NativeError>,
+    ) -> Result<bool, WindowsHostError> {
         self.ensure_owner_thread()?;
+        if self.session_blocked {
+            return Err(WindowsHostError::SessionUnavailable);
+        }
         self.last_topology_check = Instant::now();
-        let native_snapshot = match native::enumerate_monitors() {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                self.topology_available = false;
-                return Err(map_native(error));
+        let was_available = self.topology_available;
+        let result = enumerate().map_err(map_native).and_then(|snapshot| {
+            // A session change during enumeration must not commit a disconnected topology.
+            self.check_session(SessionCheck::Fresh)?;
+            self.apply_topology(&snapshot)
+        });
+        self.topology_available = result.is_ok();
+        if recover {
+            match result {
+                Err(_) if !self.session_blocked => self.invalidate_shell(),
+                Ok(changed) if !was_available || changed => {
+                    if self.device_status.is_lost() {
+                        self.fail_device();
+                    } else if self.desired.iter().any(Option::is_some) {
+                        self.schedule_recovery(true);
+                    } else if !was_available && !self.recovery_circuit_open {
+                        self.set_health(HostHealth::Degraded);
+                    }
+                }
+                _ => {}
             }
-        };
+        }
+        result
+    }
+
+    fn apply_topology(
+        &mut self,
+        native_snapshot: &native::NativeMonitorSnapshot,
+    ) -> Result<bool, WindowsHostError> {
         let mut next = [None; MAX_WINDOWS_HOST_DISPLAYS];
         for (index, native_monitor) in native_snapshot.iter().enumerate() {
             let old = self
@@ -1088,7 +1125,6 @@ impl WindowsHost {
                 info,
             });
         }
-        self.topology_available = true;
         let changed = !same_topology(
             &self.displays[..self.display_count],
             &next[..native_snapshot.len],
@@ -1132,9 +1168,6 @@ impl WindowsHost {
         self.displays = next;
         self.display_count = native_snapshot.len;
         self.renderer.invalidate();
-        if recover && !self.session_locked && self.desired.iter().any(Option::is_some) {
-            self.schedule_recovery(true);
-        }
         Ok(true)
     }
 
@@ -1191,7 +1224,7 @@ impl WindowsHost {
         }
         let _ = self.set_wallpaper_capability(CapabilityAvailability::TemporarilyUnavailable);
         self.set_health(HostHealth::Unavailable);
-        if !self.session_locked && self.desired.iter().any(Option::is_some) {
+        if !self.session_blocked && self.desired.iter().any(Option::is_some) {
             self.schedule_recovery(false);
         }
     }
@@ -1218,7 +1251,7 @@ impl WindowsHost {
     }
 
     fn schedule_recovery(&mut self, immediate: bool) {
-        if self.session_locked
+        if self.session_blocked
             || self.recovery_circuit_open
             || !self.desired.iter().any(Option::is_some)
         {
@@ -1242,7 +1275,7 @@ impl WindowsHost {
         mut attach: impl FnMut(&mut Self, &DisplayInfo) -> Result<SurfaceLease, WindowsHostError>,
     ) {
         if !self.recovery_pending
-            || self.session_locked
+            || self.session_blocked
             || !self.topology_available
             || Instant::now() < self.next_recovery_at
         {
@@ -1266,7 +1299,7 @@ impl WindowsHost {
                 continue;
             }
             if attach(self, &output.info).is_err() {
-                if self.session_locked || self.recovery_circuit_open {
+                if self.session_blocked || self.recovery_circuit_open {
                     return;
                 }
                 failed = true;
@@ -1305,18 +1338,17 @@ impl WindowsHost {
                 &mut signals,
             );
         }
-        let _ = self.check_session(SessionCheck::Poll);
+        let was_blocked = self.session_blocked;
+        let session_ready = self.check_session(SessionCheck::Poll).is_ok();
         if signals.explorer_restarted || signals.owned_window_destroyed {
             self.invalidate_shell();
         }
-        if signals.display_changed && self.refresh_topology(true).is_err() {
-            self.invalidate_shell();
-        }
-
-        if self.last_topology_check.elapsed() >= TOPOLOGY_CHECK_INTERVAL
-            && self.refresh_topology(true).is_err()
+        if session_ready
+            && (was_blocked
+                || signals.display_changed
+                || self.last_topology_check.elapsed() >= TOPOLOGY_CHECK_INTERVAL)
         {
-            self.invalidate_shell();
+            let _ = self.refresh_topology(true);
         }
         let shell_process_dead = self
             .shell_process
@@ -1357,58 +1389,35 @@ impl WindowsHost {
         self.run_recovery_if_due();
     }
 
-    fn set_session_locked(&mut self, locked: bool) {
-        if self.session_locked == locked {
+    fn set_session_blocked(&mut self, blocked: bool) {
+        if self.session_blocked == blocked {
             return;
         }
-        self.session_locked = locked;
-        if locked {
+        self.session_blocked = blocked;
+        if blocked {
             self.recovery_pending = false;
+            self.topology_available = false;
             self.renderer.invalidate();
-        }
-        let state = if locked {
-            SessionLockState::Locked
-        } else {
-            SessionLockState::Unlocked
-        };
-        let feed = FeedEvent::SessionLock {
-            state,
-            observed_at_ms: self.elapsed_ms(),
-        };
-        if let Ok(revision) = self.leases.advance_revision() {
-            let _ = self.events.push(HostEvent::Feed(feed), revision);
-        } else {
-            self.fail_device();
-            return;
-        }
-        if locked {
             self.shell_process = None;
-            if self.recovery_circuit_open {
-                return;
+            if !self.recovery_circuit_open {
+                let _ =
+                    self.set_wallpaper_capability(CapabilityAvailability::TemporarilyUnavailable);
+                self.set_health(HostHealth::Unavailable);
             }
-            let _ = self.set_wallpaper_capability(CapabilityAvailability::TemporarilyUnavailable);
-            self.set_health(HostHealth::Unavailable);
-        } else {
-            self.resume_after_session();
         }
     }
 
-    fn resume_after_session(&mut self) {
-        if self.device_status.is_lost() {
+    fn observe_session_notifications(&mut self, notifications: native::SessionNotifications) {
+        let previous = std::mem::replace(&mut self.session_notifications, notifications);
+        if !notifications.lock_changed_since(previous) {
+            return;
+        }
+        let observation = notifications.lock_feed(self.started_at);
+        self.set_lock_capability(observation);
+        if let Some(feed) = observation
+            && self.queue_event(HostEvent::Feed(feed)).is_err()
+        {
             self.fail_device();
-            return;
-        }
-        if self.refresh_topology(false).is_err() {
-            self.invalidate_shell();
-            return;
-        }
-        // Non-presentable health retired the previous leases. Resume only with fresh attachments.
-        if self.desired.iter().all(Option::is_none) {
-            if !self.recovery_circuit_open {
-                self.set_health(HostHealth::Degraded);
-            }
-        } else {
-            self.schedule_recovery(true);
         }
     }
 
@@ -1434,25 +1443,27 @@ impl WindowsHost {
         let notifications = read_notifications();
         let previous = self.session_notifications;
         if notifications.blocked_since(previous) {
-            self.session_notifications = notifications;
-            self.last_session_check = Some(started_at);
-            self.set_session_locked(true);
+            self.observe_session_notifications(notifications);
+            self.last_session_check = None;
+            self.set_session_blocked(true);
             return Err(WindowsHostError::SessionUnavailable);
         }
-        if !self.session_locked
+        if !self.session_blocked
             && self.last_session_check.is_some()
             && self.session_observation_expired(started_at)
         {
             // Retire this session's leases before accepting a new observation. Otherwise
             // a successful query after an unobserved gap could keep the old leases alive.
-            self.set_session_locked(true);
+            self.set_session_blocked(true);
             return Err(WindowsHostError::SessionUnavailable);
         }
 
         let result = if check == SessionCheck::Present {
             // A frame never queries WTS. Polling or a fresh attach check must establish
             // connectivity; the inexpensive desktop check still guards each presentation.
-            if self.session_locked || self.last_session_check.is_none() || notifications != previous
+            if self.session_blocked
+                || self.last_session_check.is_none()
+                || notifications != previous
             {
                 return Err(WindowsHostError::SessionUnavailable);
             }
@@ -1465,13 +1476,23 @@ impl WindowsHost {
                 started_at.saturating_duration_since(last) >= SESSION_CHECK_INTERVAL
             })
         {
-            self.session_notifications = notifications;
+            self.observe_session_notifications(notifications);
             // Bound the age of the WTS observation conservatively, not the time elapsed
             // since the desktop check completed.
             self.last_session_check = Some(started_at);
-            require_active_session(active(), input_desktop)
+            if matches!(
+                notifications.lock_feed(self.started_at),
+                Some(FeedEvent::SessionLock {
+                    state: SessionLockState::Locked,
+                    ..
+                })
+            ) {
+                Err(WindowsHostError::SessionUnavailable)
+            } else {
+                require_active_session(active(), input_desktop)
+            }
         } else {
-            return if self.session_locked {
+            return if self.session_blocked {
                 Err(WindowsHostError::SessionUnavailable)
             } else {
                 Ok(())
@@ -1479,30 +1500,15 @@ impl WindowsHost {
         };
         let after = read_notifications();
         let result = if after.blocked_since(notifications) {
-            self.session_notifications = after;
-            self.last_session_check = Some(now());
+            self.observe_session_notifications(after);
+            self.last_session_check = None;
             Err(WindowsHostError::SessionUnavailable)
         } else if after != notifications || self.session_observation_expired(now()) {
             Err(WindowsHostError::SessionUnavailable)
         } else {
             result
         };
-        let resuming = self.session_locked && result.is_ok();
-        self.set_session_locked(result.is_err());
-        // Resuming can enumerate monitors and dispatch native window messages.
-        if resuming {
-            let after_resume = read_notifications();
-            if after_resume.blocked_since(after) {
-                self.session_notifications = after_resume;
-                self.last_session_check = Some(now());
-                self.set_session_locked(true);
-                return Err(WindowsHostError::SessionUnavailable);
-            }
-            if after_resume != after || self.session_observation_expired(now()) {
-                self.set_session_locked(true);
-                return Err(WindowsHostError::SessionUnavailable);
-            }
-        }
+        self.set_session_blocked(result.is_err());
         result
     }
 
@@ -1519,14 +1525,28 @@ impl WindowsHost {
         }
     }
 
-    fn set_lock_capability(&mut self) {
+    fn set_lock_capability(&mut self, observation: Option<FeedEvent>) {
+        let (availability, reason, freshness, confidence) = match observation {
+            Some(FeedEvent::SessionLock { observed_at_ms, .. }) => (
+                CapabilityAvailability::Available,
+                None,
+                Freshness::observed_at(observed_at_ms, u32::MAX),
+                Confidence::High,
+            ),
+            _ => (
+                CapabilityAvailability::Unknown,
+                Some(crate::CapabilityReason::NotObserved),
+                Freshness::UNKNOWN,
+                Confidence::Unknown,
+            ),
+        };
         let record = CapabilityRecord::new(
             CapabilityFeature::LockState,
             CapabilityScope::Session,
-            CapabilityAvailability::Available,
-            None,
-            Freshness::observed_at(self.elapsed_ms(), u32::MAX),
-            Confidence::High,
+            availability,
+            reason,
+            freshness,
+            confidence,
             CapabilitySet::empty(),
         );
         if let Ok(record) = record {
@@ -1655,14 +1675,9 @@ impl HostAdapter for WindowsHost {
 
     fn reconciliation_snapshot(&self) -> HostStateSnapshot {
         let mut snapshot = HostStateSnapshot::new(*self.leases.capabilities());
-        let _ = snapshot.set_feed(FeedEvent::SessionLock {
-            state: if self.session_locked {
-                SessionLockState::Locked
-            } else {
-                SessionLockState::Unlocked
-            },
-            observed_at_ms: self.elapsed_ms(),
-        });
+        if let Some(feed) = self.session_notifications.lock_feed(self.started_at) {
+            let _ = snapshot.set_feed(feed);
+        }
         for active in self.surfaces.iter().flatten() {
             let _ = snapshot.set_lease(active.lease);
         }
@@ -1993,6 +2008,16 @@ mod tests {
         let old = host
             .attach(&display)
             .expect("requires a supported Explorer hierarchy");
+        native::send_test_session_lock(host.controller.as_ref().unwrap(), false);
+        host.check_session(SessionCheck::Fresh).unwrap();
+        let observed_lock = host.reconciliation_snapshot().feeds().next().copied();
+        assert!(matches!(
+            observed_lock,
+            Some(FeedEvent::SessionLock {
+                state: SessionLockState::Unlocked,
+                ..
+            })
+        ));
         let _ = host.events.drain();
 
         host.last_session_check = Some(Instant::now() - MAX_SESSION_OBSERVATION_AGE);
@@ -2012,6 +2037,15 @@ mod tests {
             !expired
                 .iter()
                 .any(|event| matches!(event, HostEvent::SurfaceAttached(_)))
+        );
+        assert!(
+            expired
+                .iter()
+                .all(|event| !matches!(event, HostEvent::Feed(FeedEvent::SessionLock { .. })))
+        );
+        assert_eq!(
+            host.reconciliation_snapshot().feeds().next().copied(),
+            observed_lock
         );
 
         let resumed = host.poll();
@@ -2049,6 +2083,72 @@ mod tests {
         assert!(host.events.drain().iter().any(
             |event| matches!(event, HostEvent::SurfaceRetired { lease, .. } if *lease == replacement)
         ));
+
+        let active = || Ok(true);
+        let default_desktop = || Ok(true);
+        for wts_result in [
+            Ok(false),
+            Err(native::NativeError::Win32 {
+                operation: "WTSQuerySessionInformationW(WTSConnectState)",
+                code: 5,
+            }),
+        ] {
+            assert!(
+                host.check_session_with(
+                    SessionCheck::Fresh,
+                    Instant::now,
+                    native::session_notifications,
+                    || wts_result,
+                    || panic!("unverified WTS session must not consult the input desktop"),
+                )
+                .is_err()
+            );
+            assert_eq!(host.leases.active_count(), 0);
+            assert_eq!(
+                host.reconciliation_snapshot().feeds().next().copied(),
+                observed_lock
+            );
+            assert_eq!(
+                host.refresh_topology_with(true, || panic!("topology read while blocked")),
+                Err(WindowsHostError::SessionUnavailable)
+            );
+            assert!(
+                host.desired
+                    .iter()
+                    .flatten()
+                    .any(|desired| desired.info == display)
+            );
+        }
+
+        host.check_session_with(
+            SessionCheck::Fresh,
+            Instant::now,
+            native::session_notifications,
+            active,
+            default_desktop,
+        )
+        .unwrap();
+        assert_eq!(
+            host.refresh_topology_with(true, || Err(native::NativeError::DisplayEnumerationFailed)),
+            Err(WindowsHostError::DisplayEnumerationFailed)
+        );
+        host.run_recovery_with(|_, _| panic!("attachment using failed topology"));
+        assert_eq!(host.leases.active_count(), 0);
+        host.last_topology_check = Instant::now() - TOPOLOGY_CHECK_INTERVAL;
+        let retried = host.poll();
+        assert_eq!(host.leases.active_count(), 1);
+        assert_eq!(
+            retried
+                .iter()
+                .filter(|event| matches!(event, HostEvent::SurfaceAttached(lease) if *lease != replacement))
+                .count(),
+            1
+        );
+        assert!(
+            retried
+                .iter()
+                .all(|event| !matches!(event, HostEvent::Feed(FeedEvent::SessionLock { .. })))
+        );
     }
 
     #[test]
@@ -2086,7 +2186,7 @@ mod tests {
                             stop != AttachmentCheckpoint::BeforeHiddenFrame
                         );
                         aborted_window = Some(window.raw_handle());
-                        native::send_test_session_lock(host.controller.as_ref().unwrap());
+                        native::send_test_session_lock(host.controller.as_ref().unwrap(), true);
                     }
                     host.check_session(SessionCheck::Fresh)
                 })
@@ -2094,7 +2194,7 @@ mod tests {
             assert!(!native::test_window_exists(
                 aborted_window.expect("recovery reached the interrupted stage")
             ));
-            assert!(host.session_locked);
+            assert!(host.session_blocked);
             assert!(!host.recovery_pending);
             assert_eq!(host.recovery_attempts, 2);
             assert_eq!(host.leases.active_count(), 0);
@@ -2120,6 +2220,9 @@ mod tests {
                 retired.next().is_none(),
                 "interrupted attachment retired an unpublished lease"
             );
+            native::send_test_session_lock(host.controller.as_ref().unwrap(), false);
+            host.check_session(SessionCheck::Fresh).unwrap();
+            host.refresh_topology(true).unwrap();
         }
     }
 

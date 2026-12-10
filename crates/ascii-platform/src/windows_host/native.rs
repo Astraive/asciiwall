@@ -148,9 +148,8 @@ pub(super) enum NativeError {
 thread_local! {
     static CREATION_STAGE: Cell<u32> = const { Cell::new(0) };
     // Every registered controller on this thread receives changes for the same process session.
-    static SESSION_NOTIFICATIONS: Cell<SessionNotifications> = const {
-        Cell::new(SessionNotifications { revision: 0, blocked_revision: 0 })
-    };
+    static SESSION_NOTIFICATIONS: Cell<SessionNotifications> =
+        Cell::new(SessionNotifications::default());
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1604,14 +1603,16 @@ pub(super) fn register_taskbar_created() -> Result<u32, NativeError> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct SessionNotifications {
     revision: u64,
     blocked_revision: u64,
+    lock_revision: u64,
+    lock_observation: Option<(crate::SessionLockState, Instant)>,
 }
 
 impl SessionNotifications {
-    fn observe(&mut self, reason: WPARAM) {
+    fn observe(&mut self, reason: WPARAM, observed_at: Instant) {
         let blocking = match reason {
             WTS_CONSOLE_DISCONNECT
             | WTS_SESSION_REMOTE_DISCONNECT
@@ -1627,10 +1628,39 @@ impl SessionNotifications {
         if blocking {
             self.blocked_revision = self.revision;
         }
+        match reason {
+            WTS_SESSION_LOCK | WTS_SESSION_UNLOCK => {
+                self.lock_revision = self.revision;
+                let state = if reason == WTS_SESSION_LOCK {
+                    crate::SessionLockState::Locked
+                } else {
+                    crate::SessionLockState::Unlocked
+                };
+                self.lock_observation = Some((state, observed_at));
+            }
+            WTS_CONSOLE_DISCONNECT | WTS_SESSION_REMOTE_DISCONNECT | WTS_SESSION_LOGOFF => {
+                self.lock_revision = self.revision;
+                self.lock_observation = None;
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn blocked_since(self, previous: Self) -> bool {
         self.blocked_revision != previous.blocked_revision
+    }
+
+    pub(super) fn lock_changed_since(self, previous: Self) -> bool {
+        self.lock_revision != previous.lock_revision
+    }
+
+    pub(super) fn lock_feed(self, started_at: Instant) -> Option<crate::FeedEvent> {
+        let (state, observed_at) = self.lock_observation?;
+        let age = observed_at.checked_duration_since(started_at)?;
+        Some(crate::FeedEvent::SessionLock {
+            state,
+            observed_at_ms: age.as_millis().min(u128::from(u64::MAX)) as u64,
+        })
     }
 }
 
@@ -1639,13 +1669,17 @@ pub(super) fn session_notifications() -> SessionNotifications {
 }
 
 #[cfg(test)]
-pub(super) fn send_test_session_lock(controller: &Window) {
+pub(super) fn send_test_session_lock(controller: &Window, locked: bool) {
     // SAFETY: the controller is owned by the test host on the same thread.
     unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(
             controller.hwnd(),
             WM_WTSSESSION_CHANGE,
-            WTS_SESSION_LOCK,
+            if locked {
+                WTS_SESSION_LOCK
+            } else {
+                WTS_SESSION_UNLOCK
+            },
             0,
         )
     };
@@ -1736,7 +1770,7 @@ unsafe extern "system" fn window_proc(
     } else if message == WM_WTSSESSION_CHANGE {
         SESSION_NOTIFICATIONS.with(|notifications| {
             let mut state = notifications.get();
-            state.observe(wparam);
+            state.observe(wparam, Instant::now());
             notifications.set(state);
         });
         return 0;
@@ -1759,22 +1793,72 @@ mod tests {
 
     #[test]
     fn reconnect_notification_does_not_erase_batched_disconnect() {
-        let initial = SessionNotifications {
-            revision: 0,
-            blocked_revision: 0,
-        };
+        let initial = SessionNotifications::default();
+        let observed_at = Instant::now();
         for (disconnect, reconnect) in [
             (WTS_SESSION_REMOTE_DISCONNECT, WTS_SESSION_REMOTE_CONNECT),
             (WTS_CONSOLE_DISCONNECT, WTS_CONSOLE_CONNECT),
             (WTS_SESSION_LOCK, WTS_SESSION_UNLOCK),
         ] {
             let mut notifications = initial;
-            notifications.observe(disconnect);
+            notifications.observe(disconnect, observed_at);
             let blocked = notifications;
-            notifications.observe(reconnect);
+            notifications.observe(reconnect, observed_at);
             assert!(notifications.blocked_since(initial));
             assert_ne!(notifications, blocked);
             assert!(!notifications.blocked_since(blocked));
+        }
+    }
+
+    #[test]
+    fn only_explicit_wts_lock_events_supply_a_lock_feed() {
+        let started_at = Instant::now();
+        let observed_at = started_at + std::time::Duration::from_millis(17);
+        let mut notifications = SessionNotifications::default();
+        assert_eq!(notifications.lock_feed(started_at), None);
+
+        notifications.observe(WTS_SESSION_LOCK, observed_at);
+        let locked = Some(crate::FeedEvent::SessionLock {
+            state: crate::SessionLockState::Locked,
+            observed_at_ms: 17,
+        });
+        assert_eq!(notifications.lock_feed(started_at), locked);
+        assert_eq!(
+            notifications.lock_feed(observed_at),
+            Some(crate::FeedEvent::SessionLock {
+                state: crate::SessionLockState::Locked,
+                observed_at_ms: 0,
+            })
+        );
+        assert_eq!(
+            notifications.lock_feed(observed_at + std::time::Duration::from_millis(1)),
+            None
+        );
+        let before_wake = notifications;
+        let later = observed_at + std::time::Duration::from_millis(20);
+        notifications.observe(WTS_SESSION_DESKTOP_READY, later);
+        assert!(!notifications.lock_changed_since(before_wake));
+        assert_eq!(notifications.lock_feed(started_at), locked);
+
+        for reason in [
+            WTS_SESSION_REMOTE_DISCONNECT,
+            WTS_CONSOLE_DISCONNECT,
+            WTS_SESSION_LOGOFF,
+        ] {
+            let mut disconnected = before_wake;
+            disconnected.observe(reason, later);
+            disconnected.observe(WTS_SESSION_REMOTE_CONNECT, later);
+            assert!(disconnected.blocked_since(before_wake));
+            assert!(disconnected.lock_changed_since(before_wake));
+            assert_eq!(disconnected.lock_feed(started_at), None);
+            disconnected.observe(WTS_SESSION_UNLOCK, later);
+            assert_eq!(
+                disconnected.lock_feed(started_at),
+                Some(crate::FeedEvent::SessionLock {
+                    state: crate::SessionLockState::Unlocked,
+                    observed_at_ms: 37,
+                })
+            );
         }
     }
 
