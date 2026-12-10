@@ -10,7 +10,7 @@ use crate::params::{
 };
 use crate::resource::{GeneratorPreparationPermit, ResourceReservation, SceneResourceBudget};
 use crate::simulation::{AdvanceReport, FixedStepContext, FixedStepSimulation, SimulationLimits};
-use crate::snapshots::ApprovedSnapshots;
+use crate::snapshots::{ApprovedSnapshots, MAX_APPROVED_BUTTON_EVENTS, NormalizedButtonEvent};
 
 const Q16_ONE: i32 = 1 << 16;
 const INITIAL_MAX_SPEED_Q16: i32 = 4 * Q16_ONE;
@@ -353,24 +353,29 @@ impl<G: SceneGenerator> SceneRuntime<G> {
         Ok(report.with_output_refreshed(output_refreshed))
     }
 
-    pub(crate) fn advance_exact_steps_with<'snapshot, F>(
+    pub(crate) fn advance_exact_steps_with<F>(
         &mut self,
         requested_steps: u64,
         mut snapshots_for_step: F,
     ) -> Result<(), Error>
     where
-        F: FnMut(u64) -> ApprovedSnapshots<'snapshot>,
+        F: for<'snapshot> FnMut(
+            u64,
+            &'snapshot mut [NormalizedButtonEvent],
+        ) -> ApprovedSnapshots<'snapshot>,
     {
         let simulation_steps = if self.parameters.is_static() || self.generator.is_static() {
             0
         } else {
             requested_steps
         };
+        let mut button_events =
+            [NormalizedButtonEvent::new(0, false); MAX_APPROVED_BUTTON_EVENTS + 1];
         for context in self
             .simulation
             .advance_exact_steps(simulation_steps, self.parameters.simulation_hz())?
         {
-            let snapshots = snapshots_for_step(context.step_index());
+            let snapshots = snapshots_for_step(context.step_index(), &mut button_events);
             self.generator
                 .step(context, self.dimensions, &self.parameters, &snapshots);
         }

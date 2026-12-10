@@ -2,12 +2,11 @@ use ascii_core::{BudgetKind, Error, MalformedReason};
 
 use crate::descriptor::ResourceEstimate;
 use crate::generator::{ParticleFieldGenerator, SceneGenerator, SceneRuntime};
-use crate::params::{
-    MAX_CATCH_UP_STEPS, MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters,
-};
+use crate::params::{MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters};
 use crate::resource::SceneResourceBudget;
 use crate::snapshots::{
-    ApprovedSnapshots, NormalizedPoint, SignalKind, SnapshotCandidates, SnapshotCapabilities,
+    ApprovedSnapshots, NormalizedButtonEvent, NormalizedPoint, SignalKind, SnapshotCandidates,
+    SnapshotCapabilities,
 };
 
 pub const MAX_RECORDED_EVENTS: usize = 65_536;
@@ -188,12 +187,10 @@ impl<'a> ExportContext<'a> {
     pub const fn signal_track(self) -> ExportSignalTrack<'a> {
         self.signal_track
     }
-    /// Executes the exact requested fixed-step frame without clocks or live snapshots.
-    ///
-    /// The built-in executor replays normalized pointer positions supplied in the recorded track.
-    /// Events are applied before their indexed step; same-step events retain input order (last wins),
-    /// step-zero events apply before the first update, and later events are ignored for this frame.
-    /// An explicit idle fallback or an empty recorded track performs no synthetic interaction.
+    /// Replays the built-in particle field's normalized pointer-position events. Events are applied
+    /// before their indexed step; same-step events retain input order, step-zero events apply before
+    /// the first update, and later events are ignored for this frame. An explicit idle fallback or
+    /// an empty recorded track performs no synthetic interaction.
     pub fn execute_frame(
         self,
         dimensions: SceneDimensions,
@@ -208,11 +205,10 @@ impl<'a> ExportContext<'a> {
         )
     }
 
-    /// Executes the exact requested fixed-step frame using a caller-selected first-party generator.
-    ///
     /// The generator must retain any required immutable inputs (such as MatrixRain's glyph table)
     /// for the lifetime of the returned frame. Recorded events are accepted only when that
-    /// generator declares the corresponding signal; no unsupported interaction is synthesized.
+    /// generator declares the corresponding signal; pointer position persists, while button events
+    /// are presented only at their indexed step and subject to the approved-snapshot event bound.
     pub fn execute_frame_with<G: SceneGenerator>(
         self,
         dimensions: SceneDimensions,
@@ -247,15 +243,12 @@ impl<'a> ExportContext<'a> {
         let step_work = simulation_steps
             .checked_mul(particle_count.max(1))
             .ok_or(Error::SizeOverflow)?;
-        // The generator hook bounds one regular advance including its render pass; charging it
-        // for every exact step is conservative and keeps generic exports within the shared limit.
-        let generator_work_per_advance = generator.additional_work_units_per_advance(
-            dimensions,
-            &self.parameters,
-            MAX_CATCH_UP_STEPS,
-        )?;
+        // Exact export performs one fixed step per advance. Charge the generator's checked
+        // single-step bound for each step; the interactive catch-up multiplier is not applicable.
+        let generator_work_per_step =
+            generator.additional_work_units_per_advance(dimensions, &self.parameters, 1)?;
         let generator_work = simulation_steps
-            .checked_mul(generator_work_per_advance)
+            .checked_mul(generator_work_per_step)
             .ok_or(Error::SizeOverflow)?;
         let event_work = u64::try_from(event_count)
             .map_err(|_| Error::SizeOverflow)?
@@ -278,20 +271,35 @@ impl<'a> ExportContext<'a> {
         };
         let mut next_event = 0;
         let mut pointer_position: Option<NormalizedPoint> = None;
-        let capabilities = SnapshotCapabilities::new(true, false, false, false);
-        runtime.advance_exact_steps_with(step_index, |current_step| {
+        let capabilities = SnapshotCapabilities::new(true, true, false, false);
+        runtime.advance_exact_steps_with(step_index, |current_step, button_buffer| {
+            let mut button_count = 0;
             while let Some(event) = events.get(next_event) {
                 if event.step_index() > current_step {
                     break;
                 }
-                if let RecordedEventKind::PointerPosition(position) = event.kind() {
-                    pointer_position = Some(position);
+                match event.kind() {
+                    RecordedEventKind::PointerPosition(position) => {
+                        pointer_position = Some(position);
+                    }
+                    RecordedEventKind::PointerButton { button, pressed } => {
+                        if button_count < button_buffer.len() {
+                            button_buffer[button_count] =
+                                NormalizedButtonEvent::new(button, pressed);
+                            button_count += 1;
+                        }
+                    }
                 }
                 next_event += 1;
             }
             ApprovedSnapshots::filter(
                 capabilities,
-                SnapshotCandidates::new(pointer_position, None, None, None),
+                SnapshotCandidates::new(
+                    pointer_position,
+                    Some(&button_buffer[..button_count]),
+                    None,
+                    None,
+                ),
             )
         })?;
         Ok(ExportedFrame {
