@@ -213,11 +213,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err(io::Error::new(io::ErrorKind::NotFound, "Windows reported no displays").into());
     }
 
-    let mut leases = Vec::new();
+    let mut leases = new_lease_set()?;
     for display in displays.iter() {
-        leases
-            .try_reserve(1)
-            .map_err(|_| io::Error::other("unable to reserve display leases"))?;
         let lease = host.attach(display)?;
         leases.push(lease);
         host.present(lease, Arc::clone(&frame))?;
@@ -235,15 +232,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         })?;
 
     while !stop.load(Ordering::Acquire) {
-        let _events = host.poll();
+        let events = host.poll();
+        let baseline = reconcile_host_leases(&host, &mut leases, &events)?;
+        for &lease in &leases {
+            if !baseline.contains(lease) {
+                host.present(lease, Arc::clone(&frame))?;
+            }
+        }
         std::thread::sleep(Duration::from_millis(16));
     }
     input_thread
         .join()
         .map_err(|_| io::Error::other("console input thread panicked"))??;
-    for lease in leases {
-        host.detach(lease)?;
-    }
+
+    // Include events that arrived as the input thread stopped, then detach only active leases.
+    let events = host.poll();
+    reconcile_host_leases(&host, &mut leases, &events)?;
+    detach_all(&mut leases, |lease| host.detach(lease))?;
 
     fn glyph_table_memory_bytes(
         repertoire: &GlyphRepertoire,
@@ -365,4 +370,315 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+struct LeaseBaseline {
+    leases: [Option<ascii_platform::SurfaceLease>; ascii_platform::MAX_WINDOWS_HOST_DISPLAYS],
+    length: usize,
+}
+
+#[cfg(windows)]
+impl LeaseBaseline {
+    fn capture(leases: &[ascii_platform::SurfaceLease]) -> std::io::Result<Self> {
+        if leases.len() > ascii_platform::MAX_WINDOWS_HOST_DISPLAYS {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "active lease set exceeds host reconciliation capacity",
+            ));
+        }
+        let mut captured = [None; ascii_platform::MAX_WINDOWS_HOST_DISPLAYS];
+        for (slot, lease) in captured.iter_mut().zip(leases) {
+            *slot = Some(*lease);
+        }
+        Ok(Self {
+            leases: captured,
+            length: leases.len(),
+        })
+    }
+
+    fn contains(self, lease: ascii_platform::SurfaceLease) -> bool {
+        self.leases[..self.length].contains(&Some(lease))
+    }
+}
+
+#[cfg(windows)]
+fn new_lease_set() -> std::io::Result<Vec<ascii_platform::SurfaceLease>> {
+    let mut leases = Vec::new();
+    leases
+        .try_reserve_exact(ascii_platform::MAX_WINDOWS_HOST_DISPLAYS)
+        .map_err(|_| std::io::Error::other("unable to reserve display leases"))?;
+    Ok(leases)
+}
+
+#[cfg(windows)]
+fn reconcile_host_leases<H: ascii_platform::HostAdapter>(
+    host: &H,
+    leases: &mut Vec<ascii_platform::SurfaceLease>,
+    batch: &ascii_platform::HostEventBatch,
+) -> std::io::Result<LeaseBaseline> {
+    if let Some(minimum_revision) = batch.reconciliation_revision() {
+        let snapshot = host.reconcile(minimum_revision).map_err(|error| {
+            std::io::Error::other(format!("host lease reconciliation failed: {error:?}"))
+        })?;
+        replace_leases_from_snapshot(leases, &snapshot, minimum_revision)
+    } else {
+        reduce_lease_events(leases, batch)
+    }
+}
+
+#[cfg(windows)]
+fn reduce_lease_events(
+    leases: &mut Vec<ascii_platform::SurfaceLease>,
+    batch: &ascii_platform::HostEventBatch,
+) -> std::io::Result<LeaseBaseline> {
+    if batch.reconciliation_revision().is_some() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "event batch requires authoritative lease reconciliation",
+        ));
+    }
+    let baseline = LeaseBaseline::capture(leases)?;
+    for event in batch.iter() {
+        match event {
+            ascii_platform::HostEvent::SurfaceRetired { lease, .. } => {
+                if let Some(index) = leases.iter().position(|active| active == lease) {
+                    leases.remove(index);
+                }
+            }
+            ascii_platform::HostEvent::SurfaceAttached(lease) => upsert_lease(leases, *lease)?,
+            ascii_platform::HostEvent::CapabilityChanged(_)
+            | ascii_platform::HostEvent::HealthChanged { .. }
+            | ascii_platform::HostEvent::Feed(_) => {}
+        }
+    }
+    Ok(baseline)
+}
+
+#[cfg(windows)]
+fn upsert_lease(
+    leases: &mut Vec<ascii_platform::SurfaceLease>,
+    lease: ascii_platform::SurfaceLease,
+) -> std::io::Result<()> {
+    if let Some(index) = leases
+        .iter()
+        .position(|active| active.display() == lease.display())
+    {
+        if leases[index] == lease {
+            return Ok(());
+        }
+        leases.remove(index);
+    }
+    if leases.len() == ascii_platform::MAX_WINDOWS_HOST_DISPLAYS
+        || leases.len() == leases.capacity()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "host attached more leases than the bounded active set can own",
+        ));
+    }
+    leases.push(lease);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn replace_leases_from_snapshot(
+    leases: &mut Vec<ascii_platform::SurfaceLease>,
+    snapshot: &ascii_platform::HostStateSnapshot,
+    minimum_revision: u64,
+) -> std::io::Result<LeaseBaseline> {
+    if snapshot.revision() < minimum_revision {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "host reconciliation snapshot is behind the requested revision",
+        ));
+    }
+    if !snapshot.is_complete() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "host reconciliation snapshot is truncated",
+        ));
+    }
+    if snapshot.lease_count() > ascii_platform::MAX_WINDOWS_HOST_DISPLAYS
+        || snapshot.lease_count() > leases.capacity()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "host reconciliation snapshot exceeds active lease capacity",
+        ));
+    }
+    let baseline = LeaseBaseline::capture(leases)?;
+    let mut authoritative = [None; ascii_platform::MAX_WINDOWS_HOST_DISPLAYS];
+    let mut length = 0;
+    for lease in snapshot.leases() {
+        if lease.owner() != snapshot.host()
+            || authoritative[..length]
+                .iter()
+                .flatten()
+                .any(|current: &ascii_platform::SurfaceLease| current.display() == lease.display())
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "host reconciliation snapshot contains invalid lease ownership",
+            ));
+        }
+        authoritative[length] = Some(*lease);
+        length += 1;
+    }
+    leases.clear();
+    for lease in authoritative[..length].iter().flatten() {
+        leases.push(*lease);
+    }
+    Ok(baseline)
+}
+
+#[cfg(windows)]
+fn detach_all<L, E>(
+    leases: &mut Vec<L>,
+    mut detach: impl FnMut(L) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut first_error = None;
+    for lease in leases.drain(..) {
+        match detach(lease) {
+            Err(error) if first_error.is_none() => first_error = Some(error),
+            _ => {}
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+#[cfg(all(test, windows))]
+mod lease_lifecycle_tests {
+    use super::{detach_all, new_lease_set, reconcile_host_leases};
+    use ascii_core::{MonitorFallbackMatch, MonitorId, MonitorIdentity};
+    use ascii_platform::{
+        AdapterVersion, CapabilitySnapshot, HostAdapter, HostEvent, HostEventQueue, HostHealth,
+        HostIdentity, HostRestrictions, HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS,
+        SurfaceLeaseRegistry, SurfaceRetirementReason,
+    };
+
+    struct FixtureHost {
+        capabilities: CapabilitySnapshot,
+        snapshot: HostStateSnapshot,
+        events: HostEventQueue,
+    }
+
+    impl HostAdapter for FixtureHost {
+        fn capabilities(&self) -> CapabilitySnapshot {
+            self.capabilities
+        }
+
+        fn reconciliation_snapshot(&self) -> HostStateSnapshot {
+            self.snapshot
+        }
+
+        fn poll(&mut self) -> ascii_platform::HostEventBatch {
+            self.events.drain()
+        }
+    }
+
+    fn fixture_host() -> HostIdentity {
+        HostIdentity::new(
+            "asciiwall.one-shot-test",
+            AdapterVersion {
+                major: 1,
+                minor: 0,
+                patch: 0,
+            },
+            1,
+        )
+        .unwrap()
+    }
+
+    fn fixture_display(id: u8) -> MonitorIdentity {
+        MonitorIdentity::new(
+            MonitorId::new([id; 16]).unwrap(),
+            MonitorFallbackMatch::new(0, 0, 1920, 1080).unwrap(),
+        )
+    }
+
+    #[test]
+    fn retire_replace_and_reconcile_teardown_use_only_current_leases() {
+        let mut registry = SurfaceLeaseRegistry::<MAX_WINDOWS_HOST_DISPLAYS>::new(
+            fixture_host(),
+            HostRestrictions::empty(),
+        )
+        .unwrap();
+        registry.update_host_health(HostHealth::Healthy).unwrap();
+        let retired = registry.attach(fixture_display(1)).unwrap();
+        let mut active = new_lease_set().unwrap();
+        active.push(retired);
+
+        registry.retire(retired).unwrap();
+        let replacement = registry.attach(fixture_display(1)).unwrap();
+        let capabilities = *registry.capabilities();
+        let mut snapshot = HostStateSnapshot::new(capabilities);
+        snapshot.set_lease(replacement).unwrap();
+        let mut events = HostEventQueue::new();
+        assert!(events.push(
+            HostEvent::SurfaceRetired {
+                lease: retired,
+                reason: SurfaceRetirementReason::SurfaceRecreated,
+            },
+            capabilities.revision(),
+        ));
+        assert!(events.push(
+            HostEvent::SurfaceAttached(replacement),
+            capabilities.revision()
+        ));
+        let mut host = FixtureHost {
+            capabilities,
+            snapshot,
+            events,
+        };
+
+        let batch = host.poll();
+        let baseline = reconcile_host_leases(&host, &mut active, &batch).unwrap();
+        assert!(baseline.contains(retired));
+        assert!(!baseline.contains(replacement));
+        assert_eq!(active.as_slice(), &[replacement]);
+
+        registry.retire(replacement).unwrap();
+        let current = registry.attach(fixture_display(1)).unwrap();
+        let capabilities = *registry.capabilities();
+        let mut snapshot = HostStateSnapshot::new(capabilities);
+        snapshot.set_lease(current).unwrap();
+        let mut overflow = HostEventQueue::new();
+        for _ in 0..ascii_platform::MAX_HOST_EVENTS {
+            assert!(overflow.push(
+                HostEvent::SurfaceRetired {
+                    lease: replacement,
+                    reason: SurfaceRetirementReason::HostLost,
+                },
+                capabilities.revision(),
+            ));
+        }
+        assert!(!overflow.push(HostEvent::SurfaceAttached(current), capabilities.revision(),));
+        let mut host = FixtureHost {
+            capabilities,
+            snapshot,
+            events: overflow,
+        };
+
+        let batch = host.poll();
+        assert_eq!(
+            batch.reconciliation_revision(),
+            Some(capabilities.revision())
+        );
+        let baseline = reconcile_host_leases(&host, &mut active, &batch).unwrap();
+        assert!(baseline.contains(replacement));
+        assert!(!baseline.contains(current));
+        assert_eq!(active.as_slice(), &[current]);
+
+        let mut detached = Vec::new();
+        detach_all(&mut active, |lease| {
+            detached.push(lease);
+            registry.retire(lease).map(|_| ())
+        })
+        .unwrap();
+        assert!(active.is_empty());
+        assert_eq!(detached, [current]);
+        assert_eq!(registry.active_count(), 0);
+    }
 }
