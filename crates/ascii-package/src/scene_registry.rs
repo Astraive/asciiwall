@@ -25,9 +25,13 @@ pub struct SceneNodeDescriptor {
     pub input: Option<ScenePortType>,
     pub output: ScenePortType,
     pub capability: Option<Capability>,
+    /// Additional capability feeds consumed by this operation.
+    pub additional_capabilities: &'static [Capability],
     /// Image/video conversion is part of the source node, never an implicit port cast.
     pub embeds_conversion: bool,
 }
+
+const NO_ADDITIONAL_CAPABILITIES: &[Capability] = &[];
 
 const SOURCE: SceneNodeDescriptor = SceneNodeDescriptor {
     kind: "",
@@ -35,6 +39,7 @@ const SOURCE: SceneNodeDescriptor = SceneNodeDescriptor {
     input: None,
     output: ScenePortType::CharacterFrame,
     capability: None,
+    additional_capabilities: NO_ADDITIONAL_CAPABILITIES,
     embeds_conversion: false,
 };
 const UNARY: SceneNodeDescriptor = SceneNodeDescriptor {
@@ -43,6 +48,7 @@ const UNARY: SceneNodeDescriptor = SceneNodeDescriptor {
     input: Some(ScenePortType::CharacterFrame),
     output: ScenePortType::CharacterFrame,
     capability: None,
+    additional_capabilities: NO_ADDITIONAL_CAPABILITIES,
     embeds_conversion: false,
 };
 
@@ -94,6 +100,7 @@ pub const SCENE_NODE_DESCRIPTORS: [SceneNodeDescriptor; 14] = [
     SceneNodeDescriptor {
         kind: "click-ripple",
         capability: Some(Capability::PointerButtons),
+        additional_capabilities: &[Capability::PointerPosition],
         ..UNARY
     },
     SceneNodeDescriptor {
@@ -111,6 +118,7 @@ pub const SCENE_NODE_DESCRIPTORS: [SceneNodeDescriptor; 14] = [
         input: Some(ScenePortType::CharacterFrame),
         output: ScenePortType::CharacterFrame,
         capability: None,
+        additional_capabilities: NO_ADDITIONAL_CAPABILITIES,
         embeds_conversion: false,
     },
 ];

@@ -237,17 +237,6 @@ pub fn validate_scene_capabilities(
             feed_decision(status, policy.observation_disabled),
         );
     }
-    let has_click_ripple = scene
-        .nodes
-        .iter()
-        .any(|node| matches!(node, SceneNode::ClickRipple { .. }));
-    if has_click_ripple {
-        let position_status = feeds.status(Capability::PointerPosition);
-        validate_feed_status(Capability::PointerPosition, &position_status)?;
-        feed_decisions
-            .entry(Capability::PointerPosition)
-            .or_insert_with(|| feed_decision(position_status, policy.observation_disabled));
-    }
 
     let mut pass_through_nodes = Vec::new();
     let mut suppressed_nodes = Vec::new();
@@ -272,12 +261,24 @@ pub fn validate_scene_capabilities(
             .expect("inferred capability has a feed decision");
         let effective_available = decision.effective_available && position_available;
         if !effective_available {
-            if required.contains(&capability) {
+            if required.contains(&capability) && !decision.effective_available {
                 return Err(SceneSemanticError::MissingRequiredCapability {
                     capability,
                     status: decision.status.clone(),
                     position_status,
                     blocked_by_policy: decision.blocked_by_policy || position_blocked_by_policy,
+                });
+            }
+            if matches!(node, SceneNode::ClickRipple { .. })
+                && required.contains(&Capability::PointerPosition)
+                && !position_available
+            {
+                let position_decision = &feed_decisions[&Capability::PointerPosition];
+                return Err(SceneSemanticError::MissingRequiredCapability {
+                    capability: Capability::PointerPosition,
+                    status: position_decision.status.clone(),
+                    position_status: None,
+                    blocked_by_policy: position_decision.blocked_by_policy,
                 });
             }
             pass_through_nodes.push(node_id(node).to_owned());
@@ -589,11 +590,15 @@ fn capability_sets(
 }
 
 fn inferred_capabilities(scene: &Scene) -> BTreeSet<Capability> {
-    scene
-        .nodes
-        .iter()
-        .filter_map(|node| descriptor_for_node(node).capability)
-        .collect()
+    let mut capabilities = BTreeSet::new();
+    for node in &scene.nodes {
+        let descriptor = descriptor_for_node(node);
+        if let Some(capability) = descriptor.capability {
+            capabilities.insert(capability);
+        }
+        capabilities.extend(descriptor.additional_capabilities.iter().copied());
+    }
+    capabilities
 }
 
 fn validate_feed_status(
