@@ -19,8 +19,10 @@ pub enum PngExportError {
     Render(Error),
     /// This export requires an opaque background in every cell.
     NonOpaqueBackground,
-    /// The renderer's host reported loss of the device.
+    /// The renderer's host or wgpu error callback reported loss of the device.
     DeviceLost,
+    /// An uncaptured wgpu validation or other device error interrupted export.
+    DeviceFailure,
     /// The rendered pixels could not be mapped for CPU reads.
     Readback,
     /// The PNG encoder or supplied output stream failed.
@@ -51,6 +53,7 @@ impl std::fmt::Display for PngExportError {
             Self::Render(error) => write!(f, "{error}"),
             Self::NonOpaqueBackground => f.write_str("PNG export requires opaque cell backgrounds"),
             Self::DeviceLost => f.write_str("PNG export device was lost"),
+            Self::DeviceFailure => f.write_str("PNG export device reported an uncaptured error"),
             Self::Readback => f.write_str("could not map PNG export pixels"),
             Self::Encode(error) => write!(f, "PNG encoding failed: {error}"),
         }

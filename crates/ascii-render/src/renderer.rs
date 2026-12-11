@@ -2,7 +2,7 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicU8, Ordering},
     mpsc::sync_channel,
 };
 
@@ -33,7 +33,7 @@ pub enum Error {
     DeviceLimit(&'static str),
     /// The target format or texture properties are outside the baseline contract.
     UnsupportedTarget,
-    /// Surface acquisition reported GPU memory exhaustion.
+    /// A GPU operation reported memory exhaustion.
     OutOfMemory,
 }
 
@@ -49,30 +49,56 @@ impl std::fmt::Display for Error {
             Self::Core(error) => write!(f, "{error}"),
             Self::DeviceLimit(limit) => write!(f, "device limit exceeded or unavailable: {limit}"),
             Self::UnsupportedTarget => f.write_str("unsupported render target"),
-            Self::OutOfMemory => f.write_str("surface acquisition exhausted GPU memory"),
+            Self::OutOfMemory => f.write_str("GPU operation exhausted available memory"),
         }
     }
 }
 impl std::error::Error for Error {}
 
-/// Host-updated device-loss signal. Install the host's wgpu lost callback with a clone of this
-/// value, and call `mark_lost`; the renderer does not replace the host's callback.
+/// Shared wgpu device outcome signal. Install the corresponding callbacks with a clone of this
+/// value so renderer operations can preserve lost, out-of-memory, and validation failures.
 #[derive(Clone, Debug, Default)]
-pub struct DeviceStatus(Arc<AtomicBool>);
+pub struct DeviceStatus(Arc<AtomicU8>);
+
+const DEVICE_FAILED: u8 = 1;
+const DEVICE_OUT_OF_MEMORY: u8 = 2;
+const DEVICE_LOST: u8 = 3;
+
 impl DeviceStatus {
     /// Creates a live device status.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
+
     /// Permanently marks this device as lost. Use a new status for a replacement device.
     pub fn mark_lost(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.fetch_max(DEVICE_LOST, Ordering::AcqRel);
     }
-    /// Returns whether loss has been signalled by the host.
+
+    /// Permanently records an uncaptured out-of-memory error.
+    pub fn mark_out_of_memory(&self) {
+        self.0.fetch_max(DEVICE_OUT_OF_MEMORY, Ordering::AcqRel);
+    }
+
+    /// Permanently records an uncaptured validation or other GPU error.
+    pub fn mark_failed(&self) {
+        self.0.fetch_max(DEVICE_FAILED, Ordering::AcqRel);
+    }
+
+    /// Returns whether loss has been signalled by the host or device callback.
     #[must_use]
     pub fn is_lost(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.load(Ordering::Acquire) == DEVICE_LOST
+    }
+
+    fn export_error(&self) -> Option<PngExportError> {
+        match self.0.load(Ordering::Acquire) {
+            DEVICE_FAILED => Some(PngExportError::DeviceFailure),
+            DEVICE_OUT_OF_MEMORY => Some(PngExportError::Render(Error::OutOfMemory)),
+            DEVICE_LOST => Some(PngExportError::DeviceLost),
+            _ => None,
+        }
     }
 }
 
@@ -370,6 +396,13 @@ impl Renderer {
         self.stats
     }
 
+    fn check_device_status(&self) -> Result<(), PngExportError> {
+        match self.status.export_error() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     /// Renders an opaque density frame at its native grid size and writes an sRGB RGBA8 PNG.
     ///
     /// Use a dedicated renderer for exports: its atlas and cell resources are reusable, but a
@@ -385,9 +418,7 @@ impl Renderer {
         if self.cancellation.is_cancelled() {
             return Err(ascii_core::Error::Cancelled.into());
         }
-        if self.status.is_lost() {
-            return Err(PngExportError::DeviceLost);
-        }
+        self.check_device_status()?;
         let width = frame
             .size()
             .columns()
@@ -430,9 +461,7 @@ impl Renderer {
         if self.cancellation.is_cancelled() {
             return Err(ascii_core::Error::Cancelled.into());
         }
-        if self.status.is_lost() {
-            return Err(PngExportError::DeviceLost);
-        }
+        self.check_device_status()?;
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ascii PNG attachment"),
             size: layout.extent,
@@ -449,8 +478,10 @@ impl Renderer {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
+        self.check_device_status()?;
         let target = RenderTarget::texture(&texture, 0, 0);
         let outcome = self.submit(frame, &target, plan, Some((&readback, layout.row_pitch)))?;
+        self.check_device_status()?;
         if outcome == PresentOutcome::Recoverable(RecoverableReason::DeviceLost) {
             return Err(PngExportError::DeviceLost);
         }
@@ -474,9 +505,7 @@ impl Renderer {
         if self.cancellation.is_cancelled() {
             return Err(ascii_core::Error::Cancelled.into());
         }
-        if self.status.is_lost() {
-            return Err(PngExportError::DeviceLost);
-        }
+        self.check_device_status()?;
         receiver
             .try_recv()
             .map_err(|_| PngExportError::Readback)?
@@ -1029,6 +1058,31 @@ fn create_pipelines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_status_preserves_uncaptured_error_classes_and_loss_precedence() {
+        let status = DeviceStatus::new();
+        assert!(status.export_error().is_none());
+
+        status.mark_failed();
+        assert!(matches!(
+            status.export_error(),
+            Some(PngExportError::DeviceFailure)
+        ));
+
+        status.mark_out_of_memory();
+        assert!(matches!(
+            status.export_error(),
+            Some(PngExportError::Render(Error::OutOfMemory))
+        ));
+
+        status.mark_lost();
+        assert!(status.is_lost());
+        assert!(matches!(
+            status.export_error(),
+            Some(PngExportError::DeviceLost)
+        ));
+    }
 
     mod synthetic_font {
         include!("../../ascii-convert/tests/support/synthetic_font.rs");
