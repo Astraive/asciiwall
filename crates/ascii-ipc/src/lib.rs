@@ -11,6 +11,8 @@ mod job;
 #[cfg(windows)]
 mod peer;
 #[cfg(windows)]
+mod rendezvous;
+#[cfg(windows)]
 mod section;
 #[cfg(windows)]
 mod transport;
@@ -29,7 +31,9 @@ pub use controller::{AuthorizedScope, Client, ControllerPipe, Handler, ServerCon
 #[cfg(windows)]
 pub use job::JobContext;
 #[cfg(windows)]
-pub use peer::{ControllerProcess, PeerIdentity};
+pub use peer::PeerIdentity;
+#[cfg(windows)]
+pub use rendezvous::ControllerRendezvous;
 #[cfg(windows)]
 pub use section::{FrameLayout, FrameLease, FrameReceiver, FrameSender, SectionError};
 #[cfg(windows)]
@@ -49,6 +53,8 @@ pub enum Error {
     TimedOut,
     InvalidProgress,
     InvalidNamespace,
+    InvalidEndpoint,
+    ControllerOccupied,
     InvalidExecutable,
 }
 
@@ -62,11 +68,13 @@ impl std::fmt::Display for Error {
             Self::Nesting => f.write_str("control JSON nesting exceeds the protocol limit"),
             Self::UnauthorizedPeer => f.write_str("unauthorized local IPC peer"),
             Self::IncompatibleVersion => f.write_str("incompatible IPC protocol version"),
-            Self::EntropyUnavailable => f.write_str("cannot issue an IPC session ID"),
+            Self::EntropyUnavailable => f.write_str("cannot issue a random IPC identifier"),
             Self::Disconnected => f.write_str("IPC connection disconnected"),
             Self::TimedOut => f.write_str("local IPC I/O deadline elapsed"),
             Self::InvalidProgress => f.write_str("progress must strictly increase from 0 through 99"),
             Self::InvalidNamespace => f.write_str("invalid application pipe namespace"),
+            Self::InvalidEndpoint => f.write_str("invalid controller rendezvous endpoint or bootstrap"),
+            Self::ControllerOccupied => f.write_str("controller election namespace is already occupied"),
             Self::InvalidExecutable => f.write_str("invalid absolute executable path or command line"),
         }
     }

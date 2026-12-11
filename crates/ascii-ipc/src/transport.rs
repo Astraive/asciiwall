@@ -30,6 +30,10 @@ const CLIENT_ACCESS: u32 = SYNCHRONIZE | FILE_READ_ATTRIBUTES | FILE_READ_DATA |
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const PIPE_BUFFER_BYTES: u32 = 16 << 10;
 
+fn pipe_name(route: &str) -> Vec<u16> {
+    format!(r"\\.\pipe\asciiwall-ipc-{route}").encode_utf16().chain([0]).collect()
+}
+
 pub(crate) struct Pipe {
     file: OwnedHandle,
     event: OwnedHandle,
@@ -38,8 +42,8 @@ pub(crate) struct Pipe {
 }
 
 impl Pipe {
-    pub(crate) fn bind(principal: &Principal, application: &str) -> Result<Self, Error> {
-        let name = principal.pipe_name(application);
+    pub(crate) fn bind(principal: &Principal, route: &str) -> Result<Self, Error> {
+        let name = pipe_name(route);
         // Private/no inherited ACEs. The logon SID is stricter than a user SID shared across many
         // logons. OWNER RIGHTS prevents the normal owner-only implicit WRITE_DAC grant.
         let sddl: Vec<u16> = format!("D:P(A;;0x{CLIENT_ACCESS:x};;;{})(A;;RC;;;OW)", principal.logon_sid)
@@ -66,12 +70,12 @@ impl Pipe {
         Self::new(file, true)
     }
 
-    pub(crate) fn open(principal: &Principal, application: &str) -> Result<Self, Error> {
-        Self::open_as(principal, application, SECURITY_IDENTIFICATION)
+    pub(crate) fn open(route: &str) -> Result<Self, Error> {
+        Self::open_as(route, SECURITY_IDENTIFICATION)
     }
 
-    fn open_as(principal: &Principal, application: &str, security: u32) -> Result<Self, Error> {
-        let name = principal.pipe_name(application);
+    fn open_as(route: &str, security: u32) -> Result<Self, Error> {
+        let name = pipe_name(route);
         // SAFETY: The local pipe name is NUL-terminated. No write occurs until the caller verifies
         // the exact trusted controller process. Identification level gives even a wrong server no
         // impersonation rights. No inherited handles or globally shared objects are used.
@@ -269,7 +273,7 @@ mod tests {
     fn occupied_pipe_name_fails_closed_without_adopting_the_existing_instance() {
         let name = format!("ascii-ipc-occupied-{}", std::process::id());
         let owner = Principal::current().unwrap();
-        let path = owner.pipe_name(&name);
+        let path = pipe_name(&name);
         // SAFETY: A disposable test name and null security attributes create an independent
         // endpoint with the OS default DACL, not an instance made by the application.
         let existing = owned(unsafe {
@@ -292,7 +296,7 @@ mod tests {
         let name = format!("ascii-ipc-length-{}", std::process::id());
         let owner = Principal::current().unwrap();
         let mut server = Pipe::bind(&owner, &name).unwrap();
-        let client = Pipe::open(&owner, &name).unwrap();
+        let client = Pipe::open(&name).unwrap();
         server.accept().unwrap();
         let mut message = [0; 5];
         message[..4].copy_from_slice(&(MAX_CONTROL_BYTES as u32 + 1).to_le_bytes());
@@ -307,7 +311,7 @@ mod tests {
         let owner = Principal::current().unwrap();
         let mut server = Pipe::bind(&owner, &name).unwrap();
         // SECURITY_ANONYMOUS is the zero quality-of-service level.
-        let mut client = Pipe::open_as(&owner, &name, 0).unwrap();
+        let mut client = Pipe::open_as(&name, 0).unwrap();
         server.accept().unwrap();
         client.send(&ClientHello { protocol_version: PROTOCOL_VERSION }).unwrap();
         assert!(matches!(server.receive::<ClientHello>(|handle| PeerIdentity::authenticate(handle, &owner).map(|_| ())), Err(Error::UnauthorizedPeer)));
@@ -319,7 +323,7 @@ mod tests {
         let name = format!("ascii-ipc-version-{}", std::process::id());
         let owner = Principal::current().unwrap();
         let mut server = Pipe::bind(&owner, &name).unwrap();
-        let mut client = Pipe::open(&owner, &name).unwrap();
+        let mut client = Pipe::open(&name).unwrap();
         server.accept().unwrap();
         client.send(&ClientHello { protocol_version: PROTOCOL_VERSION + 1 }).unwrap();
         let mut peer = None;

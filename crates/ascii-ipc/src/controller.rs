@@ -1,19 +1,22 @@
 use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ascii_core::CancellationToken;
+use ascii_core::{AssignmentId, CancellationToken};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::envelope::{MAX_RESULT_BYTES, encode_frame_limited, valid_request_id};
 use crate::job::{JobContext, Stop};
-use crate::peer::{PeerIdentity, Principal, accept_session};
+use crate::peer::{ControllerProcess, PeerIdentity, Principal, accept_session, random_id};
+use crate::rendezvous::{Election, bootstrap_argument, current_controller_handle};
 use crate::transport::Pipe;
 use crate::{
-    Acknowledgement, ClientHello, ControllerProcess, Envelope, Error, Failure, Operation, Outcome,
+    Acknowledgement, ClientHello, ControllerRendezvous, Envelope, Error, Failure, Operation, Outcome, OwnedHost,
     PROTOCOL_VERSION, Rejection, Response, Session,
 };
 
@@ -69,8 +72,11 @@ struct JournalEntry {
 pub struct ControllerPipe {
     pipe: Pipe,
     principal: Principal,
+    route: String,
     journal: HashMap<String, JournalEntry>,
     retiring_frame: Option<crate::section::RetirementWatch>,
+    // Close the first-instance pipe before releasing the election.
+    _election: Election,
 }
 
 impl ControllerPipe {
@@ -78,8 +84,28 @@ impl ControllerPipe {
     pub fn bind(application: &str) -> Result<Self, Error> {
         validate_namespace(application)?;
         let principal = Principal::current()?;
-        let pipe = Pipe::bind(&principal, application)?;
-        Ok(Self { pipe, principal, journal: HashMap::new(), retiring_frame: None })
+        let election = Election::claim(&principal, application)?;
+        let route = random_id()?;
+        let pipe = Pipe::bind(&principal, &route)?;
+        Ok(Self { pipe, principal, route, journal: HashMap::new(), retiring_frame: None, _election: election })
+    }
+
+    /// Returns the already-bound route for transfer over a trusted launcher's private channel.
+    /// A separately obtained route, by itself, is not authority to name a controller process.
+    #[must_use]
+    pub fn endpoint_token(&self) -> &str { &self.route }
+
+    /// Forms a process-pinned rendezvous in the process that actually bound this listener.
+    pub fn rendezvous(&self) -> Result<ControllerRendezvous, Error> {
+        ControllerRendezvous::from_launcher(&self.route, current_controller_handle(false)?)
+    }
+
+    /// Appends one bootstrap argument for the controller-selected, first-party host. Only its
+    /// query/wait controller handle is allow-listed for inheritance; the job and pipe stay local.
+    pub fn spawn_host(&self, assignment: AssignmentId, executable: &Path, args: &[OsString]) -> Result<OwnedHost, Error> {
+        let inherited = current_controller_handle(true)?;
+        let argument = bootstrap_argument(&self.route, &inherited);
+        OwnedHost::spawn_inheriting(assignment, executable, args, OsStr::new(&argument), &inherited)
     }
 
     /// Waits up to five seconds for a local client, then accepts only an OS-authenticated hello.
@@ -461,10 +487,11 @@ enum Exchange {
 }
 
 impl<'a> Client<'a> {
-    pub fn connect(application: &str, owner: &'a ControllerProcess) -> Result<Self, Error> {
-        validate_namespace(application)?;
+    pub fn connect(rendezvous: &'a ControllerRendezvous) -> Result<Self, Error> {
+        let owner = rendezvous.owner();
+        owner.ensure_alive()?;
         let principal = Principal::current()?;
-        let mut pipe = Pipe::open(&principal, application)?;
+        let mut pipe = Pipe::open(rendezvous.route())?;
         owner.verify(pipe.raw(), &principal)?;
         pipe.send(&ClientHello { protocol_version: PROTOCOL_VERSION })?;
         let session: Session = pipe.receive(|_| owner.ensure_alive())?;
@@ -673,11 +700,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use serde_json::json;
-    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
     use super::*;
-    use crate::peer::owned;
 
     struct Policy {
         cancel_allowed: AtomicBool,
@@ -713,12 +737,6 @@ mod tests {
         }
     }
 
-    fn fixture_owner(pid: u32) -> ControllerProcess {
-        // SAFETY: Acquire a fresh query/synchronize handle to the real test process.
-        let handle = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) }).unwrap();
-        ControllerProcess::from_handle(handle).unwrap()
-    }
-
     fn read_reply(pipe: &mut Pipe, owner: &ControllerProcess) -> Response {
         pipe.receive(|_| owner.ensure_alive()).unwrap()
     }
@@ -737,7 +755,8 @@ mod tests {
         let namespace = format!("ascii-ipc-live-auth-{pid}");
         let mut controller = ControllerPipe::bind(&namespace).unwrap();
         let policy = Policy { cancel_allowed: AtomicBool::new(false) };
-        let owner = fixture_owner(pid);
+        let rendezvous = controller.rendezvous().unwrap();
+        let owner = rendezvous.owner();
         thread::scope(|scope| {
             let handler = &policy;
             let server = scope.spawn(move || {
@@ -745,7 +764,7 @@ mod tests {
                 conn.serve_next(handler).unwrap();
                 assert!(conn.serve_next(handler).is_err());
             });
-            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let mut client = Client::connect(&rendezvous).unwrap();
             let mut pipe = client.pipe.take().unwrap();
             let session = client.session();
             let mut target = session.request("target".into(), 0, Operation::DisplaysList, None, Value::Null);
@@ -789,7 +808,7 @@ mod tests {
         let pid = std::process::id();
         let namespace = format!("ascii-ipc-last-control-{pid}");
         let mut controller = ControllerPipe::bind(&namespace).unwrap();
-        let owner = fixture_owner(pid);
+        let rendezvous = controller.rendezvous().unwrap();
         thread::scope(|scope| {
             let server = scope.spawn(move || {
                 let policy = Policy { cancel_allowed: AtomicBool::new(true) };
@@ -798,7 +817,7 @@ mod tests {
                 conn.serve_next(&policy).unwrap();
                 assert!(conn.serve_next(&policy).is_err());
             });
-            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let mut client = Client::connect(&rendezvous).unwrap();
             let request = client.session().request("late".into(), 0, Operation::JobCancel, None, json!({"request_id":"finished"}));
             assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Err(Rejection::NotCancellable));
             drop(client);
@@ -811,7 +830,7 @@ mod tests {
         let pid = std::process::id();
         let namespace = format!("ascii-ipc-final-race-{pid}");
         let mut controller = ControllerPipe::bind(&namespace).unwrap();
-        let owner = fixture_owner(pid);
+        let rendezvous = controller.rendezvous().unwrap();
         thread::scope(|scope| {
             let server = scope.spawn(move || {
                 let policy = Policy { cancel_allowed: AtomicBool::new(true) };
@@ -828,7 +847,7 @@ mod tests {
                 conn.controller.pipe.send(&Reply::Final { request_id: &job.request_id, outcome: &outcome }).unwrap();
                 assert!(conn.serve_next(&policy).is_err());
             });
-            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let mut client = Client::connect(&rendezvous).unwrap();
             let request = client.session().request("original".into(), 0, Operation::DisplaysList, None, Value::Null);
             let signal = CancellationToken::new();
             signal.cancel();

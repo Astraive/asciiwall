@@ -36,15 +36,13 @@ impl Principal {
         Self::of_process(unsafe { GetCurrentProcess() })
     }
 
-    pub(crate) fn pipe_name(&self, application: &str) -> Vec<u16> {
-        format!(
-            r"\\.\pipe\{application}.{}.{}.{}.{}.{}",
-            self.session, self.user_sid, self.logon_sid, self.integrity_sid, u8::from(self.elevated)
-        )
-        .encode_utf16()
-        .chain([0])
-        .collect()
+    pub(crate) fn election_name(&self, application: &str) -> String {
+        format!("asciiwall-ipc-{application}-{}-{}-{}", self.session, self.integrity_sid, u8::from(self.elevated))
     }
+
+    pub(crate) fn user_sid(&self) -> &str { &self.user_sid }
+
+    pub(crate) fn integrity_sid(&self) -> &str { &self.integrity_sid }
 
     fn of_process(process: HANDLE) -> Result<Self, Error> {
         let mut token = null_mut();
@@ -147,10 +145,10 @@ impl PeerIdentity {
 
 /// A trusted launcher supplies this kernel process handle out of band. A pipe name, user token,
 /// process ID from a discovery file, or handshake session string cannot replace it.
-pub struct ControllerProcess(OwnedHandle);
+pub(crate) struct ControllerProcess(OwnedHandle);
 
 impl ControllerProcess {
-    pub fn from_handle(process: OwnedHandle) -> Result<Self, Error> {
+    pub(crate) fn from_handle(process: OwnedHandle) -> Result<Self, Error> {
         process_id(process.as_raw_handle())?;
         ensure_alive(process.as_raw_handle())?;
         Ok(Self(process))
@@ -178,6 +176,10 @@ pub(crate) fn accept_session(peer: &PeerIdentity, hello: ClientHello) -> Result<
         return Err(Error::IncompatibleVersion);
     }
     peer.ensure_alive()?;
+    Ok(Session { protocol_version: PROTOCOL_VERSION, session_id: random_id()? })
+}
+
+pub(crate) fn random_id() -> Result<String, Error> {
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|_| Error::EntropyUnavailable)?;
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -186,7 +188,7 @@ pub(crate) fn accept_session(peer: &PeerIdentity, hello: ClientHello) -> Result<
         id.push(char::from(HEX[usize::from(byte >> 4)]));
         id.push(char::from(HEX[usize::from(byte & 0xf)]));
     }
-    Ok(Session { protocol_version: PROTOCOL_VERSION, session_id: id })
+    Ok(id)
 }
 
 fn endpoint(pipe: HANDLE, server: bool) -> Result<(u32, u32), Error> {

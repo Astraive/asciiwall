@@ -6,6 +6,8 @@ The CLI talks to the same-user controller over Windows named pipes or Unix-domai
 
 The initial controller owns a single-instance lock. A second UI/CLI instance sends an authenticated Open or command request and exits. A stale lock is repaired only after verifying the previous owner is gone; do not kill an arbitrary PID from a text file.
 
+The Windows library separates create-only controller election from its random pipe route. A trusted launcher must supply the route together with its pinned controller process handle; independently started CLI discovery is not implemented. Do not look up a public or user-writable PID, or use an occupied election as evidence that its claimant is an authentic controller.
+
 ## Message envelope
 
 Canonical fields: `protocol_version`, `session_id`, `request_id`, `generation`, `operation`, optional `expected_revision` when mutating, and bounded `payload`. Generation zero is for controller-wide commands; assignment-scoped messages use the applicable generation. Responses carry matching request ID, success/error, resulting revision where relevant, and result data. Negotiation rejects incompatible major versions before sending large data.

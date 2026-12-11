@@ -6,12 +6,11 @@ use std::time::Instant;
 use ascii_core::AssignmentId;
 use ascii_runtime::ResourceLimits;
 use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
 
 use super::*;
-use crate::ControllerPipe;
+use crate::rendezvous::BOOTSTRAP_PREFIX;
+use crate::{ControllerPipe, ControllerRendezvous};
 
 const FIXTURE: &str = "section::tests::frame_host_fixture";
 const FIXTURE_MARKER: &str = "frame-host-args-";
@@ -32,19 +31,12 @@ fn resources() -> ResourceBudget {
     ResourceBudget::new(ResourceLimits::new(1, 0, 3, 1 << 20, 0))
 }
 
-fn launch(mode: &str) -> OwnedHost {
-    // libtest consumes --skip with a fixture-only, nonmatching filter. The ignored child uses
-    // that argument to identify its dedicated endpoint and known test launcher, not discovery.
-    let marker = format!("{FIXTURE_MARKER}{}-{mode}", std::process::id());
-    let args = ["--ignored", "--exact", FIXTURE, "--skip", marker.as_str()].map(OsString::from);
-    OwnedHost::spawn(AssignmentId::new([1; 16]).unwrap(), &std::env::current_exe().unwrap(), &args).unwrap()
-}
-
-fn pinned_test_process(pid: u32) -> ControllerProcess {
-    // SAFETY: The explicit fixture launcher identifies its own test process. No other process
-    // is opened or terminated. The child acquires only query/synchronize access to the launcher.
-    let process = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) }).unwrap();
-    ControllerProcess::from_handle(process).unwrap()
+fn launch(controller: &ControllerPipe, mode: &str) -> OwnedHost {
+    // libtest consumes the fixture selector and final inherited bootstrap as nonmatching
+    // --skip filters. The fixture never discovers the parent or opens a PID from arguments.
+    let marker = format!("{FIXTURE_MARKER}{mode}");
+    let args = ["--ignored", "--exact", FIXTURE, "--skip", marker.as_str(), "--skip"].map(OsString::from);
+    controller.spawn_host(AssignmentId::new([1; 16]).unwrap(), &std::env::current_exe().unwrap(), &args).unwrap()
 }
 
 fn frame(publication_id: u64) -> FrameDescriptor {
@@ -67,7 +59,7 @@ fn wait_for_success(process: &OwnedHandle) {
 #[test]
 fn readonly_cross_process_frames_cannot_reuse_a_slot_before_authenticated_release() {
     let mut controller = ControllerPipe::bind(&namespace(std::process::id(), "flow")).unwrap();
-    let host = launch("flow");
+    let host = launch(&controller, "flow");
     let child = host.process_handle().try_clone_to_owned().unwrap();
     let mut host = Some(host);
     let resources = resources();
@@ -102,8 +94,8 @@ fn authenticated_same_logon_process_cannot_attach_another_owned_hosts_section() 
     let pid = std::process::id();
     let name = namespace(pid, "wrong");
     let mut controller = ControllerPipe::bind(&name).unwrap();
-    let mut host = Some(launch("wrong"));
-    let owner = pinned_test_process(pid);
+    let mut host = Some(launch(&controller, "wrong"));
+    let rendezvous = controller.rendezvous().unwrap();
     thread::scope(|scope| {
         let producer = scope.spawn(move || {
             let resources = resources();
@@ -112,7 +104,7 @@ fn authenticated_same_logon_process_cannot_attach_another_owned_hosts_section() 
             assert!(!host.as_ref().unwrap().wait(Duration::ZERO).unwrap());
             assert_eq!(resources.snapshot().memory, MemoryUsage::default());
         });
-        let result = Client::connect(&name, &owner).unwrap().attach_frames("attach".into(), preset(), &resources(), budget());
+        let result = Client::connect(&rendezvous).unwrap().attach_frames("attach".into(), preset(), &resources(), budget());
         assert!(matches!(result, Err(SectionError::Rejected(Rejection::Unauthorized))));
         producer.join().unwrap();
     });
@@ -122,7 +114,7 @@ fn authenticated_same_logon_process_cannot_attach_another_owned_hosts_section() 
 fn consumer_rejects_stale_generation_and_extent_before_snapshot() {
     for mode in ["stale", "extent"] {
         let mut controller = ControllerPipe::bind(&namespace(std::process::id(), mode)).unwrap();
-        let host = launch(mode);
+        let host = launch(&controller, mode);
         let child = host.process_handle().try_clone_to_owned().unwrap();
         let mut host = Some(host);
         let mut sender = controller.accept().unwrap().attach_frames(&mut host, preset(), &resources(), budget()).unwrap();
@@ -141,7 +133,7 @@ fn short_native_section_cannot_satisfy_the_expected_provisioned_extent() {
     let mode = "short";
     let layout = preset();
     let mut controller = ControllerPipe::bind(&namespace(std::process::id(), mode)).unwrap();
-    let host = launch(mode);
+    let host = launch(&controller, mode);
     let child = host.process_handle().try_clone_to_owned().unwrap();
     let mut connection = controller.accept().unwrap();
     let request: Envelope = connection.frame_receive().unwrap();
@@ -169,7 +161,7 @@ fn short_native_section_cannot_satisfy_the_expected_provisioned_extent() {
 fn ambiguous_handoff_retires_only_the_verified_child_and_drops_the_charge() {
     let mode = "unready";
     let mut controller = ControllerPipe::bind(&namespace(std::process::id(), mode)).unwrap();
-    let host = launch(mode);
+    let host = launch(&controller, mode);
     let child = host.process_handle().try_clone_to_owned().unwrap();
     let mut host = Some(host);
     let resources = resources();
@@ -185,7 +177,7 @@ fn ambiguous_handoff_retires_only_the_verified_child_and_drops_the_charge() {
 fn wrong_publication_release_retires_the_channel_instead_of_freeing_its_slot() {
     let mode = "stale-release";
     let mut controller = ControllerPipe::bind(&namespace(std::process::id(), mode)).unwrap();
-    let host = launch(mode);
+    let host = launch(&controller, mode);
     let child = host.process_handle().try_clone_to_owned().unwrap();
     let mut host = Some(host);
     let resources = resources();
@@ -204,7 +196,7 @@ fn wrong_publication_release_retires_the_channel_instead_of_freeing_its_slot() {
 fn timed_out_section_charge_survives_listener_replacement_until_its_host_exits() {
     let name = namespace(std::process::id(), "retire");
     let mut listener = ControllerPipe::bind(&name).unwrap();
-    let host = launch("retire");
+    let host = launch(&listener, "retire");
     let pinned = host.process_handle().try_clone_to_owned().unwrap();
     // The extra handle belongs solely to this fixture. It delays kill-on-last-job-close
     // deterministically without delaying kernel scheduling or manipulating an unrelated process.
@@ -223,7 +215,7 @@ fn timed_out_section_charge_survives_listener_replacement_until_its_host_exits()
     let mut replacement = ControllerPipe::bind(&name).unwrap();
     let shared = ledger.clone();
     {
-        let mut other_host = Some(launch("retire-denied"));
+        let mut other_host = Some(launch(&replacement, "retire-denied"));
         let refused = replacement.accept().unwrap().attach_frames(&mut other_host, preset(), &shared, budget());
         assert!(matches!(refused, Err(SectionError::Resources(RuntimeError::MemoryBudgetExceeded))));
     }
@@ -239,7 +231,7 @@ fn timed_out_section_charge_survives_listener_replacement_until_its_host_exits()
         thread::sleep(Duration::from_millis(10));
     }
 
-    let mut next_host = Some(launch("retire"));
+    let mut next_host = Some(launch(&replacement, "retire"));
     let mut sender = replacement.accept().unwrap().attach_frames(&mut next_host, preset(), &shared, budget()).unwrap();
     assert_eq!(ledger.snapshot().memory.cpu_bytes, extent);
     sender.disconnect().unwrap();
@@ -249,20 +241,21 @@ fn timed_out_section_charge_survives_listener_replacement_until_its_host_exits()
 #[test]
 #[ignore = "private test-owned host fixture launched with an explicit launcher and section case"]
 fn frame_host_fixture() {
-    let marker = std::env::args().find_map(|arg| arg.strip_prefix(FIXTURE_MARKER).map(str::to_owned)).unwrap();
-    let (parent, mode) = marker.split_once('-').unwrap();
-    let parent = parent.parse().unwrap();
+    let mode = std::env::args().find_map(|arg| arg.strip_prefix(FIXTURE_MARKER).map(str::to_owned)).unwrap();
+    let mode = mode.as_str();
     if mode == "wrong" {
         thread::sleep(Duration::from_secs(15));
         return;
     }
-    let owner = pinned_test_process(parent);
-    let endpoint = if mode == "retire-denied" { "retire" } else { mode };
-    let client = Client::connect(&namespace(parent, endpoint), &owner).unwrap();
+    let argument = std::env::args().find(|arg| arg.starts_with(BOOTSTRAP_PREFIX)).unwrap();
+    // SAFETY: This fixture is started by ControllerPipe::spawn_host. Its one bootstrap is
+    // the query/wait handle placed on that launch's inherited handle allow-list.
+    let rendezvous = unsafe { ControllerRendezvous::from_inherited_argument(&argument) }.unwrap();
+    let client = Client::connect(&rendezvous).unwrap();
     let resources = resources();
     let cancellation = CancellationToken::new();
     if mode == "unready" {
-        let (mut pipe, _, session) = client.into_frame_parts().unwrap();
+        let (mut pipe, owner, session) = client.into_frame_parts().unwrap();
         pipe.send(&Envelope { protocol_version: PROTOCOL_VERSION, session_id: session.id().into(),
             request_id: "attach".into(), generation: GENERATION, operation: ATTACH.into(), expected_revision: None,
             payload: serde_json::to_value(preset()).unwrap() }).unwrap();

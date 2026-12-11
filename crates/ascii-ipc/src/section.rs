@@ -18,12 +18,12 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use crate::envelope::valid_request_id;
 use crate::handles::MAX_SLOTS;
-use crate::peer::{owned, require};
+use crate::peer::{ControllerProcess, owned, require};
 use crate::transport::Pipe;
 
 mod retirement;
 pub(crate) use retirement::{RetirementReservation, RetirementWatch};
-use crate::{Acknowledgement, Client, ControllerProcess, Envelope, Error, FrameError, FrameSlots,
+use crate::{Acknowledgement, Client, Envelope, Error, FrameError, FrameSlots,
     FrameTimestampRange, OwnedHost, PROTOCOL_VERSION, Rejection, Response, ServerConnection, Session};
 
 pub(crate) const FRAME_METADATA_BYTES: usize = 2048;
