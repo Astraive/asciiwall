@@ -691,7 +691,7 @@ fn lock_public_data(shared: &SharedInner) -> MutexGuard<'_, ObserverData> {
         set_consent_capability_status(
             &mut data,
             shared.consent,
-            CapabilityAvailability::TemporarilyUnavailable,
+            CapabilityAvailability::Unavailable,
             Some(CapabilityReason::SessionUnavailable),
             elapsed_ms(shared.started),
         );
@@ -1286,7 +1286,7 @@ fn mark_session_suspended_locked(shared: &SharedInner, data: &mut ObserverData) 
     set_consent_capability_status(
         data,
         shared.consent,
-        CapabilityAvailability::TemporarilyUnavailable,
+        CapabilityAvailability::Unavailable,
         Some(CapabilityReason::SessionUnavailable),
         now_ms,
     );
@@ -3347,6 +3347,72 @@ mod tests {
     }
 
     #[test]
+    fn suspension_reports_session_unavailable_for_granted_feeds() {
+        let pointer_only = WindowsObserverConsent::disabled().approve_pointer_buttons();
+        for consent in [pointer_only, pointer_only.approve_window_metadata()] {
+            for previously_available in [false, true] {
+                let shared = test_shared(consent);
+                if previously_available {
+                    let mut data = lock_data(&shared);
+                    for feature in [
+                        CapabilityFeature::PointerPosition,
+                        CapabilityFeature::PointerButtons,
+                        CapabilityFeature::WindowRectangles,
+                        CapabilityFeature::WindowState,
+                    ] {
+                        if matches!(
+                            feature,
+                            CapabilityFeature::WindowRectangles | CapabilityFeature::WindowState
+                        ) && !consent.window_metadata()
+                        {
+                            continue;
+                        }
+                        set_capability(
+                            &mut data.capabilities,
+                            feature,
+                            CapabilityScope::Desktop,
+                            CapabilityAvailability::Available,
+                            None,
+                            Confidence::High,
+                            0,
+                        );
+                    }
+                }
+                mark_session_suspended(&shared);
+                let data = lock_data(&shared);
+                for feature in [
+                    CapabilityFeature::PointerPosition,
+                    CapabilityFeature::PointerButtons,
+                    CapabilityFeature::WindowRectangles,
+                    CapabilityFeature::WindowState,
+                ] {
+                    let record = data
+                        .capabilities
+                        .record(feature, CapabilityScope::Desktop)
+                        .unwrap();
+                    let denied_grant = matches!(
+                        feature,
+                        CapabilityFeature::WindowRectangles | CapabilityFeature::WindowState
+                    ) && !consent.window_metadata();
+                    let (availability, reason) = if denied_grant {
+                        (
+                            CapabilityAvailability::PermissionRequired,
+                            CapabilityReason::PermissionRequired,
+                        )
+                    } else {
+                        (
+                            CapabilityAvailability::Unavailable,
+                            CapabilityReason::SessionUnavailable,
+                        )
+                    };
+                    assert_eq!(record.availability(), availability);
+                    assert_eq!(record.reason(), Some(reason));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn public_reads_withdraw_pending_protected_session_observations() {
         let consent = WindowsObserverConsent::disabled()
             .approve_pointer_buttons()
@@ -3529,7 +3595,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     status.availability(),
-                    CapabilityAvailability::TemporarilyUnavailable
+                    CapabilityAvailability::Unavailable
                 );
                 assert_eq!(status.reason(), Some(CapabilityReason::SessionUnavailable));
             }
