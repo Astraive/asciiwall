@@ -826,20 +826,29 @@ impl WindowsHost {
         let report = crate::probe_host();
         let observation = report.hierarchy.observation;
         let summary = report.hierarchy.summary;
-        if observation.status != crate::ProbeStatus::Experimental
-            || observation.reason != crate::ObservationReason::ShellHierarchyObserved
-        {
-            return Err(probe_rejected_hierarchy(observation, summary));
-        }
+        let retained_alive = self
+            .shell_process
+            .as_ref()
+            .map(native::ShellProcess::is_alive);
+        check_attachment_shell_result(
+            validate_attach_probe(observation, summary),
+            retained_alive,
+            || self.invalidate_shell(),
+        )?;
 
         check_cancellation(&self.cancellation)?;
         self.check_session(SessionCheck::Fresh)?;
         let existing_owned = self.owned_windows(None);
-        let target = native::discover_shell_target_for_attach(&existing_owned, &self.cancellation)
-            .map_err(|error| map_native_after_probe(error, observation, summary))?;
-        if !target.process.is_alive().map_err(map_native)? {
-            return Err(WindowsHostError::ShellUnavailable);
-        }
+        let target = native::discover_shell_target_for_attach(&existing_owned, &self.cancellation);
+        let known_alive = discovery_process_alive(&target, || {
+            self.shell_process.as_ref().map(native::ShellProcess::is_alive)
+        });
+        let target = check_attachment_shell_result(
+            target.map_err(|error| map_native_after_probe(error, observation, summary)),
+            known_alive,
+            || self.invalidate_shell(),
+        )?;
+        self.check_attachment_shell(&target.process, Ok(()))?;
         if self.shell_process.as_ref().is_some_and(|current| {
             current.process_id() != target.hierarchy.process_id
                 || self
@@ -860,21 +869,24 @@ impl WindowsHost {
                 display_record.info.width_px,
                 display_record.info.height_px,
             )
-            .map_err(map_native)?;
+            .map_err(map_native);
+        let window = self.check_attachment_shell(&target.process, window)?;
         let nonzero_hwnd = NonZeroIsize::new(window.raw_handle())
             .ok_or(WindowsHostError::SurfaceCreationFailed)?;
         let raw_window_handle = RawWindowHandle::Win32(Win32WindowHandle::new(nonzero_hwnd));
         let raw_display_handle = RawDisplayHandle::Windows(WindowsDisplayHandle::new());
         // SAFETY: `HostedSurface` owns this HWND and explicitly drops the WGPU surface before the
         // HWND. The raw handles remain valid until after surface destruction; no handle escapes.
-        let surface: wgpu::Surface<'static> = unsafe {
+        let surface = unsafe {
             self.instance
                 .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
                     raw_display_handle,
                     raw_window_handle,
                 })
         }
-        .map_err(|_| WindowsHostError::SurfaceCreationFailed)?;
+        .map_err(|_| WindowsHostError::SurfaceCreationFailed);
+        let surface: wgpu::Surface<'static> =
+            self.check_attachment_shell(&target.process, surface)?;
         let configuration = surface_configuration(&surface, &self.adapter, &display_record.info)?;
         surface.configure(&self.device, &configuration);
         let surface_identity = self.allocate_surface_identity()?;
@@ -899,18 +911,9 @@ impl WindowsHost {
             hosted.window.hide();
             return Err(error);
         }
-        let first_outcome = first_outcome.map_err(WindowsHostError::Renderer)?;
-        if !matches!(
-            first_outcome,
-            ascii_render::PresentOutcome::Presented { .. }
-        ) {
-            return Err(WindowsHostError::FirstFrameNotPresented);
-        }
+        self.check_attachment_shell(&target.process, require_attachment_frame(first_outcome))?;
 
-        if !target.process.is_alive().map_err(map_native)? {
-            return Err(WindowsHostError::ShellUnavailable);
-        }
-        hosted
+        let placement = hosted
             .window
             .attach_to(
                 &target.hierarchy,
@@ -919,20 +922,21 @@ impl WindowsHost {
                 display_record.info.width_px,
                 display_record.info.height_px,
             )
-            .map_err(map_native)?;
-        let owned_windows = self.owned_windows(Some(&hosted.window));
-        hosted
-            .window
-            .verify_hidden_placement(&target.hierarchy, &owned_windows)
-            .map_err(map_native)?;
-        let revalidated =
-            native::discover_shell_target_read_only(&owned_windows).map_err(map_native)?;
-        if revalidated.hierarchy != target.hierarchy
-            || !target.process.is_alive().map_err(map_native)?
-        {
-            return Err(WindowsHostError::PlacementVerificationFailed);
-        }
-        drop(revalidated);
+            .and_then(|()| {
+                let owned_windows = self.owned_windows(Some(&hosted.window));
+                hosted
+                    .window
+                    .verify_hidden_placement(&target.hierarchy, &owned_windows)?;
+                let revalidated = native::discover_shell_target_read_only(&owned_windows)?;
+                if revalidated.hierarchy != target.hierarchy {
+                    return Err(native::NativeError::PlacementVerificationFailed);
+                }
+                Ok(())
+            });
+        let known_alive = discovery_process_alive(&placement, || Some(target.process.is_alive()));
+        check_attachment_shell_result(placement.map_err(map_native), known_alive, || {
+            self.invalidate_shell();
+        })?;
         if let Err(error) = check_cancellation(&self.cancellation) {
             hosted.window.hide();
             return Err(error);
@@ -941,6 +945,7 @@ impl WindowsHost {
         let foreground_before = native::foreground_window();
 
         check_cancellation(&self.cancellation)?;
+        self.check_attachment_shell(&target.process, Ok(()))?;
         let owned_windows = self.owned_windows(Some(&hosted.window));
         let reveal_result =
             hosted
@@ -951,9 +956,11 @@ impl WindowsHost {
             hosted.window.hide();
             return Err(error);
         }
-        if let Err(error) = reveal_result {
+        if let Err(error) =
+            self.check_attachment_shell(&target.process, reveal_result.map_err(map_native))
+        {
             hosted.window.hide();
-            return Err(map_native(error));
+            return Err(error);
         }
         // The initial frame was presented while this HWND was hidden. Force a redraw now
         // that it is visible; otherwise the renderer's static-frame cache can skip it.
@@ -966,16 +973,11 @@ impl WindowsHost {
             hosted.window.hide();
             return Err(error);
         }
-        match visible_outcome {
-            Ok(ascii_render::PresentOutcome::Presented { .. }) => {}
-            Ok(_) => {
-                hosted.window.hide();
-                return Err(WindowsHostError::FirstFrameNotPresented);
-            }
-            Err(error) => {
-                hosted.window.hide();
-                return Err(WindowsHostError::Renderer(error));
-            }
+        if let Err(error) =
+            self.check_attachment_shell(&target.process, require_attachment_frame(visible_outcome))
+        {
+            hosted.window.hide();
+            return Err(error);
         }
         // Do not register a provisional lease: a session loss during native window work
         // must retire the published leases only, not emit retirement for an unknown lease.
@@ -1010,6 +1012,16 @@ impl WindowsHost {
             return Err(error);
         }
         Ok(lease)
+    }
+
+    fn check_attachment_shell<T>(
+        &mut self,
+        process: &native::ShellProcess,
+        operation: Result<T, WindowsHostError>,
+    ) -> Result<T, WindowsHostError> {
+        check_attachment_shell_result(operation, Some(process.is_alive()), || {
+            self.invalidate_shell();
+        })
     }
 
     fn allocate_surface_identity(&mut self) -> Result<u64, WindowsHostError> {
@@ -1077,12 +1089,17 @@ impl WindowsHost {
         if recover {
             match result {
                 Err(_) if !self.session_blocked => self.invalidate_shell(),
-                Ok(changed) if !was_available || changed => {
+                Ok(changed) => {
+                    let has_desired = self.desired.iter().any(Option::is_some);
                     if self.device_status.is_lost() {
                         self.fail_device();
-                    } else if self.desired.iter().any(Option::is_some) {
+                    } else if has_desired && (!was_available || changed) {
                         self.schedule_recovery(true);
-                    } else if !was_available && !self.recovery_circuit_open {
+                    } else if idle_topology_can_restore_health(
+                        self.leases.capabilities().health(),
+                        has_desired,
+                        self.recovery_circuit_open,
+                    ) {
                         self.set_health(HostHealth::Degraded);
                     }
                 }
@@ -1204,11 +1221,8 @@ impl WindowsHost {
             return;
         };
         active.hosted.window.hide();
-        if let Ok(retired) = self.leases.retire(active.lease) {
-            let _ = self.queue_event(HostEvent::SurfaceRetired {
-                lease: retired,
-                reason,
-            });
+        if let Some(event) = retire_surface_lease(&mut self.leases, active.lease, reason) {
+            let _ = self.queue_event(event);
         }
         drop(active);
     }
@@ -1480,13 +1494,7 @@ impl WindowsHost {
             // Bound the age of the WTS observation conservatively, not the time elapsed
             // since the desktop check completed.
             self.last_session_check = Some(started_at);
-            if matches!(
-                notifications.lock_feed(self.started_at),
-                Some(FeedEvent::SessionLock {
-                    state: SessionLockState::Locked,
-                    ..
-                })
-            ) {
+            if notifications.lock_blocks_resume() {
                 Err(WindowsHostError::SessionUnavailable)
             } else {
                 require_active_session(active(), input_desktop)
@@ -1809,6 +1817,68 @@ fn next_monitor_id() -> Option<MonitorId> {
     MonitorId::new(bytes).ok()
 }
 
+fn retire_surface_lease(
+    leases: &mut SurfaceLeaseRegistry<MAX_WINDOWS_HOST_DISPLAYS>,
+    lease: SurfaceLease,
+    reason: SurfaceRetirementReason,
+) -> Option<HostEvent> {
+    let lease = leases.retire(lease).ok()?;
+    Some(HostEvent::SurfaceRetired { lease, reason })
+}
+
+fn require_attachment_frame(
+    outcome: Result<ascii_render::PresentOutcome, ascii_render::Error>,
+) -> Result<(), WindowsHostError> {
+    match outcome.map_err(WindowsHostError::Renderer)? {
+        ascii_render::PresentOutcome::Presented { .. } => Ok(()),
+        _ => Err(WindowsHostError::FirstFrameNotPresented),
+    }
+}
+
+fn discovery_process_alive<T>(
+    discovery: &Result<T, native::NativeError>,
+    retained_alive: impl FnOnce() -> Option<Result<bool, native::NativeError>>,
+) -> Option<Result<bool, native::NativeError>> {
+    if matches!(discovery, Err(native::NativeError::ShellProcessExited)) {
+        Some(Ok(false))
+    } else {
+        retained_alive()
+    }
+}
+
+fn check_attachment_shell_result<T>(
+    operation: Result<T, WindowsHostError>,
+    process_alive: Option<Result<bool, native::NativeError>>,
+    invalidate_shell: impl FnOnce(),
+) -> Result<T, WindowsHostError> {
+    // A failed scan or changed hierarchy does not prove that Explorer exited.
+    if matches!(process_alive, Some(Ok(false))) {
+        invalidate_shell();
+        return match operation {
+            Err(
+                error @ (WindowsHostError::SecureDesktop
+                | WindowsHostError::InvalidFrame(ascii_core::Error::Cancelled)),
+            ) => Err(error),
+            _ => Err(WindowsHostError::ShellUnavailable),
+        };
+    }
+    let value = operation?;
+    if let Some(process_alive) = process_alive {
+        process_alive.map_err(map_native)?;
+    }
+    Ok(value)
+}
+
+// Called only after a successful topology refresh and a fresh session check. This does not
+// certify Explorer placement: attach still performs its full shell and nonactivation checks.
+fn idle_topology_can_restore_health(
+    health: HostHealth,
+    has_desired: bool,
+    recovery_circuit_open: bool,
+) -> bool {
+    health == HostHealth::Unavailable && !has_desired && !recovery_circuit_open
+}
+
 fn recovery_delay(attempt: u8) -> Duration {
     let shift = u32::from(attempt.min(4));
     RECOVERY_BASE_DELAY
@@ -1817,14 +1887,20 @@ fn recovery_delay(attempt: u8) -> Duration {
         .min(RECOVERY_MAX_DELAY)
 }
 
-fn probe_rejected_hierarchy(
+fn validate_attach_probe(
     observation: crate::Observation,
     summary: crate::HierarchySummary,
-) -> WindowsHostError {
-    WindowsHostError::ProbeRejectedHierarchy {
-        status: observation.status,
-        reason: observation.reason,
-        summary,
+) -> Result<(), WindowsHostError> {
+    if observation.status == crate::ProbeStatus::Experimental
+        && observation.reason == crate::ObservationReason::ShellHierarchyObserved
+    {
+        Ok(())
+    } else {
+        Err(WindowsHostError::ProbeRejectedHierarchy {
+            status: observation.status,
+            reason: observation.reason,
+            summary,
+        })
     }
 }
 
@@ -1903,7 +1979,9 @@ fn map_native(error: native::NativeError) -> WindowsHostError {
         native::NativeError::DisplayEnumerationFailed => WindowsHostError::DisplayEnumerationFailed,
         native::NativeError::DisplayCapacityExceeded => WindowsHostError::DisplayCapacityExceeded,
         native::NativeError::InvalidDisplayBounds => WindowsHostError::InvalidDisplayBounds,
-        native::NativeError::ShellUnavailable => WindowsHostError::ShellUnavailable,
+        native::NativeError::ShellUnavailable | native::NativeError::ShellProcessExited => {
+            WindowsHostError::ShellUnavailable
+        }
         native::NativeError::UnsupportedHierarchy => WindowsHostError::ShellTargetNotFound {
             probe_reason: None,
             probe_summary: None,
@@ -1961,6 +2039,13 @@ fn check_cancellation(cancellation: &CancellationToken) -> Result<(), WindowsHos
 mod tests {
     use super::*;
 
+    const SHELL_PROBE_UNAVAILABLE: crate::Observation = crate::Observation {
+        status: crate::ProbeStatus::Unavailable,
+        reason: crate::ObservationReason::ShellWindowUnavailable,
+        error: None,
+        win32_error: None,
+    };
+
     fn native_host() -> WindowsHost {
         let budget = Budget::new(32 * 1024 * 1024, 32 * 1024 * 1024, 20_000_000);
         let cancellation = Arc::new(CancellationToken::new());
@@ -1998,6 +2083,45 @@ mod tests {
             cancellation,
         )))
         .expect("requires an active default desktop and compatible GPU")
+    }
+
+    #[test]
+    #[ignore = "requires compatible Explorer placement and GPU; creates visible wallpaper briefly"]
+    fn session_lease_lock_survives_disconnect_until_unlock() {
+        let mut host = native_host();
+        let display = *host.display_snapshot().iter().next().unwrap();
+        let old = host.attach(&display).unwrap();
+        let controller = host.controller.as_ref().unwrap();
+        native::send_test_session_lock(controller, true);
+        native::send_test_session_reconnect(controller);
+        assert_eq!(
+            host.check_session(SessionCheck::Fresh),
+            Err(WindowsHostError::SessionUnavailable)
+        );
+        assert_eq!(host.leases.active_count(), 0);
+        assert!(host.surfaces.iter().all(Option::is_none));
+        assert!(host.events.drain().iter().any(
+            |event| matches!(event, HostEvent::SurfaceRetired { lease, .. } if *lease == old)
+        ));
+        assert_eq!(
+            host.check_session_with(
+                SessionCheck::Fresh,
+                Instant::now,
+                native::session_notifications,
+                || panic!("a known lock must block even an active WTS session"),
+                || panic!("a known lock must block even the default desktop"),
+            ),
+            Err(WindowsHostError::SessionUnavailable)
+        );
+        native::send_test_session_lock(host.controller.as_ref().unwrap(), false);
+        host.check_session_with(
+            SessionCheck::Fresh,
+            Instant::now,
+            native::session_notifications,
+            || Ok(true),
+            || Ok(true),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -2227,6 +2351,189 @@ mod tests {
     }
 
     #[test]
+    fn idle_topology_recovery_allows_a_fresh_lease_without_masking_faults() {
+        let owner = HostIdentity::new(
+            "test.windows-idle-recovery",
+            AdapterVersion {
+                major: 1,
+                minor: 0,
+                patch: 0,
+            },
+            1,
+        )
+        .unwrap();
+        let mut leases = SurfaceLeaseRegistry::<1>::new(owner, HostRestrictions::empty()).unwrap();
+        let display = MonitorIdentity::new(
+            MonitorId::new([1; 16]).unwrap(),
+            MonitorFallbackMatch::new(0, 0, 1920, 1080).unwrap(),
+        );
+        leases.update_host_health(HostHealth::Unavailable).unwrap();
+        assert_eq!(
+            leases.attach(display),
+            Err(SurfaceLeaseError::HostNotPresentable)
+        );
+        assert!(idle_topology_can_restore_health(
+            leases.capabilities().health(),
+            false,
+            false,
+        ));
+        leases.update_host_health(HostHealth::Degraded).unwrap();
+        assert!(leases.attach(display).is_ok());
+
+        assert!(!idle_topology_can_restore_health(
+            HostHealth::Unavailable,
+            true,
+            false
+        ));
+        assert!(!idle_topology_can_restore_health(
+            HostHealth::Unavailable,
+            false,
+            true
+        ));
+        assert!(!idle_topology_can_restore_health(
+            HostHealth::Faulted,
+            false,
+            false
+        ));
+        assert!(!idle_topology_can_restore_health(
+            HostHealth::Healthy,
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn attach_shell_check_invalidates_on_verified_exit_despite_placement_errors() {
+        for operation in [
+            Ok(()),
+            Err(WindowsHostError::PlacementVerificationFailed),
+            Err(WindowsHostError::AmbiguousHierarchy),
+        ] {
+            let mut invalidated = false;
+            assert_eq!(
+                check_attachment_shell_result(operation, Some(Ok(false)), || invalidated = true),
+                Err(WindowsHostError::ShellUnavailable),
+            );
+            assert!(invalidated);
+        }
+    }
+
+    #[test]
+    fn attach_shell_check_preserves_live_hierarchy_and_query_errors() {
+        let wait_error = native::NativeError::Win32 {
+            operation: "WaitForSingleObject(shell process)",
+            code: 6,
+        };
+        let still_current =
+            || panic!("without a verified process exit, do not invalidate the shell");
+        assert_eq!(
+            check_attachment_shell_result(Ok(()), Some(Ok(true)), still_current),
+            Ok(()),
+        );
+        assert_eq!(
+            check_attachment_shell_result(Ok(()), Some(Err(wait_error)), still_current),
+            Err(map_native(wait_error)),
+        );
+        for error in [
+            validate_attach_probe(SHELL_PROBE_UNAVAILABLE, crate::HierarchySummary::default())
+                .unwrap_err(),
+            WindowsHostError::PlacementVerificationFailed,
+            map_native(native::NativeError::UnsupportedHierarchy),
+            WindowsHostError::AmbiguousHierarchy,
+        ] {
+            for alive in [None, Some(Ok(true)), Some(Err(wait_error))] {
+                assert_eq!(
+                    check_attachment_shell_result(Err::<(), _>(error.clone()), alive, still_current)
+                        .unwrap_err(),
+                    error,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn attach_shell_check_early_failure_retires_lease_before_replacement() {
+        let owner = HostIdentity::new(
+            "test.windows-shell-loss",
+            AdapterVersion {
+                major: 1,
+                minor: 0,
+                patch: 0,
+            },
+            1,
+        )
+        .unwrap();
+        let display = MonitorIdentity::new(
+            MonitorId::new([1; 16]).unwrap(),
+            MonitorFallbackMatch::new(0, 0, 1920, 1080).unwrap(),
+        );
+        let scan_error = Err::<(), _>(native::NativeError::OwnedWindowInvalid);
+        let exited_during_scan = Err::<(), _>(native::NativeError::ShellProcessExited);
+        for (result, alive) in [
+            (
+                validate_attach_probe(SHELL_PROBE_UNAVAILABLE, crate::HierarchySummary::default()),
+                Some(Ok(false)),
+            ),
+            (
+                scan_error.map_err(map_native),
+                discovery_process_alive(&scan_error, || Some(Ok(false))),
+            ),
+            (
+                exited_during_scan.map_err(map_native),
+                discovery_process_alive(&exited_during_scan, || {
+                    panic!("the newly discovered process already proved it exited");
+                }),
+            ),
+        ] {
+            let mut leases = SurfaceLeaseRegistry::new(owner, HostRestrictions::empty()).unwrap();
+            leases.update_host_health(HostHealth::Healthy).unwrap();
+            let old = leases.attach(display).unwrap();
+            let mut retirement = None;
+            assert_eq!(
+                check_attachment_shell_result(result, alive, || {
+                    retirement =
+                        retire_surface_lease(&mut leases, old, SurfaceRetirementReason::HostLost);
+                }),
+                Err(WindowsHostError::ShellUnavailable),
+            );
+            assert_eq!(
+                retirement,
+                Some(HostEvent::SurfaceRetired {
+                    lease: old,
+                    reason: SurfaceRetirementReason::HostLost,
+                }),
+            );
+            assert_eq!(
+                leases.validate_present(old, display),
+                Err(SurfaceLeaseError::RetiredLease),
+            );
+            let replacement = leases.attach(display).unwrap();
+            assert_eq!(
+                leases.validate_present(old, display),
+                Err(SurfaceLeaseError::StaleGeneration),
+            );
+            assert!(leases.validate_present(replacement, display).is_ok());
+        }
+    }
+
+    #[test]
+    fn attach_shell_check_preserves_security_and_cancellation_errors_on_exit() {
+        for error in [
+            WindowsHostError::SecureDesktop,
+            WindowsHostError::InvalidFrame(ascii_core::Error::Cancelled),
+        ] {
+            let mut invalidated = false;
+            assert_eq!(
+                check_attachment_shell_result(Err::<(), _>(error.clone()), Some(Ok(false)), || {
+                    invalidated = true;
+                }),
+                Err(error),
+            );
+            assert!(invalidated);
+        }
+    }
+
+    #[test]
     fn recovery_backoff_is_finite_and_capped() {
         assert_eq!(recovery_delay(0), Duration::from_millis(100));
         assert_eq!(recovery_delay(1), Duration::from_millis(200));
@@ -2305,7 +2612,7 @@ mod tests {
             ..crate::HierarchySummary::default()
         };
 
-        let probe_error = probe_rejected_hierarchy(observation, summary);
+        let probe_error = validate_attach_probe(SHELL_PROBE_UNAVAILABLE, summary).unwrap_err();
         let probe_message = probe_error.to_string();
         assert!(probe_message.contains("read-only shell hierarchy probe rejected attach"));
         assert!(probe_message.contains("shell-owned views 1"));
