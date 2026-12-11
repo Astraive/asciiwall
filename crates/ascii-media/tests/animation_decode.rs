@@ -73,6 +73,46 @@ fn gif_transparent_background_is_used_for_initial_canvas_and_disposal() {
 }
 
 #[test]
+fn gif_background_policy_handles_distinct_indices_and_local_palettes() {
+    let palette = [20, 30, 40, 255, 0, 0, 0, 255, 0, 0, 0, 255];
+    for (local_palette, transparent) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = gif::Encoder::new(&mut encoded, 2, 1, &palette).unwrap();
+            let mut first = gif::Frame::from_indexed_pixels(
+                1,
+                1,
+                vec![1],
+                if transparent { Some(2) } else { None },
+            );
+            if local_palette {
+                first.palette = Some(palette.to_vec());
+            }
+            first.left = 1;
+            first.dispose = gif::DisposalMethod::Background;
+            encoder.write_frame(&first).unwrap();
+            let second = gif::Frame::from_indexed_pixels(1, 1, vec![2], Some(2));
+            encoder.write_frame(&second).unwrap();
+        }
+        let resources = DecodeResources::new(1, 1 << 20);
+        let animation = decode_animation(
+            &mut Cursor::new(encoded),
+            &limits(resources.clone()),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let background = if transparent { [0, 0, 0, 0] } else { [20, 30, 40, 255] };
+        assert_eq!(&animation.frames()[0].image().pixels()[..4], &background);
+        assert_eq!(&animation.frames()[0].image().pixels()[4..], &[255, 0, 0, 255]);
+        assert_eq!(&animation.frames()[1].image().pixels()[..4], &background);
+        assert_eq!(&animation.frames()[1].image().pixels()[4..], &background);
+        drop(animation);
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+    }
+}
+
+#[test]
 fn gif_rejects_icc_extensions_anywhere_and_large_xmp_before_decoder_allocation() {
     let original = partial_disposal_gif(None);
     let palette_end = 13 + (3_usize << ((original[10] & 7) + 1));

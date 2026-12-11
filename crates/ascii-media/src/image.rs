@@ -718,7 +718,9 @@ struct GifFrameMetadata {
 }
 
 fn gif_background_pixel<R: Read>(decoder: &gif::Decoder<R>, transparent: Option<u8>) -> [u8; 4] {
-    if decoder.bg_color() == transparent.map(usize::from) {
+    // A transparent index belongs to the frame's active palette, which may
+    // be local and need not share indices with the global background.
+    if transparent.is_some() {
         return [0, 0, 0, 0];
     }
     decoder

@@ -28,6 +28,10 @@ publication, with PNG orientation applied once to the full canvas. GIF uses the 
 low-level decoder, checks every frame rectangle, preserves palette transparency, and composes
 keep/any, background-color, and previous disposal onto the logical-screen canvas. Both formats
 publish straight-alpha sRGB `DecodedFrame`s, never subframes.
+For the initial canvas and restore-to-background, a frame declaring transparency uses transparent
+background regardless of palette index; otherwise the logical-screen global background is used
+when available. This explicit policy preserves opaque-background animations while accommodating
+transparent frames with local palettes.
 GIF ICC-profile, XMP, and user-input-dependent variants return typed unsupported errors.
 
 The shared `Animation` timeline floors every frame at 10 ms and rejects a normalized loop longer
