@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 #[allow(dead_code)]
 mod synthetic_font {
     include!(concat!(
@@ -38,6 +40,49 @@ fn config_hash(config: NoiseFieldConfig) -> u64 {
         .fold(0xcbf2_9ce4_8422_2325, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
         })
+}
+
+fn benchmark_settings_hash(
+    preset: &ascii_scene::NoiseFieldPresetDescriptor,
+    seed: u32,
+    columns: u32,
+    rows: u32,
+    fps: u32,
+) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in preset
+        .name
+        .bytes()
+        .chain([u8::from(preset.terrain.is_some())])
+        .chain(preset.config.scale_q16().to_le_bytes())
+        .chain(preset.config.speed_q16().to_le_bytes())
+        .chain(preset.config.color_rgba().to_le_bytes())
+        .chain(preset.terrain.map_or([0; 9], |terrain| {
+            let mut values = [0; 9];
+            values[0..4].copy_from_slice(&terrain.contour_spacing_q16().to_le_bytes());
+            values[4..8].copy_from_slice(&terrain.seed().to_le_bytes());
+            values[8] = u8::from(terrain.parallax());
+            values
+        }))
+        .chain(seed.to_le_bytes())
+        .chain(columns.to_le_bytes())
+        .chain(rows.to_le_bytes())
+        .chain(fps.to_le_bytes())
+        .chain(60_u16.to_le_bytes())
+        .chain([u8::from(preset.config.speed_q16() == 0)])
+    {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn fixture_hash(glyphs: &ascii_convert::GlyphTable) -> String {
+    use std::fmt::Write as _;
+    let mut hash = String::with_capacity(glyphs.fingerprint().len() * 2);
+    for byte in glyphs.fingerprint() {
+        write!(&mut hash, "{byte:02x}").unwrap();
+    }
+    hash
 }
 fn render(
     seed: u32,
@@ -247,4 +292,77 @@ fn tiny_large_scale_zero_speed_and_resize_remain_bounded() {
             SceneDimensions::new(128, 64).unwrap()
         )
     );
+}
+
+#[test]
+#[ignore = "opt-in simulation benchmark; run with --ignored --nocapture"]
+fn benchmark_noise_field_27_sixty_second_timelines() {
+    let glyphs = fixture();
+    let glyph_fingerprint = fixture_hash(&glyphs);
+    let limits = NOISE_FIELD_DESCRIPTOR.limits;
+    eprintln!(
+        "preset,columns,rows,fps,fixture_hash,settings_hash,sim_p50_ns,sim_p95_ns,sim_p99_ns,peak_requested_state_bytes,sim_steps"
+    );
+
+    for preset in NOISE_FIELD_PRESETS {
+        for columns in [160_u32, 240, 320] {
+            for fps in [20_u32, 30, 60] {
+                let rows = columns * 9 / 16;
+                let dimensions = SceneDimensions::new(columns, rows).unwrap();
+                assert!(columns <= limits.max_columns);
+                assert!(rows <= limits.max_rows);
+                assert!(dimensions.cell_count() <= limits.max_cells as usize);
+
+                let is_static = preset.config.speed_q16() == 0
+                    && !preset.terrain.is_some_and(TerrainControls::parallax);
+                let parameters =
+                    SceneParameters::new(1, if is_static { 0.0 } else { 1.0 }, 0, 60, !is_static)
+                        .unwrap();
+                let mut generator = NoiseFieldGenerator::new(&glyphs, preset.config);
+                if let Some(terrain) = preset.terrain {
+                    generator = generator.with_terrain_controls(terrain);
+                }
+                let mut runtime = SceneRuntime::try_new(
+                    parameters,
+                    dimensions,
+                    generator,
+                    &SceneResourceBudget::default(),
+                )
+                .unwrap();
+                let estimate = runtime.resource_estimate();
+                let peak_state_bytes = estimate.total_bytes();
+                assert!(peak_state_bytes <= limits.max_runtime_resource_bytes);
+                assert!(estimate.work_units() <= limits.max_work_units_per_advance);
+                assert_eq!(runtime.frame().len(), dimensions.cell_count());
+
+                let expected_steps = if is_static { 0 } else { 60 * 60 };
+                let frame_count = fps * 60;
+                let elapsed_ns = 60_000_000_000_u64;
+                let base_ns = elapsed_ns / u64::from(frame_count);
+                let extra_ns = elapsed_ns % u64::from(frame_count);
+                let mut timings = Vec::with_capacity(frame_count as usize);
+                let snapshots = ApprovedSnapshots::empty();
+                for frame in 0..frame_count {
+                    let elapsed =
+                        Duration::from_nanos(base_ns + u64::from(u64::from(frame) < extra_ns));
+                    let start = Instant::now();
+                    let report = runtime.advance(elapsed, &snapshots).unwrap();
+                    timings.push(start.elapsed().as_nanos());
+                    assert!(report.simulation_steps() <= limits.max_catch_up_steps);
+                }
+                assert_eq!(runtime.simulation_step_count(), expected_steps);
+
+                timings.sort_unstable();
+                let percentile = |p: usize| timings[(timings.len() - 1) * p / 100];
+                eprintln!(
+                    "{},{columns},{rows},{fps},{glyph_fingerprint},{:016x},{},{},{},{peak_state_bytes},{expected_steps}",
+                    preset.name,
+                    benchmark_settings_hash(preset, 1, columns, rows, fps),
+                    percentile(50),
+                    percentile(95),
+                    percentile(99),
+                );
+            }
+        }
+    }
 }
