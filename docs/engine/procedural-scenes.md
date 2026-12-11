@@ -37,37 +37,17 @@ The focused CPU color tests compare current-state and exact-export frames and ch
 
 #### Host-side simulation benchmark
 
-Portable command: `cargo test -p ascii-scene --test contracts --test matrix_rain -- --nocapture`. Optional environment used for the recorded run: `CARGO_HOME=C:/Users/gskne/.cargo/asciiwall-img001 CARGO_TARGET_DIR=D:/target`. Verification host: Windows x64 (`x86_64-pc-windows-msvc`), Rust `1.100.0` (`0ef1bc386`, LLVM `23.1.5`), debug test profile. Each row supplied exactly 60 seconds of elapsed time over its requested frame count; dynamic presets reached 3,600 fixed 60-Hz steps, while static correctly advanced zero steps. p50/p95/p99 are `Instant` durations around each `SceneRuntime::advance`, in nanoseconds. Peak bytes are the checked logical requested frame-plus-column-buffer estimate, excluding allocator overhead/RSS. Work units are the checked per-advance upper bound. These are historical local debug-profile measurements of the character-only path before the shared clipping and colored snapshot changes, not colored-output or native performance measurements.
+The [27-case release-profile run, raw CSV, and harness hashes](https://github.com/Astraive/asciiwall/pull/397#issuecomment-7619679100) record commit `0b8d806`, Windows 11 build `26300` (`x86_64-pc-windows-msvc`), a Core i7-13650HX, and Rust `1.100.0`. Each preset ran with the synthetic fixture, seed `0x0153`, and no input at 160/240/320 columns × 48 rows and 20/30/60 FPS. Each case submitted exactly 60 seconds of simulated time without wall-clock pacing. No advance was clamped: ambient and dense each took 3,600 fixed steps at 60 Hz, static took none, and each preset and grid width produced the same final cell hash across the three frame rates.
 
-| Preset | Columns | FPS | p50 ns | p95 ns | p99 ns | Peak bytes | Work units | Steps |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| ambient | 160 | 20 | 20,100 | 21,900 | 31,800 | 34,560 | 11,520 | 3,600 |
-| dense | 160 | 20 | 102,000 | 121,500 | 122,700 | 34,560 | 17,920 | 3,600 |
-| static | 160 | 20 | 0 | 100 | 100 | 34,560 | 7,680 | 0 |
-| ambient | 160 | 30 | 19,400 | 21,400 | 24,000 | 34,560 | 11,520 | 3,600 |
-| dense | 160 | 30 | 101,500 | 120,400 | 124,500 | 34,560 | 17,920 | 3,600 |
-| static | 160 | 30 | 0 | 100 | 100 | 34,560 | 7,680 | 0 |
-| ambient | 160 | 60 | 18,800 | 20,900 | 21,500 | 34,560 | 11,520 | 3,600 |
-| dense | 160 | 60 | 101,300 | 120,600 | 157,700 | 34,560 | 17,920 | 3,600 |
-| static | 160 | 60 | 0 | 100 | 100 | 34,560 | 7,680 | 0 |
-| ambient | 240 | 20 | 31,400 | 34,200 | 37,900 | 51,840 | 17,280 | 3,600 |
-| dense | 240 | 20 | 153,800 | 182,800 | 185,200 | 51,840 | 26,880 | 3,600 |
-| static | 240 | 20 | 0 | 100 | 100 | 51,840 | 11,520 | 0 |
-| ambient | 240 | 30 | 30,700 | 33,400 | 35,200 | 51,840 | 17,280 | 3,600 |
-| dense | 240 | 30 | 153,200 | 181,500 | 185,200 | 51,840 | 26,880 | 3,600 |
-| static | 240 | 30 | 0 | 100 | 100 | 51,840 | 11,520 | 0 |
-| ambient | 240 | 60 | 30,000 | 32,700 | 33,900 | 51,840 | 17,280 | 3,600 |
-| dense | 240 | 60 | 152,500 | 181,000 | 184,300 | 51,840 | 26,880 | 3,600 |
-| static | 240 | 60 | 0 | 100 | 100 | 51,840 | 11,520 | 0 |
-| ambient | 320 | 20 | 43,400 | 47,500 | 48,600 | 69,120 | 23,040 | 3,600 |
-| dense | 320 | 20 | 211,100 | 251,300 | 261,300 | 69,120 | 35,840 | 3,600 |
-| static | 320 | 20 | 0 | 100 | 100 | 69,120 | 15,360 | 0 |
-| ambient | 320 | 30 | 42,500 | 46,600 | 47,500 | 69,120 | 23,040 | 3,600 |
-| dense | 320 | 30 | 210,400 | 248,900 | 252,100 | 69,120 | 35,840 | 3,600 |
-| static | 320 | 30 | 0 | 100 | 100 | 69,120 | 15,360 | 0 |
-| ambient | 320 | 60 | 41,600 | 45,800 | 47,800 | 69,120 | 23,040 | 3,600 |
-| dense | 320 | 60 | 473,100 | 928,900 | 2,526,400 | 69,120 | 35,840 | 3,600 |
-| static | 320 | 60 | 100 | 100 | 100 | 69,120 | 15,360 | 0 |
+The table gives the range of each case's percentile across the nine grid-width/frame-rate combinations per preset. Timings cover `SceneRuntime::advance`, including character-grid refresh when needed. A recorded zero does not mean the call is cost-free.
+
+| Preset | p50 (ns) | p95 (ns) | p99 (ns) |
+| --- | ---: | ---: | ---: |
+| Ambient | 500–1,700 | 1,000–2,300 | 1,100–2,500 |
+| Dense | 4,800–9,800 | 7,600–15,600 | 7,700–16,800 |
+| Static | 0 | 100 | 100 |
+
+Measured peak live heap payload requested by the runtime on the scene thread was 34,560 / 51,840 / 69,120 bytes at 160 / 240 / 320 columns respectively, identical across presets and frame rates. These independently measured peaks matched the separately reported logical reservations in every case; the measurement excludes glyph assets, the caller's budget object, stack, allocator overhead, and process RSS. No allocations occurred during the advance loop. This CPU-only run did not measure colored snapshots, native or GPU presentation, or native safe-motion/flash behavior.
 
 ## Simulation
 
