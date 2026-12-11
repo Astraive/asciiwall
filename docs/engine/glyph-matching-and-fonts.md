@@ -18,6 +18,9 @@ Each glyph is rasterized with pinned `fontdue 0.9.3` (default features disabled;
 
 The SHA-256 table fingerprint includes a descriptor/rasterizer mode version, font bytes, raster size's IEEE-754 bits, cell width/height, baseline, and the canonical sorted scalar repertoire. Reordering the same repertoire does not change the fingerprint. Exact dependency versions and enabled features are recorded in `crates/ascii-convert/Cargo.toml` and `Cargo.lock`.
 
+The glyph descriptor version is 2: its fingerprint now covers normalized X/Y total-variation features
+alongside the existing mask-derived measurements.
+
 Before raster-mask allocation, the builder checks encoded input length, glyph count, cell-mask/table bytes, rasterizer scratch, checked work, and cancellation. It returns only a complete table or a typed error; no partial glyphs are published. `GlyphRecord` and `GlyphTable` are intentionally non-`Clone`, so `Clone` cannot implicitly duplicate masks outside the construction budget. Cancellation is polled every 256 cmap/outline work units and mask pixels, plus each raster row. `ttf-parser`/`fontdue` parse and rasterize calls and final sorting are not internally interruptible; checks around them ensure cancellation observed before return yields `Error::Cancelled` rather than a table.
 
 Work accounting separately includes parser preflight and rasterization. The preflight follows the pinned parser's outline expansion and curve subdivision, including composite components, and records a checked edge-traversal estimate per glyph at the requested raster size. For each retained line, it bounds the scalar rasterizer's vertical pixel steps, or horizontal plus vertical steps for a diagonal, with allowances for coordinate rounding and the final pixel update. Each requested scalar is charged, including multiple scalars mapping to the same glyph; bitmap-area and cell work are charged separately. Valid legacy cmap format-2 subtables are validated and budgeted even beside Unicode maps; malformed subtables still fail with typed errors. Estimates that overflow, or total work above the supplied limit, produce typed errors before rasterization. These are conservative work units for the modeled loops, not a wall-clock guarantee.
@@ -53,6 +56,20 @@ score(g) = w_pixel * mean_squared_error(P, R_g)
 ```
 
 First shortlist candidates by coverage and rough orientation; then evaluate the detailed score. Solve or choose foreground/background before comparing candidates consistently. Weights are normalized and benchmarked, not arbitrary magic quality constants. Per-channel least-squares color fitting is a later quality option, with clamping and degenerate-mask handling.
+
+CNV-007 implements bounded structural patch description and deterministic shortlisting. A
+`StructuralDescriptor` borrows an already-sampled row-major linear-luminance patch and
+area-integrates its samples onto glyph-cell pixels using checked overlap geometry, without a second
+sampling pass or patch copy. It derives foreground/background-normalized coverage, X/Y total
+variation, and four-bin edge orientation.
+`StructuralScratch` ranks at most 4096 candidates, ordered by weighted score, glyph index, Unicode
+scalar, and table position. Candidate count and weights are validated; retained scratch and work are
+budgeted, cancellation yields no partial result, and the semantic identity includes sampling,
+glyph-table, descriptor, weight, and shortlist inputs. This is a shortlist API, not detailed pixel
+reconstruction or color fitting.
+
+The structural semantic descriptor version is 3; its identity distinguishes area-integrated patch
+features from the earlier nearest-center projection.
 
 ## Temporal stabilization
 
