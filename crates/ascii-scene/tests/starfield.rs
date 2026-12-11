@@ -158,6 +158,42 @@ fn seeded_timeline_reproduces_depth_projection_and_cell_occupancy() {
 }
 
 #[test]
+fn offline_export_pins_starfield_identity_timeline_and_cells() {
+    let glyphs = table();
+    let dimensions = SceneDimensions::new(80, 40).unwrap();
+    // Match ambient's 500 particles: export preflight is 461,500 units
+    // (300,000 particle-steps + 153,600 button-scan + 7,900 render/pass).
+    let parameters = SceneParameters::new(0x154, 1.0, 500, 60, true).unwrap();
+    let context = ExportContext::new(
+        parameters,
+        1_735_689_600_000,
+        [0xA5; 32],
+        *glyphs.fingerprint(),
+        ExportSignalTrack::IdleFallback,
+    )
+    .unwrap();
+    let exported = context
+        .execute_frame_with(
+            dimensions,
+            600,
+            &SceneResourceBudget::default(),
+            StarfieldGenerator::new("starfield", StarfieldConfig::ambient(), &glyphs),
+        )
+        .unwrap();
+
+    assert_eq!(exported.parameters().seed(), 0x154);
+    assert_eq!(exported.seed_le_bytes(), 0x154_u32.to_le_bytes());
+    assert_eq!(
+        exported.selected_start_timestamp_unix_ms(),
+        1_735_689_600_000
+    );
+    assert_eq!(exported.settings_fingerprint(), [0xA5; 32]);
+    assert_eq!(exported.font_identity(), *glyphs.fingerprint());
+    assert_eq!(exported.step_index(), 600);
+    assert_eq!(hash(exported.cells()), 0x0f70_90f8_c4d3_4773);
+}
+
+#[test]
 fn deterministic_export_replays_starfield_pointer_and_button_events() {
     let glyphs = table();
     let dimensions = SceneDimensions::new(80, 40).unwrap();
