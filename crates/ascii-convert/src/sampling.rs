@@ -657,6 +657,7 @@ pub(crate) struct SamplingPlan {
     options: SamplingOptions,
     identity: SamplingIdentity,
     preflight: SamplingPreflight,
+    work_units: u64,
 }
 
 impl SamplingPlan {
@@ -666,6 +667,10 @@ impl SamplingPlan {
 
     pub(crate) const fn identity(self) -> SamplingIdentity {
         self.identity
+    }
+
+    pub(crate) const fn work_units(self) -> u64 {
+        self.work_units
     }
 
     pub(crate) const fn preflight(&self) -> &SamplingPreflight {
@@ -1440,6 +1445,8 @@ pub(crate) fn prepare_sampling(
     frame_validation_work: u64,
     color_samples_per_cell: u64,
     palette_storage_bytes: u64,
+    additional_raster_minimum_bytes: u64,
+    additional_raster_bytes: impl FnOnce() -> Result<u64, Error>,
     budget: &Budget,
 ) -> Result<SamplingPlan, SamplingError> {
     let source_width = source.width();
@@ -1608,11 +1615,24 @@ pub(crate) fn prepare_sampling(
         .and_then(|prior_rows| prior_rows.checked_add(row_bytes))
         .ok_or(Error::SizeOverflow)?;
     let readable_input_bytes = u64::try_from(readable_extent).map_err(|_| Error::SizeOverflow)?;
-    let whole_raster_bytes = readable_input_bytes
+    let base_raster_bytes = readable_input_bytes
         .checked_add(normalized_bytes)
         .and_then(|bytes| bytes.checked_add(retained_patch_bytes))
         .and_then(|bytes| bytes.checked_add(color_buffer_bytes))
         .and_then(|bytes| bytes.checked_add(palette_storage_bytes))
+        .ok_or(Error::SizeOverflow)?;
+    if base_raster_bytes > budget.max_raster_bytes() {
+        return Err(Error::BudgetExceeded(BudgetKind::RasterBytes).into());
+    }
+    let minimum_raster_bytes = base_raster_bytes
+        .checked_add(additional_raster_minimum_bytes)
+        .ok_or(Error::SizeOverflow)?;
+    if minimum_raster_bytes > budget.max_raster_bytes() {
+        return Err(Error::BudgetExceeded(BudgetKind::RasterBytes).into());
+    }
+    let additional_raster_bytes = additional_raster_bytes()?;
+    let whole_raster_bytes = base_raster_bytes
+        .checked_add(additional_raster_bytes)
         .ok_or(Error::SizeOverflow)?;
     if whole_raster_bytes > budget.max_raster_bytes() {
         return Err(Error::BudgetExceeded(BudgetKind::RasterBytes).into());
@@ -1629,6 +1649,7 @@ pub(crate) fn prepare_sampling(
         options,
         identity,
         preflight,
+        work_units: total_work,
     })
 }
 
@@ -1779,8 +1800,15 @@ fn patch_descriptors(
 
 #[cfg(test)]
 mod tests {
-    use super::{CropRect, FitMode, FitTransform, PatchDimensions, QualityPatches};
-    use ascii_core::{CancellationToken, Error, MalformedReason};
+    use super::{
+        CropRect, FitMode, FitTransform, PatchDimensions, QualityPatches, SamplingFilter,
+        SamplingOptions, prepare_sampling,
+    };
+    use ascii_core::{
+        AlphaMode, Budget, CancellationToken, ColorDescription, Error, GridSize, MalformedReason,
+        PixelFormat, RasterFrameView, RasterOrientation,
+    };
+    use std::cell::Cell;
 
     #[test]
     fn patch_allocation_observes_preexisting_cancellation() {
@@ -1835,5 +1863,41 @@ mod tests {
             FitTransform::new(1, 4_000_000_000, maximum_exact, 1, FitMode::Contain),
             Err(Error::SizeOverflow)
         );
+    }
+
+    #[test]
+    fn rejects_minimum_additional_raster_bytes_before_reserving_storage() {
+        let pixels = [0_u8];
+        let source = RasterFrameView::new(
+            1,
+            1,
+            1,
+            PixelFormat::gray8(),
+            ColorDescription::srgb(AlphaMode::Opaque),
+            RasterOrientation::TopDown,
+            &pixels,
+        );
+        let reservation_attempted = Cell::new(false);
+        let result = prepare_sampling(
+            &source,
+            1,
+            GridSize::new(1, 1),
+            1,
+            1,
+            SamplingOptions::new(FitMode::Contain, SamplingFilter::Box, None),
+            0,
+            0,
+            0,
+            0,
+            1_000_000,
+            || {
+                reservation_attempted.set(true);
+                Ok(1_000_000)
+            },
+            &Budget::new(1_000_000, 1_000_000, 1_000_000),
+        );
+
+        assert!(result.is_err());
+        assert!(!reservation_attempted.get());
     }
 }

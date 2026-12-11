@@ -2,14 +2,17 @@
 mod support;
 
 use ascii_convert::{
-    ConversionSettings, FitMode, GlyphConfig, GlyphRepertoire, GlyphTable, GridSizing, LinearRgb,
-    MAX_STRUCTURAL_CANDIDATES, NormalizedRasterResources, PatchDimensions, SamplingFilter,
-    SamplingIdentity, SamplingOptions, ShortlistOptions, StructuralDescriptor, StructuralScratch,
-    StructuralWeights, build_glyph_table, convert_density_detailed,
+    ColorFitStrategy, ConversionSettings, FitMode, GlyphConfig, GlyphRepertoire, GlyphTable,
+    GridSizing, LinearRgb, MAX_STRUCTURAL_CANDIDATES, NormalizedRasterResources, OutputEncoding,
+    Palette, PaletteDefinition, PaletteDistanceSpace, PatchDimensions, ReconstructionWeights,
+    SamplingFilter, SamplingIdentity, SamplingOptions, ShortlistOptions, StructuralDescriptor,
+    StructuralScratch, StructuralWeights, build_glyph_table, convert_density_detailed,
+    convert_structural, encode_output, fit_color_patch,
 };
 use ascii_core::{
-    AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, ColorPrimaries, Error,
-    FrameMetadata, GlyphTableId, PixelFormat, RasterFrameView, RasterOrientation, TransferFunction,
+    AlphaMode, AsciiCell, AsciiFrame, Budget, BudgetKind, CancellationToken, ColorDescription,
+    ColorPrimaries, Error, FrameMetadata, GlyphTableId, GridSize, PixelFormat, RasterFrameView,
+    RasterOrientation, TransferFunction,
 };
 use support::synthetic_font::{
     diagonal_font, diagonal_orientation_font, equal_area_orientation_font, synthetic_font,
@@ -882,4 +885,339 @@ fn invalid_candidate_and_work_limits_return_typed_errors() {
         .err(),
         Some(Error::BudgetExceeded(BudgetKind::WorkUnits))
     );
+}
+
+#[test]
+fn structural_conversion_reconstructs_the_shape_of_a_vertical_edge() {
+    let table = build_table(&equal_area_orientation_font(), "BA");
+    let vertical = table
+        .glyphs()
+        .iter()
+        .find(|glyph| glyph.character() == 'B')
+        .expect("fixture includes vertical mask");
+    let horizontal = table
+        .glyphs()
+        .iter()
+        .find(|glyph| glyph.character() == 'A')
+        .expect("fixture includes horizontal mask");
+    close(vertical.mean_coverage(), horizontal.mean_coverage());
+
+    let cancellation = CancellationToken::new();
+    let settings = ConversionSettings::new(
+        GridSizing::fixed_pixel_surface(CELL_WIDTH, CELL_HEIGHT),
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 3, 1, 0, 1),
+        &cancellation,
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .expect("valid fixed-background settings")
+    .with_reconstruction_weights(
+        ReconstructionWeights::new(0.80, 0.15, 0.05, 0.0)
+            .expect("finite normalized objective weights"),
+    );
+    let pixels = vertical.mask();
+    let raster = RasterFrameView::new(
+        CELL_WIDTH,
+        CELL_HEIGHT,
+        CELL_WIDTH as usize,
+        PixelFormat::gray8(),
+        ColorDescription::new(
+            ColorPrimaries::Srgb,
+            TransferFunction::Linear,
+            AlphaMode::Opaque,
+        ),
+        RasterOrientation::TopDown,
+        pixels,
+    );
+    let first = convert_structural(raster, &table, &settings, None, &BUDGET)
+        .expect("structural reconstruction succeeds");
+    let vertical_position = table
+        .glyphs()
+        .iter()
+        .position(|glyph| glyph.character() == 'B')
+        .expect("vertical mask position fits table");
+    assert_eq!(first.cells()[0].glyph(), vertical_position as u32);
+    let repeated = convert_structural(raster, &table, &settings, None, &BUDGET)
+        .expect("repeated structural reconstruction succeeds");
+    assert_eq!(first, repeated);
+
+    let prior = convert_structural(raster, &table, &settings, None, &BUDGET)
+        .expect("prior frame conversion succeeds");
+    let with_zero_temporal_weight =
+        convert_structural(raster, &table, &settings, Some(&prior), &BUDGET)
+            .expect("zero-weight temporal conversion succeeds");
+    assert_eq!(first, with_zero_temporal_weight);
+
+    let palette = Palette::new(
+        PaletteDefinition::Original,
+        PaletteDistanceSpace::LinearRgb,
+        &BUDGET,
+        &cancellation,
+    )
+    .expect("original-color palette is valid");
+    let fitted_settings = settings.with_color_fit(&palette, ColorFitStrategy::TwoColorLeastSquares);
+    let fitted = convert_structural(raster, &table, &fitted_settings, None, &BUDGET)
+        .expect("candidate-specific color fitting succeeds");
+    assert_eq!(fitted.cells()[0].glyph(), vertical_position as u32);
+    let color_samples = pixels
+        .iter()
+        .map(|&sample| {
+            let value = f64::from(sample) / f64::from(u8::MAX);
+            LinearRgb::new(value, value, value).expect("gray samples are linear RGB")
+        })
+        .collect::<Vec<_>>();
+    let selected_fit = fit_color_patch(
+        &color_samples,
+        vertical.mask(),
+        &palette,
+        ColorFitStrategy::TwoColorLeastSquares,
+        &BUDGET,
+        &cancellation,
+    )
+    .expect("selected glyph receives its own palette fit");
+    let expected_foreground =
+        encode_output(selected_fit.foreground().color(), OutputEncoding::Srgb8).channels();
+    let expected_background =
+        encode_output(selected_fit.background().color(), OutputEncoding::Srgb8).channels();
+    assert_eq!(
+        fitted.cells()[0].fg_srgba8(),
+        [
+            expected_foreground[0],
+            expected_foreground[1],
+            expected_foreground[2],
+            u8::MAX,
+        ]
+    );
+    assert_eq!(
+        fitted.cells()[0].bg_srgba8(),
+        [
+            expected_background[0],
+            expected_background[1],
+            expected_background[2],
+            u8::MAX,
+        ]
+    );
+}
+
+#[test]
+fn structural_fit_work_hard_cap_preflights_and_allows_a_bounded_recovery() {
+    let table = build_table_with_geometry(&synthetic_font(false), "BA", 32.0, 32, 32, 18);
+    let cancellation = CancellationToken::new();
+    let ansi = Palette::new(
+        PaletteDefinition::Ansi256,
+        PaletteDistanceSpace::LinearRgb,
+        &BUDGET,
+        &cancellation,
+    )
+    .expect("ANSI palette is valid");
+    let original = Palette::new(
+        PaletteDefinition::Original,
+        PaletteDistanceSpace::LinearRgb,
+        &BUDGET,
+        &cancellation,
+    )
+    .expect("original palette is valid");
+    let settings = ConversionSettings::new(
+        GridSizing::fixed_pixel_surface(32, 32),
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 11, 1, 0, 1),
+        &cancellation,
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .expect("valid 32-pixel structural settings");
+    let pixels = vec![128; 32 * 32];
+    let raster = RasterFrameView::new(
+        32,
+        32,
+        32,
+        PixelFormat::gray8(),
+        ColorDescription::new(
+            ColorPrimaries::Srgb,
+            TransferFunction::Linear,
+            AlphaMode::Opaque,
+        ),
+        RasterOrientation::TopDown,
+        &pixels,
+    );
+    let over_cap_settings = settings.with_color_fit(&ansi, ColorFitStrategy::TwoColorLeastSquares);
+    let raster_limited = Budget::new(1_000_000, 1_024, 500_000_000);
+    assert_eq!(
+        convert_structural(raster, &table, &over_cap_settings, None, &raster_limited).err(),
+        Some(Error::BudgetExceeded(BudgetKind::WorkUnits))
+    );
+
+    let recovered_settings =
+        settings.with_color_fit(&original, ColorFitStrategy::TwoColorLeastSquares);
+    assert!(convert_structural(raster, &table, &recovered_settings, None, &BUDGET).is_ok());
+}
+
+#[test]
+fn structural_temporal_weight_stabilizes_the_previous_shortlisted_glyph() {
+    let table = build_table(&equal_area_orientation_font(), "BA");
+    let cancellation = CancellationToken::new();
+    let weights =
+        ReconstructionWeights::new(0.0, 0.0, 0.0, 1.0).expect("temporal objective is normalized");
+    let settings = ConversionSettings::new(
+        GridSizing::fixed_pixel_surface(CELL_WIDTH, CELL_HEIGHT),
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 7, 1, 0, 1),
+        &cancellation,
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .expect("valid fixed-background settings")
+    .with_reconstruction_weights(weights);
+    let raster = RasterFrameView::new(
+        CELL_WIDTH,
+        CELL_HEIGHT,
+        CELL_WIDTH as usize,
+        PixelFormat::gray8(),
+        ColorDescription::new(
+            ColorPrimaries::Srgb,
+            TransferFunction::Linear,
+            AlphaMode::Opaque,
+        ),
+        RasterOrientation::TopDown,
+        table
+            .glyphs()
+            .iter()
+            .find(|glyph| glyph.character() == 'B')
+            .expect("fixture includes a glyph")
+            .mask(),
+    );
+    let without_history = convert_structural(raster, &table, &settings, None, &BUDGET)
+        .expect("conversion without history succeeds");
+    let repeated = convert_structural(raster, &table, &settings, None, &BUDGET)
+        .expect("repeated conversion without history succeeds");
+    assert_eq!(without_history, repeated);
+    let expected_tie_position = table
+        .glyphs()
+        .iter()
+        .enumerate()
+        .min_by_key(|(position, glyph)| (glyph.glyph_index(), *position))
+        .map(|(position, _)| position)
+        .unwrap();
+    assert_eq!(
+        without_history.cells()[0].glyph(),
+        u32::try_from(expected_tie_position).unwrap()
+    );
+
+    let previous_position = table
+        .glyphs()
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, glyph)| glyph.glyph_index())
+        .map(|(position, _)| position)
+        .expect("fixture glyph table is nonempty");
+    let previous = AsciiFrame::try_new(
+        GridSize::new(1, 1),
+        settings.metadata(),
+        vec![AsciiCell::new(
+            u32::try_from(previous_position).unwrap(),
+            [u8::MAX; 4],
+            [0; 4],
+        )],
+        u32::try_from(table.glyphs().len()).unwrap(),
+        &BUDGET,
+        &cancellation,
+    )
+    .expect("previous frame is valid for this glyph table");
+    let with_history = convert_structural(raster, &table, &settings, Some(&previous), &BUDGET)
+        .expect("conversion with history succeeds");
+    let repeated_with_history =
+        convert_structural(raster, &table, &settings, Some(&previous), &BUDGET)
+            .expect("repeated conversion with history succeeds");
+    assert_eq!(with_history, repeated_with_history);
+    assert_eq!(
+        with_history.cells()[0].glyph(),
+        u32::try_from(previous_position).unwrap()
+    );
+    assert_ne!(
+        without_history.cells()[0].glyph(),
+        with_history.cells()[0].glyph()
+    );
+}
+
+#[test]
+fn structural_conversion_preflights_total_work_across_cells() {
+    let table = build_table(&equal_area_orientation_font(), "BA");
+    let cancellation = CancellationToken::new();
+    let metadata = FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 5, 1, 0, 1);
+    let settings = ConversionSettings::new(
+        GridSizing::fixed_pixel_surface(CELL_WIDTH * 2, CELL_HEIGHT),
+        metadata,
+        &cancellation,
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .expect("valid two-cell settings")
+    .with_reconstruction_weights(
+        ReconstructionWeights::new(0.80, 0.15, 0.05, 0.0)
+            .expect("finite normalized objective weights"),
+    );
+    let vertical_mask = table
+        .glyphs()
+        .iter()
+        .find(|glyph| glyph.character() == 'B')
+        .expect("fixture includes vertical mask")
+        .mask();
+    let mut pixels = Vec::with_capacity((CELL_WIDTH * CELL_HEIGHT * 2) as usize);
+    for row in 0..CELL_HEIGHT as usize {
+        let start = row * CELL_WIDTH as usize;
+        let row = &vertical_mask[start..start + CELL_WIDTH as usize];
+        pixels.extend_from_slice(row);
+        pixels.extend_from_slice(row);
+    }
+    let raster = RasterFrameView::new(
+        CELL_WIDTH * 2,
+        CELL_HEIGHT,
+        (CELL_WIDTH * 2) as usize,
+        PixelFormat::gray8(),
+        ColorDescription::new(
+            ColorPrimaries::Srgb,
+            TransferFunction::Linear,
+            AlphaMode::Opaque,
+        ),
+        RasterOrientation::TopDown,
+        &pixels,
+    );
+    let single_settings = ConversionSettings::new(
+        GridSizing::fixed_pixel_surface(CELL_WIDTH, CELL_HEIGHT),
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 5, 1, 0, 1),
+        &cancellation,
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .expect("valid one-cell settings")
+    .with_reconstruction_weights(
+        ReconstructionWeights::new(0.80, 0.15, 0.05, 0.0)
+            .expect("finite normalized objective weights"),
+    );
+    let single_raster = RasterFrameView::new(
+        CELL_WIDTH,
+        CELL_HEIGHT,
+        CELL_WIDTH as usize,
+        PixelFormat::gray8(),
+        ColorDescription::new(
+            ColorPrimaries::Srgb,
+            TransferFunction::Linear,
+            AlphaMode::Opaque,
+        ),
+        RasterOrientation::TopDown,
+        vertical_mask,
+    );
+    let tight_budget = Budget::new(1_000_000, 2_000_000, 7_500);
+    assert!(
+        convert_structural(single_raster, &table, &single_settings, None, &tight_budget).is_ok()
+    );
+    assert_eq!(
+        convert_structural(raster, &table, &settings, None, &tight_budget).err(),
+        Some(Error::BudgetExceeded(BudgetKind::WorkUnits))
+    );
+    assert!(convert_structural(raster, &table, &settings, None, &BUDGET).is_ok());
+}
+
+#[test]
+fn reconstruction_weights_reject_nonfinite_and_unnormalized_values() {
+    assert!(ReconstructionWeights::new(f64::NAN, 0.0, 0.0, 0.0).is_err());
+    assert!(ReconstructionWeights::new(0.5, 0.2, 0.2, 0.0).is_err());
 }

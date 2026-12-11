@@ -46,16 +46,19 @@ Coverage ties are resolved deterministically. Space is a valid glyph. Sparse mas
 
 ## Structure-aware matching
 
-For target patch `P`, glyph mask `M_g`, foreground `F`, and background `B`, reconstruct `R_g(p)=B+(F-B)*M_g(p)`. A proposed score is:
+For target luminance patch `P`, glyph mask `M_g`, foreground `F`, and background `B`, structural
+reconstruction compares the candidate's linear-light RGB raster
+`R_g(p) = B + (F - B) M_g(p)` against sampled color. Its normalized objective combines per-channel
+pixel MSE, the CNV-007 descriptor score, mean-coverage error, and an optional glyph-change penalty.
+`ConversionSettings::with_reconstruction_weights` validates finite nonnegative weights summing to
+one; the default is `(0.70, 0.20, 0.05, 0.05)`. Equal objective scores resolve by font glyph index
+and then glyph-table position.
 
-```text
-score(g) = w_pixel * mean_squared_error(P, R_g)
-         + w_edge  * edge_descriptor_distance(P, M_g)
-         + w_tone  * abs(mean(P) - mean(R_g))
-         + temporal_penalty(g, previous_glyph)
-```
-
-First shortlist candidates by coverage and rough orientation; then evaluate the detailed score. Solve or choose foreground/background before comparing candidates consistently. Weights are normalized and benchmarked, not arbitrary magic quality constants. Per-channel least-squares color fitting is a later quality option, with clamping and degenerate-mask handling.
+`convert_structural` first uses CNV-007's bounded shortlist, then evaluates this objective for each
+shortlisted glyph. Without palette fitting it uses the configured fixed colors. With
+`ConversionSettings::with_color_fit`, it reuses CNV-005's candidate-specific fitting path: each
+candidate is fit and scored using its own resolved foreground/background pair, and the selected
+colors are written to the output cell.
 
 CNV-007 implements bounded structural patch description and deterministic shortlisting. A
 `StructuralDescriptor` borrows an already-sampled row-major linear-luminance patch and
@@ -70,6 +73,24 @@ reconstruction or color fitting.
 
 The structural semantic descriptor version is 3; its identity distinguishes area-integrated patch
 features from the earlier nearest-center projection.
+
+### Bounded structural reconstruction (CNV-008)
+
+`convert_structural` accepts an optional previous frame for temporal stability; the previous frame
+must have matching glyph-table identity and output dimensions. The configured temporal weight adds
+a normalized penalty when a candidate differs from that cell's previous glyph. A zero temporal
+weight makes output independent of previous history. Scene-cut detection and deciding when to clear
+history remain caller responsibilities; this is a bounded per-cell penalty, not hysteresis or a
+global motion model.
+
+Before allocations, the conversion checks the aggregate work bound for density patch extraction,
+area-integrated shortlist feature/ranking work, per-candidate RGB reconstruction or palette fitting,
+sampling, normalization, and frame validation. It shares one caller budget and cancellation token
+across those phases; over-budget or cancelled work returns no partial frame. The default shortlist is
+capped at 64 candidates (and never exceeds the CNV-007 hard limit of 4096). The source-generated
+equal-density vertical-edge fixture verifies deterministic shape selection, candidate-specific
+CNV-005 fitted colors, repeatability, and temporal-weight behavior. It does not claim universal
+perceptual superiority or reproduce a cited paper.
 
 ## Temporal stabilization
 
