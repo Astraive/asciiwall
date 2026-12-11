@@ -12,6 +12,17 @@ pub fn synthetic_font(narrow_b: bool) -> Vec<u8> {
     font_with_glyphs(glyphs, false)
 }
 
+/// Builds a source-only font fixture for every glyph in the CLI's default repertoire.
+pub fn default_repertoire_font() -> Vec<u8> {
+    let glyphs = vec![
+        rectangle(600, 800),
+        Vec::new(),
+        rectangle(500, 700),
+        rectangle(350, 700),
+    ];
+    font_with_glyphs_and_cmap(glyphs, cmap_default_repertoire())
+}
+
 /// Source-built equal-area horizontal and vertical masks for structural orientation tests.
 #[allow(dead_code)]
 pub fn equal_area_orientation_font() -> Vec<u8> {
@@ -284,6 +295,62 @@ fn maxp() -> Vec<u8> {
     for value in [1024, 256, 2048, 512, 1, 0, 0, 0, 0, 0, 0, 2, 1] {
         push_u16(&mut table, value);
     }
+    table
+}
+
+fn cmap_default_repertoire() -> Vec<u8> {
+    let mappings = [
+        (0x0020u16, 1u16),
+        (0x0023, 2),
+        (0x0025, 3),
+        (0x002a, 2),
+        (0x002b, 3),
+        (0x002d, 2),
+        (0x002e, 3),
+        (0x003a, 2),
+        (0x003d, 3),
+        (0x0040, 2),
+    ];
+    let segment_count = mappings.len() + 1;
+    let segment_count_x2 =
+        u16::try_from(segment_count * 2).expect("fixture cmap segment count fits");
+    let search_power = 1u16 << segment_count.ilog2();
+    let search_range = search_power * 2;
+
+    let mut subtable = Vec::new();
+    push_u16(&mut subtable, 4); // format 4
+    push_u16(&mut subtable, 0); // length, filled below
+    push_u16(&mut subtable, 0); // language
+    push_u16(&mut subtable, segment_count_x2);
+    push_u16(&mut subtable, search_range);
+    push_u16(&mut subtable, u16::try_from(search_power.ilog2()).unwrap());
+    push_u16(&mut subtable, segment_count_x2 - search_range);
+    for &(character, _) in &mappings {
+        push_u16(&mut subtable, character);
+    }
+    push_u16(&mut subtable, 0xffff);
+    push_u16(&mut subtable, 0); // reservedPad
+    for &(character, _) in &mappings {
+        push_u16(&mut subtable, character);
+    }
+    push_u16(&mut subtable, 0xffff);
+    for &(character, glyph) in &mappings {
+        push_u16(&mut subtable, glyph.wrapping_sub(character));
+    }
+    push_u16(&mut subtable, 1); // sentinel maps to glyph 0
+    for _ in 0..segment_count {
+        push_u16(&mut subtable, 0);
+    }
+    let length = u16::try_from(subtable.len()).expect("fixture cmap length fits");
+    subtable[2..4].copy_from_slice(&length.to_be_bytes());
+
+    let mut table = Vec::new();
+    push_u16(&mut table, 0); // version
+    push_u16(&mut table, 1); // one encoding record
+    push_u16(&mut table, 3); // Windows platform
+    push_u16(&mut table, 1); // Unicode BMP encoding
+    push_u32(&mut table, 12); // subtable offset
+    table.extend_from_slice(&subtable);
     table
 }
 

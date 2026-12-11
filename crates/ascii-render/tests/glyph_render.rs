@@ -520,6 +520,28 @@ fn source_font_masks_render_without_crossing_glyph_table_identity() {
         let (pixels, stride) = read_pixels(&device, &queue, &output);
         compare_golden(&frame, &table, &pixels, stride);
     }
+    let default_font = synthetic_font::default_repertoire_font();
+    let default_repertoire = GlyphRepertoire::new(" .:-=+*#%@").unwrap();
+    let default_table = Arc::new(
+        build_glyph_table(&default_font, &default_repertoire, &config, &budget, &token)
+            .expect("default CLI repertoire font builds"),
+    );
+    assert_eq!(default_table.glyphs().len(), 10);
+    let default_frame = frame(&default_table, size, &budget, &token);
+    let mut default_renderer = Renderer::new(
+        device.clone(),
+        queue.clone(),
+        default_table.clone(),
+        budget,
+        token.clone(),
+        DeviceStatus::new(),
+    );
+    assert_eq!(
+        default_renderer.present(&default_frame, &target),
+        Ok(PresentOutcome::Presented { suboptimal: false })
+    );
+    let (pixels, stride) = read_pixels(&device, &queue, &output);
+    compare_golden(&default_frame, &default_table, &pixels, stride);
 }
 
 #[test]
