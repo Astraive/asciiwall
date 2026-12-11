@@ -1554,6 +1554,78 @@ fn dither_modes_have_stable_cache_identity_and_deterministic_frames() {
 }
 
 #[test]
+fn dither_glyphs_are_invariant_under_contrast_reversal() {
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let cell_values: [u8; 12] = [
+        0, 0, 255, 0, //
+        255, 255, 0, 255, //
+        0, 255, 255, 0,
+    ];
+    let mut pixels = vec![0; 32 * 36];
+    let mut complemented = vec![0; 32 * 36];
+    for row in 0..3 {
+        for column in 0..4 {
+            let value = cell_values[row * 4 + column];
+            for y in row * 12..(row + 1) * 12 {
+                for x in column * 8..(column + 1) * 8 {
+                    pixels[y * 32 + x] = value;
+                    complemented[y * 32 + x] = 255 - value;
+                }
+            }
+        }
+    }
+    let modes = [
+        DitherMode::Off,
+        DitherMode::Ordered {
+            pattern: OrderedPattern::Bayer8,
+            seed: 17,
+        },
+        DitherMode::ErrorDiffusion {
+            kernel: ErrorDiffusionKernel::FloydSteinberg,
+        },
+    ];
+
+    for mode in modes {
+        let convert = |pixels: &[u8], foreground, background| {
+            let configured = settings(
+                &table,
+                &cancellation,
+                GridSizing::fixed_pixel_surface(32, 36),
+                foreground,
+                background,
+            )
+            .with_dither(mode);
+            convert_density_detailed(
+                linear_gray_raster(pixels, 32, 36, 32),
+                &table,
+                &configured,
+                &budget(),
+                unlimited_raster_resources(),
+            )
+            .expect("contrast-reversed endpoints convert with dither")
+        };
+        let white_on_black = convert(&pixels, LinearRgb::WHITE, LinearRgb::BLACK);
+        let black_on_white = convert(&complemented, LinearRgb::BLACK, LinearRgb::WHITE);
+        let expected_glyphs = white_on_black
+            .frame()
+            .cells()
+            .iter()
+            .map(|cell| cell.glyph())
+            .collect::<Vec<_>>();
+        let actual_glyphs = black_on_white
+            .frame()
+            .cells()
+            .iter()
+            .map(|cell| cell.glyph())
+            .collect::<Vec<_>>();
+
+        assert_eq!(actual_glyphs, expected_glyphs, "mode: {mode:?}");
+        assert_eq!(actual_glyphs.len(), 12);
+    }
+}
+
+#[test]
 fn dither_cancellation_fails_without_publishing_a_frame() {
     let table = build_table();
     let pixels = [128; CELL_WIDTH as usize * CELL_HEIGHT as usize];
