@@ -55,3 +55,9 @@ The format-character restriction also excludes ZWJ and ZWNJ, which can occur in 
 `resolve_grid` accepts caller-provided source and font metrics, derives zero rows by rounding up, checks positive cell advance, and rejects dimensions exceeding any of the supplied format, engine, user, or device cell caps. It does not integrate these checks into settings transactions, obtain trusted metrics, or select effective fallback values.
 
 No application registry, approved font inventory, package rights/notices or export substitution, representation-specific control gating, or UI controls/provenance are supplied here. Font inventory and grid-metric semantic helpers are not bound to descriptors; callers must not treat descriptors alone as authorization to prepare resources. Focused Windows unit tests cover glyph validity and font identifier syntax; end-to-end behavior remains draft.
+
+## CFG-005 implementation boundary
+
+When a registry includes the CFG-005 conversion/color descriptors, the resolver requires eight hexadecimal RGBA digits after `#` for color defaults, layer inputs, and policy fallbacks. When both matcher weights are registered, at least one must be positive in both the requested and effective pairs. Invalid input fails before an effective snapshot is returned; precedence or policy cannot make an invalid request valid.
+
+The focused regression suite is `cargo test --locked -p ascii-config --test conversion_settings`. Application registry adoption, converter behavior and presenter/representation applicability, native settings controls, and per-key migration and persistence evidence remain unverified or unimplemented.

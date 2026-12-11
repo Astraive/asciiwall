@@ -1,14 +1,13 @@
 //! Source-owned descriptors and semantic validation for conversion and color settings.
 //!
-//! This module defines only the CFG-005 portable visual contract. Its descriptors
-//! must still be adopted by the authoritative application registry, and neither
-//! the converter nor settings UI currently binds or applies these values.
+//! The settings resolver enforces these descriptors' value and cross-field rules.
+//! The application registry, converter, and settings UI do not yet bind them.
 
 use std::sync::Arc;
 
 use crate::{
-    DescriptorError, EffectiveSettings, InvalidationClass, SemanticValidator, SettingDescriptor,
-    SettingKey, SettingPhase, SettingScope, SettingType, SettingValue,
+    DescriptorError, InvalidationClass, SemanticValidator, SettingDescriptor, SettingKey,
+    SettingPhase, SettingScope, SettingType, SettingValue,
 };
 
 /// Returns CFG-005's 21 exact source-owned conversion and color descriptors.
@@ -21,7 +20,15 @@ pub fn descriptors() -> Result<Vec<SettingDescriptor>, DescriptorError> {
     add_number(&mut result, "conversion.gamma", 1.0, 0.1, 5.0, InvalidationClass::Conversion)?;
     add_number(&mut result, "conversion.saturation", 1.0, 0.0, 3.0, InvalidationClass::Conversion)?;
     add_number(&mut result, "conversion.edge-strength", 0.35, 0.0, 2.0, InvalidationClass::Conversion)?;
-    add_number(&mut result, "conversion.tone-weight", 1.0, 0.0, 4.0, InvalidationClass::Conversion)?;
+    result.push(descriptor(
+        "conversion.tone-weight",
+        SettingValue::Number(1.0),
+        SettingType::Number { min: 0.0, max: 4.0 },
+        InvalidationClass::Conversion,
+        SemanticValidator::AtLeastOnePositive(
+            SettingKey::new("conversion.shape-weight").expect("static CFG-005 key is valid"),
+        ),
+    )?);
     add_number(&mut result, "conversion.shape-weight", 1.0, 0.0, 4.0, InvalidationClass::Conversion)?;
     add_integer(&mut result, "conversion.candidate-count", 12, 1, 128)?;
     add_enum(&mut result, "conversion.dither", "none", &["none", "ordered", "error-diffusion"])?;
@@ -40,94 +47,9 @@ pub fn descriptors() -> Result<Vec<SettingDescriptor>, DescriptorError> {
         SettingValue::Boolean(false),
         SettingType::Boolean,
         InvalidationClass::Conversion,
+        SemanticValidator::None,
     )?);
     Ok(result)
-}
-
-/// A parsed, straight-alpha RGBA color represented by exact 8-bit channels.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Rgba8 {
-    pub red: u8,
-    pub green: u8,
-    pub blue: u8,
-    pub alpha: u8,
-}
-
-/// Parses the source registry's exact `#rrggbbaa` representation.
-pub fn parse_rgba8(value: &str) -> Result<Rgba8, RgbaError> {
-    let bytes = value.as_bytes();
-    if bytes.len() != 9 || bytes[0] != b'#' {
-        return Err(RgbaError);
-    }
-    let channel = |offset| {
-        u8::from_str_radix(std::str::from_utf8(&bytes[offset..offset + 2]).map_err(|_| RgbaError)?, 16)
-            .map_err(|_| RgbaError)
-    };
-    Ok(Rgba8 {
-        red: channel(1)?,
-        green: channel(3)?,
-        blue: channel(5)?,
-        alpha: channel(7)?,
-    })
-}
-
-/// The color value was not an exact eight-digit hexadecimal RGBA string.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RgbaError;
-
-impl std::fmt::Display for RgbaError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("color must be RGBA #rrggbbaa")
-    }
-}
-
-impl std::error::Error for RgbaError {}
-
-/// CFG-005's semantic constraints that cannot be represented by scalar descriptors.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ConversionSemanticError {
-    MissingValue(&'static str),
-    WrongValueType(&'static str),
-    InvalidRgba(&'static str),
-    ZeroMatcherWeights,
-}
-
-/// Validates cross-setting conversion rules on a generic resolved snapshot.
-///
-/// The caller must include CFG-005's descriptors in the registry used to build
-/// `settings`. Requested values remain untouched; capability restrictions such as
-/// presenter alpha support belong to the application that knows the output target.
-pub fn validate_semantics(settings: &EffectiveSettings) -> Result<(), ConversionSemanticError> {
-    let tone = number(settings, "conversion.tone-weight")?;
-    let shape = number(settings, "conversion.shape-weight")?;
-    if tone == 0.0 && shape == 0.0 {
-        return Err(ConversionSemanticError::ZeroMatcherWeights);
-    }
-    for key in ["color.foreground", "color.background", "color.secondary"] {
-        parse_rgba8(text(settings, key)?).map_err(|_| ConversionSemanticError::InvalidRgba(key))?;
-    }
-    Ok(())
-}
-
-fn number<'a>(settings: &'a EffectiveSettings, key: &'static str) -> Result<f64, ConversionSemanticError> {
-    match value(settings, key)? {
-        SettingValue::Number(number) => Ok(*number),
-        _ => Err(ConversionSemanticError::WrongValueType(key)),
-    }
-}
-
-fn text<'a>(settings: &'a EffectiveSettings, key: &'static str) -> Result<&'a str, ConversionSemanticError> {
-    match value(settings, key)? {
-        SettingValue::Text(text) => Ok(text),
-        _ => Err(ConversionSemanticError::WrongValueType(key)),
-    }
-}
-
-fn value<'a>(settings: &'a EffectiveSettings, key: &'static str) -> Result<&'a SettingValue, ConversionSemanticError> {
-    settings
-        .get_str(key)
-        .map(|resolved| resolved.effective())
-        .ok_or(ConversionSemanticError::MissingValue(key))
 }
 
 fn add_enum(
@@ -141,6 +63,7 @@ fn add_enum(
         SettingValue::text(default),
         SettingType::Enum { values: values.iter().map(|value| Arc::from(*value)).collect() },
         InvalidationClass::Conversion,
+        SemanticValidator::None,
     )?);
     Ok(())
 }
@@ -158,6 +81,7 @@ fn add_number(
         SettingValue::Number(default),
         SettingType::Number { min, max },
         invalidation,
+        SemanticValidator::None,
     )?);
     Ok(())
 }
@@ -174,6 +98,7 @@ fn add_integer(
         SettingValue::Integer(default),
         SettingType::Integer { min, max },
         InvalidationClass::Conversion,
+        SemanticValidator::None,
     )?);
     Ok(())
 }
@@ -189,6 +114,7 @@ fn add_rgba(
         SettingValue::text(default),
         SettingType::String { max_chars: 9 },
         invalidation,
+        SemanticValidator::Rgba8,
     )?);
     Ok(())
 }
@@ -198,6 +124,7 @@ fn descriptor(
     default: SettingValue,
     value_type: SettingType,
     invalidation: InvalidationClass,
+    semantic_validator: SemanticValidator,
 ) -> Result<SettingDescriptor, DescriptorError> {
     SettingDescriptor::new(
         SettingKey::new(key).expect("static CFG-005 key is valid"),
@@ -207,13 +134,13 @@ fn descriptor(
         SettingPhase::V1,
         None,
         invalidation,
-        SemanticValidator::None,
+        semantic_validator,
     )
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Constraints, Registry, SettingLayers, SettingSource, resolve_settings};
+    use crate::{Registry, Rgba8, RgbaError, parse_rgba8};
 
     #[test]
     fn descriptors_match_the_conversion_and_color_source_contract() {
@@ -255,41 +182,5 @@ mod tests {
         for malformed in ["#fff", "#d7fbe8", "#d7fbe8ff00", "d7fbe8ff", "#d7fbe8fg"] {
             assert_eq!(parse_rgba8(malformed), Err(RgbaError));
         }
-    }
-
-    #[test]
-    fn semantic_validation_rejects_zero_matcher_weights_and_invalid_rgba() {
-        let registry = Registry::new(descriptors().unwrap()).unwrap();
-        let mut layers = SettingLayers::default();
-        layers.set(
-            SettingSource::Package,
-            SettingKey::new("conversion.tone-weight").unwrap(),
-            SettingValue::Number(0.0),
-        );
-        layers.set(
-            SettingSource::Package,
-            SettingKey::new("conversion.shape-weight").unwrap(),
-            SettingValue::Number(0.0),
-        );
-        let resolved = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
-        assert_eq!(
-            validate_semantics(&resolved),
-            Err(ConversionSemanticError::ZeroMatcherWeights)
-        );
-
-        layers.remove(
-            SettingSource::Package,
-            &SettingKey::new("conversion.tone-weight").unwrap(),
-        );
-        layers.set(
-            SettingSource::Package,
-            SettingKey::new("color.foreground").unwrap(),
-            SettingValue::text("#bad"),
-        );
-        let resolved = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
-        assert_eq!(
-            validate_semantics(&resolved),
-            Err(ConversionSemanticError::InvalidRgba("color.foreground"))
-        );
     }
 }
