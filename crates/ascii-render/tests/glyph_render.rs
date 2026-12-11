@@ -729,6 +729,60 @@ fn same_device_cache_reuses_fingerprints_and_rejects_generation_without_replacem
     assert_eq!(third.stats().atlas_textures, 1);
     assert_eq!(cache.resident_bytes(), cache_bytes);
 }
+
+#[test]
+#[ignore = "requires a real wgpu adapter for offscreen font rotation"]
+fn same_device_font_rotation_reuses_idle_atlases() {
+    let (device, queue) = native_device();
+    let (table_a, budget, token) = fixtures();
+    let table_b = synthetic_table(true, &budget, &token);
+    assert_ne!(table_a.fingerprint(), table_b.fingerprint());
+    let atlas_bytes = |table: &GlyphTable| {
+        table.glyphs().len() as u64
+            * u64::from(table.cell_width() + 2)
+            * u64::from(table.cell_height() + 2)
+    };
+    let bytes_a = atlas_bytes(&table_a);
+    let cache_bytes = bytes_a + atlas_bytes(&table_b);
+    let cache = Arc::new(AtlasCache::new(device.clone(), queue.clone(), cache_bytes));
+    let size = GridSize::new(2, 2);
+    let output = texture(&device, size);
+    let frame_a = frame(&table_a, size, &budget, &token);
+    let frame_b = frame(&table_b, size, &budget, &token);
+    assert_eq!(frame_a.cells(), frame_b.cells());
+
+    for (table, frame, revision, is_hit) in [
+        (&table_a, &frame_a, 1, false),
+        (&table_b, &frame_b, 2, false),
+        (&table_a, &frame_a, 3, true),
+    ] {
+        let mut renderer = Renderer::new_with_cache(
+            cache.clone(),
+            table.clone(),
+            budget,
+            token.clone(),
+            DeviceStatus::new(),
+        );
+        let target = RenderTarget::texture(&output, 1, revision);
+        assert_eq!(
+            renderer.present(frame, &target),
+            Ok(PresentOutcome::Presented { suboptimal: false })
+        );
+        assert_eq!(renderer.stats().atlas_textures, u64::from(!is_hit));
+        assert_eq!(renderer.stats().atlas_cache_hits, u64::from(is_hit));
+        let (pixels, stride) = read_pixels(&device, &queue, &output);
+        compare_golden(frame, table, &pixels, stride);
+        assert_eq!(
+            cache.resident_bytes(),
+            if revision == 1 { bytes_a } else { cache_bytes }
+        );
+    }
+
+    let _ = device.poll(wgpu::Maintain::Wait);
+    assert_eq!(cache.reclaim_unused(), cache_bytes);
+    assert_eq!(cache.resident_bytes(), 0);
+}
+
 #[test]
 #[ignore = "requires a real wgpu adapter for queued atlas retirement"]
 fn queued_atlas_work_pins_cache_entry_after_renderer_drop_until_poll() {
