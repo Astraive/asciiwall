@@ -11,6 +11,7 @@ use crate::snapshots::{
     ApprovedSnapshots, NormalizedButtonEvent, NormalizedPoint, SignalKind, SnapshotCandidates,
     SnapshotCapabilities,
 };
+use crate::starfield::StarfieldGenerator;
 
 pub const MAX_RECORDED_EVENTS: usize = 65_536;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,6 +133,25 @@ impl ExportedFrame<'_, MatrixRainGenerator<'_>> {
     ///
     /// Frame metadata must agree with the font identity selected for export and the actual
     /// immutable table. Export identity and step information remain on this `ExportedFrame`.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, StarfieldGenerator<'_>> {
+    /// Snapshots the exact exported starfield step as a color-preserving ASCII frame.
+    ///
+    /// The metadata's glyph-table identity must match both the selected export identity and the
+    /// immutable table used for projection. This does not replay the simulation.
     pub fn render_ascii_frame(
         &self,
         metadata: FrameMetadata,

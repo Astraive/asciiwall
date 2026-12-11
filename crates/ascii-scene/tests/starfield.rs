@@ -9,12 +9,16 @@ mod synthetic_font {
 use std::time::Duration;
 
 use ascii_convert::{GlyphConfig, GlyphRepertoire, build_glyph_table};
-use ascii_core::{Budget, CancellationToken};
+use ascii_core::{
+    AsciiCell, Budget, BudgetKind, CancellationToken, Error, FrameMetadata, GlyphTableId,
+    MalformedReason, validate_frame,
+};
 use ascii_scene::{
     ExportContext, ExportSignalTrack, MAX_APPROVED_BUTTON_EVENTS, RecordedEvent, RecordedEventKind,
     STARFIELD_DESCRIPTOR, STARFIELD_PRESETS, SceneDimensions, SceneParameters, SceneResourceBudget,
     SceneRuntime, StarfieldConfig, StarfieldGenerator,
 };
+
 fn table() -> ascii_convert::GlyphTable {
     let font = synthetic_font::synthetic_font(false);
     let repertoire = GlyphRepertoire::new("BA ").unwrap();
@@ -81,7 +85,16 @@ fn bounds_presets_and_requested_effective_counts_are_explicit() {
     assert!(StarfieldConfig::new(20_001, 1.0, 20.0, 0).is_err());
     assert!(StarfieldConfig::new(1, f32::NAN, 20.0, 0).is_err());
     assert!(StarfieldConfig::new(1, 1.0, 0.09, 0).is_err());
-    assert!(StarfieldConfig::from_hex_rgba(10, 1.0, 20.0, "#bad").is_err());
+    assert!(StarfieldConfig::new(1, f32::INFINITY, 20.0, 0).is_err());
+    assert!(StarfieldConfig::new(1, 10.01, 20.0, 0).is_err());
+    assert!(StarfieldConfig::new(1, 1.0, f32::NAN, 0).is_err());
+    assert!(StarfieldConfig::new(1, 1.0, 100.01, 0).is_err());
+    for color in ["#bad", "#+1234567", "#1234567g", "12345678"] {
+        assert_eq!(
+            StarfieldConfig::from_hex_rgba(10, 1.0, 20.0, color),
+            Err(Error::Malformed(MalformedReason::InvalidConfiguration))
+        );
+    }
     assert_eq!(
         StarfieldConfig::ambient(),
         StarfieldConfig::from_hex_rgba(500, 0.5, 20.0, "#d8e8ffff").unwrap()
@@ -104,12 +117,8 @@ fn bounds_presets_and_requested_effective_counts_are_explicit() {
     let config = StarfieldConfig::new(20_000, 1.0, 20.0, 0xffff_ffff).unwrap();
     let scene = runtime(7, 2_000, config, &glyphs);
     assert_eq!(scene.node_id(), "starfield");
-    assert_eq!(config.requested_count(), 20_000);
-    assert_eq!(
-        config.effective_count(scene.parameters().max_particles()),
-        2_000
-    );
-    assert!(scene.resource_estimate().generator_scratch_bytes() >= 2_000);
+    assert_eq!(scene.requested_count(), 20_000);
+    assert_eq!(scene.effective_count(), 2_000);
 }
 
 #[test]
@@ -194,6 +203,143 @@ fn offline_export_pins_starfield_identity_timeline_and_cells() {
 }
 
 #[test]
+fn live_and_offline_frames_deliver_exact_srgba8_and_glyphs() {
+    let glyphs = table();
+    let config = StarfieldConfig::from_hex_rgba(500, 0.5, 20.0, "#12A4E3B7").unwrap();
+    let mut scene = runtime(0x154, 500, config, &glyphs);
+    for _ in 0..600 {
+        scene
+            .advance(Duration::from_nanos(16_666_667), &Default::default())
+            .unwrap();
+    }
+
+    let dimensions = scene.dimensions();
+    let table_id = GlyphTableId::new(*glyphs.fingerprint());
+    let metadata = FrameMetadata::new(table_id, 600, 42, 10_000_000, 16_667);
+    let budget = Budget::new(1_000_000, 0, 1_000_000);
+    let token = CancellationToken::new();
+    let frame = scene.render_ascii_frame(metadata, &budget, &token).unwrap();
+    validate_frame(
+        &frame,
+        table_id,
+        glyphs.glyphs().len() as u32,
+        &budget,
+        &token,
+    )
+    .unwrap();
+    assert_eq!(frame.size(), dimensions.grid_size());
+    assert_eq!(frame.metadata(), metadata);
+    assert_eq!(scene.simulation_step_count(), 600);
+    assert_eq!(hash(scene.frame()), 0x0f70_90f8_c4d3_4773);
+
+    let mut painted = 0;
+    for (cell, &character) in frame.cells().iter().zip(scene.frame()) {
+        assert_eq!(cell.bg_srgba8(), [0; 4]);
+        if cell.fg_srgba8() == [0; 4] {
+            assert_eq!(character, ' ');
+        } else {
+            assert_eq!(cell.fg_srgba8(), [0x12, 0xa4, 0xe3, 0xb7]);
+            assert_eq!(glyphs.glyphs()[cell.glyph() as usize].character(), character);
+            painted += 1;
+        }
+    }
+    assert!((1..dimensions.cell_count()).contains(&painted));
+
+    let exported = ExportContext::new(
+        scene.parameters(),
+        1_735_689_600_000,
+        [0xa5; 32],
+        *glyphs.fingerprint(),
+        ExportSignalTrack::IdleFallback,
+    )
+    .unwrap()
+    .execute_frame_with(
+        dimensions,
+        600,
+        &SceneResourceBudget::default(),
+        StarfieldGenerator::new("starfield", config, &glyphs),
+    )
+    .unwrap();
+    assert_eq!(
+        exported
+            .render_ascii_frame(metadata, &budget, &token)
+            .unwrap(),
+        frame
+    );
+}
+
+#[test]
+fn colored_output_enforces_font_binding_budgets_and_cancellation() {
+    let glyphs = table();
+    let config = StarfieldConfig::ambient();
+    let scene = runtime(0x154, 12, config, &glyphs);
+    let dimensions = scene.dimensions();
+    let table_id = GlyphTableId::new(*glyphs.fingerprint());
+    let metadata = FrameMetadata::new(table_id, 0, 1, 0, 16_667);
+    let other_id = GlyphTableId::new([0; 32]);
+    let wrong_metadata = FrameMetadata::new(other_id, 0, 1, 0, 16_667);
+    let mismatch = Error::Malformed(MalformedReason::GlyphTableMismatch);
+    let cells = dimensions.grid_size().cell_count();
+    let frame_bytes = cells * core::mem::size_of::<AsciiCell>() as u64;
+    let work = 2 * cells + 12;
+    let budget = Budget::new(frame_bytes, 0, work);
+    let token = CancellationToken::new();
+    assert_eq!(
+        scene.render_ascii_frame(wrong_metadata, &budget, &token),
+        Err(mismatch)
+    );
+    assert_eq!(
+        scene.render_ascii_frame(metadata, &Budget::new(frame_bytes - 1, 0, work), &token),
+        Err(Error::BudgetExceeded(BudgetKind::FrameBytes))
+    );
+    assert_eq!(
+        scene.render_ascii_frame(metadata, &Budget::new(frame_bytes, 0, work - 1), &token),
+        Err(Error::BudgetExceeded(BudgetKind::WorkUnits))
+    );
+    scene.render_ascii_frame(metadata, &budget, &token).unwrap();
+
+    let exported = ExportContext::new(
+        scene.parameters(),
+        0,
+        [0; 32],
+        *other_id.as_bytes(),
+        ExportSignalTrack::IdleFallback,
+    )
+    .unwrap()
+    .execute_frame_with(
+        dimensions,
+        0,
+        &SceneResourceBudget::default(),
+        StarfieldGenerator::new("starfield", config, &glyphs),
+    )
+    .unwrap();
+    assert_eq!(
+        exported.render_ascii_frame(metadata, &budget, &token),
+        Err(mismatch)
+    );
+    assert_eq!(
+        exported.render_ascii_frame(wrong_metadata, &budget, &token),
+        Err(mismatch)
+    );
+
+    let empty = runtime(0x154, 0, config, &glyphs);
+    assert_eq!(empty.effective_count(), 0);
+    let empty_frame = empty.render_ascii_frame(metadata, &budget, &token).unwrap();
+    assert!(
+        empty_frame
+            .cells()
+            .iter()
+            .all(|&cell| cell == AsciiCell::new(0, [0; 4], [0; 4]))
+    );
+
+    token.cancel();
+    assert_eq!(
+        scene.render_ascii_frame(metadata, &budget, &token),
+        Err(Error::Cancelled)
+    );
+}
+
+#[test]
 fn deterministic_export_replays_starfield_pointer_and_button_events() {
     let glyphs = table();
     let dimensions = SceneDimensions::new(80, 40).unwrap();
@@ -234,6 +380,22 @@ fn deterministic_export_replays_starfield_pointer_and_button_events() {
     assert_eq!(button_frame.cells(), repeated_button_frame.cells());
     assert_ne!(button_frame.cells(), pointer_frame.cells());
     assert_ne!(pointer_frame.cells(), center_frame.cells());
+    let metadata = FrameMetadata::new(
+        GlyphTableId::new(*glyphs.fingerprint()),
+        600,
+        1,
+        10_000_000,
+        16_667,
+    );
+    let output_budget = Budget::new(1_000_000, 0, 1_000_000);
+    let token = CancellationToken::new();
+    let colored = |frame: &ascii_scene::ExportedFrame<'_, StarfieldGenerator<'_>>| {
+        frame
+            .render_ascii_frame(metadata, &output_budget, &token)
+            .unwrap()
+    };
+    assert_eq!(colored(&button_frame), colored(&repeated_button_frame));
+    assert_ne!(colored(&button_frame), colored(&pointer_frame));
     let mut over_limit_track = Vec::with_capacity(MAX_APPROVED_BUTTON_EVENTS + 2);
     over_limit_track.extend_from_slice(&pointer_track);
     for _ in 0..=MAX_APPROVED_BUTTON_EVENTS {
@@ -254,23 +416,28 @@ fn deterministic_export_replays_starfield_pointer_and_button_events() {
 #[test]
 fn still_and_reduced_motion_do_not_evolve_after_initial_render() {
     let glyphs = table();
-    let config = StarfieldConfig::still();
-    let parameters = SceneParameters::new(9, 1.0, 500, 60, false).unwrap();
-    let mut scene = SceneRuntime::try_new(
-        parameters,
-        SceneDimensions::new(80, 40).unwrap(),
-        StarfieldGenerator::new("still", config, &glyphs),
-        &SceneResourceBudget::default(),
-    )
-    .unwrap();
-    let initial_hash = hash(scene.frame());
-    for _ in 0..600 {
-        scene
-            .advance(Duration::from_secs(1), &Default::default())
-            .unwrap();
+    for (config, background_motion) in [
+        (StarfieldConfig::still(), true),
+        (StarfieldConfig::ambient(), false),
+    ] {
+        let parameters = SceneParameters::new(9, 1.0, 500, 60, background_motion).unwrap();
+        let mut scene = SceneRuntime::try_new(
+            parameters,
+            SceneDimensions::new(80, 40).unwrap(),
+            StarfieldGenerator::new("starfield", config, &glyphs),
+            &SceneResourceBudget::default(),
+        )
+        .unwrap();
+        let initial_hash = hash(scene.frame());
+        for _ in 0..600 {
+            let report = scene
+                .advance(Duration::from_secs(1), &Default::default())
+                .unwrap();
+            assert!(!report.output_refreshed());
+        }
+        assert_eq!(hash(scene.frame()), initial_hash);
+        assert_eq!(scene.simulation_step_count(), 0);
     }
-    assert_eq!(hash(scene.frame()), initial_hash);
-    assert_eq!(scene.simulation_step_count(), 0);
 }
 
 #[test]
@@ -310,27 +477,42 @@ fn benchmark_27_cases_for_sixty_second_timelines() {
             for fps in [20_u64, 30, 60] {
                 let dimensions = SceneDimensions::new(columns, 120).unwrap();
                 let parameters = SceneParameters::new(0x154, 1.0, 2_000, 60, true).unwrap();
+                let budget = SceneResourceBudget::default();
                 let mut scene = SceneRuntime::try_new(
                     parameters,
                     dimensions,
                     StarfieldGenerator::new("starfield-bench", config, &glyphs),
-                    &SceneResourceBudget::default(),
+                    &budget,
                 )
                 .unwrap();
                 let calls = fps * 60;
-                let elapsed = Duration::from_nanos(1_000_000_000 / fps);
+                let capacity = scene.frame_storage_capacity();
+                let mut peak_bytes = budget.reserved_bytes();
+                let mut elapsed_ns = 0;
                 let mut samples = Vec::with_capacity(calls as usize);
-                for _ in 0..calls {
+                for call in 1..=calls {
+                    let target_ns = (call * 1_000_000_000).div_ceil(fps);
+                    let elapsed = Duration::from_nanos(target_ns - elapsed_ns);
+                    elapsed_ns = target_ns;
                     let start = Instant::now();
                     scene.advance(elapsed, &Default::default()).unwrap();
                     samples.push(start.elapsed().as_nanos());
+                    peak_bytes = peak_bytes.max(budget.reserved_bytes());
                 }
+                assert_eq!(elapsed_ns, 60_000_000_000);
+                assert_eq!(
+                    scene.simulation_step_count(),
+                    if config.speed_q16() == 0 { 0 } else { 3_600 }
+                );
+                assert_eq!(scene.effective_count(), config.effective_count(2_000));
+                assert_eq!(scene.frame_storage_capacity(), capacity);
+                assert_eq!(peak_bytes, scene.resource_estimate().total_bytes());
+                assert!(peak_bytes <= STARFIELD_DESCRIPTOR.limits.max_runtime_resource_bytes);
                 let p50 = percentile(&mut samples, 50);
                 let p95 = percentile(&mut samples, 95);
                 let p99 = percentile(&mut samples, 99);
                 println!(
-                    "SCN003_BENCH preset={preset} columns={columns} fps={fps} simulation_ns_p50={p50} simulation_ns_p95={p95} simulation_ns_p99={p99} peak_state_bytes={}",
-                    scene.resource_estimate().total_bytes()
+                    "SCN003_BENCH preset={preset} columns={columns} fps={fps} simulation_ns_p50={p50} simulation_ns_p95={p95} simulation_ns_p99={p99} peak_logical_state_bytes={peak_bytes}"
                 );
             }
         }
