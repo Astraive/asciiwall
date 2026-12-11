@@ -14,7 +14,7 @@ unloaded -> validating -> preparing -> attaching -> running
 ```
 
 Transitions are serialized by the controller. Heavy work occurs asynchronously and reports a generation-tagged result. A stale preparation cannot replace a newer requested wallpaper. Activation is transactional: validate, prepare a safe first frame, attach a hidden/ready surface, then switch. Keep the old assignment active until the new one can be shown.
-`ascii-runtime::AssignmentController` owns the portable, serialized lifecycle. `request` validates before returning a `PreparationJob`; callers execute the job on their chosen worker and submit its generation-tagged completion. A newer request or stop invalidates older completions, and stale successful output is dropped so its owned preparation resources are released.
+`ascii-runtime::AssignmentController` owns the portable, serialized lifecycle. `request` validates before returning a `PreparationJob`; callers execute the job on their chosen worker and submit its generation-tagged completion. Only a validated newer request or stop invalidates older completions; invalid input leaves pending valid work current, and stale successful output is dropped so its owned preparation resources are released.
 
 Activation is validate, prepare a safe first frame, attach it hidden/ready, then atomically switch. The previous active resource and identity remain owned until the host switch succeeds. Validation, preparation, attachment, and switch failures preserve that prior assignment. The `AssignmentHost::switch` contract requires an error result to leave the previous assignment visible; native Apply orchestration remains outside this portable module.
 

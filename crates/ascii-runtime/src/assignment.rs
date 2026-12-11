@@ -338,8 +338,8 @@ impl<A> AssignmentController<A> {
         self.active.as_ref()
     }
 
-    /// Invalidates older work, validates input, and returns a generation-tagged preparation job.
-    /// A failed validation leaves the existing active assignment and its resource untouched.
+    /// Validates before invalidating older work and returns a generation-tagged preparation job.
+    /// A failed validation leaves the existing active assignment and pending valid work untouched.
     pub fn request<H>(
         &mut self,
         input: ApplyInput<H::Input>,
@@ -351,20 +351,27 @@ impl<A> AssignmentController<A> {
         if self.state == AssignmentState::Stopping {
             return Err(ReasonCode::StopInProgress);
         }
+        let previous_state = self.state;
+        let previous_reason = self.reason;
+        self.state = AssignmentState::Validating;
+        if let Err(reason) = host.validate(&input.payload) {
+            if previous_state == AssignmentState::Preparing {
+                self.state = previous_state;
+                self.reason = previous_reason;
+            } else {
+                self.state = AssignmentState::Failed;
+                self.reason = Some(reason);
+            }
+            return Err(reason);
+        }
         let Some(generation) = self.generation.checked_next() else {
             self.state = AssignmentState::Failed;
             self.reason = Some(ReasonCode::GenerationExhausted);
             return Err(ReasonCode::GenerationExhausted);
         };
         self.generation = generation;
-        self.state = AssignmentState::Validating;
-        self.reason = None;
-        if let Err(reason) = host.validate(&input.payload) {
-            self.state = AssignmentState::Failed;
-            self.reason = Some(reason);
-            return Err(reason);
-        }
         self.state = AssignmentState::Preparing;
+        self.reason = None;
         Ok(PreparationJob { generation, input })
     }
 

@@ -228,6 +228,34 @@ fn validation_failure_keeps_the_current_assignment_and_resource() {
 }
 
 #[test]
+fn invalid_request_does_not_invalidate_older_valid_preparation() {
+    let mut controller = AssignmentController::<Active>::new();
+    let mut host = Host::default();
+    let pending = controller.request(input(1), &mut host).unwrap();
+    let pending_generation = pending.generation();
+
+    let invalid = ApplyInput {
+        assignment: assignment(2),
+        transition: SwitchTransition::UserRequested,
+        payload: Input {
+            id: 2,
+            validation_fails: true,
+        },
+    };
+    assert!(matches!(
+        controller.request(invalid, &mut host),
+        Err(ReasonCode::InvalidAssignment)
+    ));
+    assert_eq!(controller.snapshot().generation, pending_generation);
+    assert_eq!(controller.snapshot().state, AssignmentState::Preparing);
+    assert_eq!(
+        controller.complete_preparation(pending.execute(&mut host), &mut host),
+        CompletionOutcome::Committed
+    );
+    assert_eq!(controller.snapshot().active_assignment, Some(assignment(1)));
+}
+
+#[test]
 fn preparation_failure_keeps_the_current_assignment_and_resource() {
     let mut controller = AssignmentController::<Active>::new();
     let mut host = Host::default();
