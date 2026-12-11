@@ -7,6 +7,8 @@ mod supervisor;
 #[cfg(windows)]
 mod controller;
 #[cfg(windows)]
+mod job;
+#[cfg(windows)]
 mod peer;
 #[cfg(windows)]
 mod transport;
@@ -21,7 +23,9 @@ pub use envelope::{
 pub use handles::{FrameError, FrameSlots, FrameTimestampRange};
 pub use supervisor::{RestartDecision, RestartPolicy};
 #[cfg(windows)]
-pub use controller::{AuthorizedScope, Client, ControllerPipe, Handler, Progress, ServerConnection};
+pub use controller::{AuthorizedScope, Client, ControllerPipe, Handler, ServerConnection};
+#[cfg(windows)]
+pub use job::JobContext;
 #[cfg(windows)]
 pub use peer::{ControllerProcess, PeerIdentity};
 #[cfg(windows)]
@@ -57,7 +61,7 @@ impl std::fmt::Display for Error {
             Self::EntropyUnavailable => f.write_str("cannot issue an IPC session ID"),
             Self::Disconnected => f.write_str("IPC connection disconnected"),
             Self::TimedOut => f.write_str("local IPC I/O deadline elapsed"),
-            Self::InvalidProgress => f.write_str("invalid or excessive progress"),
+            Self::InvalidProgress => f.write_str("progress must strictly increase from 0 through 99"),
             Self::InvalidNamespace => f.write_str("invalid application pipe namespace"),
             Self::InvalidExecutable => f.write_str("invalid absolute executable path or command line"),
         }

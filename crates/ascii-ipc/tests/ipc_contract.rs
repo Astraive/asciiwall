@@ -30,7 +30,7 @@ fn length_and_json_depth_are_bounded() {
 
 #[test]
 fn envelope_rejects_duplicate_fields_and_second_length() {
-    let good = br#"{"protocol_version":1,"session_id":"test","request_id":"one","generation":0,"operation":"wallpaper.status","payload":null}"#;
+    let good = br#"{"protocol_version":2,"session_id":"test","request_id":"one","generation":0,"operation":"wallpaper.status","payload":null}"#;
     decode_body::<Envelope>(good).unwrap();
     let prefix = std::str::from_utf8(&good[..good.len() - 1]).unwrap();
     for field in [",\"generation\":1}", ",\"payload_length\":1}"] {
@@ -158,11 +158,11 @@ mod windows {
     use std::os::windows::io::{AsHandle, FromRawHandle, OwnedHandle};
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
     use std::{sync::mpsc, thread};
 
-    use ascii_ipc::{AuthorizedScope, Client, ControllerPipe, ControllerProcess, Handler, Operation,
-        Outcome, OwnedHost, PeerIdentity, Progress, Rejection};
+    use ascii_ipc::{AuthorizedScope, Client, ControllerPipe, ControllerProcess, Failure, Handler,
+        JobContext, Operation, Outcome, OwnedHost, PeerIdentity, Rejection};
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
     use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, GetProcessId, OpenProcess,
@@ -178,12 +178,12 @@ mod windows {
     }
 
     struct Counter<'a> {
-        executions: u32,
+        executions: AtomicU32,
         revoked: &'a AtomicBool,
     }
 
     impl Handler for Counter<'_> {
-        fn authorize(&mut self, peer: &PeerIdentity, operation: Operation, payload: &Value) -> Result<(), Rejection> {
+        fn authorize(&self, peer: &PeerIdentity, operation: Operation, payload: &Value) -> Result<(), Rejection> {
             // SAFETY: The borrowed handle pins the actual peer process for this call.
             let pid = unsafe { GetProcessId(peer.as_handle().as_raw_handle()) };
             if pid != std::process::id() || operation != Operation::WallpaperStop
@@ -197,20 +197,22 @@ mod windows {
             Ok(())
         }
 
-        fn resolve_scope(&mut self, operation: Operation, _: &Value) -> Result<AuthorizedScope, Rejection> {
+        fn resolve_scope(&self, operation: Operation, _: &Value) -> Result<AuthorizedScope, Rejection> {
             assert_eq!(operation, Operation::WallpaperStop);
-            if self.executions != 0 {
+            if self.executions.load(Ordering::Acquire) != 0 {
                 return Err(Rejection::StaleGeneration);
             }
             Ok(AuthorizedScope { generation: 12, revision: Some(5) })
         }
 
-        fn execute(&mut self, operation: Operation, _: &Envelope, progress: &mut Progress<'_>) -> Outcome {
+        fn execute(&self, operation: Operation, _: &Envelope, job: &JobContext) -> Outcome {
             assert_eq!(operation, Operation::WallpaperStop);
-            self.executions += 1;
-            for percent in 0..16 { progress.report(percent).unwrap(); }
-            assert!(matches!(progress.report(16), Err(Error::InvalidProgress)));
-            Outcome::Succeeded { revision: Some(6), result: json!(self.executions) }
+            for percent in 0..100 { job.report_progress(percent).unwrap(); }
+            assert!(matches!(job.report_progress(99), Err(Error::InvalidProgress)));
+            assert!(matches!(job.report_progress(100), Err(Error::InvalidProgress)));
+            job.begin_commit().unwrap();
+            let executions = self.executions.fetch_add(1, Ordering::AcqRel) + 1;
+            Outcome::Succeeded { revision: Some(6), result: json!(executions) }
         }
     }
 
@@ -225,19 +227,19 @@ mod windows {
         thread::scope(|scope| {
             let revocation_policy = &revoked;
             let server = scope.spawn(move || {
-                let mut handler = Counter { executions: 0, revoked: revocation_policy };
+                let handler = Counter { executions: AtomicU32::new(0), revoked: revocation_policy };
                 {
                     let mut conn = controller.accept().unwrap();
-                    for _ in 0..6 { conn.serve_next(&mut handler).unwrap(); }
-                    assert!(conn.serve_next(&mut handler).is_err());
+                    for _ in 0..6 { conn.serve_next(&handler).unwrap(); }
+                    assert!(conn.serve_next(&handler).is_err());
                 }
                 disconnected.send(()).unwrap();
                 {
                     let mut conn = controller.accept().unwrap();
-                    for _ in 0..4 { conn.serve_next(&mut handler).unwrap(); }
-                    assert!(conn.serve_next(&mut handler).is_err());
+                    for _ in 0..4 { conn.serve_next(&handler).unwrap(); }
+                    assert!(conn.serve_next(&handler).is_err());
                 }
-                handler.executions
+                handler.executions.load(Ordering::Acquire)
             });
             let mut client = Client::connect(&namespace, &owner).unwrap();
             let mut request = client.session().request("request-1".into(), 12, Operation::WallpaperStop, Some(5), json!({"display_id":"synthetic"}));
@@ -258,7 +260,8 @@ mod windows {
             request.expected_revision = Some(5);
             let mut progress = Vec::new();
             let first = client.execute(&request, |percent| progress.push(percent)).unwrap().unwrap();
-            assert_eq!(progress, (0..16).collect::<Vec<_>>());
+            assert_eq!(progress.last().copied(), Some(99));
+            assert!(progress.windows(2).all(|pair| pair[0] < pair[1]));
             drop(client);
             reconnect.recv_timeout(Duration::from_secs(4)).unwrap();
             let mut client = Client::connect(&namespace, &owner).unwrap();
@@ -276,6 +279,146 @@ mod windows {
             assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Err(Rejection::StaleGeneration));
             drop(client);
             assert_eq!(server.join().unwrap(), 1);
+        });
+    }
+
+    #[derive(Default)]
+    struct LongJob {
+        executions: AtomicU32,
+        received: AtomicU8,
+        cleaned: AtomicBool,
+    }
+
+    impl Handler for LongJob {
+        fn authorize(&self, _: &PeerIdentity, operation: Operation, _: &Value) -> Result<(), Rejection> {
+            match operation {
+                Operation::PackageImport | Operation::JobCancel => Ok(()),
+                _ => Err(Rejection::Unauthorized),
+            }
+        }
+
+        fn resolve_scope(&self, operation: Operation, _: &Value) -> Result<AuthorizedScope, Rejection> {
+            assert_eq!(operation, Operation::PackageImport);
+            Ok(AuthorizedScope { generation: 0, revision: Some(1) })
+        }
+
+        fn execute(&self, operation: Operation, _: &Envelope, job: &JobContext) -> Outcome {
+            assert_eq!(operation, Operation::PackageImport);
+            self.executions.fetch_add(1, Ordering::AcqRel);
+            // Allow each progress point to be observed before publishing the next one. Then
+            // go silent until cancellation or disconnect. The fixture always has a finite exit.
+            let limit = Instant::now() + Duration::from_secs(15);
+            let mut sent = 0;
+            loop {
+                if let Err(reason) = job.checkpoint() {
+                    assert_eq!(job.begin_commit(), Err(reason));
+                    self.cleaned.store(true, Ordering::Release);
+                    return Outcome::Failed { reason };
+                }
+                if sent < 20 && self.received.load(Ordering::Acquire) == sent {
+                    job.report_progress(sent).unwrap();
+                    sent += 1;
+                }
+                if Instant::now() >= limit {
+                    return Outcome::Failed { reason: Failure::OperationFailed };
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    #[test]
+    fn quiet_job_remains_cancellable_after_a_full_io_timeout_and_replays_once() {
+        let namespace = format!("ascii-ipc-long-{}", std::process::id());
+        let mut controller = ControllerPipe::bind(&namespace).unwrap();
+        let owner = ControllerProcess::from_handle(process(std::process::id())).unwrap();
+        let job = LongJob::default();
+        let signal = CancellationToken::new();
+        let (quiet, wait_quiet) = mpsc::sync_channel(1);
+        let (disconnected, reconnect) = mpsc::sync_channel(1);
+        thread::scope(|scope| {
+            let handler = &job;
+            let server = scope.spawn(move || {
+                {
+                    let mut conn = controller.accept().unwrap();
+                    conn.serve_next(handler).unwrap(); // original and its in-flight cancel
+                    conn.serve_next(handler).unwrap(); // exact cancel replay
+                    assert!(conn.serve_next(handler).is_err());
+                }
+                disconnected.send(()).unwrap();
+                let mut conn = controller.accept().unwrap();
+                conn.serve_next(handler).unwrap(); // original replay
+                assert!(conn.serve_next(handler).is_err());
+            });
+            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let cancellation = &signal;
+            let requester = scope.spawn(move || {
+                wait_quiet.recv_timeout(Duration::from_secs(4)).unwrap();
+                // The worker and client are synchronised at a known quiet point. This is
+                // intentionally longer than the five-second deadline for an individual frame.
+                thread::sleep(Duration::from_millis(5_200));
+                cancellation.cancel();
+            });
+            let mut request = client.session().request("long".into(), 0, Operation::PackageImport, Some(1), Value::Null);
+            let outcome = client.execute_cancellable(&request, "cancel-long", &signal, |percent| {
+                assert_eq!(percent, job.received.fetch_add(1, Ordering::AcqRel));
+                if percent == 19 { quiet.send(()).unwrap(); }
+            }).unwrap().unwrap();
+            requester.join().unwrap();
+            assert_eq!(outcome, Outcome::Failed { reason: Failure::Cancelled });
+            assert!(job.cleaned.load(Ordering::Acquire));
+            let receipt = client.session().request("cancel-long".into(), 0, Operation::JobCancel, None, json!({"request_id":"long"}));
+            assert_eq!(
+                client.execute(&receipt, |_| unreachable!()).unwrap(),
+                Ok(Outcome::Succeeded { revision: None, result: Value::Null }),
+            );
+            drop(client);
+            reconnect.recv_timeout(Duration::from_secs(4)).unwrap();
+            let mut client = Client::connect(&namespace, &owner).unwrap();
+            request.session_id = client.session().id().into();
+            assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Ok(outcome));
+            drop(client);
+            server.join().unwrap();
+            assert_eq!(job.executions.load(Ordering::Acquire), 1);
+        });
+    }
+
+    #[test]
+    fn disconnect_stops_staging_and_journals_the_terminal_outcome_before_reconnect() {
+        let namespace = format!("ascii-ipc-job-drop-{}", std::process::id());
+        let mut controller = ControllerPipe::bind(&namespace).unwrap();
+        let owner = ControllerProcess::from_handle(process(std::process::id())).unwrap();
+        let job = LongJob::default();
+        let (disconnected, reconnect) = mpsc::sync_channel(1);
+        thread::scope(|scope| {
+            let handler = &job;
+            let server = scope.spawn(move || {
+                {
+                    let mut conn = controller.accept().unwrap();
+                    assert!(conn.serve_next(handler).is_err());
+                    assert!(handler.cleaned.load(Ordering::Acquire));
+                }
+                disconnected.send(()).unwrap();
+                let mut conn = controller.accept().unwrap();
+                conn.serve_next(handler).unwrap();
+                assert!(conn.serve_next(handler).is_err());
+            });
+            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let mut request = client.session().request("disconnect".into(), 0, Operation::PackageImport, Some(1), Value::Null);
+            let delivered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                client.execute(&request, |_| std::panic::resume_unwind(Box::new(())))
+            }));
+            assert!(delivered.is_err()); // dropping the exchange closes the pipe, without freeing the Client
+            reconnect.recv_timeout(Duration::from_secs(4)).unwrap();
+            let mut client = Client::connect(&namespace, &owner).unwrap();
+            request.session_id = client.session().id().into();
+            assert_eq!(
+                client.execute(&request, |_| unreachable!()).unwrap(),
+                Ok(Outcome::Failed { reason: Failure::Disconnected }),
+            );
+            drop(client);
+            server.join().unwrap();
+            assert_eq!(job.executions.load(Ordering::Acquire), 1);
         });
     }
 
