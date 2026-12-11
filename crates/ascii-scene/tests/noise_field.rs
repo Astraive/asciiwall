@@ -113,7 +113,7 @@ fn render(
 }
 #[test]
 fn seeded_presets_repeat_and_parameters_stay_exact_v1() {
-    assert!(NOISE_ALGORITHM.contains("v1"));
+    assert!(NOISE_ALGORITHM.contains("v2"));
     assert_eq!(
         NOISE_FIELD_DESCRIPTOR
             .parameters
@@ -190,6 +190,14 @@ fn configuration_and_internal_terrain_bounds_are_checked() {
 
     assert!(NoiseFieldConfig::from_hex_rgba(2.0, 0.2, "#ccccffff").is_ok());
     assert!(NoiseFieldConfig::from_hex_rgba(2.0, 0.2, "ccccffff").is_err());
+    assert!(NoiseFieldConfig::from_hex_rgba(2.0, 0.2, "#+1234567").is_err());
+    assert!(NoiseFieldConfig::from_hex_rgba(2.0, 0.2, "#ccccfffé").is_err());
+    assert_eq!(
+        NoiseFieldConfig::from_hex_rgba(2.0, 0.2, "#AaBbCcDd")
+            .unwrap()
+            .color_rgba(),
+        0xaabb_ccdd
+    );
 }
 fn assert_frozen(parameters: SceneParameters) {
     let table = fixture();
@@ -219,6 +227,33 @@ fn assert_frozen(parameters: SceneParameters) {
 fn zero_time_scale_and_disabled_background_motion_are_static() {
     assert_frozen(SceneParameters::new(1, 0.0, 0, 60, true).unwrap());
     assert_frozen(SceneParameters::new(1, 1.0, 0, 60, false).unwrap());
+}
+
+#[test]
+fn spatial_scale_and_integer_time_offsets_change_the_field() {
+    let table = fixture();
+    let dimensions = SceneDimensions::new(32, 16).unwrap();
+    let parameters = SceneParameters::new(1, 1.0, 0, 60, true).unwrap();
+    let make_runtime = |config| {
+        SceneRuntime::try_new(
+            parameters,
+            dimensions,
+            NoiseFieldGenerator::new(&table, config),
+            &SceneResourceBudget::default(),
+        )
+        .unwrap()
+    };
+    let mut runtime = make_runtime(NoiseFieldConfig::new(2.0, 1.0, 0).unwrap());
+    let other_scale = make_runtime(NoiseFieldConfig::new(20.0, 1.0, 0).unwrap());
+    let initial = runtime.frame().to_vec();
+    assert_ne!(initial, other_scale.frame());
+    for _ in 0..60 {
+        runtime
+            .advance(Duration::from_nanos(16_666_667), &ApprovedSnapshots::empty())
+            .unwrap();
+    }
+    assert_eq!(runtime.simulation_step_count(), 60);
+    assert_ne!(initial, runtime.frame());
 }
 
 #[test]

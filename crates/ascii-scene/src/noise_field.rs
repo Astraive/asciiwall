@@ -99,7 +99,7 @@ const DESCRIPTOR_PRESETS: &[PresetDescriptor] = &[
 ];
 pub const NOISE_FIELD_NODE_ID: &str = "builtin.noise-field.default";
 pub const NOISE_ALGORITHM: &str =
-    "value-noise-q16-v1: SplitMix64 lattice hashing, fixed-point smoothstep interpolation";
+    "value-noise-q16-v2: SplitMix64 lattice hashing, fixed-point smoothstep interpolation";
 pub const NOISE_FIELD_DESCRIPTOR: GeneratorDescriptor = GeneratorDescriptor {
     id: "builtin.noise-field",
     version: 1,
@@ -154,7 +154,7 @@ impl NoiseFieldConfig {
     pub fn from_hex_rgba(scale: f32, speed: f32, color: &str) -> Result<Self, Error> {
         let digits = color
             .strip_prefix('#')
-            .filter(|s| s.len() == 8)
+            .filter(|s| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
         let rgba = u32::from_str_radix(digits, 16)
             .map_err(|_| Error::Malformed(MalformedReason::InvalidConfiguration))?;
@@ -324,6 +324,8 @@ impl SceneGenerator for NoiseFieldGenerator<'_> {
             seed
         };
         self.phase_q16 = 0;
+        self.parallax_x_q16 = 0;
+        self.parallax_y_q16 = 0;
         self.static_motion = parameters.is_static()
             || (self.config.speed_q16 == 0 && !self.terrain.is_some_and(TerrainControls::parallax));
         Ok(())
@@ -339,9 +341,11 @@ impl SceneGenerator for NoiseFieldGenerator<'_> {
             return;
         }
         if self.config.speed_q16 > 0 {
-            self.phase_q16 = ((u128::from(context.step_index()) * u128::from(self.config.speed_q16)
-                / u128::from(context.simulation_hz())) as u32)
-                & 0xffff;
+            self.phase_q16 = time_coordinate(
+                context.step_index(),
+                self.config.speed_q16,
+                context.simulation_hz(),
+            );
         }
         if self.terrain.is_some_and(TerrainControls::parallax) {
             let point = snapshots.pointer_position();
@@ -367,11 +371,11 @@ impl SceneGenerator for NoiseFieldGenerator<'_> {
         for y in 0..dims.rows() {
             for x in 0..dims.columns() {
                 let px = offset_coordinate(
-                    (u64::from(x) * Q16 / scale).min(u64::from(u32::MAX)) as u32,
+                    spatial_coordinate(x, scale),
                     self.parallax_x_q16,
                 );
                 let py = offset_coordinate(
-                    (u64::from(y) * Q16 / scale).min(u64::from(u32::MAX)) as u32,
+                    spatial_coordinate(y, scale),
                     self.parallax_y_q16,
                 );
                 let value = sample(self.seed, px, py.wrapping_add(phase));
@@ -391,6 +395,15 @@ impl SceneGenerator for NoiseFieldGenerator<'_> {
         }
     }
 }
+// Coordinates wrap at the Q16.16 representable period, not at each lattice cell.
+fn spatial_coordinate(cell: u32, scale_q16: u64) -> u32 {
+    (u64::from(cell) * Q16 * Q16 / scale_q16) as u32
+}
+
+fn time_coordinate(step: u64, speed_q16: u32, simulation_hz: u16) -> u32 {
+    (u128::from(step) * u128::from(speed_q16) / u128::from(simulation_hz)) as u32
+}
+
 fn offset_coordinate(coordinate: u32, offset_q16: i32) -> u32 {
     (i64::from(coordinate) + i64::from(offset_q16)).clamp(0, i64::from(u32::MAX)) as u32
 }
@@ -427,7 +440,7 @@ fn lerp(a: u16, b: u16, t: u32) -> u16 {
 }
 #[cfg(test)]
 mod tests {
-    use super::{offset_coordinate, sample};
+    use super::{offset_coordinate, sample, spatial_coordinate, time_coordinate};
 
     #[test]
     fn bounded_parallax_offset_changes_the_sampled_field() {
@@ -435,5 +448,20 @@ mod tests {
         let shifted = offset_coordinate(start, 65_534);
         assert!(shifted - start <= 65_536);
         assert_ne!(sample(7, start, start), sample(7, shifted, shifted));
+    }
+
+    #[test]
+    fn q16_coordinates_preserve_units_and_wrap_only_at_the_full_period() {
+        assert_eq!(spatial_coordinate(0, 2 * 65_536), 0);
+        assert_eq!(spatial_coordinate(1, 2 * 65_536), 32_768);
+        assert_eq!(spatial_coordinate(2, 2 * 65_536), 65_536);
+        assert_eq!(spatial_coordinate(1, 65_536), 65_536);
+        assert_eq!(spatial_coordinate(1, 100 * 65_536), 655);
+        assert_eq!(spatial_coordinate(65_536, 65_536), 0);
+
+        assert_eq!(time_coordinate(59, 65_536, 60), 64_443);
+        assert_eq!(time_coordinate(60, 65_536, 60), 65_536);
+        assert_eq!(time_coordinate(61, 65_536, 60), 66_628);
+        assert_eq!(time_coordinate(60 * 65_536, 65_536, 60), 0);
     }
 }
