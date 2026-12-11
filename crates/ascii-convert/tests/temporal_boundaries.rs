@@ -85,6 +85,18 @@ fn stale_completion_cannot_roll_back_the_generation_or_erase_current_history() {
         Err(Error::Cancelled),
         "reject an older generation before applying its reset or validating its payload"
     );
+    let stale_source = TemporalFrameContext::new(7, 0, 1, 1, [9; 32], [2; 32], [3; 32]);
+    assert_eq!(
+        state.stabilize(
+            stale_source,
+            &[candidate(99, 0.0, 0.0)],
+            options(),
+            &BUDGET,
+            &token,
+        ),
+        Err(Error::Cancelled),
+        "reject a stale frame even if it would imply an automatic reset"
+    );
     assert_eq!(
         state.stabilize(
             frame(8, RAMP_NS, 1),
@@ -133,6 +145,60 @@ fn reset_matrix_cancelled_cut_still_discards_history() {
         Ok([3].as_slice()),
         "the next frame must not hold a glyph from the previous scene"
     );
+}
+
+#[test]
+fn reset_matrix_implicit_discontinuities_survive_failed_frames() {
+    let token = CancellationToken::new();
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let forward = RAMP_NS + RAMP_NS / 2;
+    let backwards = frame(7, RAMP_NS - 1, 1);
+    let changed_source = TemporalFrameContext::new(7, forward, 1, 1, [9; 32], [2; 32], [3; 32]);
+    let invalid_grid = TemporalFrameContext::new(7, forward, 0, 1, [9; 32], [2; 32], [3; 32]);
+    let candidate_payload = [candidate(2, 0.0, 0.0)];
+    let valid = candidate_payload.as_slice();
+    let small_budget = Budget::new(1, 7, 1);
+    let malformed = Error::Malformed(MalformedReason::InvalidConfiguration);
+    for (context, payload, budget, cancel, error, next_glyph) in [
+        (changed_source, valid, &BUDGET, &cancelled, Error::Cancelled, 3),
+        (
+            backwards,
+            valid,
+            &small_budget,
+            &token,
+            Error::BudgetExceeded(BudgetKind::RasterBytes),
+            3,
+        ),
+        (changed_source, &[], &BUDGET, &token, malformed, 3),
+        (invalid_grid, &[], &BUDGET, &token, malformed, 1),
+    ] {
+        let mut state = TemporalScratch::default();
+        state
+            .stabilize(
+                frame(7, RAMP_NS, 1),
+                &[candidate(1, 0.0, 0.0)],
+                options(),
+                &BUDGET,
+                &token,
+            )
+            .expect("seed original source history");
+        assert_eq!(
+            state.stabilize(context, payload, options(), budget, cancel),
+            Err(error)
+        );
+        assert_eq!(
+            state.stabilize(
+                frame(7, 2 * RAMP_NS, 1),
+                &[candidate(3, 0.0, 0.0)],
+                options(),
+                &BUDGET,
+                &token,
+            ),
+            Ok([next_glyph].as_slice()),
+            "only valid observed discontinuities may erase old history: {context:?}"
+        );
+    }
 }
 
 #[test]

@@ -161,9 +161,9 @@ impl TemporalScratch {
     /// Returns stabilized glyph IDs, or an error without publishing a partial frame.
     ///
     /// Compatible history is preserved on failure. An explicit reset from the active generation
-    /// discards history even if its frame fails. Repeated/backward timestamps, excessive gaps,
-    /// or changed frame identities also prevent reuse, with the next successful frame reseeding
-    /// history.
+    /// discards history even if its frame fails. With valid grid dimensions, repeated/backward
+    /// timestamps, excessive gaps, or changed frame identities also discard history before checking
+    /// cancellation, payload, or budgets. The next successful frame reseeds history.
     ///
     /// The raster budget must cover two `u32` glyph IDs per cell, and both buffer capacities
     /// together must fit that budget. Work is bounded per cell and polls every 256 cells and before
@@ -202,18 +202,22 @@ impl TemporalScratch {
             self.context = None;
             self.history.clear();
         }
-        if is_cancelled() {
-            return Err(Error::Cancelled);
-        }
         let count = usize::try_from(context.grid_width)
             .map_err(|_| Error::SizeOverflow)?
             .checked_mul(usize::try_from(context.grid_height).map_err(|_| Error::SizeOverflow)?)
             .ok_or(Error::SizeOverflow)?;
-        if context.grid_width == 0
-            || context.grid_height == 0
-            || count != candidates.len()
-            || count > MAX_TEMPORAL_CELLS
-        {
+        if count == 0 || count > MAX_TEMPORAL_CELLS {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        // A discontinuity in valid context metadata survives an unusable frame payload.
+        let elapsed_ns = self.compatible_elapsed(context, options);
+        if elapsed_ns.is_none() && self.context.take().is_some() {
+            self.history.clear();
+        }
+        if is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if count != candidates.len() {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
         let work = u64::try_from(count).map_err(|_| Error::SizeOverflow)?;
@@ -225,7 +229,6 @@ impl TemporalScratch {
             return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
         }
 
-        let elapsed_ns = self.compatible_elapsed(context, options);
         let stability = elapsed_ns.map_or(0.0, |elapsed| {
             options.maximum_threshold
                 * options.weight
@@ -233,8 +236,6 @@ impl TemporalScratch {
                     / TEMPORAL_HYSTERESIS_RAMP_NS as f64)
         });
         if elapsed_ns.is_none() {
-            self.context = None;
-            self.history.clear();
             if self.history.capacity() != count {
                 self.history = Vec::new();
             }
