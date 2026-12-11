@@ -13,7 +13,8 @@ pub struct CalibrationDiagnostics<'a> {
 /// Render deterministic diagnostic ASCII cells into caller-owned row-major character storage.
 ///
 /// Pointer coordinates use normalized Q0.16 values; `None` leaves the grid without a crosshair.
-/// The phase selects a row modulo grid height. This surface is separate from normal scene export.
+/// Coordinates select equal-sized cell intervals, with the inclusive maximum clamped to the last
+/// cell. The phase selects a row modulo grid height. This surface is separate from normal scene export.
 /// The output must contain exactly `dimensions.cell_count()` characters.
 pub fn render_calibration(
     dimensions: SceneDimensions,
@@ -51,10 +52,12 @@ pub fn render_calibration(
     }
 
     if let Some(pointer) = pointer {
-        let pointer_x =
-            (u64::from(pointer.x_q16()) * (columns - 1) as u64 / u64::from(u16::MAX)) as usize;
-        let pointer_y =
-            (u64::from(pointer.y_q16()) * (rows - 1) as u64 / u64::from(u16::MAX)) as usize;
+        let pointer_x = ((u64::from(pointer.x_q16()) * columns as u64 / u64::from(u16::MAX))
+            as usize)
+            .min(columns - 1);
+        let pointer_y = ((u64::from(pointer.y_q16()) * rows as u64 / u64::from(u16::MAX))
+            as usize)
+            .min(rows - 1);
         output[pointer_y * columns + pointer_x] = '+';
     }
 
@@ -128,8 +131,18 @@ mod tests {
             1,
             None,
         );
-        assert_eq!(top[1], '+');
-        assert_eq!(bottom[16], '+');
+        assert_eq!(top[2], '+');
+        assert_eq!(bottom[17], '+');
+    }
+
+    #[test]
+    fn pointer_uses_equal_cell_intervals_including_last_cell_interior() {
+        let center = render(5, 4, Some(NormalizedPoint::new(32_768, 32_768)), 3, None);
+        assert_eq!(center[12], '+');
+        let last_column = render(5, 4, Some(NormalizedPoint::new(60_000, 20_000)), 3, None);
+        assert_eq!(last_column[9], '+');
+        let last_row = render(5, 4, Some(NormalizedPoint::new(20_000, 60_000)), 1, None);
+        assert_eq!(last_row[16], '+');
     }
 
     #[test]
