@@ -910,7 +910,7 @@ unsafe fn worker_setup_and_loop(
     let mut message = MaybeUninit::<Message>::uninit();
     // Create the thread message queue before another thread can post WM_QUIT.
     unsafe { PeekMessageW(message.as_mut_ptr(), null_mut(), 0, 0, PM_REMOVE) };
-    if input_desktop_state() != InputDesktopState::Default {
+    if suspend_if_input_desktop_unavailable(shared, input_desktop_state()) {
         let _ = ready.send(Ok(thread_id));
         return Err(SESSION_SUSPENDED);
     }
@@ -1053,8 +1053,7 @@ unsafe fn worker_setup_and_loop(
     let session_notifications =
         unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) } != 0;
     let mut stop_reason = SESSION_ACTIVE;
-    if input_desktop_state() != InputDesktopState::Default {
-        mark_session_suspended(shared);
+    if suspend_if_input_desktop_unavailable(shared, input_desktop_state()) {
         stop_reason = SESSION_SUSPENDED;
         let _ = ready.send(Ok(thread_id));
     } else {
@@ -1066,8 +1065,7 @@ unsafe fn worker_setup_and_loop(
         if shared.consent.window_metadata() {
             reconcile_windows(shared);
         }
-        if input_desktop_state() != InputDesktopState::Default {
-            mark_session_suspended(shared);
+        if suspend_if_input_desktop_unavailable(shared, input_desktop_state()) {
             stop_reason = SESSION_SUSPENDED;
         }
         let _ = ready.send(Ok(thread_id));
@@ -1141,12 +1139,9 @@ unsafe fn worker_setup_and_loop(
                 let tick = unsafe { GetTickCount() };
                 if tick.wrapping_sub(last_boundary) >= INPUT_DESKTOP_POLL_MS {
                     last_boundary = tick;
-                    match input_desktop_state() {
-                        InputDesktopState::Default => {}
-                        InputDesktopState::Other | InputDesktopState::Unknown => {
-                            stop_reason = SESSION_SUSPENDED;
-                            break;
-                        }
+                    if suspend_if_input_desktop_unavailable(shared, input_desktop_state()) {
+                        stop_reason = SESSION_SUSPENDED;
+                        break;
                     }
                 }
                 if shared.consent.pointer_buttons()
@@ -1203,17 +1198,25 @@ fn mark_health(data: &mut ObserverData, health: HostHealth) {
 }
 
 fn mark_session_suspended(shared: &SharedInner) {
-    shared
-        .session_state
-        .store(SESSION_SUSPENDED, Ordering::Release);
     let mut data = lock_data(shared);
+    if shared
+        .session_state
+        .compare_exchange(
+            SESSION_ACTIVE,
+            SESSION_SUSPENDED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return;
+    }
     let now_ms = elapsed_ms(shared.started);
     clear_observations(&mut data);
-    // This worker exits on session suspension; restart requires a fresh user opt-in.
     set_consent_capability_status(
         &mut data,
         shared.consent,
-        CapabilityAvailability::Unavailable,
+        CapabilityAvailability::TemporarilyUnavailable,
         Some(CapabilityReason::SessionUnavailable),
         now_ms,
     );
@@ -1245,6 +1248,7 @@ fn process_native_queue(
             .session_boundary_uncertain
             .swap(false, Ordering::AcqRel)
     {
+        mark_session_suspended(shared);
         return Err(SESSION_SUSPENDED);
     }
     if buttons_uncertain {
@@ -1299,8 +1303,12 @@ fn process_native_queue(
                 }
             }
             NativeEvent::SessionChange { code } => match code {
-                WTS_SESSION_LOCK => return Err(SESSION_LOCKED),
+                WTS_SESSION_LOCK => {
+                    mark_session_suspended(shared);
+                    return Err(SESSION_LOCKED);
+                }
                 WTS_SESSION_LOGOFF | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
+                    mark_session_suspended(shared);
                     return Err(SESSION_SUSPENDED);
                 }
                 _ => {}
@@ -2295,6 +2303,14 @@ enum InputDesktopState {
     Unknown,
 }
 
+fn suspend_if_input_desktop_unavailable(shared: &SharedInner, state: InputDesktopState) -> bool {
+    if state == InputDesktopState::Default {
+        return false;
+    }
+    mark_session_suspended(shared);
+    true
+}
+
 fn fullscreen_overlap(rectangle: WindowRectangle, output: NativeRect) -> bool {
     let Some((width, height)) = (NativeRect {
         left: rectangle.left,
@@ -3244,57 +3260,193 @@ mod tests {
     }
 
     #[test]
-    fn session_lock_or_lost_boundary_blocks_pending_raw_input_from_public_feed() {
-        let consent = WindowsObserverConsent::disabled().approve_pointer_buttons();
-        for lost_boundary in [false, true] {
+    fn session_lock_or_lost_boundary_clears_observations_before_worker_teardown() {
+        let consent = WindowsObserverConsent::disabled()
+            .approve_pointer_buttons()
+            .approve_window_metadata()
+            .approve_desktop_click_classification();
+        let rect = NativeRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let display = monitor_identity(1, 1, rect).unwrap();
+        let owner = WindowOwner {
+            process_id: 7,
+            thread_id: 9,
+        };
+        let identity = WindowIdentity::new(1, Generation::INITIAL);
+        let buttons = PointerButtonsUpdate {
+            buttons: PointerButtons::new(PointerButtons::LEFT).unwrap(),
+            observed_at_ms: 1,
+        };
+        for (session_change, lost_boundary) in [
+            (Some(WTS_SESSION_LOCK), false),
+            (Some(WTS_SESSION_LOGOFF), false),
+            (Some(WTS_CONSOLE_DISCONNECT), false),
+            (Some(WTS_REMOTE_DISCONNECT), false),
+            (None, true),
+        ] {
             let shared = test_shared(consent);
             let context = CallbackContext {
                 shared: Arc::clone(&shared),
                 native_events: RefCell::new(NativeQueue::new()),
             };
             {
-                let mut queue = context.native_events.borrow_mut();
-                if lost_boundary {
-                    queue.session_boundary_uncertain = true;
-                } else {
-                    queue.push(NativeEvent::SessionChange {
-                        code: WTS_SESSION_LOCK,
-                    });
-                }
-                queue.push(NativeEvent::RawInput {
-                    button_flags: RI_MOUSE_LEFT_BUTTON_DOWN,
-                    message_time: 1,
-                    position: None,
+                let mut data = lock_data(&shared);
+                data.position = Some(PointerPosition {
+                    display,
+                    x: 12,
+                    y: 34,
+                    observed_at_ms: 1,
                 });
+                data.buttons = Some(buttons);
+                data.windows[0] = Some(test_window_record(0x100, owner, identity));
+                data.outputs[0] = Some(OutputRecord {
+                    handle: 1,
+                    rect,
+                    identity: display,
+                });
+                data.click_events.push(DesktopClickObservation {
+                    position: PointerPosition {
+                        display,
+                        x: 12,
+                        y: 34,
+                        observed_at_ms: 1,
+                    },
+                    button: PointerButtons::LEFT,
+                    hit: DesktopHitClassification::EmptyWallpaper,
+                    observed_at_ms: 1,
+                });
+                publish_feed(&mut data, FeedEvent::PointerButtons(buttons));
+                if lost_boundary {
+                    shared
+                        .session_boundary_uncertain
+                        .store(true, Ordering::Release);
+                } else {
+                    context
+                        .native_events
+                        .borrow_mut()
+                        .push(NativeEvent::SessionChange {
+                            code: session_change.unwrap(),
+                        });
+                }
+                context
+                    .native_events
+                    .borrow_mut()
+                    .push(NativeEvent::RawInput {
+                        button_flags: RI_MOUSE_LEFT_BUTTON_DOWN,
+                        message_time: 1,
+                        position: None,
+                    });
             }
 
             assert_eq!(
                 process_native_queue(&shared, &context, false),
-                Err(if lost_boundary {
-                    SESSION_SUSPENDED
-                } else {
+                Err(if session_change == Some(WTS_SESSION_LOCK) {
                     SESSION_LOCKED
+                } else {
+                    SESSION_SUSPENDED
                 })
+            );
+            assert_eq!(
+                shared.session_state.load(Ordering::Acquire),
+                SESSION_SUSPENDED
             );
             {
                 let mut data = lock_data(&shared);
+                assert!(data.position.is_none());
                 assert!(data.buttons.is_none());
+                assert!(data.windows.iter().all(Option::is_none));
+                assert!(data.outputs.iter().all(Option::is_none));
+                assert_eq!(data.click_events.drain().len, 0);
                 assert!(
-                    !data.events.drain().iter().any(|event| matches!(
-                        event,
-                        HostEvent::Feed(FeedEvent::PointerButtons(_))
-                    ))
+                    !data
+                        .events
+                        .drain()
+                        .iter()
+                        .any(|event| matches!(event, HostEvent::Feed(_)))
                 );
             }
+            // The worker's error path also marks the boundary; it must remain idempotent.
             mark_session_suspended(&shared);
+        }
+    }
+
+    #[test]
+    fn non_default_input_desktop_clears_observations_before_teardown() {
+        let consent = WindowsObserverConsent::disabled()
+            .approve_pointer_buttons()
+            .approve_window_metadata()
+            .approve_desktop_click_classification();
+        let rect = NativeRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let display = monitor_identity(1, 1, rect).unwrap();
+        let owner = WindowOwner {
+            process_id: 7,
+            thread_id: 9,
+        };
+        let buttons = PointerButtonsUpdate {
+            buttons: PointerButtons::new(PointerButtons::LEFT).unwrap(),
+            observed_at_ms: 1,
+        };
+        for state in [InputDesktopState::Other, InputDesktopState::Unknown] {
+            let shared = test_shared(consent);
+            {
+                let mut data = lock_data(&shared);
+                data.position = Some(PointerPosition {
+                    display,
+                    x: 12,
+                    y: 34,
+                    observed_at_ms: 1,
+                });
+                data.buttons = Some(buttons);
+                data.windows[0] = Some(test_window_record(
+                    0x100,
+                    owner,
+                    WindowIdentity::new(1, Generation::INITIAL),
+                ));
+                data.outputs[0] = Some(OutputRecord {
+                    handle: 1,
+                    rect,
+                    identity: display,
+                });
+                data.click_events.push(DesktopClickObservation {
+                    position: PointerPosition {
+                        display,
+                        x: 12,
+                        y: 34,
+                        observed_at_ms: 1,
+                    },
+                    button: PointerButtons::LEFT,
+                    hit: DesktopHitClassification::EmptyWallpaper,
+                    observed_at_ms: 1,
+                });
+                publish_feed(&mut data, FeedEvent::PointerButtons(buttons));
+            }
+
+            assert!(suspend_if_input_desktop_unavailable(&shared, state));
+            assert_eq!(
+                shared.session_state.load(Ordering::Acquire),
+                SESSION_SUSPENDED
+            );
             let mut data = lock_data(&shared);
+            assert!(data.position.is_none());
             assert!(data.buttons.is_none());
+            assert!(data.windows.iter().all(Option::is_none));
+            assert!(data.outputs.iter().all(Option::is_none));
+            assert_eq!(data.click_events.drain().len, 0);
             assert!(
                 !data
                     .events
                     .drain()
                     .iter()
-                    .any(|event| matches!(event, HostEvent::Feed(FeedEvent::PointerButtons(_))))
+                    .any(|event| matches!(event, HostEvent::Feed(_)))
             );
         }
     }

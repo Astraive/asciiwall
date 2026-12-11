@@ -50,6 +50,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - [WND-002] Require an active Windows session and the default input desktop before attaching or resuming wallpaper. Retire leases before refreshing expired connectivity and recheck the session during attachment. Only explicit WTS lock/unlock notifications supply lock observations, and reconciliation preserves their original timestamps. Retain desired displays through disconnect and retry a failed resume enumeration before issuing replacement leases. Native RDP lifecycle acceptance remains pending.
+- [WND-003] Gate passive desktop observations on a confirmed default input desktop and clear cached pointer, button, window, output, click, and feed data before suspending on session lock/logoff/disconnect, uncertain session boundaries, or an unknown/non-default input desktop. Observer worker teardown follows the fail-closed transition; Windows-native lifecycle acceptance remains **NOT RUN**.
 - [COR-009] Continue cache eviction past lock-blocked entries sharing an LRU tick; test identity
   changes for every GPU uniform independently.
 - [COR-009] Reject symlink output destinations and retain dangling recovery paths; roll back
