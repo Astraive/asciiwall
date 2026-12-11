@@ -61,8 +61,8 @@ pub struct WebpCapabilities {
 
 /// Returns the capabilities of this exact `ascii-media` build.
 ///
-/// APNG supports the documented 8-bit participating-default subset, and GIF frames are decoded
-/// with bounded full-canvas composition. 16-bit/separate-default APNG and animated WebP remain
+/// APNG supports the documented 8-bit subset, including a separate default image, and GIF frames
+/// are decoded with bounded full-canvas composition. 16-bit APNG and animated WebP remain
 /// unavailable. WebP is recognized only for safe format/animation classification; all pixel
 /// decoding remains disabled because pinned `image-webp` lossless Huffman groups exceed the memory
 /// ledger.
@@ -74,7 +74,7 @@ pub const fn image_capabilities() -> ImageCapabilities {
             animated: true,
             apng_8bit: true,
             apng_16bit: false,
-            apng_separate_default_image: false,
+            apng_separate_default_image: true,
         },
         jpeg: JpegCapabilities {
             baseline: true,

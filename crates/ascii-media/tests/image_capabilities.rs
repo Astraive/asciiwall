@@ -85,7 +85,7 @@ fn reports_only_variants_implemented_by_this_build() {
     assert!(capabilities.png.animated);
     assert!(capabilities.png.apng_8bit);
     assert!(!capabilities.png.apng_16bit);
-    assert!(!capabilities.png.apng_separate_default_image);
+    assert!(capabilities.png.apng_separate_default_image);
     assert!(capabilities.jpeg.baseline);
     assert!(!capabilities.gif.still);
     assert!(capabilities.gif.animated);

@@ -227,8 +227,14 @@ fn decode_apng_snapshot(
     let canvas_pixels = u64::from(header.width)
         .checked_mul(u64::from(header.height))
         .ok_or(Error::SizeOverflow)?;
+    // Include one full default image, even when it does not participate.
     let frame_work = canvas_pixels
-        .checked_mul(u64::try_from(frame_count).map_err(|_| Error::SizeOverflow)?)
+        .checked_mul(
+            u64::try_from(frame_count)
+                .map_err(|_| Error::SizeOverflow)?
+                .checked_add(1)
+                .ok_or(Error::SizeOverflow)?,
+        )
         .and_then(|work| work.checked_mul(4))
         .ok_or(Error::SizeOverflow)?;
     let work_units = encoded_bytes
@@ -283,13 +289,23 @@ fn decode_apng_snapshot(
         return Err(Error::Unsupported(UnsupportedReason::SampleDepth));
     }
 
+    // A separate default image is not an animation frame and must not seed the
+    // animation canvas. Decode it for validation, then start from transparency.
+    let separate_default = reader.info().frame_control().is_none();
+    if separate_default {
+        check_cancel(cancel)?;
+        reader
+            .next_frame(&mut raw)
+            .map_err(|error| map_png_error(error, cancel))?;
+    }
+
     let mut frames = Vec::with_capacity(frame_count);
     let mut pending_disposal: Option<PendingApngDisposal> = None;
     for frame_index in 0..frame_count {
         if is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let control = if frame_index == 0 {
+        let control = if frame_index == 0 && !separate_default {
             reader.info().frame_control().copied()
         } else {
             Some(

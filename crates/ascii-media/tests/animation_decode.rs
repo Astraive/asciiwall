@@ -105,6 +105,74 @@ fn partial_rect_previous_apng(play_count: u32) -> Vec<u8> {
 }
 
 #[test]
+fn separate_default_apng_starts_animation_on_transparent_canvas() {
+    const SETTINGS: &str = "png=0.18.0;canvas=2x1;rgba8;separate_default=[10,20,30,255,10,20,30,255];frames=2;frame0=rect(1,0,1,1):[255,0,0,255],source,delay=1/100;frame1=rect(0,0,1,1):[0,255,0,255],source,delay=1/100;plays=1";
+    assert_sha256(
+        SETTINGS.as_bytes(),
+        "46aa5e367368baa1ef7e7d8827122c3e8678937893d0ac1ba726155d80862df1",
+    );
+    let mut encoded = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut encoded, 2, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_animated(2, 1).unwrap();
+        encoder.set_sep_def_img(true).unwrap();
+        encoder.validate_sequence(true);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&[10, 20, 30, 255, 10, 20, 30, 255])
+            .unwrap();
+        writer.set_frame_dimension(1, 1).unwrap();
+        writer.set_frame_position(1, 0).unwrap();
+        writer.set_frame_delay(1, 100).unwrap();
+        writer.set_blend_op(png::BlendOp::Source).unwrap();
+        writer.write_image_data(&[255, 0, 0, 255]).unwrap();
+        writer.reset_frame_position().unwrap();
+        writer.set_frame_dimension(1, 1).unwrap();
+        writer.write_image_data(&[0, 255, 0, 255]).unwrap();
+        writer.finish().unwrap();
+    }
+    println!(
+        "separate-default APNG fixture_sha256={:x}",
+        Sha256::digest(&encoded)
+    );
+    let resources = DecodeResources::new(1, 1 << 20);
+    let animation = decode_animation(
+        &mut Cursor::new(&encoded),
+        &limits(resources.clone()),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(animation.loops(), AnimationLoops::Finite(1));
+    assert_eq!(animation.frames().len(), 2);
+    assert_eq!(animation.loop_duration(), Duration::from_millis(20));
+    assert_eq!(
+        animation.frames()[0].image().pixels(),
+        &[0, 0, 0, 0, 255, 0, 0, 255]
+    );
+    assert_eq!(
+        animation.frames()[1].image().pixels(),
+        &[0, 255, 0, 255, 255, 0, 0, 255]
+    );
+    drop(animation);
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+    assert_eq!(resources.active_decodes(), 0);
+
+    encoded.truncate(encoded.len() - 5);
+    assert!(
+        decode_animation(
+            &mut Cursor::new(&encoded),
+            &limits(resources.clone()),
+            &CancellationToken::new(),
+        )
+        .is_err()
+    );
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+    assert_eq!(resources.active_decodes(), 0);
+}
+
+#[test]
 fn apng_subframes_compose_full_canvas_and_share_a_bounded_timeline() {
     let resources = DecodeResources::new(1, 1 << 20);
     let encoded = partial_rect_previous_apng(2);
