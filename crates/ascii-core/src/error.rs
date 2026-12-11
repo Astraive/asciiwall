@@ -36,8 +36,18 @@ pub enum UnsupportedReason {
     AlphaMode,
     /// The input requires a format or feature this API does not support.
     UnsupportedFormat,
-    /// The requested glyph is not present in the selected font.
+}
+/// A glyph-specific single-cell validation failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GlyphFailureReason {
+    /// The scalar is outside the strict supported repertoire.
+    UnsupportedScalar,
+    /// The scalar appears more than once in the repertoire.
+    DuplicateScalar,
+    /// The selected font has no direct glyph for this scalar.
     GlyphUnavailable,
+    /// The measured glyph advance exceeds the configured cell width.
+    MultiCellMetrics,
 }
 
 /// The bounded resource that was exhausted.
@@ -78,12 +88,32 @@ pub enum Error {
     PermissionDenied,
     /// A required external asset was not available.
     MissingAsset,
+    /// A repertoire or font glyph failure, including the offending Unicode scalar.
+    Glyph {
+        /// The scalar rejected by the single-cell contract.
+        character: char,
+        /// Why the scalar or its selected-font metrics failed validation.
+        reason: GlyphFailureReason,
+    },
     /// A required device or service is temporarily unavailable.
     TemporarilyUnavailable,
 }
 impl core::fmt::Display for Error {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::Glyph { character, reason } => {
+                let reason = match reason {
+                    GlyphFailureReason::UnsupportedScalar => {
+                        "is outside the supported repertoire"
+                    }
+                    GlyphFailureReason::DuplicateScalar => "appears more than once in the repertoire",
+                    GlyphFailureReason::GlyphUnavailable => "is not present in the selected font",
+                    GlyphFailureReason::MultiCellMetrics => {
+                        "exceeds the configured cell width"
+                    }
+                };
+                write!(formatter, "glyph U+{:04X} {reason}", *character as u32)
+            }
             Self::Malformed(_) => formatter.write_str("malformed input"),
             Self::Unsupported(UnsupportedReason::ColorDescription) => formatter.write_str(
                 "unsupported color profile: provide SDR sRGB input; HDR tone mapping and wide-gamut conversion are not supported",
