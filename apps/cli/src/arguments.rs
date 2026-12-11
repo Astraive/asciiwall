@@ -3,7 +3,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use ascii_convert::GlyphRepertoire;
+use ascii_convert::{
+    EncodedSrgb, GlyphRepertoire, LinearRgb, OutputEncoding, decode_srgb, encode_output,
+};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::diagnostic::CliError;
@@ -68,6 +70,12 @@ pub struct ConvertArgs {
     /// (capability error, exit 4).
     #[arg(long, value_enum, default_value = "mono")]
     pub color: Color,
+    /// sRGB foreground for density matching, as RRGGBB (used by ANSI output).
+    #[arg(long, value_name = "RRGGBB")]
+    pub foreground: Option<String>,
+    /// sRGB background for density matching, as RRGGBB (used by ANSI output).
+    #[arg(long, value_name = "RRGGBB")]
+    pub background: Option<String>,
     /// Output format; inferred from .txt, .ans/.ansi, or .png. PNG is recognized but
     /// unavailable (capability error, exit 4).
     #[arg(long, value_enum)]
@@ -247,6 +255,7 @@ impl ConvertArgs {
                 ));
             }
         };
+        self.density_colors()?;
 
         if self.ansi_palette.is_some() && format != Format::Ansi {
             return Err(CliError::usage(
@@ -259,6 +268,41 @@ impl ConvertArgs {
         })?;
         Ok((format, repertoire))
     }
+
+    pub(crate) fn density_colors(&self) -> Result<(LinearRgb, LinearRgb), CliError> {
+        let foreground = parse_srgb_hex(self.foreground.as_deref().unwrap_or("FFFFFF"))?;
+        let background = parse_srgb_hex(self.background.as_deref().unwrap_or("000000"))?;
+        if foreground.luminance().value() == background.luminance().value()
+            || encode_output(foreground, OutputEncoding::Srgb8).channels()
+                == encode_output(background, OutputEncoding::Srgb8).channels()
+        {
+            return Err(CliError::validation(
+                "foreground and background must be visually distinct",
+            ));
+        }
+        Ok((foreground, background))
+    }
+}
+
+fn parse_srgb_hex(value: &str) -> Result<LinearRgb, CliError> {
+    let digits = value.strip_prefix('#').unwrap_or(value);
+    if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(CliError::validation(
+            "foreground and background must use six-digit sRGB hex colors",
+        ));
+    }
+    let channel = |range| {
+        u8::from_str_radix(&digits[range], 16)
+            .map(|value| f64::from(value) / 255.0)
+            .map_err(|_| {
+                CliError::validation("foreground and background must use six-digit sRGB hex colors")
+            })
+    };
+    let encoded =
+        EncodedSrgb::new(channel(0..2)?, channel(2..4)?, channel(4..6)?).map_err(|_| {
+            CliError::validation("foreground and background must use six-digit sRGB hex colors")
+        })?;
+    Ok(decode_srgb(encoded))
 }
 
 #[cfg(windows)]

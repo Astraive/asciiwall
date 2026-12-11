@@ -396,10 +396,12 @@ fn execute(
     progress(verbose, "matching image density");
     let columns = std::num::NonZeroU32::new(request.columns)
         .ok_or_else(|| CliError::validation("columns must be positive"))?;
-    let converted = convert::monochrome_density(
+    let colors = request.density_colors()?;
+    let converted = convert::monochrome_density_with_colors(
         decoded.view(),
         &glyphs,
         columns,
+        colors,
         &budget,
         &normalized_raster_resources,
         cancellation,
@@ -718,6 +720,8 @@ mod tests {
             matcher: Matcher::Density,
             charset: " .".to_owned(),
             color: Color::Mono,
+            foreground: None,
+            background: None,
             format: Some(Format::Txt),
             ansi_palette: None,
             overwrite: false,

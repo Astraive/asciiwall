@@ -22,13 +22,34 @@ pub fn monochrome_density(
     resources: &NormalizedRasterResources,
     cancellation: &CancellationToken,
 ) -> Result<DensityConversion, DensityConversionError> {
+    monochrome_density_with_colors(
+        input,
+        glyphs,
+        columns,
+        (LinearRgb::WHITE, LinearRgb::BLACK),
+        budget,
+        resources,
+        cancellation,
+    )
+}
+
+/// Converts a decoded raster using an explicit foreground/background color pair.
+pub fn monochrome_density_with_colors(
+    input: RasterFrameView<'_>,
+    glyphs: &GlyphTable,
+    columns: NonZeroU32,
+    colors: (LinearRgb, LinearRgb),
+    budget: &Budget,
+    resources: &NormalizedRasterResources,
+    cancellation: &CancellationToken,
+) -> Result<DensityConversion, DensityConversionError> {
     let metadata = FrameMetadata::new(GlyphTableId::new(*glyphs.fingerprint()), 0, 0, 0, 0);
     let settings = ConversionSettings::new(
         GridSizing::columns(columns.get()),
         metadata,
         cancellation,
-        LinearRgb::WHITE,
-        LinearRgb::BLACK,
+        colors.0,
+        colors.1,
     )?;
     convert_density_detailed(input, glyphs, &settings, budget, resources)
 }

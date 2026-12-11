@@ -825,6 +825,56 @@ fn shared_decoder_density_and_text_ansi_export_are_wired_end_to_end() {
     );
     assert_eq!(fs::read(&png_path).unwrap(), b"preserve this output");
 }
+
+#[test]
+fn explicit_density_colors_are_srgb_encoded_for_ansi() {
+    let dir = tempfile::tempdir().unwrap();
+    let source_path = dir.path().join("source.png");
+    let font_path = dir.path().join("font.ttf");
+    fs::write(&source_path, RIGHTS_CLEARED_PNG).unwrap();
+    fs::write(&font_path, synthetic_font::synthetic_font(false)).unwrap();
+
+    let output = run([
+        OsStr::new("--quiet"),
+        OsStr::new("convert"),
+        source_path.as_os_str(),
+        OsStr::new("--font"),
+        font_path.as_os_str(),
+        OsStr::new("--charset"),
+        OsStr::new(" AB"),
+        OsStr::new("--columns"),
+        OsStr::new("12"),
+        OsStr::new("--format"),
+        OsStr::new("ansi"),
+        OsStr::new("--foreground"),
+        OsStr::new("#808080"),
+        OsStr::new("--background"),
+        OsStr::new("#404040"),
+        OsStr::new("--output"),
+        OsStr::new("-"),
+    ]);
+    assert_eq!(
+        status(&output),
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let ansi = String::from_utf8(output.stdout).unwrap();
+    assert!(ansi.starts_with("\x1b[0m\x1b[38;2;128;128;128;48;2;64;64;64m"));
+
+    let invalid = run([
+        OsStr::new("convert"),
+        source_path.as_os_str(),
+        OsStr::new("--format"),
+        OsStr::new("txt"),
+        OsStr::new("--foreground"),
+        OsStr::new("red"),
+        OsStr::new("--output"),
+        OsStr::new("-"),
+    ]);
+    assert_eq!(status(&invalid), 3);
+    assert!(invalid.stdout.is_empty());
+}
 #[test]
 fn ansi_palette_option_selects_shared_export_palette() {
     let dir = tempfile::tempdir().unwrap();
