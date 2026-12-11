@@ -586,9 +586,11 @@ impl<'a> ValidatedRasterFrameView<'a> {
 
 /// Validates raster metadata, stride, accessible extent, budgets, and cancellation without copying.
 ///
-/// This portable contract currently accepts top-down, 8-bit Gray/RGB/RGBA data with sRGB
-/// primaries and transfer. The exact required extent is `(height - 1) * row_stride + row_bytes`;
-/// unused padding after the last row is not required, and any trailing backing bytes are allowed.
+/// This portable contract accepts top-down, 8-bit Gray/RGB/RGBA data with sRGB or unknown
+/// primaries/transfer metadata. Explicit unsupported known profiles remain rejected; unknown profile
+/// fields are retained unchanged for the caller's color policy to interpret. The exact required
+/// extent is `(height - 1) * row_stride + row_bytes`; unused padding after the last row is not
+/// required, and any trailing backing bytes are allowed.
 pub fn validate_raster_frame<'a>(
     view: RasterFrameView<'a>,
     budget: &Budget,
@@ -610,8 +612,13 @@ pub fn validate_raster_frame<'a>(
         | (PixelChannels::Rgba, AlphaMode::Straight | AlphaMode::Premultiplied) => {}
         _ => return Err(Error::Unsupported(UnsupportedReason::AlphaMode)),
     }
-    if view.color.primaries != ColorPrimaries::Srgb || view.color.transfer != TransferFunction::Srgb
-    {
+    if !matches!(
+        view.color.primaries,
+        ColorPrimaries::Srgb | ColorPrimaries::Other(_)
+    ) || !matches!(
+        view.color.transfer,
+        TransferFunction::Srgb | TransferFunction::Other(_)
+    ) {
         return Err(Error::Unsupported(UnsupportedReason::ColorDescription));
     }
 

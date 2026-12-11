@@ -8,6 +8,7 @@ use ascii_convert::{
     DensityConversionError, FitMode, FitTransform, GlyphConfig, GlyphRepertoire, GlyphTable,
     GridSizing, LinearRgb, PatchDimensions, SamplingFilter, SamplingOptions,
     UnsupportedColorReason, build_glyph_table, convert_density, convert_density_detailed,
+    preflight_sampling,
 };
 use ascii_core::{
     AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, Error, FrameMetadata,
@@ -1496,4 +1497,320 @@ fn settings_reject_empty_geometry_and_indistinguishable_luminance() {
         )
         .is_ok()
     );
+}
+#[test]
+fn sampling_preflight_matches_conversion_and_defers_backing_validation() {
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let conversion_settings = settings(
+        &table,
+        &cancellation,
+        GridSizing::columns(1),
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    );
+    let budget = budget();
+    let preflight = preflight_sampling(raster(&[], 1, 1, 1), &table, &conversion_settings, &budget)
+        .expect("metadata and sampling geometry do not require pixel reads");
+    assert_eq!(preflight.transform().source_dimensions(), (1, 1));
+    assert!(
+        convert_density_detailed(
+            raster(&[], 1, 1, 1),
+            &table,
+            &conversion_settings,
+            &budget,
+            unlimited_raster_resources(),
+        )
+        .is_err()
+    );
+
+    let pixels = [255];
+    let preflight = preflight_sampling(
+        raster(&pixels, 1, 1, 1),
+        &table,
+        &conversion_settings,
+        &budget,
+    )
+    .expect("valid raster metadata can be preflighted");
+    let conversion = convert_density_detailed(
+        raster(&pixels, 1, 1, 1),
+        &table,
+        &conversion_settings,
+        &budget,
+        unlimited_raster_resources(),
+    )
+    .expect("preflighted source converts");
+    assert_eq!(preflight.grid_size(), conversion.frame().size());
+    assert_eq!(preflight.transform(), conversion.transform());
+    assert_eq!(
+        preflight.sampling_identity(),
+        conversion.sampling_identity()
+    );
+}
+#[test]
+fn collapsed_box_patch_sampling_uses_each_orthogonal_footprint() {
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let source_extent = 1_024_u32;
+    let pixels = (0..source_extent)
+        .map(|row| u8::try_from(row % 256).expect("fixture sample fits gray8"))
+        .collect::<Vec<_>>();
+    let patch = PatchDimensions::new(64, 64).expect("maximum patch size is valid");
+    let limits = Budget::new(8_000_000, 64_000_000, 500_000);
+    let smallest_positive = f64::from_bits(1);
+    let vertical_options = SamplingOptions::new(
+        FitMode::CustomCrop(
+            CropRect::new(0.0, 0.0, smallest_positive * 2.0, 1.0)
+                .expect("subnormal-width crop is valid"),
+        ),
+        SamplingFilter::Box,
+        Some(patch),
+    );
+    let vertical_settings = settings(
+        &table,
+        &cancellation,
+        GridSizing::fixed_pixel_surface(CELL_WIDTH, CELL_HEIGHT),
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .with_sampling(vertical_options);
+    let vertical = convert_density_detailed(
+        linear_gray_raster(&pixels, 1, source_extent, 1),
+        &table,
+        &vertical_settings,
+        &limits,
+        unlimited_raster_resources(),
+    )
+    .expect("collapsed vertical sampling stays within its footprint work bound");
+    let vertical_values = vertical
+        .patches()
+        .and_then(|patches| patches.luminance_for_cell(0))
+        .expect("vertical patch is retained");
+    for patch_y in 0..64 {
+        let first = patch_y * 16;
+        let sum = pixels[first..first + 16]
+            .iter()
+            .copied()
+            .map(u32::from)
+            .sum::<u32>();
+        let expected = f64::from(sum) / (16.0 * 255.0);
+        for patch_x in 0..64 {
+            let actual = f64::from(vertical_values[patch_y * 64 + patch_x]);
+            assert!((actual - expected).abs() <= 1.0e-6);
+        }
+    }
+
+    let horizontal_options = SamplingOptions::new(
+        FitMode::CustomCrop(
+            CropRect::new(0.0, 0.0, 1.0, smallest_positive * 2.0)
+                .expect("subnormal-height crop is valid"),
+        ),
+        SamplingFilter::Box,
+        Some(patch),
+    );
+    let horizontal_settings = settings(
+        &table,
+        &cancellation,
+        GridSizing::fixed_pixel_surface(CELL_WIDTH, CELL_HEIGHT),
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .with_sampling(horizontal_options);
+    let horizontal = convert_density_detailed(
+        linear_gray_raster(&pixels, source_extent, 1, pixels.len()),
+        &table,
+        &horizontal_settings,
+        &limits,
+        unlimited_raster_resources(),
+    )
+    .expect("collapsed horizontal sampling stays within its footprint work bound");
+    let horizontal_values = horizontal
+        .patches()
+        .and_then(|patches| patches.luminance_for_cell(0))
+        .expect("horizontal patch is retained");
+    for patch_x in 0..64 {
+        let first = patch_x * 16;
+        let sum = pixels[first..first + 16]
+            .iter()
+            .copied()
+            .map(u32::from)
+            .sum::<u32>();
+        let expected = f64::from(sum) / (16.0 * 255.0);
+        for patch_y in 0..64 {
+            let actual = f64::from(horizontal_values[patch_y * 64 + patch_x]);
+            assert!((actual - expected).abs() <= 1.0e-6);
+        }
+    }
+}
+#[test]
+fn sampling_preflight_identity_changes_with_filter_patch_and_fit() {
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let base_settings = settings(
+        &table,
+        &cancellation,
+        GridSizing::fixed_pixel_surface(CELL_WIDTH, CELL_HEIGHT),
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    );
+    let budget = budget();
+    let pixels = [0; 6];
+    let base = preflight_sampling(raster(&pixels, 2, 3, 2), &table, &base_settings, &budget)
+        .expect("default sampling preflights");
+    let nearest = preflight_sampling(
+        raster(&pixels, 2, 3, 2),
+        &table,
+        &base_settings.with_sampling(SamplingOptions::new(
+            FitMode::Contain,
+            SamplingFilter::Nearest,
+            None,
+        )),
+        &budget,
+    )
+    .expect("nearest sampling preflights");
+    let patched = preflight_sampling(
+        raster(&pixels, 2, 3, 2),
+        &table,
+        &base_settings.with_sampling(SamplingOptions::new(
+            FitMode::Contain,
+            SamplingFilter::Box,
+            Some(PatchDimensions::new(2, 2).expect("patch dimensions are valid")),
+        )),
+        &budget,
+    )
+    .expect("quality patch sampling preflights");
+    let covered = preflight_sampling(
+        raster(&pixels, 2, 3, 2),
+        &table,
+        &base_settings.with_sampling(SamplingOptions::new(
+            FitMode::Cover,
+            SamplingFilter::Box,
+            None,
+        )),
+        &budget,
+    )
+    .expect("cover sampling preflights");
+
+    assert_ne!(base.sampling_identity(), nearest.sampling_identity());
+    assert_ne!(base.sampling_identity(), patched.sampling_identity());
+    assert_ne!(base.sampling_identity(), covered.sampling_identity());
+}
+#[test]
+fn box_and_nearest_filters_compare_area_coverage_on_synthetic_patterns() {
+    const WIDTH: usize = 4;
+    const HEIGHT: usize = 6;
+    let patch = PatchDimensions::new(2, 3).expect("patch dimensions are valid");
+    let mut thin_line = [0; WIDTH * HEIGHT];
+    for row in 0..HEIGHT {
+        thin_line[row * WIDTH + 1] = u8::MAX;
+    }
+    let mut checkerboard = [0; WIDTH * HEIGHT];
+    for row in 0..HEIGHT {
+        for column in 0..WIDTH {
+            checkerboard[row * WIDTH + column] = if (row + column).is_multiple_of(2) {
+                u8::MAX
+            } else {
+                0
+            };
+        }
+    }
+    let mut text_like = [0; WIDTH * HEIGHT];
+    for (row, mask) in [0b0110_u8, 0b1001, 0b1111, 0b1001, 0b1001, 0b1001]
+        .into_iter()
+        .enumerate()
+    {
+        for column in 0..WIDTH {
+            if mask & (1_u8 << (WIDTH - 1 - column)) != 0 {
+                text_like[row * WIDTH + column] = u8::MAX;
+            }
+        }
+    }
+    let mut photo_like = [0; WIDTH * HEIGHT];
+    for row in 0..HEIGHT {
+        for column in 0..WIDTH {
+            let texture = ((column * 5 + row * 3) % 5) as i32 - 2;
+            let value = (18 + 23 * column as i32 + 31 * row as i32 + 4 * texture).clamp(0, 255);
+            photo_like[row * WIDTH + column] =
+                u8::try_from(value).expect("fixture sample fits gray8");
+        }
+    }
+    let fixtures = [
+        ("thin-line", thin_line, true),
+        ("checkerboard", checkerboard, true),
+        ("text-like", text_like, false),
+        ("photo-like", photo_like, false),
+    ];
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let base_settings = settings(
+        &table,
+        &cancellation,
+        GridSizing::fixed_pixel_surface(CELL_WIDTH, CELL_HEIGHT),
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    );
+    let limits = budget();
+
+    for (name, pixels, expects_aliasing) in fixtures {
+        let convert = |filter| {
+            let conversion_settings = base_settings.with_sampling(SamplingOptions::new(
+                FitMode::Contain,
+                filter,
+                Some(patch),
+            ));
+            convert_density_detailed(
+                linear_gray_raster(&pixels, WIDTH as u32, HEIGHT as u32, WIDTH),
+                &table,
+                &conversion_settings,
+                &limits,
+                unlimited_raster_resources(),
+            )
+            .expect("synthetic filter-comparison fixture converts")
+        };
+        let box_result = convert(SamplingFilter::Box);
+        let nearest_result = convert(SamplingFilter::Nearest);
+        assert_eq!(box_result.frame().size(), GridSize::new(1, 1));
+        assert_eq!(box_result.transform(), nearest_result.transform());
+        let box_values = box_result
+            .patches()
+            .and_then(|patches| patches.luminance_for_cell(0))
+            .expect("Box conversion retains one quality patch");
+        let nearest_values = nearest_result
+            .patches()
+            .and_then(|patches| patches.luminance_for_cell(0))
+            .expect("Nearest conversion retains one quality patch");
+        let mut largest_difference = 0.0_f32;
+        for patch_y in 0..3 {
+            for patch_x in 0..2 {
+                let index = patch_y * 2 + patch_x;
+                let source_x = patch_x * 2;
+                let source_y = patch_y * 2;
+                let area_sum = u16::from(pixels[source_y * WIDTH + source_x])
+                    + u16::from(pixels[source_y * WIDTH + source_x + 1])
+                    + u16::from(pixels[(source_y + 1) * WIDTH + source_x])
+                    + u16::from(pixels[(source_y + 1) * WIDTH + source_x + 1]);
+                let area_reference = f32::from(area_sum) / (4.0 * 255.0);
+                assert!(
+                    (box_values[index] - area_reference).abs() <= 1.0e-6,
+                    "{name} patch ({patch_x}, {patch_y}) box={}",
+                    box_values[index]
+                );
+                let nearest_reference =
+                    f32::from(pixels[(source_y + 1) * WIDTH + source_x + 1]) / 255.0;
+                assert!(
+                    (nearest_values[index] - nearest_reference).abs() <= 1.0e-6,
+                    "{name} patch ({patch_x}, {patch_y}) nearest={}",
+                    nearest_values[index]
+                );
+                largest_difference =
+                    largest_difference.max((box_values[index] - nearest_values[index]).abs());
+            }
+        }
+        if expects_aliasing {
+            assert!(
+                largest_difference >= 0.49,
+                "{name} did not expose box/nearest aliasing"
+            );
+        }
+    }
 }

@@ -23,7 +23,7 @@ pub use color_fit::{
 };
 pub use density::{
     ConversionSettings, DensityConversion, DensityConversionError, GridSizing, convert_density,
-    convert_density_detailed,
+    convert_density_detailed, preflight_sampling,
 };
 pub use font::{
     GlyphConfig, GlyphPreview, GlyphPreviewStatus, GlyphRecord, GlyphRepertoire,
@@ -38,5 +38,5 @@ pub use palette::{
 };
 pub use sampling::{
     CropRect, FitMode, FitTransform, PatchDescriptors, PatchDimensions, QualityPatches,
-    SamplingFilter, SamplingIdentity, SamplingOptions, SamplingRect,
+    SamplingFilter, SamplingIdentity, SamplingOptions, SamplingPreflight, SamplingRect,
 };
