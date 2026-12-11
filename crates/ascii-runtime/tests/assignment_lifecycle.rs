@@ -566,6 +566,66 @@ fn user_stop_has_distinct_reason_and_releases_active_resource() {
 }
 
 #[test]
+fn stop_preserves_and_updates_blockers_until_the_next_assignment() {
+    for (kind, stop_reason) in [
+        (StopKind::User, ReasonCode::UserStop),
+        (StopKind::Security, ReasonCode::SecurityStop),
+        (StopKind::Forced, ReasonCode::ForcedStop),
+    ] {
+        let mut controller = AssignmentController::<Active>::new();
+        let mut host = Host::default();
+        install_initial(&mut controller, &mut host);
+        controller.set_blocker(Blocker::SessionLocked, true);
+        let token = controller.begin_stop(kind);
+        controller.set_blocker(Blocker::DisplayOff, true);
+        assert_eq!(controller.snapshot().reason, Some(stop_reason));
+        assert!(controller.complete_stop(token));
+        controller.set_blocker(Blocker::HostUnavailable, true);
+        controller.set_blocker(Blocker::DisplayOff, false);
+        assert_eq!(controller.snapshot().reason, Some(stop_reason));
+        assert!(controller.reset_unloaded());
+        assert_eq!(controller.snapshot().reason, Some(ReasonCode::SessionLocked));
+        assert!(matches!(
+            controller.request(input(2), &mut host),
+            Err(ReasonCode::SessionLocked)
+        ));
+        controller.set_blocker(Blocker::SessionLocked, false);
+        assert!(matches!(
+            controller.request(input(2), &mut host),
+            Err(ReasonCode::HostUnavailable)
+        ));
+        controller.set_blocker(Blocker::HostUnavailable, false);
+        assert!(controller.request(input(2), &mut host).is_ok());
+    }
+}
+
+#[test]
+fn preserved_assignment_presents_during_and_after_failed_replacement() {
+    let mut controller = AssignmentController::<Active>::new();
+    let mut host = Host::default();
+    install_initial(&mut controller, &mut host);
+    let job = controller.request(input(2), &mut host).unwrap();
+    assert_eq!(
+        pause_action(controller.snapshot(), suspend_policy()),
+        Ok(PauseAction::Continue)
+    );
+    host.prepare_fails = true;
+    assert_eq!(
+        controller.complete_preparation(job.execute(&mut host), &mut host),
+        CompletionOutcome::Failed(ReasonCode::PreparationFailed)
+    );
+    let failed = controller.snapshot();
+    assert_eq!(failed.state, AssignmentState::Failed);
+    assert_eq!(failed.reason, Some(ReasonCode::PreparationFailed));
+    assert_eq!(failed.active_assignment, Some(assignment(1)));
+    assert_eq!(
+        pause_action(failed, suspend_policy()),
+        Ok(PauseAction::Continue)
+    );
+    assert_eq!(controller.snapshot(), failed);
+}
+
+#[test]
 fn soft_user_pause_during_preparation_does_not_cancel_replacement() {
     let mut controller = AssignmentController::<Active>::new();
     let mut host = Host::default();

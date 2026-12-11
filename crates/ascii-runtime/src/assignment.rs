@@ -437,18 +437,19 @@ impl<A> AssignmentController<A> {
     }
 
     /// Adds/removes runtime blockers, immediately invalidating hard-blocked preparation while
-    /// preserving any active assignment and keeping unloaded blocker reasons observable.
+    /// preserving any active assignment. Updates while stopping or detached preserve the stop
+    /// state and reason while keeping current environmental conditions for the next assignment.
     pub fn set_blocker(&mut self, blocker: Blocker, present: bool) {
+        if present {
+            self.blockers.insert(blocker);
+        } else {
+            self.blockers.remove(blocker);
+        }
         if matches!(
             self.state,
             AssignmentState::Stopping | AssignmentState::Detached
         ) {
             return;
-        }
-        if present {
-            self.blockers.insert(blocker);
-        } else {
-            self.blockers.remove(blocker);
         }
         let hard_reason = hard_blocker_reason(self.blockers);
         if self.active.is_none() {
@@ -494,7 +495,6 @@ impl<A> AssignmentController<A> {
     pub fn begin_stop(&mut self, kind: StopKind) -> StopToken {
         self.generation = self.generation.checked_next().unwrap_or(self.generation);
         self.state = AssignmentState::Stopping;
-        self.blockers = Blockers::default();
         self.reason = Some(match kind {
             StopKind::User => ReasonCode::UserStop,
             StopKind::Security => ReasonCode::SecurityStop,
@@ -517,14 +517,13 @@ impl<A> AssignmentController<A> {
         true
     }
 
-    /// Returns a fully detached controller to its initial empty state.
+    /// Returns a fully detached controller to its unloaded state, retaining current blockers.
     pub fn reset_unloaded(&mut self) -> bool {
         if self.state != AssignmentState::Detached || self.active.is_some() {
             return false;
         }
         self.state = AssignmentState::Unloaded;
-        self.reason = None;
-        self.blockers = Blockers::default();
+        self.reason = reason_for(self.blockers);
         true
     }
 }

@@ -127,7 +127,7 @@ pub fn pause_action(
         AssignmentState::Throttled => Ok(PauseAction::ThrottleRender),
         AssignmentState::Suspended => Ok(suspend_action(snapshot, suspend_policy)),
         AssignmentState::Preparing | AssignmentState::Failed
-            if snapshot.active_assignment.is_some() && !snapshot.blockers.is_empty() =>
+            if snapshot.active_assignment.is_some() =>
         {
             let mut active_snapshot = snapshot;
             active_snapshot.state = crate::assignment::state_for(snapshot.blockers);
@@ -197,18 +197,19 @@ impl ResumeClock {
     /// The returned plan preserves the source's restore-versus-realign choice. No operating-system
     /// probe or event subscription occurs here; the caller owns those operations and must invoke
     /// this method only after a successful fresh probe. A lower supplied event sequence never
-    /// reopens events already discarded or accepted in the current sequence domain.
+    /// reopens events already discarded or accepted in the current sequence domain. A regressing
+    /// timestamp leaves the prior monotonic baseline intact.
     pub fn resume_after_reprobe(
         &mut self,
         now_ns: u64,
         latest_external_event: u64,
         position: PlaybackPositionPolicy,
     ) -> ResumePlan {
-        self.baseline_ns = now_ns;
+        self.baseline_ns = self.baseline_ns.max(now_ns);
         self.event_watermark = self.event_watermark.max(latest_external_event);
         ResumePlan {
             position,
-            monotonic_baseline_ns: now_ns,
+            monotonic_baseline_ns: self.baseline_ns,
             discard_external_events_through: self.event_watermark,
         }
     }
