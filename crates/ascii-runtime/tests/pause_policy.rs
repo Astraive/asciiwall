@@ -250,6 +250,16 @@ fn regressing_tick_does_not_count_elapsed_time_twice() {
 }
 
 #[test]
+fn regressing_resume_does_not_replay_previously_accounted_time() {
+    let mut clock = ResumeClock::new(100, 0, NonZeroU64::new(100).unwrap());
+    assert_eq!(clock.tick_delta_ns(120), 20);
+    let plan = clock.resume_after_reprobe(110, 0, PlaybackPositionPolicy::RealignToClock);
+    assert_eq!(plan.monotonic_baseline_ns, 120);
+    assert_eq!(clock.tick_delta_ns(120), 0);
+    assert_eq!(clock.tick_delta_ns(125), 5);
+}
+
+#[test]
 fn non_pause_lifecycle_states_are_not_misreported_as_running() {
     let snapshot = snapshot(AssignmentState::Preparing, Blockers::default(), None);
     assert_eq!(

@@ -1263,6 +1263,32 @@ fn stop_and_reset_preserve_current_blockers_until_explicitly_cleared() {
 }
 
 #[test]
+fn preserved_assignment_presents_during_and_after_failed_replacement() {
+    let mut controller = AssignmentController::<Active>::new();
+    let mut host = Host::default();
+    install_initial(&mut controller, &mut host);
+    let job = controller.request(input(2), &mut host).unwrap();
+    assert_eq!(
+        pause_action(controller.snapshot(), suspend_policy()),
+        Ok(PauseAction::Continue)
+    );
+    host.prepare_fails = true;
+    assert_eq!(
+        controller.complete_preparation(job.execute(&mut host), &mut host),
+        CompletionOutcome::Failed(ReasonCode::PreparationFailed)
+    );
+    let failed = controller.snapshot();
+    assert_eq!(failed.state, AssignmentState::Failed);
+    assert_eq!(failed.reason, Some(ReasonCode::PreparationFailed));
+    assert_eq!(failed.active_assignment, Some(assignment(1)));
+    assert_eq!(
+        pause_action(failed, suspend_policy()),
+        Ok(PauseAction::Continue)
+    );
+    assert_eq!(controller.snapshot(), failed);
+}
+
+#[test]
 fn soft_user_pause_during_preparation_does_not_cancel_replacement() {
     let mut controller = AssignmentController::<Active>::new();
     let mut host = Host::default();
