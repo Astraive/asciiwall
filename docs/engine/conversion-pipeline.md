@@ -13,13 +13,39 @@ Image codecs supply pixels; our code owns sampling, descriptors, matching, color
 
 ## Grid geometry
 
-Let the source aspect ratio be `W/H` and the measured character-cell aspect be `cw/ch`. For a chosen column count `C`, select `R = round-half-up(C * H/W * cw/ch)` rows using exact integer arithmetic; reject a zero-row result. For a fixed pixel surface, floor width and height by the measured cell dimensions; unused right/bottom pixels stay outside the output grid. A 1920x1080 source, 240 columns and 8x16 cells produce exactly 68 rows.
+For full-raster column sizing, let the source aspect ratio be `W/H` and the measured character-cell aspect be `cw/ch`; for a chosen column count `C`, select `R = round-half-up(C * H/W * cw/ch)` rows using exact integer arithmetic and reject a zero-row result. Custom-crop column sizing uses the selected crop's aspect instead of the full raster. For a fixed pixel surface, floor width and height by the measured cell dimensions; unused right/bottom pixels stay outside the output grid and transform. A 1920x1080 source, 240 columns and 8x16 cells produce exactly 68 rows.
 
-Measure actual glyph advance and line height; do not assume characters are square. Font changes can alter grid geometry and invalidate descriptor/cache data. Crop and fit transformations used by conversion must be the same transforms used for pointer mapping and previews.
+Measure actual glyph advance and line height; do not assume characters are square. Font changes can alter grid geometry and invalidate descriptor/cache data. One published fit transform maps source and display pixel-edge coordinates for conversion, preview consumers, and pointer consumers; contain letterboxes and source points outside cover/custom-crop regions are explicitly rejected by the inverse mapping.
 
 ## Analysis stages
 
-Normalize orientation, alpha interpretation, color transfer, and range first. Box sampling keeps subinterval starts and positive spans separate, then measures pixel overlap relative to the crop's integer source-pixel origin; narrow quality-patch subdivisions therefore remain distinct at large or fractional crop origins. Overlap is normalized independently per axis before multiplication, so subnormal footprints do not require representable absolute 2D area. Transparent pixels and contain letterboxes composite against the configured background. Nearest sampling chooses the pixel containing the inverse-mapped sample center using floor boundaries, with exact source right/bottom edges assigned to the final pixel. Quality modes may retain bounded sub-cell luminance patches and gradient descriptors; those dimensions belong in the cache identity.
+Normalize orientation, alpha interpretation, color transfer, and range first; apply the shared contain/cover/custom-crop transform next, before any artistic adjustment. Box sampling is the explainable baseline and integrates normalized pixel-square overlap weights over each actual destination-cell or subcell footprint in linear light. To preserve narrow quality-patch subdivisions at large or fractional crop origins, keep subinterval starts and positive spans separate and measure pixel overlap relative to the crop's integer source-pixel origin. Normalize overlap independently per axis before multiplication so subnormal footprints do not require representable absolute 2D area. Fractional source-pixel edges contribute proportionally; areas outside a contain content rectangle contribute the configured background, and crop right/bottom edges are exclusive. No sample reads outside the normalized source. Nearest sampling chooses the pixel containing the inverse-mapped sample center using floor boundaries, with exact source right/bottom edges assigned to the final pixel; CNV-003 proposes no alternate reconstruction filter.
+
+Optional quality patches contain validated row-major per-cell linear-luminance samples (each dimension 1–64, at most 4096 values per cell) and mean-luminance/mean-absolute finite-difference descriptors. The stable sampling identity includes resolved source/display geometry, grid and cell dimensions, filter, and patch dimensions. The aggregate operation preflights normalized/input/patch byte bounds and total normalization, matching, sampling, patch-initialization/descriptor, and frame-validation work before allocating patch or output storage.
+
+`ascii_convert::preflight_sampling` returns the resolved grid, fit transform, and sampling identity
+before conversion, so a caller can include the identity in a prospective cache lookup. It shares
+density conversion's early checks for cancellation, glyph-table identity and count, raster
+dimensions, orientation, format, alpha and color metadata, row-stride and extent arithmetic, fit
+geometry, and per-operation frame-byte, aggregate raster-byte, and work limits.
+
+Preflight does not read pixel contents, reserve shared normalized-raster resources, or allocate
+conversion output. Normalization still checks the actual backing length, normalized allocation
+layout, and pixel values, and reserves shared resources. Conversion performs sampling, matching,
+and final frame validation. Sampling identity is only one component of a
+[conversion cache key](../architecture/storage-and-cache.md#cache-identity); it does not identify
+source contents, glyphs, colors, or pipeline versions.
+
+`ascii_runtime::RasterToAsciiConsumer` accepts shared fit and filter settings and explicitly rejects
+quality-patch requests because it does not retain or account for their buffers. It retains the
+transform and sampling identity from the actual density conversion on `ConvertedFrame`. Consumers
+can call
+`output.transform().map_display_to_source(x, y)` with grid-local pixel-edge coordinates to map a
+point back to the orientation-normalized source. The mapping rejects contain letterboxes and
+unused right/bottom pixels on a fixed surface. The wrapper still holds the acknowledged source
+lease and output-cell memory permit until drop. Its descriptor keeps the exact nanosecond
+timestamp; the ASCII frame uses truncated microseconds and zero duration, since the descriptor has
+no duration.
 
 A fast mode uses calibrated glyph coverage. A quality mode shortlists masks by coverage and edge orientation, then minimizes bounded reconstruction error. A contour mode emphasizes structure and intentionally discards low-contrast texture; it must not be sold as universally more faithful.
 
