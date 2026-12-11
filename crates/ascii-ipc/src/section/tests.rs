@@ -1,10 +1,11 @@
 use std::ffi::OsString;
 use std::os::windows::io::AsRawHandle;
 use std::thread;
+use std::time::Instant;
 
 use ascii_core::AssignmentId;
 use ascii_runtime::ResourceLimits;
-use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     WaitForSingleObject};
@@ -200,6 +201,52 @@ fn wrong_publication_release_retires_the_channel_instead_of_freeing_its_slot() {
 }
 
 #[test]
+fn timed_out_section_charge_survives_listener_replacement_until_its_host_exits() {
+    let name = namespace(std::process::id(), "retire");
+    let mut listener = ControllerPipe::bind(&name).unwrap();
+    let host = launch("retire");
+    let pinned = host.process_handle().try_clone_to_owned().unwrap();
+    // The extra handle belongs solely to this fixture. It delays kill-on-last-job-close
+    // deterministically without delaying kernel scheduling or manipulating an unrelated process.
+    let keep_child_alive = host.retain_job_for_fixture().unwrap();
+    let mut host = Some(host);
+    let extent = section_extent(preset()).unwrap() as u64;
+    let ledger = ResourceBudget::new(ResourceLimits::new(1, 0, 3, extent, 0));
+    {
+        let mut sender = listener.accept().unwrap().attach_frames(&mut host, preset(), &ledger, budget()).unwrap();
+        assert!(matches!(sender.disconnect_with_timeout(Duration::ZERO), Err(SectionError::Transport(Error::TimedOut))));
+    }
+    assert!(matches!(listener.accept(), Err(Error::TimedOut)));
+    drop(listener);
+    assert_eq!(ledger.snapshot().memory.cpu_bytes, extent);
+
+    let mut replacement = ControllerPipe::bind(&name).unwrap();
+    let shared = ledger.clone();
+    {
+        let mut other_host = Some(launch("retire-denied"));
+        let refused = replacement.accept().unwrap().attach_frames(&mut other_host, preset(), &shared, budget());
+        assert!(matches!(refused, Err(SectionError::Resources(RuntimeError::MemoryBudgetExceeded))));
+    }
+    // SAFETY: This is the exact earlier fixture process, retained through both listener lifetimes.
+    assert_eq!(unsafe { WaitForSingleObject(pinned.as_raw_handle(), 0) }, WAIT_TIMEOUT);
+    assert_eq!(ledger.snapshot().memory.cpu_bytes, extent);
+    drop(keep_child_alive);
+    // SAFETY: Closing the last handle to the fixture's private job terminates its tree.
+    assert_eq!(unsafe { WaitForSingleObject(pinned.as_raw_handle(), 5_000) }, WAIT_OBJECT_0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ledger.snapshot().memory.cpu_bytes != 0 {
+        assert!(Instant::now() < deadline, "the reaper must release the permit after pinned process exit");
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let mut next_host = Some(launch("retire"));
+    let mut sender = replacement.accept().unwrap().attach_frames(&mut next_host, preset(), &shared, budget()).unwrap();
+    assert_eq!(ledger.snapshot().memory.cpu_bytes, extent);
+    sender.disconnect().unwrap();
+    assert_eq!(ledger.snapshot().memory.cpu_bytes, 0);
+}
+
+#[test]
 #[ignore = "private test-owned host fixture launched with an explicit launcher and section case"]
 fn frame_host_fixture() {
     let marker = std::env::args().find_map(|arg| arg.strip_prefix(FIXTURE_MARKER).map(str::to_owned)).unwrap();
@@ -210,7 +257,8 @@ fn frame_host_fixture() {
         return;
     }
     let owner = pinned_test_process(parent);
-    let client = Client::connect(&namespace(parent, mode), &owner).unwrap();
+    let endpoint = if mode == "retire-denied" { "retire" } else { mode };
+    let client = Client::connect(&namespace(parent, endpoint), &owner).unwrap();
     let resources = resources();
     let cancellation = CancellationToken::new();
     if mode == "unready" {
@@ -236,6 +284,18 @@ fn frame_host_fixture() {
         panic!("controller did not retire the host after the invalid receipt");
     }
     let attached = client.attach_frames("attach".into(), preset(), &resources, budget());
+    if mode == "retire-denied" {
+        assert!(matches!(attached, Err(SectionError::Transport(Error::Io(_) | Error::Disconnected))));
+        return;
+    }
+    if mode == "retire" {
+        let receiver = attached.unwrap();
+        // Hold the real mapping across the pipe close. Normally job close kills us
+        // immediately; the timeout fixture controls when its last job handle is closed.
+        thread::sleep(Duration::from_secs(15));
+        drop(receiver);
+        return;
+    }
     if mode == "short" {
         assert!(matches!(attached, Err(SectionError::Transport(Error::Io(_)) | SectionError::Frame(FrameError::InvalidExtent))));
         assert_eq!(resources.snapshot().memory, MemoryUsage::default());
