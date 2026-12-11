@@ -114,7 +114,13 @@ pub fn descriptors() -> Vec<SettingDescriptor> {
             SettingPhase::V1,
             None,
             invalidation,
-            SemanticValidator::None,
+            if key == "playback.loop-end-ms" {
+                SemanticValidator::GreaterThanOrZero(
+                    SettingKey::new("playback.loop-start-ms").expect("static CFG-006 key"),
+                )
+            } else {
+                SemanticValidator::None
+            },
         )
         .expect("CFG-006 descriptor metadata is valid")
     })
