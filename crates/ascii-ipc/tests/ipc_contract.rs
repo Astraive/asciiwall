@@ -161,7 +161,7 @@ mod windows {
     use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
     use std::{sync::mpsc, thread};
 
-    use ascii_ipc::{AuthorizedScope, Client, ControllerPipe, ControllerProcess, Failure, Handler,
+    use ascii_ipc::{AuthorizedScope, Client, ControllerPipe, ControllerRendezvous, Failure, Handler,
         JobContext, Operation, Outcome, OwnedHost, PeerIdentity, Rejection};
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
@@ -221,7 +221,7 @@ mod windows {
         let namespace = format!("ascii-ipc-fixture-{}", std::process::id());
         let mut controller = ControllerPipe::bind(&namespace).unwrap();
         assert!(ControllerPipe::bind(&namespace).is_err());
-        let owner = ControllerProcess::from_handle(process(std::process::id())).unwrap();
+        let rendezvous = controller.rendezvous().unwrap();
         let (disconnected, reconnect) = mpsc::sync_channel(1);
         let revoked = AtomicBool::new(false);
         thread::scope(|scope| {
@@ -241,7 +241,7 @@ mod windows {
                 }
                 handler.executions.load(Ordering::Acquire)
             });
-            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let mut client = Client::connect(&rendezvous).unwrap();
             let mut request = client.session().request("request-1".into(), 12, Operation::WallpaperStop, Some(5), json!({"display_id":"synthetic"}));
             request.protocol_version += 1;
             assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Err(Rejection::Version));
@@ -264,7 +264,7 @@ mod windows {
             assert!(progress.windows(2).all(|pair| pair[0] < pair[1]));
             drop(client);
             reconnect.recv_timeout(Duration::from_secs(4)).unwrap();
-            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let mut client = Client::connect(&rendezvous).unwrap();
             assert_ne!(request.session_id, client.session().id());
             request.session_id = client.session().id().into();
             revoked.store(true, Ordering::Release);
@@ -331,7 +331,7 @@ mod windows {
     fn quiet_job_remains_cancellable_after_a_full_io_timeout_and_replays_once() {
         let namespace = format!("ascii-ipc-long-{}", std::process::id());
         let mut controller = ControllerPipe::bind(&namespace).unwrap();
-        let owner = ControllerProcess::from_handle(process(std::process::id())).unwrap();
+        let rendezvous = controller.rendezvous().unwrap();
         let job = LongJob::default();
         let signal = CancellationToken::new();
         let (quiet, wait_quiet) = mpsc::sync_channel(1);
@@ -350,7 +350,7 @@ mod windows {
                 conn.serve_next(handler).unwrap(); // original replay
                 assert!(conn.serve_next(handler).is_err());
             });
-            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let mut client = Client::connect(&rendezvous).unwrap();
             let cancellation = &signal;
             let requester = scope.spawn(move || {
                 wait_quiet.recv_timeout(Duration::from_secs(4)).unwrap();
@@ -374,7 +374,7 @@ mod windows {
             );
             drop(client);
             reconnect.recv_timeout(Duration::from_secs(4)).unwrap();
-            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let mut client = Client::connect(&rendezvous).unwrap();
             request.session_id = client.session().id().into();
             assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Ok(outcome));
             drop(client);
@@ -387,7 +387,7 @@ mod windows {
     fn disconnect_stops_staging_and_journals_the_terminal_outcome_before_reconnect() {
         let namespace = format!("ascii-ipc-job-drop-{}", std::process::id());
         let mut controller = ControllerPipe::bind(&namespace).unwrap();
-        let owner = ControllerProcess::from_handle(process(std::process::id())).unwrap();
+        let rendezvous = controller.rendezvous().unwrap();
         let job = LongJob::default();
         let (disconnected, reconnect) = mpsc::sync_channel(1);
         thread::scope(|scope| {
@@ -403,14 +403,14 @@ mod windows {
                 conn.serve_next(handler).unwrap();
                 assert!(conn.serve_next(handler).is_err());
             });
-            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let mut client = Client::connect(&rendezvous).unwrap();
             let mut request = client.session().request("disconnect".into(), 0, Operation::PackageImport, Some(1), Value::Null);
             let delivered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 client.execute(&request, |_| std::panic::resume_unwind(Box::new(())))
             }));
             assert!(delivered.is_err()); // dropping the exchange closes the pipe, without freeing the Client
             reconnect.recv_timeout(Duration::from_secs(4)).unwrap();
-            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let mut client = Client::connect(&rendezvous).unwrap();
             request.session_id = client.session().id().into();
             assert_eq!(
                 client.execute(&request, |_| unreachable!()).unwrap(),
@@ -468,7 +468,7 @@ mod windows {
     fn publication_outcomes_preserve_revision_or_require_recovery_and_replay_without_rerun() {
         let namespace = format!("ascii-ipc-publish-final-{}", std::process::id());
         let mut controller = ControllerPipe::bind(&namespace).unwrap();
-        let owner = ControllerProcess::from_handle(process(std::process::id())).unwrap();
+        let rendezvous = controller.rendezvous().unwrap();
         let handler = PublishResult { revision: AtomicU32::new(1), executions: AtomicU32::new(0) };
         let (disconnected, reconnect) = mpsc::sync_channel(1);
         thread::scope(|scope| {
@@ -483,7 +483,7 @@ mod windows {
                     if connection == 0 { disconnected.send(()).unwrap(); }
                 }
             });
-            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let mut client = Client::connect(&rendezvous).unwrap();
             let cases = [
                 ("large", 1, Outcome::SucceededWithoutResult { revision: Some(2) }),
                 ("nested", 2, Outcome::SucceededWithoutResult { revision: Some(3) }),
@@ -502,7 +502,7 @@ mod windows {
             );
             drop(client);
             reconnect.recv_timeout(Duration::from_secs(4)).unwrap();
-            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let mut client = Client::connect(&rendezvous).unwrap();
             for (mode, revision, expected) in cases {
                 let request = client.session().request(mode.into(), 0, Operation::PackageImport, Some(revision), json!(mode));
                 assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Ok(expected));
@@ -527,10 +527,12 @@ mod windows {
     #[test]
     fn trusted_controller_handle_rejects_another_live_process() {
         let namespace = format!("ascii-ipc-wrong-owner-{}", std::process::id());
-        let _pipe = ControllerPipe::bind(&namespace).unwrap();
+        let pipe = ControllerPipe::bind(&namespace).unwrap();
         let mut unrelated = helper("windows::child_wait_fixture").spawn().unwrap();
-        let owner = ControllerProcess::from_handle(unrelated.as_handle().try_clone_to_owned().unwrap()).unwrap();
-        let denied = Client::connect(&namespace, &owner);
+        let rendezvous = ControllerRendezvous::from_launcher(
+            pipe.endpoint_token(), unrelated.as_handle().try_clone_to_owned().unwrap(),
+        ).unwrap();
+        let denied = Client::connect(&rendezvous);
         unrelated.kill().unwrap();
         unrelated.wait().unwrap();
         assert!(matches!(denied, Err(Error::UnauthorizedPeer)));

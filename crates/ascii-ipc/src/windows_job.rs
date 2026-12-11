@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, OwnedHandle};
@@ -15,7 +15,7 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetProcessId, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, STARTUPINFOEXW, UpdateProcThreadAttribute,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, STARTUPINFOEXW, UpdateProcThreadAttribute,
     WaitForSingleObject,
 };
 
@@ -39,6 +39,18 @@ impl OwnedHost {
     /// Starts only a controller-selected first-party binary. Never pass package-controlled paths or
     /// arguments. Windows 10+ assigns the job during creation; no unowned suspend/attach gap exists.
     pub fn spawn(assignment: AssignmentId, executable: &Path, args: &[OsString]) -> Result<Self, Error> {
+        Self::spawn_inner(assignment, executable, args, None)
+    }
+
+    pub(crate) fn spawn_inheriting(
+        assignment: AssignmentId, executable: &Path, args: &[OsString], argument: &OsStr, inherited: &OwnedHandle,
+    ) -> Result<Self, Error> {
+        Self::spawn_inner(assignment, executable, args, Some((argument, inherited)))
+    }
+
+    fn spawn_inner(
+        assignment: AssignmentId, executable: &Path, args: &[OsString], bootstrap: Option<(&OsStr, &OwnedHandle)>,
+    ) -> Result<Self, Error> {
         if !executable.is_absolute() || executable.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("exe")) {
             return Err(Error::InvalidExecutable);
         }
@@ -52,6 +64,10 @@ impl OwnedHost {
         for arg in args {
             command.push(32);
             append_arg(&mut command, arg.encode_wide())?;
+        }
+        if let Some((argument, _)) = bootstrap {
+            command.push(32);
+            append_arg(&mut command, argument.encode_wide())?;
         }
         command.push(0);
         application.push(0);
@@ -69,7 +85,8 @@ impl OwnedHost {
         require(unsafe { SetInformationJobObject(job.as_raw_handle(), JobObjectExtendedLimitInformation,
             (&raw const limits).cast(), size_of_val(&limits) as u32) })?;
         let job_handles = [job.as_raw_handle()];
-        let attributes = Attributes::for_job(&job_handles)?;
+        let inherited_handles = bootstrap.map(|(_, handle)| [handle.as_raw_handle()]);
+        let attributes = Attributes::for_job(&job_handles, inherited_handles.as_ref())?;
         let startup = STARTUPINFOEXW {
             StartupInfo: windows_sys::Win32::System::Threading::STARTUPINFOW {
                 cb: size_of::<STARTUPINFOEXW>() as u32,
@@ -79,10 +96,11 @@ impl OwnedHost {
         };
         let mut result = PROCESS_INFORMATION::default();
         // SAFETY: All pointers and the referenced attribute value live until CreateProcessW
-        // returns. Application is explicit and arguments never go through a command shell. The
-        // job handle isn't inherited; the process is placed in the job before its first execution.
+        // returns. Application is explicit and arguments never go through a command shell;
+        // the process enters its job before its first execution. When enabled, Windows inherits
+        // only the expressly listed query/wait handle, not every inheritable parent handle.
         require(unsafe {
-            CreateProcessW(application.as_ptr(), command.as_mut_ptr(), null(), null(), 0,
+            CreateProcessW(application.as_ptr(), command.as_mut_ptr(), null(), null(), i32::from(bootstrap.is_some()),
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, null(), null(), &startup.StartupInfo,
                 &mut result)
         })?;
@@ -171,23 +189,31 @@ fn append_arg(command: &mut Vec<u16>, arg: impl Iterator<Item = u16>) -> Result<
 struct Attributes(Vec<usize>);
 
 impl Attributes {
-    fn for_job(handles: &[HANDLE; 1]) -> Result<Self, Error> {
+    fn for_job(handles: &[HANDLE; 1], inherited: Option<&[HANDLE; 1]>) -> Result<Self, Error> {
+        let count = 1 + u32::from(inherited.is_some());
         let mut bytes = 0;
         // SAFETY: The null list asks only for the required buffer size.
-        let status = unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes) };
+        let status = unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes) };
         let error = io::Error::last_os_error();
         if status != 0 || error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) || bytes == 0 {
             return Err(error.into());
         }
         let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
-        // SAFETY: The allocated list block has the required size and pointer alignment and stays
-        // fixed after initialization. `Drop` deletes only successfully initialized lists.
-        require(unsafe { InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 1, 0, &mut bytes) })?;
+        // SAFETY: The aligned block has the required size and stays fixed after initialization.
+        require(unsafe { InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), count, 0, &mut bytes) })?;
         let attributes = Self(storage);
-        // SAFETY: The handle array and job outlive the list and the associated CreateProcessW.
-        require(unsafe { UpdateProcThreadAttribute(attributes.raw(), 0, PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
-            handles.as_ptr().cast(), size_of_val(handles), null_mut(), null()) })?;
+        attributes.insert(PROC_THREAD_ATTRIBUTE_JOB_LIST as usize, handles)?;
+        if let Some(inherited) = inherited {
+            attributes.insert(PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, inherited)?;
+        }
         Ok(attributes)
+    }
+
+    fn insert(&self, attribute: usize, handles: &[HANDLE; 1]) -> Result<(), Error> {
+        // SAFETY: Caller's arrays and handles outlive the attribute list. The list always
+        // specifies a correctly typed Win32 process-creation attribute and one handle.
+        require(unsafe { UpdateProcThreadAttribute(self.raw(), 0, attribute,
+            handles.as_ptr().cast(), size_of_val(handles), null_mut(), null()) })
     }
 
     fn raw(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST { self.0.as_ptr().cast_mut().cast() }
