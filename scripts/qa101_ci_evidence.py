@@ -17,6 +17,21 @@ from typing import Any
 QA004_COMMIT = "fb20e84ec196c421b954b90985dc2217a35767c6"
 TEST_TARGET = "qa_101_input_conversion"
 EXPECTED_EC_IDS = {"001", "002", "003", "004", "005"}
+EXPECTED_FIXTURES = {
+    "rights-cleared-synthetic-font",
+    "ec001-zero-width",
+    "ec001-zero-height",
+    "ec001-overflow-grid",
+    "ec001-over-budget-readable-extent",
+    "ec002-tiny-upsample",
+    "ec003-extreme-portrait",
+    "ec003-extreme-wide",
+    "ec004-rights-cleared-baseline",
+    "ec004-rights-cleared-exif-orientation-6",
+    "ec004-decoded-exif-orientation-6",
+    "ec005-transparent-blue-hidden",
+    "ec005-transparent-magenta-hidden",
+}
 FIXTURE_LINE = re.compile(r"fixture=([A-Za-z0-9._-]+).*?sha256=([0-9a-f]{64})")
 CASE_START = re.compile(r"^test (ec_(00[1-5])_[A-Za-z0-9_]+) \.\.\.")
 CASE_STATUS = {"ok", "FAILED", "ignored"}
@@ -97,6 +112,11 @@ def artifact_relative_path(artifact_root: Path, artifact_file: Path, expected_pa
 def fixture_records(output: str) -> list[dict[str, str]]:
     entries = {(name, digest) for name, digest in FIXTURE_LINE.findall(output)}
     return [{"name": name, "sha256": digest} for name, digest in sorted(entries)]
+
+
+def fixture_records_complete(fixtures: list[dict[str, str]]) -> bool:
+    names = [fixture["name"] for fixture in fixtures]
+    return len(names) == len(EXPECTED_FIXTURES) and set(names) == EXPECTED_FIXTURES
 
 
 def fixture_set_hash(fixtures: list[dict[str, str]]) -> str:
@@ -271,6 +291,7 @@ def main() -> int:
             test_run.returncode == 0
             and len(cases) == 5
             and exact_case_set
+            and fixture_records_complete(fixtures)
             and all(value.endswith(": ok") for value in cases.values())
             and "5 passed; 0 failed; 0 ignored;" in result_line
         )

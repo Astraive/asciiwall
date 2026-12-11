@@ -47,6 +47,8 @@ jobs:
           path: qa004
           persist-credentials: false
           fetch-depth: 1
+      - name: Check QA-101 evidence integrity logic
+        run: python scripts/test_qa101_ci_evidence.py
       - name: Run exact QA-101 test and record automated evidence
         run: python scripts/qa101_ci_evidence.py --qa004-root qa004
       - name: Upload test output, source/binary/fixture hashes, and QA-004 record

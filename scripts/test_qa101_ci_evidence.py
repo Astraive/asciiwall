@@ -6,6 +6,30 @@ import unittest
 import qa101_ci_evidence
 
 
+class FixtureIntegrityTests(unittest.TestCase):
+    def test_requires_each_expected_fixture_with_one_distinct_hash(self):
+        lines = [
+            f"fixture={name} sha256={'a' * 64}"
+            for name in sorted(qa101_ci_evidence.EXPECTED_FIXTURES)
+        ]
+        # Repeated identical font reports from different scenarios are expected.
+        complete = qa101_ci_evidence.fixture_records("\n".join(lines + [lines[0]]))
+        self.assertTrue(qa101_ci_evidence.fixture_records_complete(complete))
+
+        missing = qa101_ci_evidence.fixture_records("\n".join(lines[1:]))
+        self.assertFalse(qa101_ci_evidence.fixture_records_complete(missing))
+
+        conflicting = qa101_ci_evidence.fixture_records(
+            "\n".join(lines + [lines[0].replace("a" * 64, "b" * 64)])
+        )
+        self.assertFalse(qa101_ci_evidence.fixture_records_complete(conflicting))
+
+        unexpected = qa101_ci_evidence.fixture_records(
+            "\n".join(lines + [f"fixture=unexpected sha256={'a' * 64}"])
+        )
+        self.assertFalse(qa101_ci_evidence.fixture_records_complete(unexpected))
+
+
 class RunnerFailureResultTests(unittest.TestCase):
     def test_preserves_observed_scenario_status_after_evidence_failure(self):
         manifest = {"test": {"status": "fail"}}
