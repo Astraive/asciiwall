@@ -6,6 +6,20 @@ This embedded JSON Schema uses draft 2020-12. [S36](../research/source-register.
 
 The schema is not an archive validator. Archive path normalization, duplicate JSON keys, resource totals, version comparison, licensing review, and capability checks are additional mandatory phases. The package API separately compares declared asset paths, sizes, and digests with a caller-supplied inventory; it does not build that inventory or extract archive entries.
 
+PKG-002 manifest semantics are enforced by the package validator in addition to this
+schema: paths must use normalized portable v1 spelling; references must resolve to
+declared assets; required and optional capabilities are disjoint; and the supplied
+inventory is reconciled for files, directories, duplicate entries, sizes, and hashes.
+The inventory budget counts the root manifest plus assets, directories, and duplicate
+records (maximum 4096 entries). Expanded content is capped at 2 GiB, a single asset at
+1 GiB, fonts at 16 MiB, and previews at 8 MiB. `LicenseRef-*` values require caller-
+supplied text evidence tied to a path listed in `license_files`; the validator does not
+read or inspect license file bytes itself. Author URLs are display-only HTTP(S) URLs
+and are never fetched. Selecting `font.face` as `package-font` requires a declared font.
+This slice does not prove decoder support, content/media role correctness, or license-text bytes.
+The caller supplies inventory metadata and LicenseRef evidence; archive extraction,
+byte-level digest verification, decoding, and role checks remain separate responsibilities.
+
 The implementation artifacts are checked in at [`manifest-1.0.json`](../../crates/ascii-package/schemas/manifest-1.0.json) and [`scene-1.0.json`](../../crates/ascii-package/schemas/scene-1.0.json). Their stable identifiers are `urn:asciiwall:schema:manifest:1.0` and `urn:asciiwall:schema:scene:1.0`. `ascii-package::validate_manifest` and `validate_scene` compile these local artifacts and validate in-process; the schema files contain no `$ref`, and the validator is built without remote resolver features.
 
 Consumers should call `validate_manifest(bytes, &inventory)` for bounded manifest structure and declared-asset size/digest reconciliation, then run archive, compatibility, licensing, and capability phases. The caller must build the inventory from actual content; schema validation alone never establishes its bytes. `validate_scene(bytes)` checks scene structure and bounded built-in parameters; graph topology/arity semantics remain PKG-003's responsibility. Parsed settings preserve omission: schema `default` annotations do not populate values.

@@ -37,6 +37,9 @@ fn inventory_for(bytes: &[u8]) -> AssetInventory {
                 )
             })
             .collect(),
+        directories: std::collections::BTreeSet::new(),
+        duplicate_paths: Vec::new(),
+        license_texts: std::collections::BTreeSet::new(),
     }
 }
 
@@ -407,4 +410,223 @@ fn rejects_references_outside_the_declared_asset_inventory() {
     let error = validate_manifest(&bytes, &inventory_for(BASIC)).unwrap_err();
     assert_eq!(error.kind, ErrorKind::InventoryMismatch);
     assert_eq!(error.location, "$.preview.path");
+}
+
+#[test]
+fn rejects_nonportable_manifest_paths() {
+    for invalid_path in [
+        "assets/../source.png",
+        "assets//source.png",
+        "assets/con.txt",
+        "assets/source.png.",
+        "assets/a/b/c/d/e/f/g/h/i.png",
+    ] {
+        let document = String::from_utf8(BASIC.to_vec())
+            .unwrap()
+            .replace("assets/source.png", invalid_path);
+        let error = validate_manifest(document.as_bytes(), &inventory_for(document.as_bytes()))
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Semantic, "{invalid_path}");
+    }
+
+    let uppercase_path = String::from_utf8(BASIC.to_vec())
+        .unwrap()
+        .replace("assets/source.png", "Assets/source.png");
+    assert!(
+        validate_manifest(
+            uppercase_path.as_bytes(),
+            &inventory_for(uppercase_path.as_bytes())
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn rejects_overlapping_capabilities_and_package_path_collisions() {
+    let document = String::from_utf8(BASIC.to_vec()).unwrap().replace(
+        "\"required\": [], \"optional\": []",
+        "\"required\": [\"local-clock\"], \"optional\": [\"local-clock\"]",
+    );
+    assert_eq!(
+        validate_manifest(document.as_bytes(), &inventory_for(document.as_bytes()))
+            .unwrap_err()
+            .kind,
+        ErrorKind::Semantic
+    );
+
+    let mut inventory = inventory_for(BASIC);
+    inventory.directories.insert("assets/source.png".into());
+    assert_eq!(
+        validate_manifest(BASIC, &inventory).unwrap_err().kind,
+        ErrorKind::Semantic
+    );
+    let mut inventory = inventory_for(BASIC);
+    inventory
+        .directories
+        .insert("assets/source.png/child".into());
+    assert_eq!(
+        validate_manifest(BASIC, &inventory).unwrap_err().kind,
+        ErrorKind::Semantic
+    );
+    let mut inventory = inventory_for(BASIC);
+    inventory.duplicate_paths.push("Assets/source.png".into());
+    assert_eq!(
+        validate_manifest(BASIC, &inventory).unwrap_err().kind,
+        ErrorKind::InventoryMismatch
+    );
+    let mut inventory = inventory_for(BASIC);
+    inventory.assets.insert(
+        "unused/readme.txt".into(),
+        InventoryEntry {
+            size: 0,
+            sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc".into(),
+        },
+    );
+    assert_eq!(
+        validate_manifest(BASIC, &inventory).unwrap_err().kind,
+        ErrorKind::InventoryMismatch
+    );
+}
+
+#[test]
+fn inventory_entry_budget_preflights_semantics() {
+    let document = String::from_utf8(BASIC.to_vec()).unwrap().replacen(
+        "\"license\": \"CC0-1.0\"",
+        "\"license\": \"LicenseRef-Example\"",
+        1,
+    );
+    let mut inventory = inventory_for(document.as_bytes());
+    for index in 0..4094 {
+        inventory.directories.insert(format!("dir{index}"));
+    }
+    let error = validate_manifest(document.as_bytes(), &inventory).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Semantic);
+    assert_eq!(error.location, "$.inventory");
+    assert!(error.message.contains("entry limit"));
+
+    let mut inventory = inventory_for(BASIC);
+    for index in 0..4093 {
+        inventory.directories.insert(format!("dir{index}"));
+    }
+    assert!(validate_manifest(BASIC, &inventory).is_ok());
+    inventory.directories.insert("dir4093".into());
+    assert_eq!(
+        validate_manifest(BASIC, &inventory).unwrap_err().kind,
+        ErrorKind::Semantic
+    );
+
+    let mut oversized = inventory_for(BASIC);
+    for index in 0..4093 {
+        oversized.directories.insert(format!("dir{index}"));
+    }
+    oversized.directories.insert("bad//path".into());
+    let error = validate_manifest(BASIC, &oversized).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Semantic);
+    assert_eq!(error.location, "$.inventory");
+    assert!(error.message.contains("entry limit"));
+}
+
+#[test]
+fn license_refs_require_bounded_evidence_from_listed_license_files() {
+    let document = String::from_utf8(BASIC.to_vec()).unwrap().replacen(
+        "\"license\": \"CC0-1.0\"",
+        "\"license\": \"LicenseRef-Example\"",
+        1,
+    );
+    let mut inventory = inventory_for(document.as_bytes());
+    assert_eq!(
+        validate_manifest(document.as_bytes(), &inventory)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Semantic
+    );
+    inventory
+        .license_texts
+        .insert(("unlisted/evidence.txt".into(), "LicenseRef-Example".into()));
+    assert_eq!(
+        validate_manifest(document.as_bytes(), &inventory)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Semantic
+    );
+    inventory
+        .license_texts
+        .insert(("licenses/artwork.txt".into(), "LicenseRef-Example".into()));
+    assert!(validate_manifest(document.as_bytes(), &inventory).is_ok());
+
+    let mut manifest: serde_json::Value = serde_json::from_slice(BASIC).unwrap();
+    manifest["license"] = "LicenseRef-Package".into();
+    manifest["assets"][0]["license"] = "LicenseRef-First".into();
+    manifest["assets"][1]["license"] = "LicenseRef-Second".into();
+    let document = serde_json::to_vec(&manifest).unwrap();
+    let mut inventory = inventory_for(&document);
+    inventory
+        .license_texts
+        .insert(("licenses/artwork.txt".into(), "LicenseRef-Package".into()));
+    let error = validate_manifest(&document, &inventory).unwrap_err();
+    assert_eq!(error.location, "$.assets[0].license");
+    inventory
+        .license_texts
+        .insert(("licenses/artwork.txt".into(), "LicenseRef-First".into()));
+    let error = validate_manifest(&document, &inventory).unwrap_err();
+    assert_eq!(error.location, "$.assets[1].license");
+    inventory
+        .license_texts
+        .insert(("licenses/artwork.txt".into(), "LicenseRef-Second".into()));
+    assert!(validate_manifest(&document, &inventory).is_ok());
+}
+
+#[test]
+fn package_font_requires_a_font_asset_and_author_urls_are_display_only() {
+    let package_font = String::from_utf8(BASIC.to_vec()).unwrap().replace(
+        "\"settings\": {}",
+        "\"settings\": {\"font.face\": \"package-font\"}",
+    );
+    assert_eq!(
+        validate_manifest(
+            package_font.as_bytes(),
+            &inventory_for(package_font.as_bytes())
+        )
+        .unwrap_err()
+        .kind,
+        ErrorKind::Semantic
+    );
+
+    let https = String::from_utf8(BASIC.to_vec()).unwrap().replace(
+        "{\"name\": \"Fixture Author\"}",
+        "{\"name\": \"Fixture Author\", \"url\": \"https://example.invalid/about\"}",
+    );
+    assert!(validate_manifest(https.as_bytes(), &inventory_for(https.as_bytes())).is_ok());
+    let invalid = https.replace("https://example.invalid/about", "file:///secret");
+    assert_eq!(
+        validate_manifest(invalid.as_bytes(), &inventory_for(invalid.as_bytes()))
+            .unwrap_err()
+            .kind,
+        ErrorKind::Semantic
+    );
+    for url in [
+        "https://example.invalid/a b",
+        "https:///about",
+        "https://example.invalid:bad/about",
+    ] {
+        let invalid = https.replace("https://example.invalid/about", url);
+        assert!(matches!(
+            validate_manifest(invalid.as_bytes(), &inventory_for(invalid.as_bytes()))
+                .unwrap_err()
+                .kind,
+            ErrorKind::Structural | ErrorKind::Semantic
+        ));
+    }
+}
+
+#[test]
+fn rejects_expanded_size_over_limit() {
+    let document = String::from_utf8(BASIC.to_vec())
+        .unwrap()
+        .replace("\"size\": 0", "\"size\": 1073741824");
+    let inventory = inventory_for(document.as_bytes());
+    let error = validate_manifest(document.as_bytes(), &inventory).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Semantic);
+    assert_eq!(error.location, "$.inventory");
+    assert!(error.message.contains("expanded-size limit"));
 }
