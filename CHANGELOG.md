@@ -38,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added `ascii-ipc` Windows named-pipe authentication, bounded control framing and replay, checked frame-slot ownership, and kill-on-close host-process supervision primitives ([SEC-001](docs/architecture/process-model-and-ipc.md#sec-001-windows-implementation-boundary)). No production desktop controller, CLI discovery, or native wallpaper acceptance is claimed.
 - Added authenticated same-session `job.cancel` and bounded long requests to the Windows `ascii-ipc` adapter, with coalesced progress, an explicit cancellation/commit boundary, and replayable final outcomes. A late cancel cannot hide the original final; oversized committed results and indeterminate publication have distinct outcomes. Predictable-name startup denial and production rendezvous remain unresolved.
 - Added Windows draft protocol 4 controller-to-owned-host frame sections: read-only handle duplication after kernel process verification, budgeted private snapshots, authenticated slot release, and bounded retirement of disconnected or ambiguous handoffs. Production frame routing and GPU completion are not implemented.
+- Kept Windows IPC section memory charged to the shared budget until the pinned host exits, even if the listener is replaced after a retirement timeout.
 
 ### Changed
 

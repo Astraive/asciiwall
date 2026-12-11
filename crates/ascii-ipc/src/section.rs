@@ -20,7 +20,9 @@ use crate::envelope::valid_request_id;
 use crate::handles::MAX_SLOTS;
 use crate::peer::{owned, require};
 use crate::transport::Pipe;
-use crate::windows_job::wait_process;
+
+mod retirement;
+pub(crate) use retirement::{RetirementReservation, RetirementWatch};
 use crate::{Acknowledgement, Client, ControllerProcess, Envelope, Error, FrameError, FrameSlots,
     FrameTimestampRange, OwnedHost, PROTOCOL_VERSION, Rejection, Response, ServerConnection, Session};
 
@@ -38,6 +40,7 @@ pub enum SectionError {
     Rejected(Rejection),
     Frame(FrameError),
     Resources(RuntimeError),
+    RetirementCapacity,
 }
 
 impl fmt::Display for SectionError {
@@ -47,6 +50,7 @@ impl fmt::Display for SectionError {
             Self::Rejected(reason) => write!(f, "frame attachment rejected: {reason:?}"),
             Self::Frame(error) => write!(f, "invalid section frame: {error:?}"),
             Self::Resources(error) => write!(f, "{error}"),
+            Self::RetirementCapacity => f.write_str("Windows frame section retirement capacity exhausted"),
         }
     }
 }
@@ -305,22 +309,6 @@ struct ProducerStorage {
     charge: MemoryPermit,
 }
 
-// The bounded listener retains this charge if kernel teardown outlasts the retirement wait.
-// Until the pinned child is signaled, no replacement session can be accepted on this endpoint.
-pub(crate) struct FrameRetirement {
-    process: OwnedHandle,
-    _charge: MemoryPermit,
-}
-
-impl FrameRetirement {
-    pub(crate) fn new(host: OwnedHost, charge: MemoryPermit) -> Self {
-        Self { process: host.close_job(), _charge: charge }
-    }
-
-    pub(crate) fn wait(&self, timeout: Duration) -> Result<bool, Error> {
-        wait_process(&self.process, timeout)
-    }
-}
 
 struct PendingFrame {
     descriptor: FrameDescriptor,
@@ -334,6 +322,7 @@ pub struct FrameSender<'pipe> {
     conn: Option<ServerConnection<'pipe>>,
     host: Option<OwnedHost>,
     storage: Option<ProducerStorage>,
+    retirement: Option<RetirementReservation>,
     slots: FrameSlots,
     pending: [Option<PendingFrame>; MAX_SLOTS],
     resources: ResourceBudget,
@@ -383,6 +372,7 @@ impl<'pipe> ServerConnection<'pipe> {
         let slots = layout.slots()?;
         let extent = section_extent(layout)?;
         let charge = resources.try_reserve_memory(MemoryUsage::new(extent as u64, 0))?;
+        let retirement = RetirementReservation::reserve()?;
         // SAFETY: An unnamed, non-inheritable, committed paging-file section owned by us. It is
         // not executable, does not refer to a user file and is not discoverable by a public name.
         let section = owned(unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, null(),
@@ -393,7 +383,7 @@ impl<'pipe> ServerConnection<'pipe> {
         view.write(0, &nonce, &CancellationToken::new())?;
         self.accept_frames_request(id)?;
         let mut sender = FrameSender { conn: Some(self), host: host.take(),
-            storage: Some(ProducerStorage { view, charge }), slots,
+            storage: Some(ProducerStorage { view, charge }), retirement: Some(retirement), slots,
             pending: std::array::from_fn(|_| None), resources: resources.clone(), budget };
         let transfer = sender.transfer(&section, layout, nonce);
         drop(section);
@@ -497,13 +487,18 @@ impl FrameSender<'_> {
     /// The private job closes before a bounded wait for the root. A retirement timeout is
     /// reported even though the section and connection are already permanently invalidated.
     pub fn disconnect(&mut self) -> Result<(), SectionError> {
+        self.disconnect_with_timeout(RETIRE_GRACE)
+    }
+
+    fn disconnect_with_timeout(&mut self, timeout: Duration) -> Result<(), SectionError> {
         self.slots.disconnect();
         self.pending.fill_with(|| None);
         let Some(mut connection) = self.conn.take() else { return Ok(()) };
         let host = self.host.take().expect("an active frame connection owns its verified host");
         let ProducerStorage { view, charge } = self.storage.take().expect("an active frame connection owns its section");
+        let reservation = self.retirement.take().expect("an active section reserved retirement capacity");
         drop(view);
-        connection.retire_frame_host(host, charge, RETIRE_GRACE).map_err(SectionError::from)
+        connection.retire_frame_host(host, charge, reservation, timeout).map_err(SectionError::from)
     }
 }
 

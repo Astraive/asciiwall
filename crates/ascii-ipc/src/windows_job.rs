@@ -95,6 +95,11 @@ impl OwnedHost {
         self.process.as_handle()
     }
 
+    #[cfg(test)]
+    pub(crate) fn retain_job_for_fixture(&self) -> Result<OwnedHandle, Error> {
+        Ok(self.job.try_clone()?)
+    }
+
     #[must_use]
     pub fn assignment(&self) -> AssignmentId { self.assignment }
 

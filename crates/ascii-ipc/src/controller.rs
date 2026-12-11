@@ -70,7 +70,7 @@ pub struct ControllerPipe {
     pipe: Pipe,
     principal: Principal,
     journal: HashMap<String, JournalEntry>,
-    retiring_frame: Option<crate::section::FrameRetirement>,
+    retiring_frame: Option<crate::section::RetirementWatch>,
 }
 
 impl ControllerPipe {
@@ -85,7 +85,7 @@ impl ControllerPipe {
     /// Waits up to five seconds for a local client, then accepts only an OS-authenticated hello.
     pub fn accept(&mut self) -> Result<ServerConnection<'_>, Error> {
         if let Some(retiring) = &self.retiring_frame {
-            if !retiring.wait(Duration::ZERO)? {
+            if retiring.pending() {
                 return Err(Error::TimedOut);
             }
             self.retiring_frame = None;
@@ -159,15 +159,16 @@ impl ServerConnection<'_> {
         &mut self,
         host: crate::OwnedHost,
         charge: ascii_runtime::MemoryPermit,
+        reservation: crate::section::RetirementReservation,
         timeout: Duration,
     ) -> Result<(), Error> {
         self.close();
-        self.controller.retiring_frame = Some(crate::section::FrameRetirement::new(host, charge));
-        if self.controller.retiring_frame.as_ref().expect("retirement was installed").wait(timeout)? {
-            self.controller.retiring_frame = None;
-            Ok(())
-        } else {
-            Err(Error::TimedOut)
+        match reservation.retire(host, charge, timeout) {
+            Ok(()) => Ok(()),
+            Err((error, watch)) => {
+                self.controller.retiring_frame = Some(watch);
+                Err(error)
+            }
         }
     }
 
