@@ -23,6 +23,13 @@ Normalize orientation, alpha interpretation, color transfer, and range first; ap
 
 Optional quality patches contain validated row-major per-cell linear-luminance samples (each dimension 1–64, at most 4096 values per cell) and mean-luminance/mean-absolute finite-difference descriptors. The stable sampling identity includes resolved source/display geometry, grid and cell dimensions, filter, and patch dimensions. The aggregate operation preflights normalized/input/patch byte bounds and total normalization, matching, sampling, patch-initialization/descriptor, and frame-validation work before allocating patch or output storage.
 
+CNV-007 exposes `StructuralDescriptor::from_luminance` and `StructuralScratch::shortlist` for
+deterministic structural ranking over caller-owned quality-patch samples. The shortlist preserves
+the conversion's `SamplingIdentity`, bounds area-integration/feature/scoring work and retained
+scratch by the supplied budget, and clears partial candidates on cancellation. It area-integrates
+the already-sampled patch onto glyph-cell geometry without invoking the sampling pipeline again or
+allocating a second patch.
+
 `ascii_convert::preflight_sampling` returns the resolved grid, fit transform, and sampling identity
 before conversion, so a caller can include the identity in a prospective cache lookup. It shares
 density conversion's early checks for cancellation, glyph-table identity and count, raster
