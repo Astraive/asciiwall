@@ -31,8 +31,8 @@ publish straight-alpha sRGB `DecodedFrame`s, never subframes.
 The initial canvas and restore-to-background use the logical-screen global background color,
 regardless of frame transparency or local palette. When no valid global background is available,
 the library uses transparent black. Transparent frame pixels leave the canvas unchanged.
-GIF ICC-profile, XMP, user-input-dependent, and reserved-disposal variants return typed unsupported
-errors.
+GIF ICC-profile, XMP, plain-text graphics, user-input-dependent, and reserved-disposal variants
+return typed unsupported errors.
 
 The shared `Animation` timeline floors every frame at 10 ms and rejects a normalized loop longer
 than 24 hours or over 256 frames. APNG denominator zero is 100 and positive `num_plays` is total

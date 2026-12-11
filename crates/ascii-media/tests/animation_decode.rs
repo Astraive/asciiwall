@@ -57,6 +57,12 @@ fn gif_without_global_background_uses_transparent_fallback() {
         second.palette = Some(palette);
         encoder.write_frame(&second).unwrap();
     }
+    // gif 0.14 writes a padded global table even when given an empty palette.
+    // Remove that table and clear its flag to construct a true local-only GIF.
+    assert_ne!(encoded[10] & 0x80, 0);
+    let table_len = 3_usize << ((encoded[10] & 7) + 1);
+    encoded.drain(13..13 + table_len);
+    encoded[10] &= 0x7f;
     let resources = DecodeResources::new(1, 1 << 20);
     let animation = decode_animation(
         &mut Cursor::new(&encoded),
@@ -147,6 +153,39 @@ fn gif_reserved_disposals_are_rejected_before_decoding() {
             assert_eq!(resources.cpu_bytes_in_use(), 0);
             assert_eq!(resources.active_decodes(), 0);
         }
+    }
+}
+
+#[test]
+fn gif_rejects_plain_text_graphics_with_scoped_control() {
+    let original = partial_disposal_gif(None);
+    let palette_end = 13 + (3_usize << ((original[10] & 7) + 1));
+    let second_control = original
+        .windows(3)
+        .enumerate()
+        .filter_map(|(position, bytes)| (bytes == [0x21, 0xf9, 4]).then_some(position))
+        .nth(1)
+        .unwrap();
+    // A GCE with disposal and transparency applies to the following text graphic.
+    let graphic = [
+        0x21, 0xf9, 4, 0x09, 1, 0, 0, 0, // GCE
+        0x21, 0x01, 12, 0, 0, 0, 0, 1, 0, 1, 0, 1, 1, 1, 0, // text grid
+        1, b'A', 0, // text sub-block and terminator
+    ];
+    for position in [palette_end, second_control] {
+        let mut encoded = original.clone();
+        encoded.splice(position..position, graphic);
+        let resources = DecodeResources::new(1, 1 << 20);
+        assert!(matches!(
+            decode_animation(
+                &mut Cursor::new(encoded),
+                &limits(resources.clone()),
+                &CancellationToken::new(),
+            ),
+            Err(Error::Unsupported(UnsupportedReason::UnsupportedFormat))
+        ));
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
     }
 }
 

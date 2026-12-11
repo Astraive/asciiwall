@@ -439,6 +439,11 @@ fn inspect_gif_extensions(encoded: &[u8], cancel: &CancellationToken) -> Result<
             0x21 => {
                 let (&label, rest) = remaining.split_first().ok_or_else(malformed)?;
                 remaining = rest;
+                // Plain Text is a graphic rendering block, not ignorable
+                // metadata: it consumes a preceding graphic control extension.
+                if label == 0x01 {
+                    return Err(Error::Unsupported(UnsupportedReason::UnsupportedFormat));
+                }
                 if label == 0xff {
                     let (&length, data) = remaining.split_first().ok_or_else(malformed)?;
                     let name = data.get(..usize::from(length)).ok_or_else(malformed)?;
