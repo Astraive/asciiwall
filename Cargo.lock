@@ -120,6 +120,7 @@ dependencies = [
  "ascii-convert",
  "ascii-core",
  "ascii-scene",
+ "png",
  "pollster",
  "sha2",
  "wgpu",
