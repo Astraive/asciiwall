@@ -18,8 +18,8 @@ mod desktop {
     };
     use ascii_platform::{
         HostAdapter, HostEvent, HostEventBatch, HostHealth, HostStateSnapshot,
-        MAX_WINDOWS_HOST_DISPLAYS, SurfaceLease, SurfaceLeaseError, WindowsHost, WindowsHostConfig,
-        WindowsHostError,
+        MAX_WINDOWS_HOST_DISPLAYS, ObservationReason, ProbeStatus, SurfaceLease,
+        SurfaceLeaseError, WindowsHost, WindowsHostConfig, WindowsHostError,
     };
     use ascii_scene::{
         ApprovedSnapshots, ParticleFieldGenerator, SceneDimensions, SceneParameters,
@@ -52,6 +52,9 @@ mod desktop {
     const PAUSE_CONTROL_ID: u16 = 1001;
     const STOP_CONTROL_ID: u16 = 1002;
     const DISPLAY_COVERAGE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+    // The host bounds shell recovery to five attempts for outputs it already owns.
+    // Apply the same ceiling to new outputs that have not published their first lease.
+    const MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS: u8 = 5;
 
     pub fn run() -> Result<(), Box<dyn Error>> {
         let font_path = match std::env::args_os().nth(1) {
@@ -279,12 +282,53 @@ mod desktop {
         Ok(false)
     }
 
+    #[derive(Default)]
+    struct NewOutputAttachRetry {
+        shell_failures: u8,
+        retry_at: Option<Instant>,
+    }
+
+    impl NewOutputAttachRetry {
+        fn waiting_at(&self, now: Instant) -> bool {
+            self.retry_at.is_some_and(|deadline| now < deadline)
+        }
+
+        fn defer_if_shell_absent(&mut self, error: &WindowsHostError, now: Instant) -> bool {
+            if !matches!(
+                error,
+                WindowsHostError::ShellUnavailable
+                    | WindowsHostError::ProbeRejectedHierarchy {
+                        status: ProbeStatus::Unavailable,
+                        reason: ObservationReason::ShellWindowUnavailable
+                            | ObservationReason::DesktopViewNotFound,
+                        ..
+                    }
+            ) {
+                return false;
+            }
+            self.shell_failures += 1;
+            if self.shell_failures >= MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS {
+                return false;
+            }
+            self.retry_at = Some(now + DISPLAY_COVERAGE_CHECK_INTERVAL);
+            true
+        }
+
+        fn clear(&mut self) {
+            *self = Self::default();
+        }
+    }
+
     fn cover_connected_displays(
         host: &mut WindowsHost,
         controls: &mut ControlWindow,
         leases: &mut Vec<SurfaceLease>,
         covered_topology: &mut Option<u64>,
+        attach_retry: &mut NewOutputAttachRetry,
     ) -> Result<bool, Box<dyn Error>> {
+        if attach_retry.waiting_at(Instant::now()) {
+            return Ok(false);
+        }
         let displays = host.display_snapshot();
         if *covered_topology == Some(displays.revision()) {
             return Ok(true);
@@ -304,12 +348,21 @@ mod desktop {
             }
             let lease = match host.attach(display) {
                 Ok(lease) => lease,
-                Err(error) if host_interrupted(host, &error) => return Ok(false),
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    if attach_retry.defer_if_shell_absent(&error, Instant::now())
+                        || host_interrupted(host, &error)
+                    {
+                        // Explorer can disappear before the host observes new health,
+                        // and this output is not part of host recovery until attach succeeds.
+                        return Ok(false);
+                    }
+                    return Err(error.into());
+                }
             };
             upsert_lease(leases, lease)?;
         }
         *covered_topology = Some(displays.revision());
+        attach_retry.clear();
         Ok(true)
     }
 
@@ -493,7 +546,6 @@ mod desktop {
         ) || (matches!(
             error,
             WindowsHostError::PlacementVerificationFailed
-                | WindowsHostError::ShellUnavailable
                 | WindowsHostError::Win32 { .. }
                 | WindowsHostError::Lease(SurfaceLeaseError::RetiredLease)
         ) && host.capabilities().health() == HostHealth::Unavailable)
@@ -511,6 +563,7 @@ mod desktop {
         let mut last_update = None;
         let mut covered_topology = None;
         let mut last_topology_check = None;
+        let mut attach_retry = NewOutputAttachRetry::default();
         while !controls.is_stopped() {
             controls.pump_messages();
             if controls.is_stopped() {
@@ -542,6 +595,7 @@ mod desktop {
                     controls,
                     leases,
                     &mut covered_topology,
+                    &mut attach_retry,
                 )?;
                 last_topology_check = presentable.then(Instant::now);
             }
@@ -959,18 +1013,19 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::{
-            ParticleFieldGenerator, PlaybackState, SceneDimensions, SceneParameters,
-            SceneResourceBudget, SceneRuntime, detach_all, new_lease_set, reduce_lease_events,
-            replace_leases_from_snapshot,
+            DISPLAY_COVERAGE_CHECK_INTERVAL, MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS,
+            NewOutputAttachRetry, ParticleFieldGenerator, PlaybackState, SceneDimensions,
+            SceneParameters, SceneResourceBudget, SceneRuntime, detach_all, new_lease_set,
+            reduce_lease_events, replace_leases_from_snapshot,
         };
         use ascii_core::{MonitorFallbackMatch, MonitorId, MonitorIdentity};
         use ascii_platform::{
             AdapterVersion, HostEvent, HostEventQueue, HostHealth, HostIdentity, HostRestrictions,
-            HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS, SurfaceLeaseRegistry,
-            SurfaceRetirementReason,
+            HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS, ObservationReason, ProbeStatus,
+            SurfaceLeaseRegistry, SurfaceRetirementReason, WindowsHostError,
         };
         use ascii_scene::ApprovedSnapshots;
-        use std::time::Duration;
+        use std::time::{Duration, Instant};
 
         fn fixture_host() -> HostIdentity {
             HostIdentity::new(
@@ -990,6 +1045,44 @@ mod desktop {
                 MonitorId::new([id; 16]).unwrap(),
                 MonitorFallbackMatch::new(0, 0, 1920, 1080).unwrap(),
             )
+        }
+
+        #[test]
+        fn new_output_shell_retry_waits_resets_and_exhausts() {
+            let mut retry = NewOutputAttachRetry::default();
+            let start = Instant::now();
+            let shell_gone = WindowsHostError::ShellUnavailable;
+            let view_missing = WindowsHostError::ProbeRejectedHierarchy {
+                status: ProbeStatus::Unavailable,
+                reason: ObservationReason::DesktopViewNotFound,
+                summary: Default::default(),
+            };
+            let bad_hierarchy = WindowsHostError::ProbeRejectedHierarchy {
+                status: ProbeStatus::Experimental,
+                reason: ObservationReason::UnexpectedHierarchy,
+                summary: Default::default(),
+            };
+            assert!(!retry.defer_if_shell_absent(&bad_hierarchy, start));
+            assert!(!retry.defer_if_shell_absent(
+                &WindowsHostError::PlacementVerificationFailed,
+                start,
+            ));
+            assert!(!retry.waiting_at(start));
+
+            assert!(retry.defer_if_shell_absent(&shell_gone, start));
+            assert!(retry.waiting_at(start + DISPLAY_COVERAGE_CHECK_INTERVAL / 2));
+            assert!(!retry.waiting_at(start + DISPLAY_COVERAGE_CHECK_INTERVAL));
+            retry.clear();
+            assert!(!retry.waiting_at(start));
+
+            let mut now = start;
+            for _ in 1..MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS {
+                assert!(retry.defer_if_shell_absent(&view_missing, now));
+                assert!(retry.waiting_at(now));
+                now += DISPLAY_COVERAGE_CHECK_INTERVAL;
+                assert!(!retry.waiting_at(now));
+            }
+            assert!(!retry.defer_if_shell_absent(&shell_gone, now));
         }
 
         #[test]
