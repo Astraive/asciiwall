@@ -155,6 +155,19 @@ asserts malformed-input errors release active-decode and CPU-byte reservations t
 then decodes the complete source fixture successfully using the same resource ledger.
 
 These fixture checks do not imply native-codec, performance, or platform-support claims.
+
+The bounded admission mutation harness in `ascii-media/tests/media_admission.rs` mutates
+rights-cleared generated PNG, JPEG, one-frame APNG, and GIF fixtures with 12 mutations per fixture
+(48 total), using four fixed per-format seeds and fixed xorshift32 selection. For each format, one
+first-byte header mutation must return `Unsupported(UnsupportedFormat)`; the other 11 single-byte
+mutations include a final-byte bit flip and seeded mutations. Free-form mutation results may be
+successful decodes, but failures are restricted to typed malformed, unsupported, or budget errors.
+After every mutation the test checks shared-ledger usage returns to baseline and decodes the original
+fixture again with that ledger. A separate zero-raster-budget case checks a typed budget rejection,
+ledger reclamation, and subsequent valid PNG decode. This is bounded deterministic test coverage,
+not real libFuzzer coverage; real libFuzzer execution and concurrent admission behavior remain
+unverified.
+
 ### Image capability contract (IMG-002)
 
 `ascii-media::image_capabilities()` reports still PNG and baseline/progressive JPEG plus animated
