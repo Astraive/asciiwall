@@ -1182,3 +1182,70 @@ fn oversized_registered_string_is_rejected_without_publishing_snapshot() {
     assert_eq!(changes, original_changes);
     assert_eq!(fs::read(path).unwrap().as_slice(), &original[..]);
 }
+
+#[test]
+fn playback_loop_bounds_validate_requested_and_effective_values() {
+    let registry = Registry::new(ascii_config::playback_scene::descriptors()).unwrap();
+    let start = key("playback.loop-start-ms");
+    let end = key("playback.loop-end-ms");
+    let layers = |start_value, end_value| {
+        let mut layers = SettingLayers::default();
+        layers.set(SettingSource::Package, start.clone(), SettingValue::Integer(start_value));
+        layers.set(SettingSource::Package, end.clone(), SettingValue::Integer(end_value));
+        layers
+    };
+    let violation = |result| {
+        assert!(matches!(
+            result,
+            Err(ResolveError::SemanticViolation { key, related: Some(related) })
+                if key == end && related == start
+        ));
+    };
+
+    for end_value in [100, 99] {
+        violation(resolve_settings(&registry, &layers(100, end_value), &Constraints::default()));
+    }
+    for end_value in [0, 101] {
+        let resolved = resolve_settings(&registry, &layers(100, end_value), &Constraints::default())
+            .expect("natural end or a later explicit end is valid");
+        let value = resolved.get(&end).unwrap();
+        assert_eq!(value.requested(), &SettingValue::Integer(end_value));
+        assert_eq!(value.effective(), &SettingValue::Integer(end_value));
+        assert_eq!(value.source(), Some(SettingSource::Package));
+    }
+
+    let mut constraints = Constraints::default();
+    constraints.set(
+        end.clone(),
+        EffectiveConstraint::Unavailable {
+            fallback: SettingValue::Integer(101),
+            reason: ConstraintReason::ResourceLimit,
+        },
+    );
+    // A valid fallback cannot make an invalid request acceptable.
+    violation(resolve_settings(&registry, &layers(100, 100), &constraints));
+
+    for fallback in [100, 99] {
+        constraints.set(
+            end.clone(),
+            EffectiveConstraint::Unavailable {
+                fallback: SettingValue::Integer(fallback),
+                reason: ConstraintReason::ResourceLimit,
+            },
+        );
+        violation(resolve_settings(&registry, &layers(100, 101), &constraints));
+    }
+    constraints.set(
+        end.clone(),
+        EffectiveConstraint::Unavailable {
+            fallback: SettingValue::Integer(0),
+            reason: ConstraintReason::ResourceLimit,
+        },
+    );
+    let resolved = resolve_settings(&registry, &layers(100, 101), &constraints).unwrap();
+    let value = resolved.get(&end).unwrap();
+    assert_eq!(value.requested(), &SettingValue::Integer(101));
+    assert_eq!(value.effective(), &SettingValue::Integer(0));
+    assert_eq!(value.source(), Some(SettingSource::Package));
+    assert_eq!(value.constraint_reason(), Some(ConstraintReason::ResourceLimit));
+}

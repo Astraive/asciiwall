@@ -228,6 +228,8 @@ pub enum SemanticValidator {
     MustBeTrue,
     LessThan(SettingKey),
     GreaterThan(SettingKey),
+    /// The value is zero (a sentinel), or strictly greater than the referenced value.
+    GreaterThanOrZero(SettingKey),
 }
 
 /// One authoritative descriptor for a setting.
