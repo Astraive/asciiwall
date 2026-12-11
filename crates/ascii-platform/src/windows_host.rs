@@ -826,17 +826,28 @@ impl WindowsHost {
         let report = crate::probe_host();
         let observation = report.hierarchy.observation;
         let summary = report.hierarchy.summary;
-        if observation.status != crate::ProbeStatus::Experimental
-            || observation.reason != crate::ObservationReason::ShellHierarchyObserved
-        {
-            return Err(probe_rejected_hierarchy(observation, summary));
-        }
+        let retained_alive = self
+            .shell_process
+            .as_ref()
+            .map(native::ShellProcess::is_alive);
+        check_attachment_shell_result(
+            validate_attach_probe(observation, summary),
+            retained_alive,
+            || self.invalidate_shell(),
+        )?;
 
         check_cancellation(&self.cancellation)?;
         self.check_session(SessionCheck::Fresh)?;
         let existing_owned = self.owned_windows(None);
-        let target = native::discover_shell_target_for_attach(&existing_owned, &self.cancellation)
-            .map_err(|error| map_native_after_probe(error, observation, summary))?;
+        let target = native::discover_shell_target_for_attach(&existing_owned, &self.cancellation);
+        let known_alive = discovery_process_alive(&target, || {
+            self.shell_process.as_ref().map(native::ShellProcess::is_alive)
+        });
+        let target = check_attachment_shell_result(
+            target.map_err(|error| map_native_after_probe(error, observation, summary)),
+            known_alive,
+            || self.invalidate_shell(),
+        )?;
         self.check_attachment_shell(&target.process, Ok(()))?;
         if self.shell_process.as_ref().is_some_and(|current| {
             current.process_id() != target.hierarchy.process_id
@@ -922,7 +933,10 @@ impl WindowsHost {
                 }
                 Ok(())
             });
-        self.check_attachment_shell(&target.process, placement.map_err(map_native))?;
+        let known_alive = discovery_process_alive(&placement, || Some(target.process.is_alive()));
+        check_attachment_shell_result(placement.map_err(map_native), known_alive, || {
+            self.invalidate_shell();
+        })?;
         if let Err(error) = check_cancellation(&self.cancellation) {
             hosted.window.hide();
             return Err(error);
@@ -1005,7 +1019,9 @@ impl WindowsHost {
         process: &native::ShellProcess,
         operation: Result<T, WindowsHostError>,
     ) -> Result<T, WindowsHostError> {
-        check_attachment_shell_result(operation, process.is_alive(), || self.invalidate_shell())
+        check_attachment_shell_result(operation, Some(process.is_alive()), || {
+            self.invalidate_shell();
+        })
     }
 
     fn allocate_surface_identity(&mut self) -> Result<u64, WindowsHostError> {
@@ -1205,11 +1221,8 @@ impl WindowsHost {
             return;
         };
         active.hosted.window.hide();
-        if let Ok(retired) = self.leases.retire(active.lease) {
-            let _ = self.queue_event(HostEvent::SurfaceRetired {
-                lease: retired,
-                reason,
-            });
+        if let Some(event) = retire_surface_lease(&mut self.leases, active.lease, reason) {
+            let _ = self.queue_event(event);
         }
         drop(active);
     }
@@ -1804,6 +1817,15 @@ fn next_monitor_id() -> Option<MonitorId> {
     MonitorId::new(bytes).ok()
 }
 
+fn retire_surface_lease(
+    leases: &mut SurfaceLeaseRegistry<MAX_WINDOWS_HOST_DISPLAYS>,
+    lease: SurfaceLease,
+    reason: SurfaceRetirementReason,
+) -> Option<HostEvent> {
+    let lease = leases.retire(lease).ok()?;
+    Some(HostEvent::SurfaceRetired { lease, reason })
+}
+
 fn require_attachment_frame(
     outcome: Result<ascii_render::PresentOutcome, ascii_render::Error>,
 ) -> Result<(), WindowsHostError> {
@@ -1813,19 +1835,37 @@ fn require_attachment_frame(
     }
 }
 
+fn discovery_process_alive<T>(
+    discovery: &Result<T, native::NativeError>,
+    retained_alive: impl FnOnce() -> Option<Result<bool, native::NativeError>>,
+) -> Option<Result<bool, native::NativeError>> {
+    if matches!(discovery, Err(native::NativeError::ShellProcessExited)) {
+        Some(Ok(false))
+    } else {
+        retained_alive()
+    }
+}
+
 fn check_attachment_shell_result<T>(
     operation: Result<T, WindowsHostError>,
-    process_alive: Result<bool, native::NativeError>,
+    process_alive: Option<Result<bool, native::NativeError>>,
     invalidate_shell: impl FnOnce(),
 ) -> Result<T, WindowsHostError> {
-    // Check the originally discovered process even if the new hierarchy scan failed or
-    // found a replacement. Only its signaled handle proves that process exited.
-    if matches!(process_alive, Ok(false)) {
+    // A failed scan or changed hierarchy does not prove that Explorer exited.
+    if matches!(process_alive, Some(Ok(false))) {
         invalidate_shell();
-        return Err(WindowsHostError::ShellUnavailable);
+        return match operation {
+            Err(
+                error @ (WindowsHostError::SecureDesktop
+                | WindowsHostError::InvalidFrame(ascii_core::Error::Cancelled)),
+            ) => Err(error),
+            _ => Err(WindowsHostError::ShellUnavailable),
+        };
     }
     let value = operation?;
-    process_alive.map_err(map_native)?;
+    if let Some(process_alive) = process_alive {
+        process_alive.map_err(map_native)?;
+    }
     Ok(value)
 }
 
@@ -1847,14 +1887,20 @@ fn recovery_delay(attempt: u8) -> Duration {
         .min(RECOVERY_MAX_DELAY)
 }
 
-fn probe_rejected_hierarchy(
+fn validate_attach_probe(
     observation: crate::Observation,
     summary: crate::HierarchySummary,
-) -> WindowsHostError {
-    WindowsHostError::ProbeRejectedHierarchy {
-        status: observation.status,
-        reason: observation.reason,
-        summary,
+) -> Result<(), WindowsHostError> {
+    if observation.status == crate::ProbeStatus::Experimental
+        && observation.reason == crate::ObservationReason::ShellHierarchyObserved
+    {
+        Ok(())
+    } else {
+        Err(WindowsHostError::ProbeRejectedHierarchy {
+            status: observation.status,
+            reason: observation.reason,
+            summary,
+        })
     }
 }
 
@@ -1933,7 +1979,9 @@ fn map_native(error: native::NativeError) -> WindowsHostError {
         native::NativeError::DisplayEnumerationFailed => WindowsHostError::DisplayEnumerationFailed,
         native::NativeError::DisplayCapacityExceeded => WindowsHostError::DisplayCapacityExceeded,
         native::NativeError::InvalidDisplayBounds => WindowsHostError::InvalidDisplayBounds,
-        native::NativeError::ShellUnavailable => WindowsHostError::ShellUnavailable,
+        native::NativeError::ShellUnavailable | native::NativeError::ShellProcessExited => {
+            WindowsHostError::ShellUnavailable
+        }
         native::NativeError::UnsupportedHierarchy => WindowsHostError::ShellTargetNotFound {
             probe_reason: None,
             probe_summary: None,
@@ -1990,6 +2038,13 @@ fn check_cancellation(cancellation: &CancellationToken) -> Result<(), WindowsHos
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SHELL_PROBE_UNAVAILABLE: crate::Observation = crate::Observation {
+        status: crate::ProbeStatus::Unavailable,
+        reason: crate::ObservationReason::ShellWindowUnavailable,
+        error: None,
+        win32_error: None,
+    };
 
     fn native_host() -> WindowsHost {
         let budget = Budget::new(32 * 1024 * 1024, 32 * 1024 * 1024, 20_000_000);
@@ -2356,7 +2411,7 @@ mod tests {
         ] {
             let mut invalidated = false;
             assert_eq!(
-                check_attachment_shell_result(operation, Ok(false), || invalidated = true),
+                check_attachment_shell_result(operation, Some(Ok(false)), || invalidated = true),
                 Err(WindowsHostError::ShellUnavailable),
             );
             assert!(invalidated);
@@ -2372,24 +2427,109 @@ mod tests {
         let still_current =
             || panic!("without a verified process exit, do not invalidate the shell");
         assert_eq!(
-            check_attachment_shell_result(Ok(()), Ok(true), still_current),
+            check_attachment_shell_result(Ok(()), Some(Ok(true)), still_current),
             Ok(()),
         );
         assert_eq!(
-            check_attachment_shell_result(Ok(()), Err(wait_error), still_current),
+            check_attachment_shell_result(Ok(()), Some(Err(wait_error)), still_current),
             Err(map_native(wait_error)),
         );
         for error in [
+            validate_attach_probe(SHELL_PROBE_UNAVAILABLE, crate::HierarchySummary::default())
+                .unwrap_err(),
             WindowsHostError::PlacementVerificationFailed,
             map_native(native::NativeError::UnsupportedHierarchy),
             WindowsHostError::AmbiguousHierarchy,
         ] {
-            for alive in [Ok(true), Err(wait_error)] {
+            for alive in [None, Some(Ok(true)), Some(Err(wait_error))] {
                 assert_eq!(
-                    check_attachment_shell_result(Err::<(), _>(error.clone()), alive, still_current),
-                    Err(error),
+                    check_attachment_shell_result(Err::<(), _>(error.clone()), alive, still_current)
+                        .unwrap_err(),
+                    error,
                 );
             }
+        }
+    }
+
+    #[test]
+    fn attach_shell_check_early_failure_retires_lease_before_replacement() {
+        let owner = HostIdentity::new(
+            "test.windows-shell-loss",
+            AdapterVersion {
+                major: 1,
+                minor: 0,
+                patch: 0,
+            },
+            1,
+        )
+        .unwrap();
+        let display = MonitorIdentity::new(
+            MonitorId::new([1; 16]).unwrap(),
+            MonitorFallbackMatch::new(0, 0, 1920, 1080).unwrap(),
+        );
+        let scan_error = Err::<(), _>(native::NativeError::OwnedWindowInvalid);
+        let exited_during_scan = Err::<(), _>(native::NativeError::ShellProcessExited);
+        for (result, alive) in [
+            (
+                validate_attach_probe(SHELL_PROBE_UNAVAILABLE, crate::HierarchySummary::default()),
+                Some(Ok(false)),
+            ),
+            (
+                scan_error.map_err(map_native),
+                discovery_process_alive(&scan_error, || Some(Ok(false))),
+            ),
+            (
+                exited_during_scan.map_err(map_native),
+                discovery_process_alive(&exited_during_scan, || {
+                    panic!("the newly discovered process already proved it exited");
+                }),
+            ),
+        ] {
+            let mut leases = SurfaceLeaseRegistry::new(owner, HostRestrictions::empty()).unwrap();
+            leases.update_host_health(HostHealth::Healthy).unwrap();
+            let old = leases.attach(display).unwrap();
+            let mut retirement = None;
+            assert_eq!(
+                check_attachment_shell_result(result, alive, || {
+                    retirement =
+                        retire_surface_lease(&mut leases, old, SurfaceRetirementReason::HostLost);
+                }),
+                Err(WindowsHostError::ShellUnavailable),
+            );
+            assert_eq!(
+                retirement,
+                Some(HostEvent::SurfaceRetired {
+                    lease: old,
+                    reason: SurfaceRetirementReason::HostLost,
+                }),
+            );
+            assert_eq!(
+                leases.validate_present(old, display),
+                Err(SurfaceLeaseError::RetiredLease),
+            );
+            let replacement = leases.attach(display).unwrap();
+            assert_eq!(
+                leases.validate_present(old, display),
+                Err(SurfaceLeaseError::StaleGeneration),
+            );
+            assert!(leases.validate_present(replacement, display).is_ok());
+        }
+    }
+
+    #[test]
+    fn attach_shell_check_preserves_security_and_cancellation_errors_on_exit() {
+        for error in [
+            WindowsHostError::SecureDesktop,
+            WindowsHostError::InvalidFrame(ascii_core::Error::Cancelled),
+        ] {
+            let mut invalidated = false;
+            assert_eq!(
+                check_attachment_shell_result(Err::<(), _>(error.clone()), Some(Ok(false)), || {
+                    invalidated = true;
+                }),
+                Err(error),
+            );
+            assert!(invalidated);
         }
     }
 
@@ -2472,7 +2612,7 @@ mod tests {
             ..crate::HierarchySummary::default()
         };
 
-        let probe_error = probe_rejected_hierarchy(observation, summary);
+        let probe_error = validate_attach_probe(SHELL_PROBE_UNAVAILABLE, summary).unwrap_err();
         let probe_message = probe_error.to_string();
         assert!(probe_message.contains("read-only shell hierarchy probe rejected attach"));
         assert!(probe_message.contains("shell-owned views 1"));

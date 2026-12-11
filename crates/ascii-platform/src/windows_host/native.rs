@@ -133,6 +133,7 @@ pub(super) enum NativeError {
     DisplayCapacityExceeded,
     InvalidDisplayBounds,
     ShellUnavailable,
+    ShellProcessExited,
     UnsupportedHierarchy,
     AmbiguousHierarchy,
     HierarchyBoundExceeded,
@@ -955,7 +956,7 @@ fn discover_shell_target(
         process_id: hierarchy.process_id,
     };
     if !process.is_alive()? {
-        return Err(NativeError::ShellUnavailable);
+        return Err(NativeError::ShellProcessExited);
     }
     Ok(ShellTarget { hierarchy, process })
 }
