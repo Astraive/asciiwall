@@ -285,8 +285,11 @@ impl<'a> MatrixRainGenerator<'a> {
         let glyph_count = self.checked_glyphs()?.len() as u32;
         // Charge clearing and validating the output, scanning each column, and clipping trails.
         // SceneDimensions and the config bound all terms well below u64::MAX.
-        let trail_rows = u64::from(dimensions.rows()).min(u64::from(self.config.trail_cells));
-        let column_work = self.columns.len() as u64 * (1 + trail_rows);
+        let column_work = if self.columns.is_empty() {
+            0
+        } else {
+            self.column_render_work(dimensions)
+        };
         if 2 * grid.work_units() + column_work > budget.max_work_units() {
             return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
         }
@@ -334,6 +337,11 @@ impl<'a> MatrixRainGenerator<'a> {
         }
     }
 
+    fn column_render_work(&self, dimensions: SceneDimensions) -> u64 {
+        let trail_rows = u64::from(dimensions.rows()).min(u64::from(self.config.trail_cells));
+        u64::from(dimensions.columns()) * (1 + trail_rows)
+    }
+
     fn checked_glyphs(&self) -> Result<&[ascii_convert::GlyphRecord], Error> {
         let glyphs = self.glyph_table.glyphs();
         if glyphs.is_empty() || glyphs.len() > u32::MAX as usize {
@@ -343,7 +351,25 @@ impl<'a> MatrixRainGenerator<'a> {
     }
 }
 
-impl crate::generator::sealed::Sealed for MatrixRainGenerator<'_> {}
+impl crate::generator::sealed::Sealed for MatrixRainGenerator<'_> {
+    fn additional_export_work_units(
+        &self,
+        dimensions: SceneDimensions,
+        simulation_steps: u64,
+    ) -> Result<u64, Error> {
+        if self.config.density_q16 == 0 {
+            return Ok(0);
+        }
+        // One column preparation pass; one scan per step; initial and (if moving) final render.
+        let columns = u64::from(dimensions.columns());
+        let render_passes = 1 + u64::from(simulation_steps != 0);
+        let setup_and_render = columns + render_passes * self.column_render_work(dimensions);
+        simulation_steps
+            .checked_mul(columns)
+            .and_then(|work| work.checked_add(setup_and_render))
+            .ok_or(Error::SizeOverflow)
+    }
+}
 
 impl SceneGenerator for MatrixRainGenerator<'_> {
     fn descriptor(&self) -> &'static GeneratorDescriptor {
@@ -389,11 +415,8 @@ impl SceneGenerator for MatrixRainGenerator<'_> {
         let step_work = columns
             .checked_mul(u64::from(max_catch_up_steps))
             .ok_or(Error::SizeOverflow)?;
-        let render_work = columns
-            .checked_mul(u64::from(self.config.trail_cells))
-            .ok_or(Error::SizeOverflow)?;
         step_work
-            .checked_add(render_work)
+            .checked_add(self.column_render_work(dimensions))
             .ok_or(Error::SizeOverflow)
     }
 
@@ -442,13 +465,11 @@ impl SceneGenerator for MatrixRainGenerator<'_> {
         &mut self,
         context: FixedStepContext,
         dimensions: SceneDimensions,
-        parameters: &SceneParameters,
+        _parameters: &SceneParameters,
         _snapshots: &ApprovedSnapshots<'_>,
     ) {
-        let speed =
-            u64::from(self.config.speed_q16).saturating_mul(u64::from(parameters.time_scale_q16()));
-        let denominator = u64::from(context.simulation_hz()) * (1_u64 << 16);
-        let delta = i64::try_from(speed / denominator).unwrap_or(i64::MAX);
+        // The shared runtime clock already applies time scale when it schedules fixed steps.
+        let delta = i64::from(self.config.speed_q16 / u32::from(context.simulation_hz()));
         let bottom = i64::from(dimensions.rows()) * Q16_ONE;
         let recycle_at = bottom + i64::from(self.config.trail_cells) * Q16_ONE;
         let glyph_count = self.glyph_table.glyphs().len() as u32;

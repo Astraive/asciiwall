@@ -5,9 +5,7 @@ use ascii_core::{
 use crate::descriptor::ResourceEstimate;
 use crate::generator::{ParticleFieldGenerator, SceneGenerator, SceneRuntime};
 use crate::matrix_rain::MatrixRainGenerator;
-use crate::params::{
-    MAX_CATCH_UP_STEPS, MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters,
-};
+use crate::params::{MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters};
 use crate::resource::SceneResourceBudget;
 use crate::snapshots::{
     ApprovedSnapshots, NormalizedPoint, SignalKind, SnapshotCandidates, SnapshotCapabilities,
@@ -256,7 +254,11 @@ impl<'a> ExportContext<'a> {
         } else {
             step_index
         };
-        let particle_count = u64::from(self.parameters.max_particles());
+        let particle_count = u64::from(
+            self.parameters
+                .max_particles()
+                .min(generator.descriptor().limits.max_particles),
+        );
         let render_passes = if simulation_steps == 0 { 1_u64 } else { 2 };
         let particle_passes = render_passes.checked_add(1).ok_or(Error::SizeOverflow)?;
         let render_work = u64::try_from(dimensions.cell_count())
@@ -269,16 +271,7 @@ impl<'a> ExportContext<'a> {
         let step_work = simulation_steps
             .checked_mul(particle_count.max(1))
             .ok_or(Error::SizeOverflow)?;
-        // The generator hook bounds one regular advance including its render pass; charging it
-        // for every exact step is conservative and keeps generic exports within the shared limit.
-        let generator_work_per_advance = generator.additional_work_units_per_advance(
-            dimensions,
-            &self.parameters,
-            MAX_CATCH_UP_STEPS,
-        )?;
-        let generator_work = simulation_steps
-            .checked_mul(generator_work_per_advance)
-            .ok_or(Error::SizeOverflow)?;
+        let generator_work = generator.additional_export_work_units(dimensions, simulation_steps)?;
         let event_work = u64::try_from(event_count)
             .map_err(|_| Error::SizeOverflow)?
             .checked_mul(2)

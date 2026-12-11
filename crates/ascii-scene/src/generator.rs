@@ -21,7 +21,18 @@ const MIN_LIFETIME_TICKS: u32 = 120;
 pub const STARFIELD_NODE_ID: &str = "builtin.particle-field.default";
 
 pub(crate) mod sealed {
-    pub trait Sealed {}
+    use super::{Error, SceneDimensions};
+
+    pub trait Sealed {
+        /// Generator-specific work beyond the shared cell and particle costs.
+        fn additional_export_work_units(
+            &self,
+            _dimensions: SceneDimensions,
+            _simulation_steps: u64,
+        ) -> Result<u64, Error> {
+            Ok(0)
+        }
+    }
 }
 /// Sealed first-party execution contract driven by the bounded `SceneRuntime`.
 #[allow(private_bounds)]
