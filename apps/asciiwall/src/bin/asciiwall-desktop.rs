@@ -51,6 +51,7 @@ mod desktop {
     const WINDOW_HEIGHT: i32 = 160;
     const PAUSE_CONTROL_ID: u16 = 1001;
     const STOP_CONTROL_ID: u16 = 1002;
+    const DISPLAY_COVERAGE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
     pub fn run() -> Result<(), Box<dyn Error>> {
         let font_path = match std::env::args_os().nth(1) {
@@ -111,14 +112,8 @@ mod desktop {
             frame_budget,
             Arc::clone(&cancellation),
         )))?;
-        let displays = host.displays()?;
-        if displays.iter().next().is_none() {
-            return Err(
-                io::Error::new(io::ErrorKind::NotFound, "Windows reported no displays").into(),
-            );
-        }
+        let mut leases = new_lease_set()?;
         let mut controls = ControlWindow::new()?;
-        let mut leases = attach_displays(&mut host, &displays)?;
 
         let run_result = animate(
             &mut host,
@@ -284,24 +279,40 @@ mod desktop {
         Ok(false)
     }
 
-    fn attach_displays(
+    fn cover_connected_displays(
         host: &mut WindowsHost,
-        displays: &ascii_platform::DisplaySnapshot,
-    ) -> Result<Vec<SurfaceLease>, Box<dyn Error>> {
-        let mut leases = new_lease_set()?;
-        let attached = (|| -> Result<(), ascii_platform::WindowsHostError> {
-            for display in displays.iter() {
-                let lease = host.attach(display)?;
-                leases.push(lease);
-            }
-            Ok(())
-        })();
-        if let Err(error) = attached {
-            let _ = detach_all(&mut leases, |lease| host.detach(lease));
-            return Err(error.into());
+        controls: &mut ControlWindow,
+        leases: &mut Vec<SurfaceLease>,
+        covered_topology: &mut Option<u64>,
+    ) -> Result<bool, Box<dyn Error>> {
+        let displays = host.display_snapshot();
+        if *covered_topology == Some(displays.revision()) {
+            return Ok(true);
         }
-        Ok(leases)
+        // This app has one shared scene, not persistent per-monitor assignments.
+        // Use the adapter's current identities; do not guess which monitor was replugged.
+        for display in displays.iter() {
+            if leases
+                .iter()
+                .any(|lease| lease.display() == display.identity())
+            {
+                continue;
+            }
+            controls.pump_messages();
+            if controls.is_stopped() {
+                return Ok(false);
+            }
+            let lease = match host.attach(display) {
+                Ok(lease) => lease,
+                Err(error) if host_interrupted(host, &error) => return Ok(false),
+                Err(error) => return Err(error.into()),
+            };
+            upsert_lease(leases, lease)?;
+        }
+        *covered_topology = Some(displays.revision());
+        Ok(true)
     }
+
     fn new_lease_set() -> io::Result<Vec<SurfaceLease>> {
         let mut leases = Vec::new();
         leases
@@ -367,14 +378,12 @@ mod desktop {
     }
 
     fn upsert_lease(leases: &mut Vec<SurfaceLease>, lease: SurfaceLease) -> io::Result<()> {
-        if let Some(index) = leases
-            .iter()
-            .position(|active| active.display() == lease.display())
+        if let Some(active) = leases
+            .iter_mut()
+            .find(|active| active.display() == lease.display())
         {
-            if leases[index] == lease {
-                return Ok(());
-            }
-            leases.remove(index);
+            *active = lease;
+            return Ok(());
         }
         if leases.len() == MAX_WINDOWS_HOST_DISPLAYS || leases.len() == leases.capacity() {
             return Err(io::Error::new(
@@ -466,14 +475,7 @@ mod desktop {
         for &lease in leases {
             match host.present(lease, Arc::clone(frame)) {
                 Ok(_) => submitted = true,
-                Err(WindowsHostError::SessionUnavailable | WindowsHostError::SecureDesktop) => {
-                    break;
-                }
-                Err(
-                    WindowsHostError::PlacementVerificationFailed
-                    | WindowsHostError::Win32 { .. }
-                    | WindowsHostError::Lease(SurfaceLeaseError::RetiredLease),
-                ) if host.capabilities().health() == HostHealth::Unavailable => {
+                Err(error) if host_interrupted(host, &error) => {
                     // The adapter invalidated presentation and owns bounded recovery.
                     // Leave any other leases alone until the next event batch.
                     break;
@@ -482,6 +484,19 @@ mod desktop {
             }
         }
         Ok(submitted)
+    }
+
+    fn host_interrupted(host: &WindowsHost, error: &WindowsHostError) -> bool {
+        matches!(
+            error,
+            WindowsHostError::SessionUnavailable | WindowsHostError::SecureDesktop
+        ) || (matches!(
+            error,
+            WindowsHostError::PlacementVerificationFailed
+                | WindowsHostError::ShellUnavailable
+                | WindowsHostError::Win32 { .. }
+                | WindowsHostError::Lease(SurfaceLeaseError::RetiredLease)
+        ) && host.capabilities().health() == HostHealth::Unavailable)
     }
 
     fn animate(
@@ -494,6 +509,8 @@ mod desktop {
         leases: &mut Vec<SurfaceLease>,
     ) -> Result<(), Box<dyn Error>> {
         let mut last_update = None;
+        let mut covered_topology = None;
+        let mut last_topology_check = None;
         while !controls.is_stopped() {
             controls.pump_messages();
             if controls.is_stopped() {
@@ -511,14 +528,34 @@ mod desktop {
                 .into());
             }
             let leases_changed = update_host_leases(host, leases, &events)?;
-            let now = Instant::now();
-            if controls.is_paused()
-                || leases.is_empty()
-                || !matches!(health, HostHealth::Healthy | HostHealth::Degraded)
+            let previous_topology = covered_topology;
+            let mut presentable = matches!(health, HostHealth::Healthy | HostHealth::Degraded);
+            if !presentable {
+                last_topology_check = None;
+            } else if leases_changed
+                || last_topology_check.is_none_or(|last: Instant| {
+                    last.elapsed() >= DISPLAY_COVERAGE_CHECK_INTERVAL
+                })
             {
+                presentable = cover_connected_displays(
+                    host,
+                    controls,
+                    leases,
+                    &mut covered_topology,
+                )?;
+                last_topology_check = presentable.then(Instant::now);
+            }
+            if controls.is_stopped() {
+                break;
+            }
+            let wallpaper_available = presentable && !leases.is_empty();
+            controls.update_status(wallpaper_available)?;
+            let now = Instant::now();
+            if controls.is_paused() || !wallpaper_available {
                 last_update = None;
             } else if let Some(previous) = last_update.replace(now)
                 && !leases_changed
+                && covered_topology == previous_topology
             {
                 let elapsed = now.saturating_duration_since(previous);
                 let report = scene.advance(elapsed, &ApprovedSnapshots::empty())?;
@@ -593,8 +630,26 @@ mod desktop {
         }
     }
 
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    enum PlaybackStatus {
+        WaitingForHost,
+        Playing,
+        Paused,
+    }
+
+    impl PlaybackStatus {
+        fn label(self) -> &'static str {
+            match self {
+                Self::WaitingForHost => "Waiting for Windows wallpaper surfaces.",
+                Self::Playing => "Playback enabled. Pointer input is not observed.",
+                Self::Paused => "Playback paused. Pointer input is not observed.",
+            }
+        }
+    }
+
     struct ControlWindowState {
         playback: PlaybackState,
+        status_label: HWND,
         pause_button: HWND,
         alive: bool,
     }
@@ -655,6 +710,7 @@ mod desktop {
         class: WindowClass,
         hwnd: HWND,
         state: Box<ControlWindowState>,
+        status: PlaybackStatus,
     }
 
     impl ControlWindow {
@@ -662,6 +718,7 @@ mod desktop {
             let class = WindowClass::new()?;
             let mut state = Box::new(ControlWindowState {
                 playback: PlaybackState::default(),
+                status_label: null_mut(),
                 pause_button: null_mut(),
                 alive: false,
             });
@@ -688,7 +745,12 @@ mod desktop {
             unsafe {
                 ShowWindow(hwnd, SW_SHOW);
             }
-            Ok(Self { class, hwnd, state })
+            Ok(Self {
+                class,
+                hwnd,
+                state,
+                status: PlaybackStatus::WaitingForHost,
+            })
         }
 
         fn is_paused(&self) -> bool {
@@ -697,6 +759,24 @@ mod desktop {
 
         fn is_stopped(&self) -> bool {
             self.state.playback.stopped
+        }
+
+        fn update_status(&mut self, wallpaper_available: bool) -> io::Result<()> {
+            let status = if !wallpaper_available {
+                PlaybackStatus::WaitingForHost
+            } else if self.is_paused() {
+                PlaybackStatus::Paused
+            } else {
+                PlaybackStatus::Playing
+            };
+            if self.status != status {
+                let label = wide(status.label());
+                if unsafe { SetWindowTextW(self.state.status_label, label.as_ptr()) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                self.status = status;
+            }
+            Ok(())
         }
 
         fn pump_messages(&mut self) {
@@ -756,7 +836,7 @@ mod desktop {
             WM_CREATE => {
                 let instance = unsafe { GetModuleHandleW(null()) };
                 let label_class = wide("STATIC");
-                let label = wide("Animated ASCII wallpaper. Pointer input is not observed.");
+                let label = wide(PlaybackStatus::WaitingForHost.label());
                 let button_class = wide("BUTTON");
                 let pause_text = wide("Pause");
                 let stop_text = wide("Stop and exit");
@@ -811,7 +891,10 @@ mod desktop {
                 if label_window.is_null() || pause_button.is_null() || stop_button.is_null() {
                     return -1;
                 }
-                unsafe { (*state_pointer).pause_button = pause_button };
+                unsafe {
+                    (*state_pointer).status_label = label_window;
+                    (*state_pointer).pause_button = pause_button;
+                }
                 0
             }
             WM_COMMAND if ((wparam >> 16) & 0xffff) as u32 == BN_CLICKED => {
