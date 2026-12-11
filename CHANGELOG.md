@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Restricted FNT-001 glyph-table construction to the privately stored `GlyphRepertoire` validated against printable ASCII, block elements, and Braille, with regression coverage for unsupported Unicode scalars.
 - Added `ascii-media` PNG/JPEG decoding with content sniffing, strict PNG/JPEG validation, normalized owned RGB/RGBA frames, EXIF orientation, explicit color-capability errors, cancellation, and operation/shared-resource preflight budgets (`[IMG-001]`).
 - Added a build-accurate `ascii-media::image_capabilities()` report for PNG/JPEG; APNG and all WebP pixel-decoding variants are disabled (`[IMG-002]`).
-- Added bounded WebP RIFF chunk/padding validation and animated-input classification without decoding pixels; disabled the pinned WebP codec because lossless meta-codes can request unbounded Huffman-group allocations (`[IMG-002]`).
+- Added bounded WebP RIFF chunk/padding validation and animated-input classification without decoding pixels; disabled the previous WebP codec because its lossless allocation path exceeded the proven scratch envelope (`[IMG-002]`).
 - Consolidated APNG support into the single `png.animated` capability flag to prevent contradictory reports (`[IMG-002]`).
 - Added allocation-free source-profile/range provenance to `ColorDescription`/`DecodedFrame`; unsupported profiles and ranges remain typed capability errors without ICC/HDR conversion (`[IMG-002]`).
 - Kept generic `ColorDescription::srgb()` provenance unspecified and made malformed EXIF Orientation/ExifIFD metadata fail with typed encoded-data errors instead of silent fallback (`[IMG-002]`).
@@ -43,6 +43,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Project-field schema preflight preserves singleton GraphQL argument collections instead of mistaking a valid input object for multiple arguments.
 - Preserve ISO-looking JSON text and exact protected ledger timestamp strings through repeated reads and atomic writes; the real filesystem regression now exercises lossless reloads.
 - Reject size-consistent empty WebP RIFF containers as malformed encoded data (`[IMG-002]`).
+- Distinguish disabled still WebP and animated input from unknown image formats; reject truncated WebP image headers and invalid alpha placement before reporting a capability error (`[IMG-002]`).
 
 - Hardened FNT-001 cancellation through parser preflight, glyph description, rasterization, and final sorting; prevented implicit deep clones of budgeted tables, validated legacy cmap format 2 beside Unicode maps, fixed one-pixel edge descriptors, expanded fingerprint invalidation coverage, and documented the checked parser-allocation envelope.
 - Bounded in-flight PNG/JPEG cancellation to each 128-byte compressed-input refill, preserving codec errors and releasing reservations without publishing partial frames. Work on the currently buffered compressed input is not preempted (`[IMG-001]`).

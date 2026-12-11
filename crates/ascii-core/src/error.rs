@@ -36,6 +36,8 @@ pub enum UnsupportedReason {
     AlphaMode,
     /// The input requires a format or feature this API does not support.
     UnsupportedFormat,
+    /// A still WebP image is recognized but this build has no WebP pixel decoder.
+    StillWebp,
     /// An animated image must be handled by an animation decoder, not the still-image API.
     AnimatedImage,
     /// The requested glyph is not present in the selected font.
@@ -87,6 +89,9 @@ impl core::fmt::Display for Error {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Malformed(_) => formatter.write_str("malformed input"),
+            Self::Unsupported(UnsupportedReason::StillWebp) => formatter.write_str(
+                "still WebP decoding is disabled in this build; provide PNG or JPEG input",
+            ),
             Self::Unsupported(UnsupportedReason::AnimatedImage) => {
                 formatter.write_str("animated input requires an animation decoder")
             }

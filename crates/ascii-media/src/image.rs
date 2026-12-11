@@ -76,10 +76,9 @@ impl DecodeLimits {
 ///
 /// PNG input is fully checked through its final IEND chunk and CRCs before publication. JPEG
 /// input is parsed through EOI, then decoded by pure-Rust `zune-jpeg` with strict errors, bounded
-/// dimensions, and a scan ceiling. WebP is inspected only for RIFF structure and animation; the
-/// pinned `image-webp` decoder's lossless meta-code may allocate an unbounded number of Huffman
-/// groups from a tiny canvas, so all WebP pixel-decoding capabilities are disabled. Odd RIFF chunk
-/// padding is validated as zero before a typed unsupported/animated result is returned.
+/// dimensions, and a scan ceiling. WebP is inspected only for RIFF structure, image headers, and
+/// animation. No WebP decoder in the build meets the scratch and work contract, so recognized
+/// still WebP returns `Unsupported(StillWebp)` without decoding pixels.
 ///
 /// Caller-stream snapshot reads request no more than 128 bytes per `Read` and check cancellation
 /// between completed calls. A blocking caller `Read` cannot be interrupted by this API. The WebP
@@ -369,7 +368,7 @@ fn classify_webp(encoded: &[u8], cancel: &CancellationToken) -> Error {
     match inspect_webp_container(encoded, cancel) {
         Err(error) => error,
         Ok(container) if container.animated => Error::Unsupported(UnsupportedReason::AnimatedImage),
-        Ok(_) => Error::Unsupported(UnsupportedReason::UnsupportedFormat),
+        Ok(_) => Error::Unsupported(UnsupportedReason::StillWebp),
     }
 }
 
@@ -758,7 +757,7 @@ fn inspect_png(encoded: &[u8], cancel: &CancellationToken) -> Result<PngHeader, 
             b"acTL" | b"fcTL" | b"fdAT" => {
                 header
                     .unsupported
-                    .get_or_insert(UnsupportedReason::UnsupportedFormat);
+                    .get_or_insert(UnsupportedReason::AnimatedImage);
             }
             b"cICP" | b"mDCv" | b"cLLi" => {
                 header
@@ -2108,6 +2107,7 @@ fn inspect_webp_container_with_poller(
     let mut saw_anim = false;
     let mut saw_frame = false;
     let mut saw_still_image = false;
+    let mut saw_alpha = false;
     let mut first_chunk = true;
     let mut offset = 12_usize;
     while offset < encoded.len() {
@@ -2157,8 +2157,18 @@ fn inspect_webp_container_with_poller(
                 }
                 saw_frame = true;
             }
-            b"VP8 " | b"VP8L" => {
-                if info.animated || saw_still_image || data.is_empty() {
+            b"ALPH" => {
+                if !saw_vp8x || info.animated || saw_still_image || saw_alpha || data.len() < 2 {
+                    return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+                }
+                saw_alpha = true;
+            }
+            fourcc @ (b"VP8 " | b"VP8L") => {
+                if info.animated
+                    || saw_still_image
+                    || (saw_alpha && fourcc == b"VP8L")
+                    || !valid_webp_image_header(fourcc, data)
+                {
                     return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
                 }
                 saw_still_image = true;
@@ -2209,27 +2219,40 @@ fn valid_webp_frame_data(
         let Some(chunk_data) = chunks.get(header_end..data_end) else {
             return Ok(false);
         };
-        if padded_end > chunks.len()
-            || (chunk_size & 1 != 0 && chunks[data_end] != 0)
-            || chunk_size == 0
-            || saw_image
-        {
+        if padded_end > chunks.len() || (chunk_size & 1 != 0 && chunks[data_end] != 0) || saw_image {
             return Ok(false);
         }
         match &header[..4] {
-            b"ALPH" if !saw_alpha => saw_alpha = true,
-            b"VP8 " => {
-                if saw_alpha && chunk_data.is_empty() {
+            b"ALPH" if !saw_alpha && chunk_data.len() >= 2 => saw_alpha = true,
+            fourcc @ (b"VP8 " | b"VP8L") => {
+                if (saw_alpha && fourcc == b"VP8L") || !valid_webp_image_header(fourcc, chunk_data) {
                     return Ok(false);
                 }
                 saw_image = true;
             }
-            b"VP8L" if !saw_alpha => saw_image = true,
             _ => return Ok(false),
         }
         offset = padded_end;
     }
     Ok(saw_image && offset == chunks.len())
+}
+
+// Check only the uncompressed headers. Classification does not validate compressed pixels.
+fn valid_webp_image_header(fourcc: &[u8], data: &[u8]) -> bool {
+    match fourcc {
+        b"VP8 " if data.len() > 10 => {
+            let tag = u32::from_le_bytes([data[0], data[1], data[2], 0]);
+            let first_partition_size = (tag >> 5) as usize;
+            tag & 1 == 0
+                && data[3..6] == [0x9d, 0x01, 0x2a]
+                && u16::from_le_bytes([data[6], data[7]]) & 0x3fff != 0
+                && u16::from_le_bytes([data[8], data[9]]) & 0x3fff != 0
+                && first_partition_size != 0
+                && first_partition_size <= data.len() - 10
+        }
+        b"VP8L" if data.len() > 5 => data[0] == 0x2f && data[4] & 0xe0 == 0,
+        _ => false,
+    }
 }
 
 fn zeroed_bytes(len: usize) -> Result<Vec<u8>, Error> {
@@ -2325,8 +2348,8 @@ mod tests {
     #[test]
     fn webp_frame_scan_polls_between_nested_chunks() {
         let mut frame = vec![0; 16];
-        frame.extend_from_slice(b"ALPH\x01\0\0\0\0\0");
-        frame.extend_from_slice(b"VP8 \x01\0\0\0\0\0");
+        frame.extend_from_slice(b"ALPH\x02\0\0\0\0\xff");
+        frame.extend_from_slice(b"VP8 \x0c\0\0\0\x30\0\0\x9d\x01\x2a\x01\0\x01\0\0\0");
 
         let cancel = CancellationToken::new();
         let mut polls = 0;

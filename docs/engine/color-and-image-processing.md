@@ -91,8 +91,8 @@ Area/box sampling is a practical baseline for shrink-heavy conversion. Compare a
 
 ## Input coverage
 
-This build decodes PNG/JPEG. WebP is recognized only for bounded RIFF structure and animation
-classification; pixel decoding remains disabled until an allocation-safe codec is available.
+This build decodes PNG/JPEG. WebP is recognized only for bounded RIFF and image-header
+classification; pixel decoding remains disabled until a codec can meet the decoder budgets.
 Extensions are not codec guarantees. Check dimensions and allocation limits before large buffers;
 codec limits are one layer of defense, not a substitute for process budgets.
 
@@ -103,9 +103,7 @@ it does not open paths or URLs. The stream is copied into a size-bounded, budget
 before codec parsing so all validation and decode passes observe identical bytes. PNG handling
 uses `png` 0.18.0 and validates every chunk CRC through an exact terminal IEND. JPEG handling
 uses the strict, safe-mode pure-Rust `zune-jpeg` 0.5.5 decoder; it does not cross a native
-decoder callback boundary. WebP has no pixel decoder enabled: the pinned `image-webp` 0.2.4
-lossless parser derives Huffman-group allocations from untrusted meta-code IDs without bounding
-them by the canvas group grid. Current upstream main has the same issue.
+decoder callback boundary. This build has no linked WebP pixel decoder.
 
 Published PNG/JPEG rasters are top-down and tightly packed as 8-bit RGB or straight-alpha RGBA.
 Gray samples expand to RGB; indexed PNG transparency expands to RGBA; 16-bit PNG samples are
@@ -135,21 +133,32 @@ Codec-provided allocation limits remain defense in depth; application accounting
 allocator-enforced process memory limit.
 
 Rights-cleared generated fixtures exercise PNG color/depth/interlace variants and JPEG baseline
-and progressive scans. A valid two-frame WebP fixture generated with Pillow 12.2.0/libwebp 1.6.0
-(`2frames,100ms,loop0`, SHA-256
-`441f56c14aa8f83a84bf7f57c6624834b22de219cc6f18b363c8590e24de5280`) verifies animation
-classification only; WebP pixel decoding is disabled and no still-variant fixture is claimed as
-decoded evidence. A malformed odd-sized RIFF chunk with nonzero padding is rejected.
+and progressive scans. The 3x2 WebP fixtures use Pillow 12.2.0/libwebp 1.6.0, lossy quality 75
+method 6 and lossless quality 100 method 6, with exact alpha for lossy RGBA. Their generation
+settings (SHA-256 `5a96886b8f939d20359a0cf06da1b79385170b048c1274427839ff029d4c9999`) and
+per-fixture hashes are recorded in `image_capabilities.rs`. They cover rejection of still lossy
+RGB/RGBA and lossless RGB/RGBA, and classification of two-frame WebP (`100ms`, loop count 0).
+The generated APNG and malformed WebP cases must not publish a still frame. The cancellation
+case releases the WebP snapshot and slot, then reuses the same ledger to decode a still PNG.
+None of these fixtures is evidence of WebP pixel decoding or animation composition.
 
 These fixture checks do not imply native-codec, performance, or platform-support claims.
 ### Image capability contract (IMG-002)
 
 `ascii-media::image_capabilities()` reports still PNG and baseline/progressive JPEG as enabled.
-APNG and all WebP pixel-decoding variants are disabled. The WebP classifier validates RIFF
-extents, chunk bounds, and zero padding, and returns `Unsupported(AnimatedImage)` for animation
-markers before any pixel-decoding path. WebP remains disabled because the pinned upstream
-`image-webp` 0.2.4 lossless decoder can allocate Huffman groups based on untrusted meta-code IDs
-without bounding them to the canvas group grid; a safe scratch/work bound is not established.
+APNG and all WebP pixel-decoding variants are disabled. For recognized still WebP, the decoder
+reports `Unsupported(StillWebp)` and recommends PNG or JPEG instead of treating it as an unknown
+format. APNG and animated WebP are not decoded as static images; their animation markers can
+produce `Unsupported(AnimatedImage)`. WebP classification checks RIFF extents, chunk bounds and
+padding, alpha placement, and fixed VP8/VP8L headers, not the compressed pixels.
+
+`Cargo.lock` has no WebP pixel codec. The previously pinned `image-webp` 0.2.4 derives the VP8L
+Huffman group count from the maximum untrusted 16-bit meta-code rather than the number of
+canvas tiles: one tile can select a count of 65,536 groups. Compressed lossy alpha also invokes
+that VP8L decoder. The VP8 path allocates declared token partition sizes before confirming that
+the bytes exist within the chunk. `set_memory_limit` does not constrain those allocations, and
+the library has no operation work counter or cancellation hook inside buffered decoding. This
+build does not rely on its memory limit or a canvas-only estimate to enable any WebP variant.
 
 JPEG display orientation is applied once while producing the normalized top-down raster. The
 returned `RasterFrameView` carries `RasterOrientation::TopDown`; consumers must use that pixel
@@ -170,8 +179,6 @@ Untagged values are not claimed to have undergone profile conversion. Embedded I
 uncalibrated/unknown EXIF color space, non-sRGB PNG `gAMA`/`cHRM`, and unsupported transfer/HDR
 metadata fail with typed color-description errors; no ICC or HDR conversion accuracy is claimed.
 
-The bounded WebP classifier recognizes animation markers and returns
-`Unsupported(AnimatedImage)` without publishing pixels. Animated-image routing remains blocked
-because no animation handler exists in the current repository. A future IMG-003 integration must
-handle that typed signal and route frames through timeline/composition, disposal/blend,
-cancellation, and bounded-history semantics.
+Animated WebP routing remains blocked because the current repository has no WebP animation
+handler. An IMG-003 integration must handle that typed signal and route frames through
+timeline/composition, disposal/blend, cancellation, and bounded-history semantics.

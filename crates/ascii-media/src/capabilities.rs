@@ -45,8 +45,8 @@ pub struct WebpCapabilities {
 /// Returns the capabilities of this exact `ascii-media` build.
 ///
 /// WebP is recognized for safe format/animation classification, but all pixel-decoding variants
-/// are disabled because the pinned decoder has unbounded lossless Huffman-group allocations. No
-/// animation timeline handler is available here.
+/// are disabled because no supported decoder meets the scratch and work limits. No animation
+/// timeline handler is available here.
 #[must_use]
 pub const fn image_capabilities() -> ImageCapabilities {
     ImageCapabilities {
