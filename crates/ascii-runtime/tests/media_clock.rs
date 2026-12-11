@@ -64,27 +64,47 @@ fn timestamp_policy_preserves_source_and_marks_missing_repeated_and_backward_pts
     assert_eq!(repeated.source_pts_ticks(), Some(100));
     assert_eq!(repeated.pts_us(), 180_000);
     assert!(repeated.diagnostics().repeated_pts());
+    assert!(!repeated.diagnostics().backward_pts());
     assert_eq!(backwards.source_pts_ticks(), Some(90));
     assert_eq!(backwards.pts_us(), 200_000);
     assert!(backwards.diagnostics().backward_pts());
+    assert!(!backwards.diagnostics().repeated_pts());
     assert_eq!(timeline.normalize(Some(-1), Some(20)), Err(ClockError::NegativeTimestamp));
     assert!(timeline.normalize(Some(220), Some(0)).unwrap().diagnostics().invalid_duration());
+}
+
+#[test]
+fn forward_pts_is_preserved_and_duration_overlap_is_diagnosed() {
+    let mut timeline = TimestampNormalizer::new(tb(1, 1_000), 40_000).unwrap();
+    let first = timeline.normalize(Some(100), Some(40)).unwrap();
+    let overlapping = timeline.normalize(Some(120), Some(40)).unwrap();
+
+    assert_eq!(first.pts_us(), 100_000);
+    assert_eq!(first.duration_us(), 40_000);
+    assert_eq!(overlapping.source_pts_ticks(), Some(120));
+    assert_eq!(overlapping.pts_us(), 120_000);
+    assert!(overlapping.diagnostics().overlapping_pts());
+    assert!(!overlapping.diagnostics().repeated_pts());
+    assert!(!overlapping.diagnostics().backward_pts());
+    assert_eq!(newest_due_frame(&[first, overlapping], 119_999), Some(0));
+    assert_eq!(newest_due_frame(&[first, overlapping], 120_000), Some(1));
 }
 
 #[test]
 fn pause_rate_change_seek_and_wall_clock_independence_rebase_without_drift() {
     let mut clock = MediaClock::new(2_000_000, MonoTime::from_nanos(10_000), rate(1, 1)).unwrap();
     assert_eq!(clock.media_time_at(MonoTime::from_nanos(1_010_000)), Ok(2_001_000));
-    clock.pause(MonoTime::from_nanos(10_000_010)).unwrap();
+    clock.pause(MonoTime::from_nanos(10_000_000)).unwrap();
+    // 10,000,000ns - 10,000ns = exactly 9,990us at 1x playback.
     assert!(clock.is_paused());
     let frozen = clock.media_time_at(MonoTime::from_nanos(90_000_000_000)).unwrap();
-    assert_eq!(frozen, 2_010_000);
-    assert!(clock.is_due(2_009_999, MonoTime::from_nanos(90_000_000_000)).unwrap());
-    assert!(!clock.is_due(2_010_001, MonoTime::from_nanos(90_000_000_000)).unwrap());
+    assert_eq!(frozen, 2_009_990);
+    assert!(clock.is_due(2_009_989, MonoTime::from_nanos(90_000_000_000)).unwrap());
+    assert!(!clock.is_due(2_009_991, MonoTime::from_nanos(90_000_000_000)).unwrap());
     assert_eq!(clock.deadline_for(2_010_001), Err(ClockError::Paused));
     clock.set_rate(rate(3, 2), MonoTime::from_nanos(90_000_000_000)).unwrap();
     clock.resume(MonoTime::from_nanos(100_000_000_000)).unwrap();
-    assert_eq!(clock.media_time_at(MonoTime::from_nanos(102_000_000_000)), Ok(2_013_000));
+    assert_eq!(clock.media_time_at(MonoTime::from_nanos(102_000_000_000)), Ok(2_012_990));
     clock.seek(9_000_000, MonoTime::from_nanos(103_000_000_000)).unwrap();
     assert_eq!(clock.media_time_at(MonoTime::from_nanos(103_000_000_000)), Ok(9_000_000));
     clock.rebase_discontinuity(50_000, MonoTime::from_nanos(104_000_000_000)).unwrap();
