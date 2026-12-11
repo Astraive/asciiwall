@@ -1,5 +1,5 @@
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null_mut, NonNull};
 
 use windows_sys::Win32::Foundation::{ERROR_NO_TOKEN, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -82,8 +82,15 @@ impl Principal {
 
 /// Only the Windows pipe authentication path can construct this identity. It pins the kernel
 /// process object for the duration of the connection instead of treating a PID as a credential.
-pub(crate) struct PeerIdentity {
+pub struct PeerIdentity {
     process: OwnedHandle,
+}
+
+/// Exposes query/synchronize access to the pinned native peer for controller authorization.
+impl AsHandle for PeerIdentity {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        self.process.as_handle()
+    }
 }
 
 impl PeerIdentity {

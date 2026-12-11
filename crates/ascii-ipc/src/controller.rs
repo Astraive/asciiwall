@@ -20,7 +20,7 @@ const MAX_REQUESTS_PER_CONNECTION: u8 = 32;
 const JOURNAL_ENTRIES: usize = 256;
 const REPLAY_WINDOW: Duration = Duration::from_secs(60);
 
-/// Controller-owned authorization and authoritative scope resolved from validated payload data.
+/// Authoritative live scope of a new operation, resolved after permission and payload checks.
 #[derive(Clone, Copy, Debug)]
 pub struct AuthorizedScope {
     pub generation: u64,
@@ -29,13 +29,20 @@ pub struct AuthorizedScope {
 
 /// Handler on the controller's serialized control worker. Never implement this by blocking an
 /// OS callback. Operations routed to a separate actor must re-check revision/generation there
-/// before committing state. `authorize` must deny unsupported operations and validate the payload.
+/// before committing state.
 ///
 /// This adapter handles short requests only: execution owns the sole connection until the final
 /// response and cannot service a simultaneous `job.cancel`. An application must not authorize
 /// long operations without an independently owned bounded job and cancellation path.
 pub trait Handler {
-    fn authorize(&mut self, operation: Operation, payload: &Value) -> Result<AuthorizedScope, Rejection>;
+    /// Checks current permission for the authenticated peer and validates this payload, including
+    /// when the request would only read a cached result. Must not depend on a live assignment:
+    /// the operation being replayed may have retired it. Deny unsupported operations here.
+    fn authorize(&mut self, peer: &PeerIdentity, operation: Operation, payload: &Value) -> Result<(), Rejection>;
+
+    /// Resolves authoritative live state for a new request; never called during replay.
+    fn resolve_scope(&mut self, operation: Operation, payload: &Value) -> Result<AuthorizedScope, Rejection>;
+
     fn execute(&mut self, operation: Operation, envelope: &Envelope, progress: &mut Progress<'_>) -> Outcome;
 }
 
@@ -147,6 +154,10 @@ impl ServerConnection<'_> {
         let Some(operation) = Operation::parse(&envelope.operation) else {
             return reject(&mut controller.pipe, id, Rejection::Unauthorized);
         };
+        self.peer.ensure_alive()?;
+        if let Err(reason) = handler.authorize(&self.peer, operation, &envelope.payload) {
+            return reject(&mut controller.pipe, id, reason);
+        }
         let now = Instant::now();
         if let Some(entry) = controller.journal.get(id).filter(|entry| now.duration_since(entry.finished) < REPLAY_WINDOW) {
             if entry.digest != fingerprint(&envelope)? {
@@ -157,7 +168,7 @@ impl ServerConnection<'_> {
         }
         // A replay is not a new operation. Resolve live assignment state only for a new ID:
         // e.g. the original Stop may already have retired the assignment and its revision.
-        let scope = match handler.authorize(operation, &envelope.payload) {
+        let scope = match handler.resolve_scope(operation, &envelope.payload) {
             Ok(scope) => scope,
             Err(reason) => return reject(&mut controller.pipe, id, reason),
         };
