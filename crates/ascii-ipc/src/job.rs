@@ -7,13 +7,14 @@ use crate::{Error, Failure, Outcome};
 
 const RUNNING: u8 = 0;
 const COMMITTING: u8 = 1;
+const FINISHED_WITHOUT_COMMIT: u8 = 2;
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
 pub(crate) enum Stop {
-    Requested = 2,
-    Disconnected = 3,
-    TimedOut = 4,
+    Requested = 3,
+    Disconnected = 4,
+    TimedOut = 5,
 }
 
 /// State shared between the job worker and the authenticated pipe owner. A job must do its
@@ -46,7 +47,7 @@ impl JobContext {
     pub fn checkpoint(&self) -> Result<(), Failure> {
         self.expire();
         match self.phase.load(Ordering::Acquire) {
-            RUNNING | COMMITTING => Ok(()),
+            RUNNING | COMMITTING | FINISHED_WITHOUT_COMMIT => Ok(()),
             stopped => Err(stop_reason(stopped)),
         }
     }
@@ -59,7 +60,7 @@ impl JobContext {
         self.expire();
         match self.phase.compare_exchange(RUNNING, COMMITTING, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => Ok(()),
-            Err(COMMITTING) => Err(Failure::OperationFailed),
+            Err(COMMITTING | FINISHED_WITHOUT_COMMIT) => Err(Failure::OperationFailed),
             Err(stopped) => Err(stop_reason(stopped)),
         }
     }
@@ -95,13 +96,26 @@ impl JobContext {
         }
     }
 
+    pub(crate) fn commit_started(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == COMMITTING
+    }
+
+    pub(crate) fn panicked(&self) -> Outcome {
+        let outcome = if self.commit_started() {
+            Outcome::Indeterminate
+        } else {
+            Outcome::Failed { reason: Failure::OperationFailed }
+        };
+        self.finish(outcome, false)
+    }
+
     pub(crate) fn finish(&self, outcome: Outcome, mutating: bool) -> Outcome {
         self.expire();
-        match self.phase.compare_exchange(RUNNING, COMMITTING, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) if mutating && matches!(outcome, Outcome::Succeeded { .. }) => {
+        match self.phase.compare_exchange(RUNNING, FINISHED_WITHOUT_COMMIT, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) if mutating && matches!(outcome, Outcome::Succeeded { .. } | Outcome::SucceededWithoutResult { .. }) => {
                 Outcome::Failed { reason: Failure::OperationFailed }
             }
-            Ok(_) | Err(COMMITTING) => outcome,
+            Ok(_) | Err(COMMITTING | FINISHED_WITHOUT_COMMIT) => outcome,
             Err(stopped) => Outcome::Failed { reason: stop_reason(stopped) },
         }
     }

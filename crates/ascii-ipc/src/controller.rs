@@ -106,10 +106,14 @@ impl ControllerPipe {
         }
     }
 
-    fn remember(&mut self, id: &str, digest: [u8; 32], outcome: &Outcome) -> Result<(), Error> {
+    fn remember(&mut self, id: &str, digest: [u8; 32], outcome: &Outcome, commit_started: bool) -> Result<(), Error> {
         let mut encoded_final = Vec::new();
         if encode_outcome(&mut encoded_final, id, outcome).is_err() {
-            encode_outcome(&mut encoded_final, id, &Outcome::Failed { reason: Failure::ResultTooLarge })?;
+            let bounded = match outcome {
+                Outcome::Succeeded { revision, .. } if commit_started => Outcome::SucceededWithoutResult { revision: *revision },
+                _ => Outcome::Failed { reason: Failure::ResultTooLarge },
+            };
+            encode_outcome(&mut encoded_final, id, &bounded)?;
         }
         // Only the pipe owner can insert, and admission reserved space before either job
         // or cancel could be accepted. Record before making any attempt at final delivery.
@@ -133,8 +137,8 @@ pub struct ServerConnection<'a> {
 impl ServerConnection<'_> {
     /// Services one initial envelope and, if it starts a job, its in-flight control traffic.
     pub fn serve_next(&mut self, handler: &impl Handler) -> Result<(), Error> {
-        // Keep at least one authenticated control envelope available while a job is active.
-        if self.remaining < 2 {
+        // The last slot can resolve a late cancellation but cannot start more work.
+        if self.remaining == 0 {
             if !self.closed {
                 self.controller.pipe.wait_for_client_at_limit();
                 self.close();
@@ -213,6 +217,7 @@ impl ServerConnection<'_> {
     }
 
     fn serve(&mut self, handler: &impl Handler) -> Result<(), Error> {
+        let may_start_job = self.remaining > 1;
         let envelope = self.receive()?;
         let Some((operation, digest)) = self.authorize_new(handler, &envelope)? else {
             return Ok(());
@@ -223,6 +228,9 @@ impl ServerConnection<'_> {
             return reject(&mut self.controller.pipe, id, reason);
         }
         let controller = &mut *self.controller;
+        if !may_start_job {
+            return reject(&mut controller.pipe, id, Rejection::Busy);
+        }
         // A replay is not a new operation. Resolve live assignment state only for a new ID:
         // e.g. the original Stop may already have retired the assignment and its revision.
         let scope = match handler.resolve_scope(operation, &envelope.payload) {
@@ -254,7 +262,7 @@ impl ServerConnection<'_> {
         self.peer.ensure_alive()?;
         if let Err(error) = accepted(&mut controller.pipe, id, false) {
             // A transport failure may be ambiguous to the reader. No work has started.
-            controller.remember(id, digest, &Outcome::Failed { reason: Failure::Disconnected })?;
+            controller.remember(id, digest, &Outcome::Failed { reason: Failure::Disconnected }, false)?;
             return Err(error);
         }
 
@@ -263,9 +271,10 @@ impl ServerConnection<'_> {
         let (outcome, delivery) = thread::scope(|scope| {
             let _stop = StopOnDrop(&job);
             let worker = thread::Builder::new().spawn_scoped(scope, || {
-                let outcome = catch_unwind(AssertUnwindSafe(|| handler.execute(operation, &envelope, &job)))
-                    .unwrap_or(Outcome::Failed { reason: Failure::OperationFailed });
-                job.finish(outcome, operation.requires_revision())
+                match catch_unwind(AssertUnwindSafe(|| handler.execute(operation, &envelope, &job))) {
+                    Ok(outcome) => job.finish(outcome, operation.requires_revision()),
+                    Err(_) => job.panicked(),
+                }
             });
             let Ok(worker) = worker else {
                 return (Outcome::Failed { reason: Failure::OperationFailed }, Ok(()));
@@ -277,12 +286,10 @@ impl ServerConnection<'_> {
                 job.stop(Stop::Disconnected);
                 self.close();
             }
-            let outcome = worker.join().unwrap_or_else(|_| {
-                job.finish(Outcome::Failed { reason: Failure::OperationFailed }, false)
-            });
+            let outcome = worker.join().unwrap_or_else(|_| job.panicked());
             (outcome, delivery)
         });
-        self.controller.remember(id, digest, &outcome)?;
+        self.controller.remember(id, digest, &outcome, job.commit_started())?;
         delivery?;
         self.controller.send_final(id)
     }
@@ -351,7 +358,7 @@ impl ServerConnection<'_> {
         if target != active || !job.stop(Stop::Requested) {
             return reject(&mut controller.pipe, id, Rejection::NotCancellable);
         }
-        controller.remember(id, digest, &Outcome::Succeeded { revision: None, result: Value::Null })?;
+        controller.remember(id, digest, &Outcome::Succeeded { revision: None, result: Value::Null }, false)?;
         accepted(&mut controller.pipe, id, false)?;
         controller.send_final(id)
     }
@@ -385,6 +392,11 @@ pub struct Client<'a> {
     session: Session,
 }
 
+enum Exchange {
+    Reusable(Result<Outcome, Rejection>),
+    Retire(Outcome),
+}
+
 impl<'a> Client<'a> {
     pub fn connect(application: &str, owner: &'a ControllerProcess) -> Result<Self, Error> {
         validate_namespace(application)?;
@@ -415,6 +427,8 @@ impl<'a> Client<'a> {
     /// While the request is active, a local signal (e.g. Ctrl+C) sends one authenticated
     /// `job.cancel` on this same connection. Use a fresh ID for that control. Cancellation
     /// races commit: this returns the original job's actual final outcome, not the receipt.
+    /// If the original final arrives before the cancel receipt is complete, this returns
+    /// that final and closes the connection. Connect again before sending more requests.
     pub fn execute_cancellable(
         &mut self,
         request: &Envelope,
@@ -440,11 +454,13 @@ impl<'a> Client<'a> {
         // On an I/O or protocol error (or a panicking application callback), drop the actual
         // pipe promptly instead of leaving a poisoned local connection holding the worker.
         let mut pipe = self.pipe.take().ok_or(Error::Disconnected)?;
-        let result = self.exchange(&mut pipe, request, cancel, on_progress);
-        if result.is_ok() {
-            self.pipe = Some(pipe);
+        match self.exchange(&mut pipe, request, cancel, on_progress)? {
+            Exchange::Reusable(outcome) => {
+                self.pipe = Some(pipe);
+                Ok(outcome)
+            }
+            Exchange::Retire(outcome) => Ok(Ok(outcome)),
         }
-        result
     }
 
     fn exchange(
@@ -453,30 +469,26 @@ impl<'a> Client<'a> {
         request: &Envelope,
         mut cancel: Option<(&str, &CancellationToken)>,
         mut on_progress: impl FnMut(u8),
-    ) -> Result<Result<Outcome, Rejection>, Error> {
+    ) -> Result<Exchange, Error> {
         self.owner.ensure_alive()?;
         pipe.send(request)?;
         let replayed = match pipe.receive(|_| self.owner.ensure_alive())? {
             Response::Ack { request_id, acknowledgement } if request_id == request.request_id => match acknowledgement {
                 Acknowledgement::Accepted { replayed } => replayed,
-                Acknowledgement::Rejected { reason } => return Ok(Err(reason)),
+                Acknowledgement::Rejected { reason } => return Ok(Exchange::Reusable(Err(reason))),
             },
             _ => return Err(Error::InvalidFrame),
         };
         let deadline = Instant::now() + MAX_JOB_TIME + FINAL_DELIVERY_GRACE;
         let mut last = None;
-        let mut outcome = None;
         let mut pending_cancel = None;
         loop {
-            if pending_cancel.is_none() && let Some(outcome) = outcome.take() {
-                return Ok(Ok(outcome));
-            }
             if Instant::now() >= deadline {
                 return Err(Error::TimedOut);
             }
             self.owner.ensure_alive()?;
             if !pipe.readable()? {
-                if !replayed && outcome.is_none()
+                if !replayed
                     && let Some((id, _)) = cancel.filter(|(_, signal)| signal.is_cancelled())
                 {
                     let request = self.session.request(
@@ -493,13 +505,20 @@ impl<'a> Client<'a> {
             }
             match pipe.receive(|_| self.owner.ensure_alive())? {
                 Response::Progress { request_id, percent } if request_id == request.request_id
-                    && outcome.is_none() && !replayed && percent < 100 && last.is_none_or(|prev| percent > prev) =>
+                    && !replayed && percent < 100 && last.is_none_or(|prev| percent > prev) =>
                 {
                     last = Some(percent);
                     on_progress(percent);
                 }
-                Response::Final { request_id, outcome: final_outcome } if request_id == request.request_id && outcome.is_none() => {
-                    outcome = Some(final_outcome);
+                Response::Final { request_id, outcome } if request_id == request.request_id => {
+                    // The target's authenticated final is authoritative even if its late cancel
+                    // was not serviced. Retire the pipe so orphaned receipts cannot be read by
+                    // the next exchange, and do not wait for one at the expense of the final.
+                    return Ok(if pending_cancel.is_some() {
+                        Exchange::Retire(outcome)
+                    } else {
+                        Exchange::Reusable(Ok(outcome))
+                    });
                 }
                 Response::Ack { request_id, acknowledgement } if pending_cancel == Some((request_id.as_str(), false)) => {
                     pending_cancel = match acknowledgement {
@@ -627,6 +646,12 @@ mod tests {
         }
     }
 
+    fn fixture_owner(pid: u32) -> ControllerProcess {
+        // SAFETY: Acquire a fresh query/synchronize handle to the real test process.
+        let handle = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) }).unwrap();
+        ControllerProcess::from_handle(handle).unwrap()
+    }
+
     fn read_reply(pipe: &mut Pipe, owner: &ControllerProcess) -> Response {
         pipe.receive(|_| owner.ensure_alive()).unwrap()
     }
@@ -645,9 +670,7 @@ mod tests {
         let namespace = format!("ascii-ipc-live-auth-{pid}");
         let mut controller = ControllerPipe::bind(&namespace).unwrap();
         let policy = Policy { cancel_allowed: AtomicBool::new(false) };
-        // SAFETY: Acquire a fresh query/synchronize handle to the real test process.
-        let handle = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) }).unwrap();
-        let owner = ControllerProcess::from_handle(handle).unwrap();
+        let owner = fixture_owner(pid);
         thread::scope(|scope| {
             let handler = &policy;
             let server = scope.spawn(move || {
@@ -690,6 +713,63 @@ mod tests {
                 request_id: "target".into(), outcome: Outcome::Failed { reason: Failure::Cancelled },
             });
             drop(pipe);
+            server.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn last_envelope_acknowledges_an_authorized_late_cancel() {
+        let pid = std::process::id();
+        let namespace = format!("ascii-ipc-last-control-{pid}");
+        let mut controller = ControllerPipe::bind(&namespace).unwrap();
+        let owner = fixture_owner(pid);
+        thread::scope(|scope| {
+            let server = scope.spawn(move || {
+                let policy = Policy { cancel_allowed: AtomicBool::new(true) };
+                let mut conn = controller.accept().unwrap();
+                conn.remaining = 1;
+                conn.serve_next(&policy).unwrap();
+                assert!(conn.serve_next(&policy).is_err());
+            });
+            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let request = client.session().request("late".into(), 0, Operation::JobCancel, None, json!({"request_id":"finished"}));
+            assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Err(Rejection::NotCancellable));
+            drop(client);
+            server.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn authenticated_final_survives_a_missing_late_cancel_receipt() {
+        let pid = std::process::id();
+        let namespace = format!("ascii-ipc-final-race-{pid}");
+        let mut controller = ControllerPipe::bind(&namespace).unwrap();
+        let owner = fixture_owner(pid);
+        thread::scope(|scope| {
+            let server = scope.spawn(move || {
+                let policy = Policy { cancel_allowed: AtomicBool::new(true) };
+                let mut conn = controller.accept().unwrap();
+                conn.remaining = 2;
+                let job = conn.receive().unwrap();
+                accepted(&mut conn.controller.pipe, &job.request_id, false).unwrap();
+                // Force the original final to arrive with the cancel already written, but no
+                // cancel receipt. The exhausted connection closes on client close or idle timeout.
+                let cancel = conn.receive().unwrap();
+                assert_eq!(cancel_target(&cancel), Ok(job.request_id.as_str()));
+                assert_eq!(Operation::parse(&cancel.operation), Some(Operation::JobCancel));
+                let outcome = Outcome::Succeeded { revision: None, result: Value::Null };
+                conn.controller.pipe.send(&Reply::Final { request_id: &job.request_id, outcome: &outcome }).unwrap();
+                assert!(conn.serve_next(&policy).is_err());
+            });
+            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let request = client.session().request("original".into(), 0, Operation::DisplaysList, None, Value::Null);
+            let signal = CancellationToken::new();
+            signal.cancel();
+            assert_eq!(
+                client.execute_cancellable(&request, "late", &signal, |_| unreachable!()).unwrap(),
+                Ok(Outcome::Succeeded { revision: None, result: Value::Null }),
+            );
+            assert!(matches!(client.execute(&request, |_| unreachable!()), Err(Error::Disconnected)));
             server.join().unwrap();
         });
     }

@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::Error;
 
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 pub const MAX_CONTROL_BYTES: usize = 1 << 20;
 pub const MAX_JSON_DEPTH: usize = 32;
 #[cfg(windows)]
@@ -159,7 +159,11 @@ pub enum Failure {
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
     Succeeded { revision: Option<u64>, result: Value },
+    /// Publication succeeded, but its optional result exceeded the wire limits.
+    SucceededWithoutResult { revision: Option<u64> },
     Failed { reason: Failure },
+    /// Publication started but its effect is unknown. Read authoritative state; do not retry.
+    Indeterminate,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
