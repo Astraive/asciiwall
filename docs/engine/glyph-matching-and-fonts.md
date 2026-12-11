@@ -39,6 +39,15 @@ score(g) = w_pixel * mean_squared_error(P, R_g)
 
 First shortlist candidates by coverage and rough orientation; then evaluate the detailed score. Solve or choose foreground/background before comparing candidates consistently. Weights are normalized and benchmarked, not arbitrary magic quality constants. Per-channel least-squares color fitting is a later quality option, with clamping and degenerate-mask handling.
 
+The implemented CNV-007 shortlist uses borrowed row-major linear-luminance patch samples and the
+configured density foreground/background luminances. It derives normalized mean coverage,
+dimensionless X/Y total variation, and the glyph table's four-bin edge orientation. `StructuralScratch`
+retains at most 4096 candidates and returns them in deterministic score, glyph-index, Unicode-scalar,
+and table-position order. Shortlist allocation and feature/scoring work are bounded by the caller's
+`Budget`; cancellation returns no partial result. The semantic identity covers the sampling identity,
+patch and glyph descriptors, weights, and shortlist size. This stage ranks candidates; it does not
+perform detailed pixel reconstruction or color fitting.
+
 ## Temporal stabilization
 
 A prior glyph can be retained when the new candidate's improvement is smaller than a hysteresis threshold. Make the threshold sensitive to time and local motion so noise is reduced without freezing legitimate changes. Clear history on scene cuts, seek, source change, font/grid change, and decode discontinuity. A global high penalty may look stable while destroying moving detail; measure both stability and reconstruction quality.

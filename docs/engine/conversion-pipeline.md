@@ -60,6 +60,13 @@ publication's frame and timing metadata and the same lease and output accounting
 
 A fast mode uses calibrated glyph coverage. A quality mode shortlists masks by coverage and edge orientation, then minimizes bounded reconstruction error. A contour mode emphasizes structure and intentionally discards low-contrast texture; it must not be sold as universally more faithful.
 
+CNV-007 exposes `StructuralDescriptor::from_luminance` and `StructuralScratch::shortlist` for
+deterministic structural candidate ranking over caller-owned quality-patch samples. The bounded
+shortlist shares the conversion's sampling identity, polls cancellation, checks work and retained
+scratch against the supplied budget, and returns no partial ranked result on failure. It reuses the
+glyph table's coverage, normalized gradient, and orientation descriptors; sampling remains owned by
+the conversion path rather than being duplicated here.
+
 ## Parallelism
 
 Independent cell descriptors and candidate evaluation can be split across rows/tiles using a bounded pool. Error-diffusion dithering introduces order dependencies; do not parallelize it as though each pixel/cell were independent. Ordered dithering is a simpler deterministic parallel alternative.
