@@ -20,9 +20,11 @@ The export UI distinguishes a local font reference from a redistributable embedd
 
 ## FFmpeg and native dependencies
 
-FFmpeg licensing depends on its configure options and enabled components. [S33](../research/source-register.md#s33) Record configure flags, source version, license notices, and how users obtain corresponding source where required. Do not assume a permissively licensed Rust wrapper makes every linked codec library permissive.
+The Windows VID-001 reference build is source-built from FFmpeg `n9.1`, signed commit `74e4393595cf2b5857f0da925c4e0dd74ea306e5`, after checking the upstream source archive SHA-256 `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433` and verifying the signed tag against FFmpeg release-key fingerprint `FCF986EA15E6E293A5644F10B4322F04D67658D8`. Build provenance and a copy of `COPYING.LGPLv2.1` accompany the staged worker.
 
-Static and dynamic linking, optional GPL components, platform codec use, and installer redistribution need review for the actual build. A license scanner alone cannot decide every combined-work obligation.
+Its reviewed configure profile enables only dynamic `libavutil`, `libavcodec`, `libavformat`, the IVF demuxer, VP8/VP9 decoders, and the VP9 parser/`vp9_superframe_split` dependency closure. Network protocols, GPL and nonfree code, static FFmpeg libraries, and unrelated codecs/demuxers are disabled. MOV is not supported. Exact flags and build artifact hashes are recorded by `tools/ffmpeg/build.ps1`; worker packaging keeps the corresponding FFmpeg DLLs beside the worker executable rather than installing globally or changing `PATH`.
+
+This build configuration is an engineering record, not a legal opinion or a patent/distribution guarantee. For each redistributed version retain the corresponding source, notices, configure flags, and DLL hashes, and review the LGPL obligations, ability to replace/relink the dynamic libraries, and applicable codec/patent obligations. A license scanner alone cannot settle those questions.
 
 ## Publishing policy
 

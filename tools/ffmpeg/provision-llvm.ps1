@@ -1,0 +1,73 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [string] $Root,
+    [Parameter(Mandatory = $true)]
+    [string] $Msys2Root,
+    [string] $CacheRoot = (Join-Path $env:LOCALAPPDATA 'Astraive\llvm-cache')
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$version = '20.1.8'
+$archiveName = 'clang+llvm-20.1.8-x86_64-pc-windows-msvc.tar.xz'
+$archiveUrl = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/$archiveName"
+$archiveSha256 = 'f229769f11d6a6edc8ada599c0cda964b7dee6ab1a08c6cf9dd7f513e85b107f'
+$rootPath = [IO.Path]::GetFullPath($Root)
+$cachePath = [IO.Path]::GetFullPath($CacheRoot)
+if (Test-Path -LiteralPath $rootPath) {
+    if ((Get-ChildItem -LiteralPath $rootPath -Force | Measure-Object).Count -ne 0) { throw "Refusing to overwrite non-empty LLVM root: $rootPath" }
+} else {
+    New-Item -ItemType Directory -Path $rootPath | Out-Null
+}
+New-Item -ItemType Directory -Force -Path $cachePath | Out-Null
+
+$archive = Join-Path $cachePath $archiveName
+if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+    Invoke-WebRequest -Uri $archiveUrl -OutFile "$archive.partial"
+    $downloadHash = (Get-FileHash -LiteralPath "$archive.partial" -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($downloadHash -ne $archiveSha256) {
+        Remove-Item -LiteralPath "$archive.partial" -Force
+        throw "LLVM archive SHA-256 mismatch: $downloadHash"
+    }
+    Move-Item -LiteralPath "$archive.partial" -Destination $archive
+}
+$archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($archiveHash -ne $archiveSha256) { throw "Cached LLVM archive SHA-256 mismatch: $archiveHash" }
+
+$tar = Join-Path $Msys2Root 'usr\bin\tar.exe'
+if (-not (Test-Path -LiteralPath $tar -PathType Leaf)) { throw "Missing isolated MSYS2 tar: $tar" }
+# Bindgen needs libclang and its bundled compiler resource headers, not the
+# executable toolchain, so extract only those reviewed files from the pinned tar.
+$patterns = @(
+    'clang+llvm-20.1.8-x86_64-pc-windows-msvc/bin/libclang.dll',
+    'clang+llvm-20.1.8-x86_64-pc-windows-msvc/bin/LLVM.dll',
+    'clang+llvm-20.1.8-x86_64-pc-windows-msvc/lib/clang/20/include'
+)
+& $tar -xJf $archive -C $rootPath --strip-components=1 @patterns
+if ($LASTEXITCODE -ne 0) { throw "Pinned LLVM resource extraction failed ($LASTEXITCODE)." }
+$libclang = Join-Path $rootPath 'bin\libclang.dll'
+$llvmDll = Join-Path $rootPath 'bin\LLVM.dll'
+$resourceInclude = Join-Path $rootPath 'lib\clang\20\include'
+foreach ($path in @($libclang, $llvmDll, $resourceInclude)) {
+    if (-not (Test-Path -LiteralPath $path)) { throw "Missing extracted pinned LLVM resource: $path" }
+}
+
+$files = @(Get-ChildItem -LiteralPath $rootPath -File -Recurse | Sort-Object FullName)
+$manifest = [ordered]@{
+    version = $version
+    releaseTag = "llvmorg-$version"
+    url = $archiveUrl
+    archiveSha256 = $archiveHash
+    archiveBytes = (Get-Item -LiteralPath $archive).Length
+    use = 'libclang for bindgen only; FFmpeg is compiled with the pinned MSVC toolchain.'
+    libclangPath = $libclang
+    files = @($files | ForEach-Object {
+        [ordered]@{ path = [IO.Path]::GetRelativePath($rootPath, $_.FullName).Replace('\', '/'); bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+    })
+}
+$manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $rootPath 'llvm-provenance.json') -Encoding utf8
+Write-Output "Pinned LLVM 20.1.8 bindgen resources: $rootPath"
+Write-Output "Set LIBCLANG_PATH=$(Join-Path $rootPath 'bin') for Cargo/bindgen."
+Write-Output "Verified archive SHA-256: $archiveHash; compressed archive bytes: $((Get-Item -LiteralPath $archive).Length)"

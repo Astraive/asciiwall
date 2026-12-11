@@ -27,3 +27,32 @@ Maintain an SBOM and third-party notices for each distributed artifact. Scan Rus
 For every accepted dependency family, record Rust compiler version, target triples, graphics backends, native media ABI, system package prerequisites, enabled features, known limitations, and build commands. Store this record beside CI results. Version ranges in a research document do not replace that evidence.
 
 Prefer versioned documentation links in release notes. When consulting a `latest` documentation URL, record the resolved version and date because its contents can change.
+
+## VID-001 Windows FFmpeg source build
+
+The Windows reference build is source-built from upstream FFmpeg `n9.1`, signed commit `74e4393595cf2b5857f0da925c4e0dd74ea306e5`. `tools/ffmpeg/build.ps1` independently verifies the official `ffmpeg-9.1.tar.xz` SHA-256 (`1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433`) and verifies the signed Git tag against the pinned FFmpeg release-key fingerprint `FCF986EA15E6E293A5644F10B4322F04D67658D8`. The actual build input is the verified signed tag checkout; the archive hash alone is not treated as source authentication.
+The worker depends directly on `ffmpeg-sys-next = 9.1.1` with default features disabled and only `avformat` enabled (`avcodec` is selected by that feature; `avutil` is baseline). It deliberately does not ship the higher-level `ffmpeg-next` wrapper: direct FFI is confined to the worker so it can control NULL-URL/custom-AVIO operation, deny secondary opens, check native layouts/ownership, and keep synchronous callback lifetimes explicit rather than use wrapper surfaces implicated by frame-setter, invalid-UTF-8 dictionary, and mutable-aliasing reports (#154, #157, #158).
+
+The native target is x64 MSVC, compiler `14.44.35207`, Windows SDK `10.0.26100.0`. The build uses isolated caller-provided build/install roots and an isolated MSYS2 `bash`/`make`/`cygpath` root; it does not install FFmpeg globally. `tools/ffmpeg/provision-llvm.ps1` optionally provisions only bindgen's LLVM 20.1.8 `libclang.dll`, `LLVM.dll`, and resource headers from the official LLVM release tarball after SHA-256 verification (`f229769f11d6a6edc8ada599c0cda964b7dee6ab1a08c6cf9dd7f513e85b107f`). Set `LIBCLANG_PATH` to that private root's `bin` directory for Cargo builds.
+
+The reviewed FFmpeg component profile is dynamic LGPL-only x64: `libavutil`, `libavcodec`, and `libavformat`; IVF demuxer; VP8 and VP9 decoders; VP9 parser and `vp9_superframe_split` bitstream filter required by the VP9 decoder dependency closure. No other demuxers, protocols, encoders, muxers, hardware accelerators, devices, filters, `swscale`, `swresample`, or assembly are enabled; all FFmpeg threading backends are disabled. The exact configure arguments and SHA-256 hashes of headers/import libraries/runtime DLLs are recorded by the build script in `ffmpeg-provenance.json`. MOV is unsupported.
+
+Use `tools/ffmpeg/stage-worker.ps1` to place the worker executable and the three matching FFmpeg DLLs beside one another in the application-owned package directory. This avoids `PATH`-based lookup and global installation. Keep the worker package's FFmpeg provenance and `COPYING.LGPLv2.1` notice. The runtime job-object memory cap is not filesystem/network confinement; restricted local handles and custom AVIO remain mandatory. It is not an aggregate native-allocation accounting claim.
+
+ Example coordinator commands from a Visual Studio Developer PowerShell with the stated MSVC/SDK selected (MSYS2 is a local isolated installation; paths must have no spaces):
+
+ ```powershell
+ pwsh -File tools/ffmpeg/provision-llvm.ps1 -Root D:\ffmpeg-tools\llvm-20.1.8 -Msys2Root D:\ffmpeg-tools\msys64
+ $env:LIBCLANG_PATH = 'D:\ffmpeg-tools\llvm-20.1.8\bin'
+ pwsh -File tools/ffmpeg/build.ps1 -BuildRoot D:\ffmpeg-build\n9.1 -InstallRoot D:\ffmpeg-stage\n9.1 -Msys2Root D:\ffmpeg-tools\msys64
+ $env:FFMPEG_DIR = 'D:\ffmpeg-stage\n9.1'
+ $env:CARGO_TARGET_DIR = 'D:\ffmpeg-target'
+ $target = 'x86_64-pc-windows-msvc'
+ cargo build --locked -p ascii-media --features video-ffmpeg --bin ascii-media-video-worker --target $target
+ cargo test --no-run --locked -p ascii-media --features video-ffmpeg --test video_decode --target $target
+ pwsh -File tools/ffmpeg/stage-test-runtime.ps1 -InstallRoot D:\ffmpeg-stage\n9.1 -WorkerExe "$env:CARGO_TARGET_DIR\$target\debug\ascii-media-video-worker.exe" -RuntimeDirectories "$env:CARGO_TARGET_DIR\$target\debug\deps"
+ cargo test --locked -p ascii-media --features video-ffmpeg --test video_decode --target $target
+ pwsh -File tools/ffmpeg/stage-worker.ps1 -WorkerExe "$env:CARGO_TARGET_DIR\$target\debug\ascii-media-video-worker.exe" -InstallRoot D:\ffmpeg-stage\n9.1 -OutputDirectory D:\ffmpeg-package\video-worker
+ ```
+
+The build script emits exact artifact byte counts and hashes rather than relying on estimates. The LLVM download is approximately 896 MB compressed (as reported on its upstream release); extracted bindgen resources and all generated FFmpeg artifacts are measured in their manifests. No native build or decode test result is implied by this recipe.
