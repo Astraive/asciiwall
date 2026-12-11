@@ -117,6 +117,40 @@ The opt-in ignored harness command was `cargo +1.100.0 test --release --offline 
 | terrain | 320 | 180 | 30 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | ed2ddcc9df2e1e5c | 0 | 100 | 100 | 230416 | 0 |
 | terrain | 320 | 180 | 60 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | 22224528bd501f72 | 100 | 200 | 200 | 230416 | 0 |
 
+#### Process working-set benchmark
+
+Command: `cargo +1.100.0 test --release --offline --locked --target x86_64-pc-windows-msvc -p ascii-scene --test noise_field benchmark_noise_field_process_working_set_27_sixty_second_timelines -- --exact --ignored --nocapture`. Measured on Windows 11 build 26300, Intel Core i7-13650HX, Rust 1.100.0. `GetProcessMemoryInfo` reported a process-wide baseline of 5,304,320 bytes before creating the glyph fixture or runtime allocations. Each row's peak is the highest observed working-set value, sampled after runtime setup and after each simulated second throughout that case's 60-second timeline; these OS queries occur outside `SceneRuntime::advance`. The sample cadence does not capture the physical high-water mark: the process-wide reading includes the test harness and prior cases/runtimes, and is not allocator-exact storage or a GPU/native-memory or renderer measurement.
+
+| Preset | Columns | Rows | FPS | Baseline process working set bytes | Peak sampled process working set bytes | Cadence (simulated seconds) | Steps |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| cloud | 160 | 90 | 20 | 5304320 | 5545984 | 1 | 3600 |
+| cloud | 160 | 90 | 30 | 5304320 | 5550080 | 1 | 3600 |
+| cloud | 160 | 90 | 60 | 5304320 | 5566464 | 1 | 3600 |
+| cloud | 240 | 135 | 20 | 5304320 | 5640192 | 1 | 3600 |
+| cloud | 240 | 135 | 30 | 5304320 | 5640192 | 1 | 3600 |
+| cloud | 240 | 135 | 60 | 5304320 | 5640192 | 1 | 3600 |
+| cloud | 320 | 180 | 20 | 5304320 | 5742592 | 1 | 3600 |
+| cloud | 320 | 180 | 30 | 5304320 | 5742592 | 1 | 3600 |
+| cloud | 320 | 180 | 60 | 5304320 | 5742592 | 1 | 3600 |
+| fine-noise | 160 | 90 | 20 | 5304320 | 5742592 | 1 | 3600 |
+| fine-noise | 160 | 90 | 30 | 5304320 | 5742592 | 1 | 3600 |
+| fine-noise | 160 | 90 | 60 | 5304320 | 5742592 | 1 | 3600 |
+| fine-noise | 240 | 135 | 20 | 5304320 | 5742592 | 1 | 3600 |
+| fine-noise | 240 | 135 | 30 | 5304320 | 5685248 | 1 | 3600 |
+| fine-noise | 240 | 135 | 60 | 5304320 | 5582848 | 1 | 3600 |
+| fine-noise | 320 | 180 | 20 | 5304320 | 5685248 | 1 | 3600 |
+| fine-noise | 320 | 180 | 30 | 5304320 | 5685248 | 1 | 3600 |
+| fine-noise | 320 | 180 | 60 | 5304320 | 5697536 | 1 | 3600 |
+| terrain | 160 | 90 | 20 | 5304320 | 5697536 | 1 | 0 |
+| terrain | 160 | 90 | 30 | 5304320 | 5525504 | 1 | 0 |
+| terrain | 160 | 90 | 60 | 5304320 | 5525504 | 1 | 0 |
+| terrain | 240 | 135 | 20 | 5304320 | 5595136 | 1 | 0 |
+| terrain | 240 | 135 | 30 | 5304320 | 5595136 | 1 | 0 |
+| terrain | 240 | 135 | 60 | 5304320 | 5595136 | 1 | 0 |
+| terrain | 320 | 180 | 20 | 5304320 | 5697536 | 1 | 0 |
+| terrain | 320 | 180 | 30 | 5304320 | 5697536 | 1 | 0 |
+| terrain | 320 | 180 | 60 | 5304320 | 5697536 | 1 | 0 |
+
 #### Deterministic fixture
 
 The focused fixture is generated from `crates/ascii-convert/tests/support/synthetic_font.rs::synthetic_font(false)` (rights-cleared, source-generated SFNT), repertoire `BA `, and `GlyphConfig(8.0, 8, 12, 9)`. With node `matrix`, seed `0x0153`, ambient configuration, a `32 × 16` grid, empty approved snapshots, and 600 steps at 60 Hz, the immutable glyph-table fingerprint is `4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0`; row-major scalar-wise FNV-1a-64 cell hash is `5e536b47a9c9df32`. Both are pinned in `crates/ascii-scene/tests/matrix_rain.rs`. This pins the SCN-002 generator output against this synthetic table; it is not a claim that FNT-002's portable font mapping is accepted.
