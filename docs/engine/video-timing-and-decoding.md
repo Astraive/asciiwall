@@ -28,7 +28,7 @@ publication, with PNG orientation applied once to the full canvas. GIF uses the 
 low-level decoder, checks every frame rectangle, preserves palette transparency, and composes
 keep/any, background-color, and previous disposal onto the logical-screen canvas. Both formats
 publish straight-alpha sRGB `DecodedFrame`s, never subframes.
-GIF ICC-profile and user-input-dependent variants return typed unsupported errors.
+GIF ICC-profile, XMP, and user-input-dependent variants return typed unsupported errors.
 
 The shared `Animation` timeline floors every frame at 10 ms and rejects a normalized loop longer
 than 24 hours or over 256 frames. APNG denominator zero is 100 and positive `num_plays` is total

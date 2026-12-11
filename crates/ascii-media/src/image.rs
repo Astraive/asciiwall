@@ -420,6 +420,71 @@ fn decode_apng_snapshot(
     Animation::from_composed_frames(frames, loops)
 }
 
+// The gif decoder retains XMP and ICC application data during initialization
+// independently of our workspace reservation, and does not report later ICC
+// extensions. Inspect block boundaries before giving it any untrusted input.
+fn inspect_gif_extensions(encoded: &[u8], cancel: &CancellationToken) -> Result<(), Error> {
+    let malformed = || Error::Malformed(MalformedReason::InvalidEncodedData);
+    let mut remaining = encoded.get(13..).ok_or_else(malformed)?;
+    if encoded[10] & 0x80 != 0 {
+        let palette_bytes = 3_usize << ((encoded[10] & 7) + 1);
+        remaining = remaining.get(palette_bytes..).ok_or_else(malformed)?;
+    }
+    loop {
+        check_cancel(cancel)?;
+        let (&marker, rest) = remaining.split_first().ok_or_else(malformed)?;
+        remaining = rest;
+        match marker {
+            0x3b => return Ok(()),
+            0x21 => {
+                let (&label, rest) = remaining.split_first().ok_or_else(malformed)?;
+                remaining = rest;
+                if label == 0xff {
+                    let (&length, data) = remaining.split_first().ok_or_else(malformed)?;
+                    let name = data.get(..usize::from(length)).ok_or_else(malformed)?;
+                    if name == b"ICCRGBG1012" {
+                        return Err(Error::Unsupported(UnsupportedReason::ColorDescription));
+                    }
+                    if name == b"XMP DataXMP" {
+                        return Err(Error::Unsupported(UnsupportedReason::UnsupportedFormat));
+                    }
+                }
+                remaining = skip_gif_sub_blocks(remaining, cancel)?;
+            }
+            0x2c => {
+                let descriptor = remaining.get(..9).ok_or_else(malformed)?;
+                let packed = descriptor[8];
+                remaining = &remaining[9..];
+                if packed & 0x80 != 0 {
+                    let palette_bytes = 3_usize << ((packed & 7) + 1);
+                    remaining = remaining.get(palette_bytes..).ok_or_else(malformed)?;
+                }
+                remaining = remaining.get(1..).ok_or_else(malformed)?;
+                remaining = skip_gif_sub_blocks(remaining, cancel)?;
+            }
+            _ => return Err(malformed()),
+        }
+    }
+}
+
+fn skip_gif_sub_blocks<'a>(
+    mut remaining: &'a [u8],
+    cancel: &CancellationToken,
+) -> Result<&'a [u8], Error> {
+    loop {
+        check_cancel(cancel)?;
+        let (&length, data) = remaining
+            .split_first()
+            .ok_or(Error::Malformed(MalformedReason::InvalidEncodedData))?;
+        remaining = data
+            .get(usize::from(length)..)
+            .ok_or(Error::Malformed(MalformedReason::InvalidEncodedData))?;
+        if length == 0 {
+            return Ok(remaining);
+        }
+    }
+}
+
 fn decode_gif_snapshot(
     encoded: &[u8],
     limits: &DecodeLimits,
@@ -427,7 +492,7 @@ fn decode_gif_snapshot(
     mut is_cancelled: impl FnMut() -> bool,
 ) -> Result<Animation, Error> {
     let encoded_bytes = u64::try_from(encoded.len()).map_err(|_| Error::SizeOverflow)?;
-    if encoded_bytes > limits.budget.max_work_units() {
+    if encoded_bytes.checked_mul(2).ok_or(Error::SizeOverflow)? > limits.budget.max_work_units() {
         return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
     }
     if encoded.len() < 13 {
@@ -441,6 +506,7 @@ fn decode_gif_snapshot(
     if width > limits.max_width || height > limits.max_height {
         return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
     }
+    inspect_gif_extensions(encoded, cancel)?;
     let plan = plan_raster(
         width,
         height,
@@ -486,19 +552,11 @@ fn decode_gif_snapshot(
     if decoder.icc_profile().is_some() {
         return Err(Error::Unsupported(UnsupportedReason::ColorDescription));
     }
-    let background = gif_background_pixel(&decoder);
     let repeat = decoder.repeat();
     let mut canvas = zeroed_bytes(usize::try_from(canvas_bytes).map_err(|_| Error::SizeOverflow)?)?;
-    fill_canvas_rect(
-        &mut canvas,
-        width,
-        (0, 0, width, height),
-        background,
-        cancel,
-    )?;
     let mut frames = Vec::with_capacity(MAX_ANIMATION_FRAMES);
     let mut pending_disposal: Option<PendingGifDisposal> = None;
-    let mut work_units = encoded_bytes;
+    let mut work_units = encoded_bytes.checked_mul(2).ok_or(Error::SizeOverflow)?;
 
     loop {
         if is_cancelled() {
@@ -562,7 +620,11 @@ fn decode_gif_snapshot(
             return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
         }
 
-        if let Some((dispose, previous_rect, previous)) = pending_disposal.take() {
+        if frames.is_empty() {
+            let background = gif_background_pixel(&decoder, transparent);
+            fill_canvas_rect(&mut canvas, width, (0, 0, width, height), background, cancel)?;
+        }
+        if let Some((dispose, previous_rect, previous, background)) = pending_disposal.take() {
             match dispose {
                 gif::DisposalMethod::Any | gif::DisposalMethod::Keep => {}
                 gif::DisposalMethod::Background => {
@@ -625,7 +687,12 @@ fn decode_gif_snapshot(
             cancel,
         )?;
         frames.push((frame, duration));
-        pending_disposal = Some((disposal, rect, history));
+        pending_disposal = Some((
+            disposal,
+            rect,
+            history,
+            gif_background_pixel(&decoder, transparent),
+        ));
     }
     if frames.is_empty() {
         return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
@@ -639,7 +706,7 @@ fn decode_gif_snapshot(
     Animation::from_composed_frames(frames, loops)
 }
 
-type PendingGifDisposal = (gif::DisposalMethod, ApngRect, Option<Vec<u8>>);
+type PendingGifDisposal = (gif::DisposalMethod, ApngRect, Option<Vec<u8>>, [u8; 4]);
 
 #[derive(Clone, Copy)]
 struct GifFrameMetadata {
@@ -650,7 +717,10 @@ struct GifFrameMetadata {
     transparent: Option<u8>,
 }
 
-fn gif_background_pixel<R: Read>(decoder: &gif::Decoder<R>) -> [u8; 4] {
+fn gif_background_pixel<R: Read>(decoder: &gif::Decoder<R>, transparent: Option<u8>) -> [u8; 4] {
+    if decoder.bg_color() == transparent.map(usize::from) {
+        return [0, 0, 0, 0];
+    }
     decoder
         .bg_color()
         .and_then(|index| {

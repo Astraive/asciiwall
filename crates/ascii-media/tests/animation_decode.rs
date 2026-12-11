@@ -42,6 +42,74 @@ fn partial_disposal_gif(repeat: Option<gif::Repeat>) -> Vec<u8> {
     encoded
 }
 
+#[test]
+fn gif_transparent_background_is_used_for_initial_canvas_and_disposal() {
+    let mut encoded = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut encoded, 2, 1, &[0, 0, 0, 255, 0, 0])
+            .unwrap();
+        let mut first = gif::Frame::from_indexed_pixels(1, 1, vec![1], Some(0));
+        first.left = 1;
+        first.dispose = gif::DisposalMethod::Background;
+        encoder.write_frame(&first).unwrap();
+        let second = gif::Frame::from_indexed_pixels(1, 1, vec![0], Some(0));
+        encoder.write_frame(&second).unwrap();
+    }
+    let resources = DecodeResources::new(1, 1 << 20);
+    let animation = decode_animation(
+        &mut Cursor::new(&encoded),
+        &limits(resources.clone()),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        animation.frames()[0].image().pixels(),
+        &[0, 0, 0, 0, 255, 0, 0, 255]
+    );
+    assert_eq!(animation.frames()[1].image().pixels(), &[0; 8]);
+    drop(animation);
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+    assert_eq!(resources.active_decodes(), 0);
+}
+
+#[test]
+fn gif_rejects_icc_extensions_anywhere_and_large_xmp_before_decoder_allocation() {
+    let original = partial_disposal_gif(None);
+    let palette_end = 13 + (3_usize << ((original[10] & 7) + 1));
+    let second_control = original
+        .windows(3)
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == [0x21, 0xf9, 4])
+        .nth(1)
+        .unwrap()
+        .0;
+    let icc = b"\x21\xff\x0bICCRGBG1012\x03abc\x00".to_vec();
+    let mut xmp = b"\x21\xff\x0bXMP DataXMP".to_vec();
+    for _ in 0..512 {
+        xmp.push(255);
+        xmp.extend_from_slice(&[42; 255]);
+    }
+    xmp.push(0);
+    for (extension, position, expected) in [
+        (&icc, palette_end, UnsupportedReason::ColorDescription),
+        (&icc, second_control, UnsupportedReason::ColorDescription),
+        (&icc, original.len() - 1, UnsupportedReason::ColorDescription),
+        (&xmp, palette_end, UnsupportedReason::UnsupportedFormat),
+    ] {
+        let mut encoded = original.clone();
+        encoded.splice(position..position, extension.iter().copied());
+        let resources = DecodeResources::new(1, 1 << 20);
+        let result = decode_animation(
+            &mut Cursor::new(encoded),
+            &limits(resources.clone()),
+            &CancellationToken::new(),
+        );
+        assert!(matches!(result, Err(Error::Unsupported(reason)) if reason == expected));
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+    }
+}
+
 fn limits(resources: DecodeResources) -> DecodeLimits {
     DecodeLimits::new(
         Budget::new(1 << 20, 1 << 20, 1 << 20),

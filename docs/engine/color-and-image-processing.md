@@ -183,6 +183,6 @@ errors; no ICC or HDR conversion accuracy is claimed.
 `DecodeLimits`/`DecodeResources`. APNG supports 8-bit source/over blends with either participating
 or separate default images and none/background/previous disposal. GIF supports palette transparency
 and keep/any, background-color, and previous disposal with finite/infinite play semantics. 16-bit
-APNG, GIF still images, animated WebP, and all WebP pixel decoding remain unsupported; GIF ICC and
-user-input-dependent variants return typed errors. No CLI doctor/import-error surface or application
+APNG, GIF still images, animated WebP, and all WebP pixel decoding remain unsupported; GIF ICC, XMP,
+and user-input-dependent variants return typed errors. No CLI doctor/import-error surface or application
 preview/export consumer exists yet, so those acceptance criteria remain open.
