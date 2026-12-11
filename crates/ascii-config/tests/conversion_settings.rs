@@ -179,7 +179,7 @@ fn public_conversion_descriptors_resolve_and_enforce_semantics() {
 }
 
 #[test]
-fn portable_scope_does_not_admit_settings_from_assignment_layer() {
+fn portable_scope_accepts_per_assignment_overrides() {
     let registry = Registry::new(conversion_descriptors().unwrap()).unwrap();
     let mut layers = SettingLayers::default();
     layers.set(
@@ -187,5 +187,8 @@ fn portable_scope_does_not_admit_settings_from_assignment_layer() {
         SettingKey::new("conversion.alpha").unwrap(),
         SettingValue::text("preserve"),
     );
-    assert!(resolve_settings(&registry, &layers, &Constraints::default()).is_err());
+    let settings = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+    let alpha = settings.get_str("conversion.alpha").unwrap();
+    assert_eq!(alpha.source(), Some(SettingSource::Assignment));
+    assert_eq!(alpha.requested(), &SettingValue::text("preserve"));
 }
