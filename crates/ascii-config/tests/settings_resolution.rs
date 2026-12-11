@@ -545,6 +545,191 @@ fn independent_controllers_cannot_overwrite_the_same_revision() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn stale_cross_process_controller_write_reports_current_revision() {
+    const ROOT_ENV: &str = "ASCII_CONFIG_STALE_WRITER_ROOT";
+    const TOKEN_ENV: &str = "ASCII_CONFIG_STALE_WRITER_TOKEN";
+    const READY: &str = "stale-writer.ready";
+    const PROCEED: &str = "stale-writer.proceed";
+    const OUTCOME: &str = "stale-writer.outcome";
+    const AUTH: &str = "stale-writer.auth";
+    const CHILD_TEST: &str = "stale_cross_process_writer_child";
+
+    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let mut attempt = 0;
+    let root = loop {
+        let root = std::env::temp_dir().join(format!(
+            "ascii-config-stale-writer-{}-{sequence}-{attempt}",
+            std::process::id()
+        ));
+        match fs::create_dir(&root) {
+            Ok(()) => break root,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+            Err(error) => panic!("create unique subprocess test directory: {error}"),
+        }
+    };
+    let directory = TestDirectory(root);
+    let root = &directory.0;
+    let token = format!(
+        "{}-{}-{sequence}-{attempt}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    use std::io::Write;
+    let mut marker = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join(AUTH))
+        .expect("create fresh child authentication marker exclusively");
+    marker.write_all(token.as_bytes()).unwrap();
+
+    let path = root.join("settings.toml");
+    let parent = SettingsController::open(&path, registry()).unwrap();
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if self.0.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            let _ = self.0.kill();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while std::time::Instant::now() < deadline {
+                if self.0.try_wait().ok().flatten().is_some() {
+                    return;
+                }
+                thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
+
+    let mut child = ChildGuard(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", CHILD_TEST, "--nocapture"])
+            .env(ROOT_ENV, root)
+            .env(TOKEN_ENV, &token)
+            .spawn()
+            .expect("start independent settings writer process"),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !root.join(READY).exists() {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            panic!("stale writer exited before opening its snapshot: {status}");
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "stale writer did not open before timeout"
+        );
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let committed = parent
+        .apply_batch(
+            0,
+            &[(key("conversion.gamma"), SettingChange::Set(number(1.25)))],
+        )
+        .unwrap();
+    assert_eq!(committed.revision(), 1);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join(PROCEED))
+        .expect("release child after parent commit");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            assert!(status.success(), "stale writer process failed: {status}");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "stale writer did not finish before timeout"
+        );
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    assert_eq!(fs::read(root.join(OUTCOME)).unwrap(), b"conflict:0:1");
+    let reopened = SettingsController::open(&path, registry()).unwrap();
+    assert_eq!(reopened.snapshot().unwrap().revision(), 1);
+    assert_eq!(
+        reopened
+            .snapshot()
+            .unwrap()
+            .overrides()
+            .get(&key("conversion.gamma")),
+        Some(&number(1.25))
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn stale_cross_process_writer_child() {
+    const ROOT_ENV: &str = "ASCII_CONFIG_STALE_WRITER_ROOT";
+    const TOKEN_ENV: &str = "ASCII_CONFIG_STALE_WRITER_TOKEN";
+
+    if !std::env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|args| args[0] == "--exact" && args[1] == "stale_cross_process_writer_child")
+    {
+        return;
+    }
+
+    let (Some(root), Some(token)) = (std::env::var_os(ROOT_ENV), std::env::var_os(TOKEN_ENV))
+    else {
+        return;
+    };
+    let root = PathBuf::from(root).canonicalize().unwrap();
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    assert_eq!(root.parent(), Some(temp.as_path()));
+    assert!(
+        root.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("ascii-config-stale-writer-")
+    );
+    let token = token.to_string_lossy();
+    assert_eq!(
+        fs::read(root.join("stale-writer.auth")).unwrap(),
+        token.as_bytes()
+    );
+    use std::io::Write;
+
+    let controller = SettingsController::open(root.join("settings.toml"), registry()).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join("stale-writer.ready"))
+        .expect("create child readiness marker exclusively");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !root.join("stale-writer.proceed").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "parent did not release the stale writer"
+        );
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    match controller.apply_batch(
+        0,
+        &[(key("conversion.gamma"), SettingChange::Set(number(1.5)))],
+    ) {
+        Err(ConfigError::Conflict {
+            expected: 0,
+            current: 1,
+        }) => fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join("stale-writer.outcome"))
+            .unwrap()
+            .write_all(b"conflict:0:1")
+            .unwrap(),
+        other => panic!("stale process received unexpected write result: {other:?}"),
+    }
+}
+
 #[test]
 fn future_schema_and_unclassifiable_documents_are_read_only() {
     let directory = TestDirectory::new();
