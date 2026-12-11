@@ -57,11 +57,11 @@ impl Principal {
         let mut info = TokenInfo { words: [0; 128], len: 0 };
         // SAFETY: The owned token is live and has TOKEN_QUERY access.
         if unsafe { IsTokenRestricted(token.as_raw_handle()) } != 0
-            || info.query(token, TokenIsAppContainer)?.get::<u32>()? != 0
+            || token_scalar::<u32>(token, TokenIsAppContainer)? != 0
         {
             return Err(Error::UnauthorizedPeer);
         }
-        let session = info.query(token, TokenSessionId)?.get::<u32>()?;
+        let session = token_scalar::<u32>(token, TokenSessionId)?;
         if session == 0 {
             return Err(Error::UnauthorizedPeer);
         }
@@ -75,7 +75,7 @@ impl Principal {
         let logon_sid = sid_string(logon.Groups[0].Sid)?;
         let integrity = info.query(token, TokenIntegrityLevel)?.get::<TOKEN_MANDATORY_LABEL>()?;
         let integrity_sid = sid_string(integrity.Label.Sid)?;
-        let elevation = info.query(token, TokenElevation)?.get::<TOKEN_ELEVATION>()?;
+        let elevation = token_scalar::<TOKEN_ELEVATION>(token, TokenElevation)?;
         Ok(Self { user_sid, logon_sid, session, integrity_sid, elevated: elevation.TokenIsElevated != 0 })
     }
 }
@@ -223,6 +223,21 @@ impl Drop for Revert {
             std::process::abort();
         }
     }
+}
+
+fn token_scalar<T: Copy + Default>(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<T, Error> {
+    let mut value = T::default();
+    let mut returned = 0;
+    let len = size_of::<T>() as u32;
+    // SAFETY: Private callers pair the documented POD type with its information class.
+    // In particular TokenElevation requires exactly sizeof(TOKEN_ELEVATION), not a larger buffer.
+    require(unsafe {
+        GetTokenInformation(token.as_raw_handle(), class, (&raw mut value).cast(), len, &mut returned)
+    })?;
+    if returned != len {
+        return Err(Error::UnauthorizedPeer);
+    }
+    Ok(value)
 }
 
 struct TokenInfo {

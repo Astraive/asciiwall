@@ -125,13 +125,13 @@ impl Operation {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Rejection {
     Version,
     Session,
     Unauthorized,
     StaleGeneration,
-    RevisionConflict,
+    RevisionConflict { current_revision: u64 },
     IdempotencyConflict,
     Busy,
     InvalidPayload,

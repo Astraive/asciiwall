@@ -38,6 +38,32 @@ fn envelope_rejects_duplicate_fields_and_second_length() {
     }
 }
 
+#[test]
+fn revision_conflict_has_a_stable_safe_wire_value() {
+    use ascii_ipc::{Acknowledgement, Rejection, Response};
+
+    let response = Response::Ack {
+        request_id: "request-1".into(),
+        acknowledgement: Acknowledgement::Rejected {
+            reason: Rejection::RevisionConflict { current_revision: 52 },
+        },
+    };
+    let mut frame = Vec::new();
+    encode_frame(&response, &mut frame).unwrap();
+    assert_eq!(
+        decode_body::<Value>(&frame[4..]).unwrap(),
+        json!({
+            "event": "ack",
+            "request_id": "request-1",
+            "acknowledgement": {
+                "status": "rejected",
+                "reason": { "code": "revision_conflict", "current_revision": 52 }
+            }
+        })
+    );
+    assert_eq!(decode_body::<Response>(&frame[4..]).unwrap(), response);
+}
+
 fn descriptor() -> FrameDescriptor {
     FrameDescriptor { slot_id: 1, pool_identity: 18, generation: 7, width: 2, height: 2,
         row_stride: 8, format: PixelFormat::rgb8(), color: ColorDescription::srgb(AlphaMode::Opaque),
@@ -135,7 +161,7 @@ mod windows {
     use std::{sync::mpsc, thread};
 
     use ascii_ipc::{AuthorizedScope, Client, ControllerPipe, ControllerProcess, Handler, Operation, Outcome, OwnedHost, Progress, Rejection};
-    use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, WAIT_OBJECT_0};
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
     use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject};
     use std::os::windows::io::AsRawHandle;
@@ -153,13 +179,14 @@ mod windows {
     impl Handler for Counter {
         fn authorize(&mut self, operation: Operation, _: &Value) -> Result<AuthorizedScope, Rejection> {
             match operation {
-                Operation::WallpaperPause => Ok(AuthorizedScope { generation: 12, revision: Some(5) }),
+                Operation::WallpaperStop if self.0 == 0 => Ok(AuthorizedScope { generation: 12, revision: Some(5) }),
+                Operation::WallpaperStop => Err(Rejection::StaleGeneration),
                 _ => Err(Rejection::Unauthorized),
             }
         }
 
         fn execute(&mut self, operation: Operation, _: &Envelope, progress: &mut Progress<'_>) -> Outcome {
-            assert_eq!(operation, Operation::WallpaperPause);
+            assert_eq!(operation, Operation::WallpaperStop);
             self.0 += 1;
             for percent in 0..16 { progress.report(percent).unwrap(); }
             assert!(matches!(progress.report(16), Err(Error::InvalidProgress)));
@@ -173,23 +200,25 @@ mod windows {
         let mut controller = ControllerPipe::bind(&namespace).unwrap();
         assert!(ControllerPipe::bind(&namespace).is_err());
         let owner = ControllerProcess::from_handle(process(std::process::id())).unwrap();
+        let (disconnected, reconnect) = mpsc::sync_channel(1);
         thread::scope(|scope| {
-            let server = scope.spawn(|| {
+            let server = scope.spawn(move || {
                 let mut handler = Counter(0);
                 {
                     let mut conn = controller.accept().unwrap();
-                    for _ in 0..5 { conn.serve_next(&mut handler).unwrap(); }
+                    for _ in 0..6 { conn.serve_next(&mut handler).unwrap(); }
                     assert!(conn.serve_next(&mut handler).is_err());
                 }
+                disconnected.send(()).unwrap();
                 {
                     let mut conn = controller.accept().unwrap();
-                    conn.serve_next(&mut handler).unwrap();
+                    for _ in 0..3 { conn.serve_next(&mut handler).unwrap(); }
                     assert!(conn.serve_next(&mut handler).is_err());
                 }
                 handler.0
             });
             let mut client = Client::connect(&namespace, &owner).unwrap();
-            let mut request = client.session().request("request-1".into(), 12, Operation::WallpaperPause, Some(5), json!({"display_id":"synthetic"}));
+            let mut request = client.session().request("request-1".into(), 12, Operation::WallpaperStop, Some(5), json!({"display_id":"synthetic"}));
             request.protocol_version += 1;
             assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Err(Rejection::Version));
             request.protocol_version -= 1;
@@ -201,25 +230,25 @@ mod windows {
             request.generation = 12;
             request.operation = "exec.shell".into();
             assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Err(Rejection::Unauthorized));
-            request.operation = Operation::WallpaperPause.name().into();
+            request.operation = Operation::WallpaperStop.name().into();
+            request.expected_revision = Some(4);
+            assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Err(Rejection::RevisionConflict { current_revision: 5 }));
+            request.expected_revision = Some(5);
             let mut progress = Vec::new();
             let first = client.execute(&request, |percent| progress.push(percent)).unwrap().unwrap();
             assert_eq!(progress, (0..16).collect::<Vec<_>>());
             drop(client);
-            // A live pipe precludes a second connection until the first is disconnected by its
-            // owning server. Poll only that observable busy state; no fixed scheduling sleeps.
-            let reconnect_by = Instant::now() + Duration::from_secs(4);
-            let mut client = loop {
-                match Client::connect(&namespace, &owner) {
-                    Ok(client) => break client,
-                    Err(Error::Io(err)) if err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
-                        && Instant::now() < reconnect_by => thread::yield_now(),
-                    Err(err) => panic!("reconnect failed: {err}"),
-                }
-            };
+            reconnect.recv_timeout(Duration::from_secs(4)).unwrap();
+            let mut client = Client::connect(&namespace, &owner).unwrap();
             assert_ne!(request.session_id, client.session().id());
             request.session_id = client.session().id().into();
             assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Ok(first));
+            // The applied Stop retired this assignment. Only the identical authorized request
+            // can replay; a changed payload or new ID must not execute via the replay path.
+            request.payload = json!({"display_id":"other"});
+            assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Err(Rejection::IdempotencyConflict));
+            request.request_id = "request-2".into();
+            assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Err(Rejection::StaleGeneration));
             drop(client);
             assert_eq!(server.join().unwrap(), 1);
         });

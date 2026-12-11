@@ -30,6 +30,10 @@ pub struct AuthorizedScope {
 /// Handler on the controller's serialized control worker. Never implement this by blocking an
 /// OS callback. Operations routed to a separate actor must re-check revision/generation there
 /// before committing state. `authorize` must deny unsupported operations and validate the payload.
+///
+/// This adapter handles short requests only: execution owns the sole connection until the final
+/// response and cannot service a simultaneous `job.cancel`. An application must not authorize
+/// long operations without an independently owned bounded job and cancellation path.
 pub trait Handler {
     fn authorize(&mut self, operation: Operation, payload: &Value) -> Result<AuthorizedScope, Rejection>;
     fn execute(&mut self, operation: Operation, envelope: &Envelope, progress: &mut Progress<'_>) -> Outcome;
@@ -143,31 +147,41 @@ impl ServerConnection<'_> {
         let Some(operation) = Operation::parse(&envelope.operation) else {
             return reject(&mut controller.pipe, id, Rejection::Unauthorized);
         };
-        let scope = match handler.authorize(operation, &envelope.payload) {
-            Ok(scope) => scope,
-            Err(reason) => return reject(&mut controller.pipe, id, reason),
-        };
-        let digest = fingerprint(&envelope)?;
         let now = Instant::now();
-        controller.journal.retain(|_, entry| now.duration_since(entry.finished) < REPLAY_WINDOW);
-        if let Some(entry) = controller.journal.get(id) {
-            if entry.digest != digest {
+        if let Some(entry) = controller.journal.get(id).filter(|entry| now.duration_since(entry.finished) < REPLAY_WINDOW) {
+            if entry.digest != fingerprint(&envelope)? {
                 return reject(&mut controller.pipe, id, Rejection::IdempotencyConflict);
             }
             accepted(&mut controller.pipe, id, true)?;
             return controller.pipe.send_encoded(&entry.encoded_final);
         }
+        // A replay is not a new operation. Resolve live assignment state only for a new ID:
+        // e.g. the original Stop may already have retired the assignment and its revision.
+        let scope = match handler.authorize(operation, &envelope.payload) {
+            Ok(scope) => scope,
+            Err(reason) => return reject(&mut controller.pipe, id, reason),
+        };
         if (envelope.generation != 0) != operation.is_assignment() || envelope.generation != scope.generation {
             return reject(&mut controller.pipe, id, Rejection::StaleGeneration);
         }
-        if (operation.requires_revision() && envelope.expected_revision.is_none())
-            || envelope.expected_revision.is_some_and(|revision| Some(revision) != scope.revision)
-        {
-            return reject(&mut controller.pipe, id, Rejection::RevisionConflict);
+        match scope.revision {
+            Some(current_revision)
+                if envelope.expected_revision != Some(current_revision)
+                    && (operation.requires_revision() || envelope.expected_revision.is_some()) =>
+            {
+                return reject(&mut controller.pipe, id, Rejection::RevisionConflict { current_revision });
+            }
+            None if operation.requires_revision() || envelope.expected_revision.is_some() => {
+                // Without an authoritative revision the request has no mutation scope to compare.
+                return reject(&mut controller.pipe, id, Rejection::InvalidPayload);
+            }
+            _ => {}
         }
+        controller.journal.retain(|_, entry| now.duration_since(entry.finished) < REPLAY_WINDOW);
         if controller.journal.len() == JOURNAL_ENTRIES {
             return reject(&mut controller.pipe, id, Rejection::Busy);
         }
+        let digest = fingerprint(&envelope)?;
 
         self.peer.ensure_alive()?;
         accepted(&mut controller.pipe, id, false)?;
