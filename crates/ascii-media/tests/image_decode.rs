@@ -430,6 +430,54 @@ fn malformed_unsupported_and_truncated_are_distinct() {
 }
 
 #[test]
+fn short_png_payload_releases_reservations_and_allows_next_decode() {
+    // Rights-cleared locally generated 1x1 RGB PNG; retain its zlib header but omit the
+    // compressed raster and remaining IDAT framing to make the short input deterministic.
+    let valid = png(1, 1, image::ColorType::Rgb8, &[10, 20, 30]);
+    let mut chunk_offset = 8;
+    let (idat_start, idat_length) = loop {
+        let length = u32::from_be_bytes([
+            valid[chunk_offset],
+            valid[chunk_offset + 1],
+            valid[chunk_offset + 2],
+            valid[chunk_offset + 3],
+        ]) as usize;
+        if &valid[chunk_offset + 4..chunk_offset + 8] == b"IDAT" {
+            break (chunk_offset + 8, length);
+        }
+        chunk_offset += 12 + length;
+    };
+    assert!(idat_length > 2);
+    let short = &valid[..idat_start + 2];
+    println!(
+        "short-png source_sha256={:x} short_sha256={:x}",
+        Sha256::digest(&valid),
+        Sha256::digest(short)
+    );
+
+    let decode_limits = limits();
+    let resources = decode_limits.resources.clone();
+    let token = CancellationToken::new();
+    let baseline = (resources.cpu_bytes_in_use(), resources.active_decodes());
+    assert!(matches!(
+        decode_image(&mut Cursor::new(short), &decode_limits, &token),
+        Err(ascii_core::Error::Malformed(_))
+    ));
+    assert_eq!(
+        (resources.cpu_bytes_in_use(), resources.active_decodes()),
+        baseline
+    );
+
+    let frame = decode_image(&mut Cursor::new(&valid), &decode_limits, &token).unwrap();
+    assert_eq!(frame.pixels(), &[10, 20, 30]);
+    drop(frame);
+    assert_eq!(
+        (resources.cpu_bytes_in_use(), resources.active_decodes()),
+        baseline
+    );
+}
+
+#[test]
 fn png_requires_a_complete_valid_iend_before_publishing() {
     // The encoder and its inputs are the same locally generated 1x1 RGB fixture as above.
     // Derive one fixture by corrupting the final IEND CRC, truncating that CRC, or appending data.
