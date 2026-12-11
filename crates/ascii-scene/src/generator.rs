@@ -1,9 +1,10 @@
 use std::time::Duration;
 
-use ascii_core::{Error, MalformedReason};
+use ascii_core::{AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, MalformedReason};
 
 use crate::descriptor::{GENERATOR_DESCRIPTOR, GeneratorDescriptor, ResourceEstimate};
 use crate::determinism::{MAX_NODE_ID_BYTES, RandomStream};
+use crate::matrix_rain::MatrixRainGenerator;
 use crate::params::{
     MAX_ACCELERATION_Q16, MAX_PARTICLE_LIFETIME_TICKS as MAX_LIFETIME_TICKS, MAX_PARTICLES,
     MAX_VELOCITY_Q16, SceneDimensions, SceneParameters,
@@ -423,6 +424,24 @@ impl<G: SceneGenerator> SceneRuntime<G> {
     #[must_use]
     pub fn frame_storage_capacity(&self) -> usize {
         self.frame.capacity()
+    }
+}
+
+impl SceneRuntime<MatrixRainGenerator<'_>> {
+    /// Snapshots the current Matrix Rain state as a renderer-ready frame.
+    ///
+    /// The caller supplies frame timing and generation in `metadata`, whose glyph-table identity
+    /// must match the generator's immutable table. The output uses configured sRGBA8 foreground
+    /// on trail cells and a transparent background. The caller's `budget` bounds this owned
+    /// snapshot independently of the reusable character frame; the simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
     }
 }
 

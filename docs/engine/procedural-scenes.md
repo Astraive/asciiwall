@@ -19,51 +19,33 @@ Generator descriptors declare a local parameter schema/version, limits, supporte
 | Particle garden | particles/cells | emission, lifetime, drag | pointer attraction/repulsion |
 | Clock typography | character layout | format, alignment, locale | none required |
 
-These are first-party generator proposals, not third-party downloadable code. The bounded particle field, SCN-002 matrix-rain generator, and SCN-003 depth-projected starfield generator are implemented in `ascii-scene`; the other families remain proposals. Matrix-rain supports bounded deterministic offline character-frame export through `ExportContext::execute_frame_with` when the caller supplies the generator, validated scene parameters, and immutable glyph table, but there is no generic offline export, executable portable registry, or colored-frame/native consumer. A community package must select a reviewed generator through a separately owned package contract and cannot provide executable code.
+These are first-party generators, not third-party downloadable code. The bounded particle field and the incomplete SCN-002 Matrix Rain generator are implemented in `ascii-scene`; the other families remain proposals. Matrix Rain can snapshot its current state or an exact offline step into the existing `ascii_core::AsciiFrame` consumed by `ascii_render::Renderer::present`. A community package must select a reviewed generator through a separately owned package contract and cannot provide executable code.
 
 ### SCN-002 matrix-rain generator (partial; issue remains blocked)
 
-`ascii-scene::MatrixRainGenerator` now keeps one bounded stream record per grid column, derives a separate deterministic random stream for each column from the node stream, advances heads in the SCN-001 fixed-step runtime, and clips every trail cell to the grid before indexing the caller-owned frame. It borrows the existing immutable `ascii_convert::GlyphTable` and selects glyphs by its exposed table order; it does not copy or regenerate font records. Density, speed, trail length, and `#RRGGBBAA` configuration are validated before the runtime allocates its frame and stream buffers. A zero-speed generator freezes the simulation and does not refresh its frame.
+`ascii_scene::MatrixRainGenerator` keeps one bounded stream record per grid column at nonzero density, derives a separate deterministic random stream for each column from the node stream, advances heads in the SCN-001 fixed-step runtime, and clips each trail to the grid. It borrows the existing immutable `ascii_convert::GlyphTable` and selects glyphs by its table order; it does not copy or regenerate font records. Density, speed, trail length, and `#RRGGBBAA` configuration are validated before the runtime allocates its frame and stream buffers. Zero density allocates no column streams; zero density and zero speed skip both simulation and refresh.
 
-This is generator-core behavior, not a complete portable node or application feature. SCN-001's generic `SceneRuntime` powers the offline export path, and its caller-selected `ExportContext` identity, seed/settings fingerprints, event track, and exact step index are retained for MatrixRain frames. MatrixRain declares no supported signals, so nonempty recorded interaction tracks are rejected rather than synthesized. The current schema is documentation rather than a shared executable registry, so missing/unknown-key and arity rejection have not been proven through that registry. The character-frame API carries no RGBA value, so the color is retained in configuration but is not rendered; consequently neither the safe-preset flash criterion nor native appearance is verified. No matrix-specific pointer-deflection or click-burst reaction operator is wired in. FNT-002/FNT-003 remain open, so the borrowed immutable glyph table is used without claiming an accepted font mapping. These limits, plus open SCN-001 integration (#124) and the separate AST-001/006/010/017 consumers, keep SCN-002 open and Blocked Yes.
+The character-only `SceneRuntime::frame` and `ExportedFrame::cells` APIs are unchanged. Matrix Rain's `render_ascii_frame` methods use the same trail placement and glyph-table indices, giving each trail cell the configured encoded sRGBA8 foreground unchanged, including alpha. Backgrounds and unoccupied cells are transparent. The caller provides the core byte/work budget for the owned output, cancellation, and timing/generation metadata bound to the immutable glyph table; the exported frame also checks the selected export font identity. Taking a colored snapshot does not advance or re-run the simulation.
 
-#### Deterministic fixture
+This is not a complete portable node or native wallpaper feature. The draft `matrix-rain` schema still needs an executable shared registry and scene-graph activation so missing/unknown parameters and invalid arity are rejected at the actual package boundary. Preset reset actions and tooltips still need the owning settings UI; this crate exposes local preset defaults, bounds, and descriptions. Matrix Rain declares no signals and rejects nonempty recorded interaction tracks. The platform feed types do not supply a production, capability-approved adapter into scene execution, and the existing offline path replays positions for the particle field but does not deliver button events. Pointer deflection and click bursts still need separately composed reaction operators and the approved input route; the generator performs no direct observation. FNT-002/FNT-003 remain open; the borrowed table is not an accepted portable font mapping. The renderer accepts the colored frame, but no native wallpaper/preview host integration or on-display safe-preset/flash evidence is established by the offscreen path. These limitations and SCN-001 integration (#124) keep SCN-002 open.
 
-The focused fixture is generated from `crates/ascii-convert/tests/support/synthetic_font.rs::synthetic_font(false)` (rights-cleared, source-generated SFNT), repertoire `BA `, and `GlyphConfig(8.0, 8, 12, 9)`. With node `matrix`, seed `0x0153`, ambient configuration, a `32 × 16` grid, empty approved snapshots, and 600 steps at 60 Hz, the immutable glyph-table fingerprint is `4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0`; row-major scalar-wise FNV-1a-64 cell hash is `5e536b47a9c9df32`. Both are pinned in `crates/ascii-scene/tests/matrix_rain.rs`. This pins the SCN-002 generator output against this synthetic table; it is not a claim that FNT-002's portable font mapping is accepted.
+The focused fixture is generated from `crates/ascii-convert/tests/support/synthetic_font.rs::synthetic_font(false)` (rights-cleared, source-generated SFNT), repertoire `BA `, and `GlyphConfig(8.0, 8, 12, 9)`. With node `matrix`, seed `0x0153`, ambient configuration, a `32 × 16` grid, empty approved snapshots, and 600 steps at 60 Hz, the immutable glyph-table fingerprint is `4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0`; row-major scalar-wise FNV-1a-64 cell hash is `5e536b47a9c9df32`. Both are pinned in `crates/ascii-scene/tests/matrix_rain.rs`. This pins the SCN-002 generator output against this synthetic table; it is not a claim that FNT-002's portable font mapping is accepted. The same test suite replays each shipped preset for 600 fixed steps in paired runtimes with empty snapshots, asserting exact per-step cell equality and declared resource/work ceilings; the maximum-density, maximum-speed, 200-cell-trail case is also replayed in paired `1 × 1` runtimes for 600 steps to exercise clipping at every boundary.
+
+The focused CPU color tests compare current-state and exact-export frames and check explicit RGBA channel order, table identity, transparent cells, and budget/cancellation failures. The GPU integration test passes an exported Matrix Rain frame to the actual presenter and checks texture readback without a window: `cargo test --locked -p ascii-render --test glyph_render matrix_rain_export_presents_configured_color -- --ignored --nocapture`. It requires a wgpu adapter; an unavailable adapter is not a pass.
 
 #### Host-side simulation benchmark
 
-Command: `CARGO_HOME=C:/Users/gskne/.cargo/asciiwall-img001 CARGO_TARGET_DIR=D:/target cargo test -p ascii-scene --test contracts --test matrix_rain -- --nocapture`. Verification host: Windows x64 (`x86_64-pc-windows-msvc`), Rust `1.100.0` (`0ef1bc386`, LLVM `23.1.5`), debug test profile. Each row supplied exactly 60 seconds of elapsed time over its requested frame count; dynamic presets reached 3,600 fixed 60-Hz steps, while static correctly advanced zero steps. p50/p95/p99 are `Instant` durations around each `SceneRuntime::advance`, in nanoseconds. Peak bytes are the checked logical requested frame-plus-column-buffer estimate, excluding allocator overhead/RSS. Work units are the checked per-advance upper bound. These are local debug-profile simulation measurements, not native renderer performance or cross-machine limits.
+The [27-case release-profile run, raw CSV, and harness hashes](https://github.com/Astraive/asciiwall/pull/397#issuecomment-7619679100) record commit `0b8d806`, Windows 11 build `26300` (`x86_64-pc-windows-msvc`), a Core i7-13650HX, and Rust `1.100.0`. Each preset ran with the synthetic fixture, seed `0x0153`, and no input at 160/240/320 columns × 48 rows and 20/30/60 FPS. Each case submitted exactly 60 seconds of simulated time without wall-clock pacing. No advance was clamped: ambient and dense each took 3,600 fixed steps at 60 Hz, static took none, and each preset and grid width produced the same final cell hash across the three frame rates.
 
-| Preset | Columns | FPS | p50 ns | p95 ns | p99 ns | Peak bytes | Work units | Steps |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| ambient | 160 | 20 | 20,100 | 21,900 | 31,800 | 34,560 | 11,520 | 3,600 |
-| dense | 160 | 20 | 102,000 | 121,500 | 122,700 | 34,560 | 17,920 | 3,600 |
-| static | 160 | 20 | 0 | 100 | 100 | 34,560 | 7,680 | 0 |
-| ambient | 160 | 30 | 19,400 | 21,400 | 24,000 | 34,560 | 11,520 | 3,600 |
-| dense | 160 | 30 | 101,500 | 120,400 | 124,500 | 34,560 | 17,920 | 3,600 |
-| static | 160 | 30 | 0 | 100 | 100 | 34,560 | 7,680 | 0 |
-| ambient | 160 | 60 | 18,800 | 20,900 | 21,500 | 34,560 | 11,520 | 3,600 |
-| dense | 160 | 60 | 101,300 | 120,600 | 157,700 | 34,560 | 17,920 | 3,600 |
-| static | 160 | 60 | 0 | 100 | 100 | 34,560 | 7,680 | 0 |
-| ambient | 240 | 20 | 31,400 | 34,200 | 37,900 | 51,840 | 17,280 | 3,600 |
-| dense | 240 | 20 | 153,800 | 182,800 | 185,200 | 51,840 | 26,880 | 3,600 |
-| static | 240 | 20 | 0 | 100 | 100 | 51,840 | 11,520 | 0 |
-| ambient | 240 | 30 | 30,700 | 33,400 | 35,200 | 51,840 | 17,280 | 3,600 |
-| dense | 240 | 30 | 153,200 | 181,500 | 185,200 | 51,840 | 26,880 | 3,600 |
-| static | 240 | 30 | 0 | 100 | 100 | 51,840 | 11,520 | 0 |
-| ambient | 240 | 60 | 30,000 | 32,700 | 33,900 | 51,840 | 17,280 | 3,600 |
-| dense | 240 | 60 | 152,500 | 181,000 | 184,300 | 51,840 | 26,880 | 3,600 |
-| static | 240 | 60 | 0 | 100 | 100 | 51,840 | 11,520 | 0 |
-| ambient | 320 | 20 | 43,400 | 47,500 | 48,600 | 69,120 | 23,040 | 3,600 |
-| dense | 320 | 20 | 211,100 | 251,300 | 261,300 | 69,120 | 35,840 | 3,600 |
-| static | 320 | 20 | 0 | 100 | 100 | 69,120 | 15,360 | 0 |
-| ambient | 320 | 30 | 42,500 | 46,600 | 47,500 | 69,120 | 23,040 | 3,600 |
-| dense | 320 | 30 | 210,400 | 248,900 | 252,100 | 69,120 | 35,840 | 3,600 |
-| static | 320 | 30 | 0 | 100 | 100 | 69,120 | 15,360 | 0 |
-| ambient | 320 | 60 | 41,600 | 45,800 | 47,800 | 69,120 | 23,040 | 3,600 |
-| dense | 320 | 60 | 473,100 | 928,900 | 2,526,400 | 69,120 | 35,840 | 3,600 |
-| static | 320 | 60 | 100 | 100 | 100 | 69,120 | 15,360 | 0 |
+The table gives the range of each case's percentile across the nine grid-width/frame-rate combinations per preset. Timings cover `SceneRuntime::advance`, including character-grid refresh when needed. A recorded zero does not mean the call is cost-free.
+
+| Preset | p50 (ns) | p95 (ns) | p99 (ns) |
+| --- | ---: | ---: | ---: |
+| Ambient | 500–1,700 | 1,000–2,300 | 1,100–2,500 |
+| Dense | 4,800–9,800 | 7,600–15,600 | 7,700–16,800 |
+| Static | 0 | 100 | 100 |
+
+Measured peak live heap payload requested by the runtime on the scene thread was 34,560 / 51,840 / 69,120 bytes at 160 / 240 / 320 columns respectively, identical across presets and frame rates. These independently measured peaks matched the separately reported logical reservations in every case; the measurement excludes glyph assets, the caller's budget object, stack, allocator overhead, and process RSS. No allocations occurred during the advance loop. This CPU-only run did not measure colored snapshots, native or GPU presentation, or native safe-motion/flash behavior.
 
 ### SCN-003 depth-projected starfield generator (partial; issue remains blocked)
 

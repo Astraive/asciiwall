@@ -9,11 +9,13 @@ mod synthetic_font {
 use std::time::{Duration, Instant};
 
 use ascii_convert::{GlyphConfig, GlyphRepertoire, build_glyph_table};
-use ascii_core::{Budget, CancellationToken, MalformedReason};
+use ascii_core::{
+    Budget, BudgetKind, CancellationToken, FrameMetadata, GlyphTableId, MalformedReason,
+};
 use ascii_scene::{
-    ExportContext, ExportSignalTrack, MATRIX_RAIN_DESCRIPTOR, MATRIX_RAIN_PRESETS,
-    MatrixRainConfig, MatrixRainGenerator, SceneDimensions, SceneParameters, SceneResourceBudget,
-    SceneRuntime,
+    Error, ExportContext, ExportSignalTrack, MATRIX_RAIN_DESCRIPTOR, MATRIX_RAIN_PRESETS,
+    MatrixRainConfig, MatrixRainGenerator, NormalizedPoint, RecordedEvent, RecordedEventKind,
+    SceneDimensions, SceneParameters, SceneResourceBudget, SceneRuntime,
 };
 
 fn table() -> ascii_convert::GlyphTable {
@@ -109,6 +111,7 @@ fn exact_parameters_presets_and_rejection_bounds_are_pinned() {
         MatrixRainConfig::new(0.2, 1.0, 201, 0),
         MatrixRainConfig::from_hex_rgba(0.2, 1.0, 20, "#00ff66"),
         MatrixRainConfig::from_hex_rgba(0.2, 1.0, 20, "#00ff66gg"),
+        MatrixRainConfig::from_hex_rgba(0.2, 1.0, 20, "#+00ff66f"),
     ] {
         assert!(matches!(
             invalid,
@@ -157,17 +160,50 @@ fn fixed_seed_and_timeline_reproduce_matrix_cells_and_stay_in_grid() {
     );
 
     let edge_dimensions = SceneDimensions::new(1, 1).unwrap();
-    let mut bounded = runtime(
-        1,
-        edge_dimensions,
-        MatrixRainConfig::new(1.0, 10.0, 200, 0).unwrap(),
-        &glyphs,
-    );
-    for _ in 0..120 {
+    let edge_config = MatrixRainConfig::new(1.0, 10.0, 200, 0).unwrap();
+    let mut bounded = runtime(1, edge_dimensions, edge_config, &glyphs);
+    let mut bounded_replay = runtime(1, edge_dimensions, edge_config, &glyphs);
+    for _ in 0..600 {
         bounded
             .advance(Duration::from_nanos(16_666_667), &snapshots)
             .unwrap();
-        assert_eq!(bounded.frame().len(), 1);
+        bounded_replay
+            .advance(Duration::from_nanos(16_666_667), &snapshots)
+            .unwrap();
+        assert_eq!(bounded.frame(), bounded_replay.frame());
+        assert_eq!(bounded.frame().len(), edge_dimensions.cell_count());
+    }
+}
+
+#[test]
+fn each_preset_replays_a_bounded_600_step_timeline_without_feed() {
+    let glyphs = table();
+    let dimensions = SceneDimensions::new(32, 16).unwrap();
+    let snapshots = ascii_scene::ApprovedSnapshots::empty();
+
+    for preset in MATRIX_RAIN_PRESETS {
+        let mut first = runtime(0x0153, dimensions, preset.config, &glyphs);
+        let mut second = runtime(0x0153, dimensions, preset.config, &glyphs);
+        let estimate = first.resource_estimate();
+        assert!(estimate.total_bytes() <= 1_048_576);
+        assert!(estimate.work_units() <= 1_000_000);
+
+        for _ in 0..600 {
+            first
+                .advance(Duration::from_nanos(16_666_667), &snapshots)
+                .unwrap();
+            second
+                .advance(Duration::from_nanos(16_666_667), &snapshots)
+                .unwrap();
+            assert_eq!(first.frame(), second.frame(), "preset {}", preset.name);
+            assert_eq!(first.frame().len(), dimensions.cell_count());
+        }
+
+        if preset.motion == ascii_scene::PresetMotion::Static {
+            assert_eq!(first.simulation_step_count(), 0);
+        } else {
+            assert_eq!(first.simulation_step_count(), 600);
+        }
     }
 }
 
@@ -223,7 +259,7 @@ fn density_zero_and_static_speed_have_no_stream_or_evolution() {
         MatrixRainConfig::new(0.0, 5.0, 20, 0).unwrap(),
         &glyphs,
     );
-    assert!(empty.frame().iter().all(|cell| *cell == ' '));
+    assert_eq!(empty.resource_estimate().generator_scratch_bytes(), 0);
 
     let mut static_scene = runtime(99, dimensions, MatrixRainConfig::static_motion(), &glyphs);
     let initial = static_scene.frame().to_vec();
@@ -234,6 +270,160 @@ fn density_zero_and_static_speed_have_no_stream_or_evolution() {
     assert!(!report.output_refreshed());
     assert_eq!(static_scene.simulation_step_count(), 0);
     assert_eq!(static_scene.frame(), initial);
+}
+#[test]
+fn runtime_and_offline_export_deliver_exact_color_and_glyphs_to_the_frame_consumer() {
+    let glyphs = table();
+    let dimensions = SceneDimensions::new(32, 16).unwrap();
+    let config = MatrixRainConfig::from_hex_rgba(0.2, 0.5, 20, "#129A3580").unwrap();
+    let mut scene = runtime(0x0153, dimensions, config, &glyphs);
+    let snapshots = ascii_scene::ApprovedSnapshots::empty();
+    for _ in 0..600 {
+        scene
+            .advance(Duration::from_nanos(16_666_667), &snapshots)
+            .unwrap();
+    }
+
+    let table_id = GlyphTableId::new(*glyphs.fingerprint());
+    let metadata = FrameMetadata::new(table_id, 600, 42, 10_000_000, 16_667);
+    let budget = Budget::new(1_000_000, 0, 1_000_000);
+    let token = CancellationToken::new();
+    let frame = scene.render_ascii_frame(metadata, &budget, &token).unwrap();
+    assert_eq!(frame.size(), dimensions.grid_size());
+    assert_eq!(frame.metadata(), metadata);
+    assert_eq!(scene.simulation_step_count(), 600);
+    assert_eq!(frame_hash(scene.frame()), 0x5e53_6b47_a9c9_df32);
+
+    let mut painted = 0;
+    for (cell, &character) in frame.cells().iter().zip(scene.frame()) {
+        assert_eq!(cell.bg_srgba8(), [0; 4]);
+        if cell.fg_srgba8() == [0; 4] {
+            assert_eq!(character, ' ');
+        } else {
+            assert_eq!(cell.fg_srgba8(), [0x12, 0x9a, 0x35, 0x80]);
+            assert_eq!(
+                glyphs.glyphs()[cell.glyph() as usize].character(),
+                character
+            );
+            painted += 1;
+        }
+    }
+    assert!((1..dimensions.cell_count()).contains(&painted));
+
+    let exported = ExportContext::new(
+        scene.parameters(),
+        1_735_689_600_000,
+        [0xa5; 32],
+        *glyphs.fingerprint(),
+        ExportSignalTrack::IdleFallback,
+    )
+    .unwrap()
+    .execute_frame_with(
+        dimensions,
+        600,
+        &SceneResourceBudget::default(),
+        MatrixRainGenerator::new("matrix", config, &glyphs),
+    )
+    .unwrap();
+    assert_eq!(exported.cells(), scene.frame());
+    assert_eq!(
+        exported
+            .render_ascii_frame(metadata, &budget, &token)
+            .unwrap(),
+        frame
+    );
+}
+
+#[test]
+fn colored_snapshot_checks_font_binding_budget_and_cancellation() {
+    let glyphs = table();
+    let dimensions = SceneDimensions::new(2, 2).unwrap();
+    let config = MatrixRainConfig::ambient();
+    let scene = runtime(0x0153, dimensions, config, &glyphs);
+    let budget = Budget::new(1_000_000, 0, 1_000_000);
+    let token = CancellationToken::new();
+    let table_id = GlyphTableId::new(*glyphs.fingerprint());
+    let metadata = FrameMetadata::new(table_id, 0, 1, 0, 16_667);
+    let other_id = GlyphTableId::new([0; 32]);
+    let wrong_metadata = FrameMetadata::new(other_id, 0, 1, 0, 16_667);
+    let mismatch = Error::Malformed(MalformedReason::GlyphTableMismatch);
+
+    assert_eq!(
+        scene.render_ascii_frame(wrong_metadata, &budget, &token),
+        Err(mismatch)
+    );
+    assert_eq!(
+        scene.render_ascii_frame(metadata, &Budget::new(1, 0, 1_000_000), &token),
+        Err(Error::BudgetExceeded(BudgetKind::FrameBytes))
+    );
+    assert_eq!(
+        scene.render_ascii_frame(metadata, &Budget::new(1_000_000, 0, 8), &token),
+        Err(Error::BudgetExceeded(BudgetKind::WorkUnits))
+    );
+
+    let exported = ExportContext::new(
+        scene.parameters(),
+        0,
+        [0; 32],
+        *other_id.as_bytes(),
+        ExportSignalTrack::IdleFallback,
+    )
+    .unwrap()
+    .execute_frame_with(
+        dimensions,
+        0,
+        &SceneResourceBudget::default(),
+        MatrixRainGenerator::new("matrix", config, &glyphs),
+    )
+    .unwrap();
+    assert_eq!(
+        exported.render_ascii_frame(metadata, &budget, &token),
+        Err(mismatch)
+    );
+    assert_eq!(
+        exported.render_ascii_frame(wrong_metadata, &budget, &token),
+        Err(mismatch)
+    );
+
+    token.cancel();
+    assert_eq!(
+        scene.render_ascii_frame(metadata, &budget, &token),
+        Err(Error::Cancelled)
+    );
+}
+
+#[test]
+fn matrix_export_rejects_pointer_tracks_without_a_reaction_operator() {
+    let glyphs = table();
+    let dimensions = SceneDimensions::new(2, 2).unwrap();
+    let parameters = SceneParameters::new(0x0153, 1.0, 0, 60, true).unwrap();
+    for kind in [
+        RecordedEventKind::PointerPosition(NormalizedPoint::new(32_768, 32_768)),
+        RecordedEventKind::PointerButton {
+            button: 1,
+            pressed: true,
+        },
+    ] {
+        let events = [RecordedEvent::new(1, kind)];
+        let exported = ExportContext::new(
+            parameters,
+            0,
+            [0; 32],
+            *glyphs.fingerprint(),
+            ExportSignalTrack::Recorded(&events),
+        )
+        .unwrap()
+        .execute_frame_with(
+            dimensions,
+            1,
+            &SceneResourceBudget::default(),
+            MatrixRainGenerator::new("matrix", MatrixRainConfig::ambient(), &glyphs),
+        );
+        assert!(matches!(
+            exported,
+            Err(Error::Malformed(MalformedReason::InvalidConfiguration))
+        ));
+    }
 }
 
 #[test]

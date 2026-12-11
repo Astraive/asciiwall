@@ -12,5 +12,6 @@ ascii-convert = { path = "../ascii-convert" }
 wgpu = { version = "=0.19.4", features = ["wgsl"] }
 
 [dev-dependencies]
+ascii-scene = { path = "../ascii-scene" }
 pollster = "=0.3.0"
 sha2 = "=0.10.9"

@@ -1,5 +1,8 @@
 use ascii_convert::GlyphTable;
-use ascii_core::{Error, MalformedReason};
+use ascii_core::{
+    AsciiCell, AsciiFrame, Budget, BudgetKind, CancellationToken, Error, FrameMetadata,
+    GlyphTableId, MalformedReason, validate_grid_budget,
+};
 
 use crate::descriptor::{
     GeneratorDescriptor, GeneratorLimits, MotionPolicy, ParameterDefault, ParameterDescriptor,
@@ -149,7 +152,9 @@ impl MatrixRainConfig {
     ) -> Result<Self, Error> {
         let digits = color
             .strip_prefix('#')
-            .filter(|digits| digits.len() == 8)
+            .filter(|digits| {
+                digits.len() == 8 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
             .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
         let color_rgba = u32::from_str_radix(digits, 16)
             .map_err(|_| Error::Malformed(MalformedReason::InvalidConfiguration))?;
@@ -266,6 +271,69 @@ impl<'a> MatrixRainGenerator<'a> {
         self.config
     }
 
+    pub(crate) fn render_ascii_frame(
+        &self,
+        dimensions: SceneDimensions,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id() != GlyphTableId::new(*self.glyph_table.fingerprint()) {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        let grid = validate_grid_budget(dimensions.grid_size(), budget, cancellation)?;
+        let glyph_count = self.checked_glyphs()?.len() as u32;
+        // Charge clearing and validating the output, scanning each column, and clipping trails.
+        // SceneDimensions and the config bound all terms well below u64::MAX.
+        let trail_rows = u64::from(dimensions.rows()).min(u64::from(self.config.trail_cells));
+        let column_work = self.columns.len() as u64 * (1 + trail_rows);
+        if 2 * grid.work_units() + column_work > budget.max_work_units() {
+            return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
+        }
+
+        let mut cells = Vec::new();
+        cells
+            .try_reserve_exact(grid.cell_count_usize())
+            .map_err(|_| Error::AllocationFailed)?;
+        cells.resize(grid.cell_count_usize(), AsciiCell::new(0, [0; 4], [0; 4]));
+        let color = self.config.color_rgba.to_be_bytes();
+        self.for_each_visible_cell(dimensions, glyph_count, |index, glyph| {
+            cells[index] = AsciiCell::new(glyph, color, [0; 4]);
+        });
+        AsciiFrame::try_new(
+            dimensions.grid_size(),
+            metadata,
+            cells,
+            glyph_count,
+            budget,
+            cancellation,
+        )
+    }
+
+    fn for_each_visible_cell(
+        &self,
+        dimensions: SceneDimensions,
+        glyph_count: u32,
+        mut write_cell: impl FnMut(usize, u32),
+    ) {
+        let columns = dimensions.columns() as usize;
+        let bottom_row = i64::from(dimensions.rows()) - 1;
+        let trail_cells = i64::from(self.config.trail_cells);
+        for (column_index, stream) in self.columns.iter().take(columns).enumerate() {
+            if !stream.active {
+                continue;
+            }
+            let head_row = stream.head_q16.div_euclid(Q16_ONE);
+            let top = (head_row - trail_cells + 1).max(0);
+            let bottom = head_row.min(bottom_row);
+            for row in (top..=bottom).rev() {
+                let cell_index = row as usize * columns + column_index;
+                let glyph_index = (stream.glyph_offset.wrapping_add(row as u32)) % glyph_count;
+                write_cell(cell_index, glyph_index);
+            }
+        }
+    }
+
     fn checked_glyphs(&self) -> Result<&[ascii_convert::GlyphRecord], Error> {
         let glyphs = self.glyph_table.glyphs();
         if glyphs.is_empty() || glyphs.len() > u32::MAX as usize {
@@ -287,6 +355,9 @@ impl SceneGenerator for MatrixRainGenerator<'_> {
     }
 
     fn scratch_bytes(&self, _parameters: &SceneParameters) -> Result<u64, Error> {
+        if self.config.density_q16 == 0 {
+            return Ok(0);
+        }
         u64::from(MAX_GRID_DIMENSION)
             .checked_mul(COLUMN_RECORD_BYTES)
             .ok_or(Error::SizeOverflow)
@@ -297,21 +368,20 @@ impl SceneGenerator for MatrixRainGenerator<'_> {
         _parameters: &SceneParameters,
         dimensions: SceneDimensions,
     ) -> Result<u64, Error> {
+        if self.config.density_q16 == 0 {
+            return Ok(0);
+        }
         u64::from(dimensions.columns())
             .checked_mul(COLUMN_RECORD_BYTES)
             .ok_or(Error::SizeOverflow)
     }
-
     fn additional_work_units_per_advance(
         &self,
         dimensions: SceneDimensions,
         parameters: &SceneParameters,
         max_catch_up_steps: u8,
     ) -> Result<u64, Error> {
-        if self.config.speed_q16 == 0
-            || parameters.time_scale_q16() == 0
-            || !parameters.background_motion()
-        {
+        if self.is_static() || parameters.is_static() {
             return Ok(0);
         }
         let columns = u64::from(dimensions.columns());
@@ -340,6 +410,9 @@ impl SceneGenerator for MatrixRainGenerator<'_> {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
         self.checked_glyphs()?;
+        if self.config.density_q16 == 0 {
+            return Ok(());
+        }
         let column_count =
             usize::try_from(dimensions.columns()).map_err(|_| Error::SizeOverflow)?;
         self.columns.clear();
@@ -396,7 +469,7 @@ impl SceneGenerator for MatrixRainGenerator<'_> {
     }
 
     fn is_static(&self) -> bool {
-        self.config.speed_q16 == 0
+        self.config.density_q16 == 0 || self.config.speed_q16 == 0
     }
 
     fn render(&self, dimensions: SceneDimensions, output: &mut [char]) {
@@ -405,30 +478,8 @@ impl SceneGenerator for MatrixRainGenerator<'_> {
         }
         output.fill(' ');
         let glyphs = self.glyph_table.glyphs();
-        let glyph_count = glyphs.len() as u32;
-        let columns = dimensions.columns() as usize;
-        let row_count = dimensions.rows() as i64;
-        for (column_index, stream) in self.columns.iter().enumerate() {
-            if !stream.active {
-                continue;
-            }
-            let head_row = stream.head_q16.div_euclid(Q16_ONE);
-            for offset in 0..i64::from(self.config.trail_cells) {
-                let row = head_row - offset;
-                if !(0..row_count).contains(&row) {
-                    continue;
-                }
-                let row_index = row as usize;
-                let Some(cell_index) = row_index
-                    .checked_mul(columns)
-                    .and_then(|base| base.checked_add(column_index))
-                    .filter(|index| *index < output.len())
-                else {
-                    continue;
-                };
-                let glyph_index = (stream.glyph_offset.wrapping_add(row as u32)) % glyph_count;
-                output[cell_index] = glyphs[glyph_index as usize].character();
-            }
-        }
+        self.for_each_visible_cell(dimensions, glyphs.len() as u32, |index, glyph| {
+            output[index] = glyphs[glyph as usize].character();
+        });
     }
 }
