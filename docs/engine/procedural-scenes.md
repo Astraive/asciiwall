@@ -77,39 +77,79 @@ The generator stores only a bounded phase word in addition to the SCN-001 frame;
 
 The focused fixture uses the source-generated `synthetic_font(false)`, repertoire `BA `, `GlyphConfig(8.0, 8, 12, 9)`, default wave node ID, seed `0x0155`, calm config, an `80 × 40` grid, 60-Hz simulation, empty snapshots, and 3,600 steps. Its immutable glyph-table fingerprint is `4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0`. The config FNV-1a-64 hashes little-endian `u32` values `[amplitude_q16, frequency_q16, speed_q16, color_rgba]` to `4edd48d9b0f96007`; the scalar-wise row-major cell FNV-1a-64 is `16804a1f09ca39a5`. All three fixture values are pinned in `crates/ascii-scene/tests/waves.rs`; they identify this synthetic fixture, not an accepted portable font mapping.
 
-The benchmark ran in the focused suite with `CARGO_HOME=C:/Users/gskne/.cargo/asciiwall-img001 CARGO_TARGET_DIR=D:/target cargo test -p ascii-scene --lib --test contracts --test matrix_rain --test starfield --test waves -- --nocapture`. Environment: Windows 11 Home Single Language build 26300 on an Intel Core i7-13650HX (20 logical processors, 16,873,545,728 bytes RAM), `x86_64-pc-windows-msvc`, Rust/cargo `1.100.0` (`rustc 0ef1bc386`, LLVM `23.1.5`), debug test profile. `Cargo.lock` SHA-256 is `9a6e77e2100867550053f0e79ae8b6ead95e2ea6b67edfa6058fe164be210ae8`; locked non-workspace dependencies include `fontdue 0.9.3`, `hashbrown 0.15.5`, `ttf-parser 0.21.1`, `sha2 0.10.9`, `allocator-api2 0.2.21`, `equivalent 1.0.3`, `foldhash 0.1.5`, `cfg-if 1.0.5`, `cpufeatures 0.2.17`, `digest 0.10.7`, `block-buffer 0.10.4`, `generic-array 0.14.7`, `typenum 1.20.1`, `crypto-common 0.1.7`, and `version_check 0.9.5`. Each case advances exactly 60 seconds at its requested presentation rate. p50/p95/p99 are `Instant` duration per `SceneRuntime::advance` in nanoseconds; logical state is the checked frame storage plus the generator's two-byte phase word, excluding allocator overhead and RSS.
+### SCN-005 seeded noise field (portable generator-core slice; issue remains open)
 
-Focused validation passed 41 tests across the five selected scene suites; the config/glyph fingerprint test passed in its targeted run. `cargo fmt --all` completed and `cargo clippy -p ascii-scene --all-targets -- -D warnings` passed.
+`ascii_scene::NoiseFieldGenerator` samples a bounded per-cell scalar field through `SceneRuntime`, maps values through the borrowed immutable glyph table, and uses versioned `value-noise-q16-v1` (SplitMix64 lattice hashing plus fixed-point smoothstep interpolation). Scene/node seeds derive from SCN-001's independent streams; terrain uses an additional effect-derived stream mixed with its internal seed. Portable configuration is exactly scale `0.01..=100`, speed `0..=10`, and RGBA metadata. The built-in presets are cloud (`2 / 0.2 / #ccccffff`), fine-noise (`20 / 0.5 / #88ffccff`), and static terrain (scale `4`, internal spacing `0.1`, seed `1`). Internal terrain controls are typed Rust-only values, not portable-v1 properties. Optional terrain parallax consumes only the already capability-filtered normalized pointer snapshot and applies a bounded one-sample offset; it never queries or synthesizes input.
 
-| Preset | Columns | FPS | p50 ns | p95 ns | p99 ns | Peak logical state bytes |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| calm | 160 | 20 | 268,700 | 284,700 | 463,600 | 57,602 |
-| calm | 160 | 30 | 270,000 | 286,900 | 417,300 | 57,602 |
-| calm | 160 | 60 | 269,200 | 283,000 | 366,700 | 57,602 |
-| calm | 240 | 20 | 597,600 | 622,300 | 1,095,300 | 129,602 |
-| calm | 240 | 30 | 1,571,400 | 3,078,300 | 4,679,800 | 129,602 |
-| calm | 240 | 60 | 2,102,000 | 3,495,900 | 4,903,300 | 129,602 |
-| calm | 320 | 20 | 3,733,900 | 5,856,700 | 8,240,800 | 230,402 |
-| calm | 320 | 30 | 3,671,800 | 5,990,800 | 10,318,400 | 230,402 |
-| calm | 320 | 60 | 3,694,800 | 5,895,600 | 9,446,800 | 230,402 |
-| contour | 160 | 20 | 943,200 | 1,695,400 | 3,512,000 | 57,602 |
-| contour | 160 | 30 | 941,500 | 1,422,200 | 2,701,200 | 57,602 |
-| contour | 160 | 60 | 922,800 | 1,482,700 | 3,241,000 | 57,602 |
-| contour | 240 | 20 | 2,101,400 | 3,474,300 | 6,021,400 | 129,602 |
-| contour | 240 | 30 | 2,227,300 | 4,338,300 | 5,911,400 | 129,602 |
-| contour | 240 | 60 | 2,127,100 | 3,758,100 | 5,703,900 | 129,602 |
-| contour | 320 | 20 | 3,833,300 | 6,260,800 | 8,566,400 | 230,402 |
-| contour | 320 | 30 | 3,761,600 | 5,746,800 | 8,127,000 | 230,402 |
-| contour | 320 | 60 | 3,784,000 | 6,037,100 | 10,662,900 | 230,402 |
-| still | 160 | 20 | 100 | 200 | 200 | 57,602 |
-| still | 160 | 30 | 100 | 200 | 200 | 57,602 |
-| still | 160 | 60 | 100 | 200 | 200 | 57,602 |
-| still | 240 | 20 | 100 | 200 | 200 | 129,602 |
-| still | 240 | 30 | 100 | 100 | 100 | 129,602 |
-| still | 240 | 60 | 100 | 200 | 200 | 129,602 |
-| still | 320 | 20 | 100 | 100 | 100 | 230,402 |
-| still | 320 | 30 | 100 | 200 | 200 | 230,402 |
-| still | 320 | 60 | 100 | 100 | 100 | 230,402 |
+Each render samples exactly one scalar per bounded output cell; scratch is fixed-size, output uses the shared preallocated frame, and runtime dimensions/resource estimates are checked before preparation. Reduced motion and zero speed avoid phase evolution; exports use SCN-001's deterministic generator path. This does not implement or claim shared registry missing/unknown-key or arity validation, rendered RGBA, native surfaces, or an application exporter integration.
+
+Portable regressions cover all presets, seed repeatability, config/internal-control bounds, zero-speed and scale boundaries, and resized grids. The deterministic fixture uses a source-generated synthetic font, repertoire `BA `, `GlyphConfig(8.0, 8, 12, 9)`, scene seed `1`, empty approved snapshots, a `32 × 16` grid, and 600 steps at 60 Hz. Config fingerprints (FNV-1a-64 over little-endian Q16 scale, Q16 speed, and RGBA) and row-major scalar-wise cell FNV-1a-64 hashes are cloud `9589057432bb37a3 / 6d180171bde34b25`, fine-noise `aa6994c4fd36aeed / 6d180171bde34b25`, terrain `cc60df6db371e31f / 3beb2df904f68d25`. Focused tests passed 3/3 on Windows x64 with Rust 1.100.0 (`x86_64-pc-windows-msvc`) in debug test profile. These are synthetic-font portable evidence, not accepted font mapping; no native renderer is present in this repository slice.
+
+The opt-in ignored harness command was `cargo +1.100.0 test --release --offline --locked --target x86_64-pc-windows-msvc -p ascii-scene --test noise_field benchmark_noise_field_27_sixty_second_timelines -- --exact --ignored --nocapture`. It completed all 27 cases in 63.55 seconds on Windows 11 build 26300, Intel Core i7-13650HX, x86_64-pc-windows-msvc, rustc 1.100.0. Each case supplied exactly 60 seconds of simulation at the requested presentation FPS. Timings are p50/p95/p99 nanoseconds around `SceneRuntime::advance`; state is the checked logical requested allocation estimate, not measured physical peak memory, allocator overhead, or RSS. This is CPU-only generator/runtime evidence, not a native-renderer or presentation measurement. The run occurred immediately before removing a needless `&preset` borrow for Clippy; that single lint fix is semantically identical and did not alter benchmark behavior.
+
+| Preset | Columns | Rows | FPS | Fixture hash | Settings hash | p50 ns | p95 ns | p99 ns | Requested state bytes | Steps |
+| --- | ---: | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| cloud | 160 | 90 | 20 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | a9acc9fe5ee9edd5 | 130200 | 170900 | 310100 | 57616 | 3600 |
+| cloud | 160 | 90 | 30 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | 94a53f3ac1614987 | 130300 | 136300 | 178300 | 57616 | 3600 |
+| cloud | 160 | 90 | 60 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | c999a7999f834a9d | 130200 | 135600 | 166100 | 57616 | 3600 |
+| cloud | 240 | 135 | 20 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | a9ac3f654ad3f9c6 | 292900 | 331100 | 424400 | 129616 | 3600 |
+| cloud | 240 | 135 | 30 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | a969dbffa10d52a8 | 292900 | 306600 | 372500 | 129616 | 3600 |
+| cloud | 240 | 135 | 60 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | de5e445e7f2f53be | 292800 | 310000 | 367000 | 129616 | 3600 |
+| cloud | 320 | 180 | 20 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | 99a7ea575931c5ca | 3296400 | 3994800 | 4667500 | 230416 | 3600 |
+| cloud | 320 | 180 | 30 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | d95ddf962fa876fc | 3302700 | 4128500 | 4978500 | 230416 | 3600 |
+| cloud | 320 | 180 | 60 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | 0e5247f50dca7812 | 3298000 | 4027700 | 5014600 | 230416 | 3600 |
+| fine-noise | 160 | 90 | 20 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | c7d4b8d6baf22e6b | 814700 | 921300 | 1421600 | 57616 | 3600 |
+| fine-noise | 160 | 90 | 30 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | dcdc439a587ad2b9 | 814100 | 941300 | 1472600 | 57616 | 3600 |
+| fine-noise | 160 | 90 | 60 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | a7e7db3b7a58d1a3 | 813900 | 996500 | 1491200 | 57616 | 3600 |
+| fine-noise | 240 | 135 | 20 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | 89d85d1970d89164 | 1847800 | 2403700 | 3412800 | 129616 | 3600 |
+| fine-noise | 240 | 135 | 30 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | 8a1ac07f1a9f3882 | 1849100 | 2368500 | 3259800 | 129616 | 3600 |
+| fine-noise | 240 | 135 | 60 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | a9c53ab4b171ee2c | 1846800 | 2293300 | 3204900 | 129616 | 3600 |
+| fine-noise | 320 | 180 | 20 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | 1afbada11d3464fc | 3292700 | 4145700 | 4973100 | 230416 | 3600 |
+| fine-noise | 320 | 180 | 30 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | db45b86246bdb3ca | 3293100 | 4036000 | 5031500 | 230416 | 3600 |
+| fine-noise | 320 | 180 | 60 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | faf03297dd906974 | 3290900 | 3986900 | 4924100 | 230416 | 3600 |
+| terrain | 160 | 90 | 20 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | 959796594dd988a9 | 100 | 200 | 200 | 57616 | 0 |
+| terrain | 160 | 90 | 30 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | 4097b2f130138c0b | 100 | 100 | 100 | 57616 | 0 |
+| terrain | 160 | 90 | 60 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | 20ed38bb9940d661 | 100 | 200 | 200 | 57616 | 0 |
+| terrain | 240 | 135 | 20 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | 93552ed7e66d9b72 | 0 | 100 | 100 | 129616 | 0 |
+| terrain | 240 | 135 | 30 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | 7e4da41448e4f724 | 100 | 200 | 200 | 129616 | 0 |
+| terrain | 240 | 135 | 60 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | 5ea329deb212417a | 0 | 100 | 100 | 129616 | 0 |
+| terrain | 320 | 180 | 20 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | ed70402f88f4c57a | 100 | 200 | 200 | 230416 | 0 |
+| terrain | 320 | 180 | 30 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | ed2ddcc9df2e1e5c | 0 | 100 | 100 | 230416 | 0 |
+| terrain | 320 | 180 | 60 | 4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0 | 22224528bd501f72 | 100 | 200 | 200 | 230416 | 0 |
+
+#### Process working-set benchmark
+
+Command: `cargo +1.100.0 test --release --offline --locked --target x86_64-pc-windows-msvc -p ascii-scene --test noise_field benchmark_noise_field_process_working_set_27_sixty_second_timelines -- --exact --ignored --nocapture`. Measured on Windows 11 build 26300, Intel Core i7-13650HX, Rust 1.100.0. `GetProcessMemoryInfo` reported a process-wide baseline of 5,304,320 bytes before creating the glyph fixture or runtime allocations. Each row's peak is the highest observed working-set value, sampled after runtime setup and after each simulated second throughout that case's 60-second timeline; these OS queries occur outside `SceneRuntime::advance`. The sample cadence does not capture the physical high-water mark: the process-wide reading includes the test harness and prior cases/runtimes, and is not allocator-exact storage or a GPU/native-memory or renderer measurement.
+
+| Preset | Columns | Rows | FPS | Baseline process working set bytes | Peak sampled process working set bytes | Cadence (simulated seconds) | Steps |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| cloud | 160 | 90 | 20 | 5304320 | 5545984 | 1 | 3600 |
+| cloud | 160 | 90 | 30 | 5304320 | 5550080 | 1 | 3600 |
+| cloud | 160 | 90 | 60 | 5304320 | 5566464 | 1 | 3600 |
+| cloud | 240 | 135 | 20 | 5304320 | 5640192 | 1 | 3600 |
+| cloud | 240 | 135 | 30 | 5304320 | 5640192 | 1 | 3600 |
+| cloud | 240 | 135 | 60 | 5304320 | 5640192 | 1 | 3600 |
+| cloud | 320 | 180 | 20 | 5304320 | 5742592 | 1 | 3600 |
+| cloud | 320 | 180 | 30 | 5304320 | 5742592 | 1 | 3600 |
+| cloud | 320 | 180 | 60 | 5304320 | 5742592 | 1 | 3600 |
+| fine-noise | 160 | 90 | 20 | 5304320 | 5742592 | 1 | 3600 |
+| fine-noise | 160 | 90 | 30 | 5304320 | 5742592 | 1 | 3600 |
+| fine-noise | 160 | 90 | 60 | 5304320 | 5742592 | 1 | 3600 |
+| fine-noise | 240 | 135 | 20 | 5304320 | 5742592 | 1 | 3600 |
+| fine-noise | 240 | 135 | 30 | 5304320 | 5685248 | 1 | 3600 |
+| fine-noise | 240 | 135 | 60 | 5304320 | 5582848 | 1 | 3600 |
+| fine-noise | 320 | 180 | 20 | 5304320 | 5685248 | 1 | 3600 |
+| fine-noise | 320 | 180 | 30 | 5304320 | 5685248 | 1 | 3600 |
+| fine-noise | 320 | 180 | 60 | 5304320 | 5697536 | 1 | 3600 |
+| terrain | 160 | 90 | 20 | 5304320 | 5697536 | 1 | 0 |
+| terrain | 160 | 90 | 30 | 5304320 | 5525504 | 1 | 0 |
+| terrain | 160 | 90 | 60 | 5304320 | 5525504 | 1 | 0 |
+| terrain | 240 | 135 | 20 | 5304320 | 5595136 | 1 | 0 |
+| terrain | 240 | 135 | 30 | 5304320 | 5595136 | 1 | 0 |
+| terrain | 240 | 135 | 60 | 5304320 | 5595136 | 1 | 0 |
+| terrain | 320 | 180 | 20 | 5304320 | 5697536 | 1 | 0 |
+| terrain | 320 | 180 | 30 | 5304320 | 5697536 | 1 | 0 |
+| terrain | 320 | 180 | 60 | 5304320 | 5697536 | 1 | 0 |
 
 #### Deterministic fixture
 
