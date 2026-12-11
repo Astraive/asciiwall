@@ -446,33 +446,35 @@ fn every_braille_dot_pattern_rasterizes_at_two_sizes_with_correct_orientation() 
 #[test]
 fn preview_reuses_matcher_masks_and_distinguishes_space_missing_and_invisible() {
     let font = complete_repertoire_font(None);
-    let repertoire = GlyphRepertoire::new("A ").expect("ASCII preview repertoire");
+    let repertoire = GlyphRepertoire::new("A \u{2580}\u{2801}").expect("mixed preview repertoire");
+    let cancellation = CancellationToken::new();
     let table = build_glyph_table(
         &font,
         &repertoire,
         &config(),
         &budget(),
-        &CancellationToken::new(),
+        &cancellation,
     )
     .expect("matcher table");
-    let preview = build_glyph_preview(&font, 'A', &config(), &budget(), &CancellationToken::new())
-        .expect("available glyph preview");
-    let matched = record(&table, 'A');
-    assert_eq!(preview.status(), GlyphPreviewStatus::Available);
-    assert_eq!(preview.mask(), Some(matched.mask()));
-    assert_eq!(preview.mean_coverage(), Some(matched.mean_coverage()));
-    assert_eq!((preview.cell_width(), preview.cell_height()), (8, 12));
+    for character in ['A', '\u{2580}', '\u{2801}'] {
+        let preview = build_glyph_preview(&font, character, &config(), &budget(), &cancellation)
+            .expect("available glyph preview");
+        let matched = record(&table, character);
+        assert_eq!(preview.character(), character);
+        assert_eq!(preview.status(), GlyphPreviewStatus::Available);
+        assert_eq!(preview.mask(), Some(matched.mask()));
+        assert_eq!(preview.mean_coverage(), Some(matched.mean_coverage()));
+        assert_eq!(preview.metrics(), Some(matched.metrics()));
+        assert_eq!((preview.cell_width(), preview.cell_height()), (8, 12));
+    }
 
     let space = build_glyph_preview(&font, ' ', &config(), &budget(), &CancellationToken::new())
         .expect("space preview");
     assert_eq!(space.status(), GlyphPreviewStatus::Available);
-    assert!(
-        space
-            .mask()
-            .expect("space mask")
-            .iter()
-            .all(|coverage| *coverage == 0)
-    );
+    assert_eq!(space.mask(), Some(record(&table, ' ').mask()));
+    assert_eq!(space.mean_coverage(), Some(0.0));
+    let space_mask = space.mask().expect("preserved blank space mask");
+    assert!(space_mask.iter().all(|&coverage| coverage == 0));
 
     let invisible = build_glyph_preview(
         &font,
@@ -508,6 +510,32 @@ fn preview_reuses_matcher_masks_and_distinguishes_space_missing_and_invisible() 
     .expect("multi-cell classification is a preview state");
     assert_eq!(multicell.status(), GlyphPreviewStatus::MultiCell);
     assert!(multicell.mask().is_none());
+}
+
+#[test]
+fn sparse_braille_preview_reports_loss_at_subpixel_size() {
+    let font = complete_repertoire_font(None);
+    let character = '\u{2801}'; // One dot; the fixture has a nonempty outline for this scalar.
+    let repertoire = GlyphRepertoire::new("\u{2801}").expect("one-dot Braille repertoire");
+    let cancellation = CancellationToken::new();
+    let budget = budget();
+    let tiny = GlyphConfig::new(0.01, 8, 12, 9).expect("valid subpixel raster size");
+
+    let visible = build_glyph_preview(&font, character, &config(), &budget, &cancellation)
+        .expect("normal-size preview");
+    assert_eq!(visible.status(), GlyphPreviewStatus::Available);
+    assert!(visible.mean_coverage().is_some_and(|coverage| coverage > 0.0));
+
+    let table = build_glyph_table(&font, &repertoire, &tiny, &budget, &cancellation)
+        .expect("subpixel matcher table");
+    let invisible = build_glyph_preview(&font, character, &tiny, &budget, &cancellation)
+        .expect("subpixel preview");
+    let matched = record(&table, character);
+    assert_eq!(invisible.character(), character);
+    assert_eq!(invisible.status(), GlyphPreviewStatus::Invisible);
+    assert_eq!(invisible.mask(), Some(matched.mask()));
+    assert_eq!(invisible.metrics(), Some(matched.metrics()));
+    assert_eq!(invisible.mean_coverage(), Some(0.0));
 }
 
 #[test]
