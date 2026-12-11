@@ -427,33 +427,34 @@ impl AtlasCache {
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cancellation.is_cancelled() {
+            return Err(ascii_core::Error::Cancelled.into());
+        }
         if let Some(atlas) = entries.atlases.get(&key) {
             return Ok((atlas.clone(), false));
         }
 
-        // Decide whether unreferenced generations suffice before evicting any of them. A
-        // failed budget request therefore leaves both the cache and all active renderer refs intact.
-        let retained_bytes = entries
-            .atlases
-            .values()
-            .filter(|atlas| Arc::strong_count(atlas) > 1)
-            .try_fold(0u64, |bytes, atlas| bytes.checked_add(atlas.bytes))
-            .ok_or(ascii_core::Error::SizeOverflow)?;
-        let required_bytes = retained_bytes
-            .checked_add(plan.atlas_bytes)
-            .ok_or(ascii_core::Error::SizeOverflow)?;
-        if plan.atlas_bytes > self.max_bytes || required_bytes > self.max_bytes {
-            return Err(ascii_core::Error::BudgetExceeded(BudgetKind::RasterBytes).into());
+        let remaining_bytes = self
+            .max_bytes
+            .checked_sub(plan.atlas_bytes)
+            .ok_or(ascii_core::Error::BudgetExceeded(BudgetKind::RasterBytes))?;
+        let needs_reclaim = entries.bytes > remaining_bytes;
+        if needs_reclaim {
+            // Validate the whole admission before evicting any cache-only generations.
+            let pinned_bytes = entries
+                .atlases
+                .values()
+                .filter(|atlas| Arc::strong_count(atlas) > 1)
+                .map(|atlas| atlas.bytes)
+                .sum::<u64>();
+            if pinned_bytes > remaining_bytes {
+                return Err(ascii_core::Error::BudgetExceeded(BudgetKind::RasterBytes).into());
+            }
         }
         entries
             .atlases
             .try_reserve(1)
             .map_err(|_| ascii_core::Error::AllocationFailed)?;
-        entries.reclaim_unused();
-
-        if cancellation.is_cancelled() {
-            return Err(ascii_core::Error::Cancelled.into());
-        }
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ascii glyph atlas staging"),
             size: plan.atlas_staging_bytes,
@@ -467,6 +468,11 @@ impl AtlasCache {
         staging.unmap();
         if cancellation.is_cancelled() {
             return Err(ascii_core::Error::Cancelled.into());
+        }
+        // Packing can be cancelled. Keep idle generations until the replacement is
+        // ready to allocate, then reclaim only if the new texture needs the space.
+        if needs_reclaim {
+            entries.reclaim_unused();
         }
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ascii glyph masks"),
@@ -524,10 +530,7 @@ impl AtlasCache {
             drop(staging);
             drop(queued_atlas);
         });
-        entries.bytes = entries
-            .bytes
-            .checked_add(plan.atlas_bytes)
-            .ok_or(ascii_core::Error::SizeOverflow)?;
+        entries.bytes += plan.atlas_bytes;
         entries.atlases.insert(key, atlas.clone());
         Ok((atlas, true))
     }
@@ -1155,6 +1158,72 @@ mod tests {
         include!("../../ascii-convert/tests/support/synthetic_font.rs");
     }
 
+    fn offscreen_device(label: &str) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+        let instance = wgpu::Instance::default();
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .expect("offscreen presenter test requires an adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(
+            &wgpu::DeviceDescriptor {
+                label: Some(label),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::downlevel_defaults(),
+            },
+            None,
+        ))
+        .expect("offscreen presenter test requires a compatible device");
+        (Arc::new(device), Arc::new(queue))
+    }
+
+    #[test]
+    #[ignore = "requires an offscreen wgpu adapter"]
+    fn cancelled_admission_preserves_idle_atlas_under_budget_pressure() {
+        let budget = Budget::new(32 * 1024 * 1024, 32 * 1024 * 1024, 20_000_000);
+        let active = CancellationToken::new();
+        let table = ascii_convert::build_glyph_table(
+            &synthetic_font::synthetic_font(false),
+            &ascii_convert::GlyphRepertoire::new(" AB").unwrap(),
+            &ascii_convert::GlyphConfig::new(8.0, 8, 12, 9).unwrap(),
+            &budget,
+            &active,
+        )
+        .unwrap();
+        let (device, queue) = offscreen_device("atlas cancellation test");
+        let integer = AtlasSamplingMode::IntegerTextureLoad;
+        let plans = |sampling_mode| {
+            plan(
+                PlanInput {
+                    size: GridSize::new(1, 1),
+                    glyph_count: table.glyphs().len() as u32,
+                    glyph_width: table.cell_width(),
+                    glyph_height: table.cell_height(),
+                    target_size: (8, 12),
+                    sampling_mode,
+                },
+                &device.limits(),
+                &budget,
+            )
+            .unwrap()
+        };
+        let original = plans(integer);
+        let cache = AtlasCache::new(device.clone(), queue, original.atlas_bytes);
+        assert!(cache.acquire(&table, original, integer, &active).unwrap().1);
+        let _ = device.poll(wgpu::Maintain::Wait);
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let filtered = AtlasSamplingMode::Linear;
+        assert_eq!(
+            cache
+                .acquire(&table, plans(filtered), filtered, &cancelled)
+                .err(),
+            Some(Error::Core(ascii_core::Error::Cancelled))
+        );
+        assert_eq!(cache.resident_bytes(), original.atlas_bytes);
+        assert!(!cache.acquire(&table, original, integer, &active).unwrap().1);
+        assert_eq!(cache.reclaim_unused(), original.atlas_bytes);
+    }
+
     #[test]
     fn gpu_record_layout_and_explicit_roundtrip() {
         assert_eq!(std::mem::size_of::<AsciiCell>(), 12);
@@ -1318,23 +1387,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            ..Default::default()
-        });
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .expect("offscreen presenter boundary test requires an adapter");
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("presenter frame-budget boundary"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_defaults(),
-            },
-            None,
-        ))
-        .expect("offscreen presenter boundary test requires a compatible device");
-        let device = Arc::new(device);
-        let queue = Arc::new(queue);
+        let (device, queue) = offscreen_device("presenter frame-budget boundary");
         let table_id = GlyphTableId::new(*table.fingerprint());
         let frame_budget = Budget::new(128, 32 * 1024 * 1024, 20_000_000);
         let one_cell = AsciiFrame::try_new(
