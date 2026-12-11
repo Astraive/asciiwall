@@ -461,7 +461,15 @@ impl<A> AssignmentController<A> {
     }
 
     /// Begins an explicit stop, invalidating all outstanding preparations immediately.
+    ///
+    /// Security and forced stops supersede a user stop. Repeated requests return the effective
+    /// token without changing the stop kind or invalidating its pending detach acknowledgement.
     pub fn begin_stop(&mut self, kind: StopKind) -> StopToken {
+        if let Some(current) = self.current_stop()
+            && (current.kind != StopKind::User || kind == StopKind::User)
+        {
+            return current;
+        }
         self.generation = self.generation.checked_next().unwrap_or(self.generation);
         self.state = AssignmentState::Stopping;
         self.blockers = Blockers::default();
@@ -478,13 +486,29 @@ impl<A> AssignmentController<A> {
 
     /// Completes detach only for the current stop token; owned active resources are then released.
     pub fn complete_stop(&mut self, token: StopToken) -> bool {
-        if token.generation != self.generation || self.state != AssignmentState::Stopping {
+        if self.current_stop() != Some(token) {
             return false;
         }
         self.active = None;
         self.active_assignment = None;
         self.state = AssignmentState::Detached;
         true
+    }
+
+    fn current_stop(&self) -> Option<StopToken> {
+        if self.state != AssignmentState::Stopping {
+            return None;
+        }
+        let kind = match self.reason {
+            Some(ReasonCode::UserStop) => StopKind::User,
+            Some(ReasonCode::SecurityStop) => StopKind::Security,
+            Some(ReasonCode::ForcedStop) => StopKind::Forced,
+            _ => return None,
+        };
+        Some(StopToken {
+            generation: self.generation,
+            kind,
+        })
     }
 
     /// Returns a fully detached controller to its initial empty state.

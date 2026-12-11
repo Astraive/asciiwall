@@ -307,6 +307,49 @@ fn switch_failure_keeps_the_previous_assignment_and_resource() {
 }
 
 #[test]
+fn urgent_stop_supersedes_user_stop_and_keeps_its_acknowledgement_current() {
+    for (kind, reason, other_urgent_kind) in [
+        (StopKind::Security, ReasonCode::SecurityStop, StopKind::Forced),
+        (StopKind::Forced, ReasonCode::ForcedStop, StopKind::Security),
+    ] {
+        let mut controller = AssignmentController::<Active>::new();
+        let mut host = Host::default();
+        install_initial(&mut controller, &mut host);
+        let pending = controller
+            .request(input(8), &mut host)
+            .unwrap()
+            .execute(&mut host);
+
+        let user = controller.begin_stop(StopKind::User);
+        assert_eq!(controller.begin_stop(StopKind::User), user);
+        let urgent = controller.begin_stop(kind);
+        assert_eq!(urgent.kind(), kind);
+        assert!(!controller.complete_stop(user));
+
+        let stopping = controller.snapshot();
+        assert_eq!(stopping.state, AssignmentState::Stopping);
+        assert_eq!(stopping.reason, Some(reason));
+        assert_eq!(stopping.active_assignment, Some(assignment(1)));
+        for repeat in [StopKind::User, kind, other_urgent_kind] {
+            assert_eq!(controller.begin_stop(repeat), urgent);
+            assert_eq!(controller.snapshot(), stopping);
+        }
+
+        assert_eq!(
+            controller.complete_preparation(pending, &mut host),
+            CompletionOutcome::Stale
+        );
+        assert_eq!(host.switch_count, 1);
+        assert_eq!(host.drops.count(), 1);
+        assert!(controller.complete_stop(urgent));
+        assert!(!controller.complete_stop(urgent));
+        assert_eq!(controller.snapshot().state, AssignmentState::Detached);
+        assert_eq!(controller.snapshot().active_assignment, None);
+        assert_eq!(host.drops.count(), 2);
+    }
+}
+
+#[test]
 fn forced_stop_invalidates_pending_work_and_releases_active_resource() {
     let mut controller = AssignmentController::<Active>::new();
     let mut host = Host::default();
