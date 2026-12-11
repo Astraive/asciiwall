@@ -12,6 +12,7 @@ mod document;
 mod error;
 mod grid_font;
 mod migrate;
+pub mod interaction;
 mod model;
 mod registry;
 mod resolve;
@@ -43,4 +44,5 @@ pub use resolve::{
     ResolvedValue, SettingLayers, SettingSource, resolve_settings,
 };
 pub use startup::{RestoreFailureState, RestoreGateError, RestorePolicy, RestorePolicyError};
+pub use interaction::descriptors as interaction_descriptors;
 pub use store::{PersistStage, StoreError, StoreOperation};
