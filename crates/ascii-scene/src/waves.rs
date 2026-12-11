@@ -145,7 +145,9 @@ impl WaveFieldConfig {
     ) -> Result<Self, Error> {
         let digits = color
             .strip_prefix('#')
-            .filter(|digits| digits.len() == 8)
+            .filter(|digits| {
+                digits.len() == 8 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
             .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
         let color_rgba = u32::from_str_radix(digits, 16)
             .map_err(|_| Error::Malformed(MalformedReason::InvalidConfiguration))?;
@@ -306,7 +308,7 @@ impl SceneGenerator for WaveFieldGenerator<'_> {
     }
 
     fn is_static(&self) -> bool {
-        self.config.speed_q16 == 0
+        self.config.speed_q16 == 0 || self.config.amplitude_q16 == 0
     }
 
     fn render(&self, dimensions: SceneDimensions, output: &mut [char]) {

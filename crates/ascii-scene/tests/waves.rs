@@ -122,6 +122,8 @@ fn preset_bounds_and_exact_values_are_explicit() {
     assert!(WaveFieldConfig::new(0.5, 20.01, 0.5, 0).is_err());
     assert!(WaveFieldConfig::new(0.5, 2.0, f32::INFINITY, 0).is_err());
     assert!(WaveFieldConfig::from_hex_rgba(1.0, 2.0, 1.0, "66ccffff").is_err());
+    assert!(WaveFieldConfig::from_hex_rgba(1.0, 2.0, 1.0, "#+1234567").is_err());
+    assert!(WaveFieldConfig::from_hex_rgba(1.0, 2.0, 1.0, "#-1234567").is_err());
     assert_eq!(
         WaveFieldConfig::from_hex_rgba(1.0, 2.0, 1.0, "#66ccffff")
             .unwrap()
@@ -219,6 +221,20 @@ fn still_and_reduced_motion_do_not_evolve() {
         .advance(Duration::from_secs(60), &ApprovedSnapshots::empty())
         .unwrap();
     assert_eq!(hash(still.frame()), before);
+    let mut zero_amplitude = runtime(
+        WaveFieldConfig::new(0.0, 20.0, 10.0, 0).unwrap(),
+        &glyphs,
+        80,
+        40,
+        60,
+    );
+    let before = hash(zero_amplitude.frame());
+    let report = zero_amplitude
+        .advance(Duration::from_secs(60), &ApprovedSnapshots::empty())
+        .unwrap();
+    assert_eq!(hash(zero_amplitude.frame()), before);
+    assert_eq!(zero_amplitude.simulation_step_count(), 0);
+    assert!(!report.output_refreshed());
     let dimensions = SceneDimensions::new(80, 40).unwrap();
     let parameters = SceneParameters::new(0x0155, 1.0, 2_000, 60, false).unwrap();
     let mut reduced = SceneRuntime::try_new(
