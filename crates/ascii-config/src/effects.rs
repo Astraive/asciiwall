@@ -214,25 +214,32 @@ mod tests {
     #[test]
     fn accessibility_and_capability_constraints_preserve_requests() {
         let registry = Registry::new(descriptors().unwrap()).unwrap();
+        let cases = [
+            ("effects.bloom.enabled", SettingValue::Boolean(true), SettingValue::Boolean(false), ConstraintReason::CapabilityUnavailable),
+            ("effects.glitch.enabled", SettingValue::Boolean(true), SettingValue::Boolean(false), ConstraintReason::AccessibilityPolicy),
+            ("transition.in", SettingValue::text("cascade"), SettingValue::text("none"), ConstraintReason::AccessibilityPolicy),
+            ("transition.out", SettingValue::text("radial"), SettingValue::text("none"), ConstraintReason::AccessibilityPolicy),
+            ("transition.duration-ms", SettingValue::Integer(700), SettingValue::Integer(0), ConstraintReason::AccessibilityPolicy),
+            ("transition.on-resume", SettingValue::Boolean(true), SettingValue::Boolean(false), ConstraintReason::AccessibilityPolicy),
+        ];
         let mut layers = SettingLayers::default();
-        layers.set(SettingSource::Package, SettingKey::new("effects.bloom.enabled").unwrap(), SettingValue::Boolean(true));
-        layers.set(SettingSource::Package, SettingKey::new("effects.glitch.enabled").unwrap(), SettingValue::Boolean(true));
-        layers.set(SettingSource::Package, SettingKey::new("transition.in").unwrap(), SettingValue::text("cascade"));
-        layers.set(SettingSource::Package, SettingKey::new("transition.duration-ms").unwrap(), SettingValue::Integer(700));
-        let settings = resolve_settings(&registry, &layers, &policy_constraints(false, true, false)).unwrap();
-        let bloom = settings.get_str("effects.bloom.enabled").unwrap();
-        assert_eq!(bloom.requested(), &SettingValue::Boolean(true));
-        assert_eq!(bloom.effective(), &SettingValue::Boolean(false));
-        assert_eq!(bloom.constraint_reason(), Some(ConstraintReason::CapabilityUnavailable));
-        let glitch = settings.get_str("effects.glitch.enabled").unwrap();
-        assert_eq!(glitch.requested(), &SettingValue::Boolean(true));
-        assert_eq!(glitch.effective(), &SettingValue::Boolean(false));
-        assert_eq!(glitch.constraint_reason(), Some(ConstraintReason::AccessibilityPolicy));
-        let transition = settings.get_str("transition.in").unwrap();
-        assert_eq!(transition.requested(), &SettingValue::text("cascade"));
-        assert_eq!(transition.effective(), &SettingValue::text("none"));
-        assert_eq!(transition.constraint_reason(), Some(ConstraintReason::AccessibilityPolicy));
-        assert_eq!(settings.get_str("transition.duration-ms").unwrap().effective(), &SettingValue::Integer(0));
+        for (key, requested, _, _) in &cases {
+            layers.set(SettingSource::Package, SettingKey::new(key).unwrap(), requested.clone());
+        }
+        let constrained = resolve_settings(&registry, &layers, &policy_constraints(false, true, false)).unwrap();
+        let unrestricted = resolve_settings(&registry, &layers, &policy_constraints(true, false, false)).unwrap();
+        for (key, requested, effective, reason) in cases {
+            let actual = constrained.get_str(key).unwrap();
+            assert_eq!(actual.requested(), &requested, "{key}");
+            assert_eq!(actual.effective(), &effective, "{key}");
+            assert_eq!(actual.source(), Some(SettingSource::Package), "{key}");
+            assert_eq!(actual.constraint_reason(), Some(reason), "{key}");
+            let actual = unrestricted.get_str(key).unwrap();
+            assert_eq!(actual.requested(), &requested, "{key}");
+            assert_eq!(actual.effective(), &requested, "{key}");
+            assert_eq!(actual.source(), Some(SettingSource::Package), "{key}");
+            assert_eq!(actual.constraint_reason(), None, "{key}");
+        }
     }
 
     #[test]
@@ -246,6 +253,84 @@ mod tests {
             let mut layers = SettingLayers::default();
             layers.set(SettingSource::Package, SettingKey::new(key).unwrap(), value);
             assert!(resolve_settings(&registry, &layers, &Constraints::default()).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn numeric_endpoints_resolve_and_adjacent_out_of_range_values_reject() {
+        let registry = Registry::new(descriptors().unwrap()).unwrap();
+        let cases = [
+            ("effects.glitch.strength", SettingValue::Number(0.0), SettingValue::Number(1.0), SettingValue::Number(-f64::EPSILON), SettingValue::Number(1.0 + f64::EPSILON)),
+            ("effects.glitch.interval-ms", SettingValue::Integer(100), SettingValue::Integer(60_000), SettingValue::Integer(99), SettingValue::Integer(60_001)),
+            ("effects.scanlines.strength", SettingValue::Number(0.0), SettingValue::Number(0.5), SettingValue::Number(-f64::EPSILON), SettingValue::Number(0.5 + f64::EPSILON)),
+            ("effects.bloom.strength", SettingValue::Number(0.0), SettingValue::Number(2.0), SettingValue::Number(-f64::EPSILON), SettingValue::Number(f64::from_bits(2.0_f64.to_bits() + 1))),
+            ("effects.trails.decay", SettingValue::Number(0.0), SettingValue::Number(0.99), SettingValue::Number(-f64::EPSILON), SettingValue::Number(0.99 + f64::EPSILON)),
+            ("effects.vignette", SettingValue::Number(0.0), SettingValue::Number(1.0), SettingValue::Number(-f64::EPSILON), SettingValue::Number(1.0 + f64::EPSILON)),
+            ("effects.noise", SettingValue::Number(0.0), SettingValue::Number(0.5), SettingValue::Number(-f64::EPSILON), SettingValue::Number(0.5 + f64::EPSILON)),
+            ("transition.duration-ms", SettingValue::Integer(0), SettingValue::Integer(5000), SettingValue::Integer(-1), SettingValue::Integer(5001)),
+        ];
+        for (key, minimum, maximum, below, above) in cases {
+            assert_candidate(&registry, key, minimum, true);
+            assert_candidate(&registry, key, maximum, true);
+            assert_candidate(&registry, key, below, false);
+            assert_candidate(&registry, key, above, false);
+        }
+    }
+
+    #[test]
+    fn every_transition_enum_alternative_resolves() {
+        let registry = Registry::new(descriptors().unwrap()).unwrap();
+        for key in ["transition.in", "transition.out"] {
+            for value in ["none", "fade", "dissolve", "scanline", "cascade", "radial", "glitch"] {
+                assert_candidate(&registry, key, SettingValue::text(value), true);
+            }
+        }
+        for value in ["linear", "ease-in", "ease-out", "ease-in-out"] {
+            assert_candidate(&registry, "transition.easing", SettingValue::text(value), true);
+        }
+        for value in ["left-to-right", "right-to-left", "top-to-bottom", "bottom-to-top"] {
+            assert_candidate(&registry, "transition.direction", SettingValue::text(value), true);
+        }
+        for key in ["transition.in", "transition.out", "transition.easing", "transition.direction"] {
+            assert_candidate(&registry, key, SettingValue::text("invalid"), false);
+        }
+    }
+
+    #[test]
+    fn flash_policy_preserves_requested_value_and_package_provenance() {
+        let registry = Registry::new(descriptors().unwrap()).unwrap();
+        let mut layers = SettingLayers::default();
+        layers.set(
+            SettingSource::Package,
+            SettingKey::new("effects.glitch.enabled").unwrap(),
+            SettingValue::Boolean(true),
+        );
+        let settings = resolve_settings(
+            &registry,
+            &layers,
+            &policy_constraints(true, false, true),
+        )
+        .unwrap();
+        let glitch = settings.get_str("effects.glitch.enabled").unwrap();
+        assert_eq!(glitch.requested(), &SettingValue::Boolean(true));
+        assert_eq!(glitch.effective(), &SettingValue::Boolean(false));
+        assert_eq!(glitch.source(), Some(SettingSource::Package));
+        assert_eq!(glitch.constraint_reason(), Some(ConstraintReason::AccessibilityPolicy));
+    }
+
+    fn assert_candidate(registry: &Registry, key: &str, value: SettingValue, valid: bool) {
+        let mut layers = SettingLayers::default();
+        layers.set(SettingSource::Package, SettingKey::new(key).unwrap(), value.clone());
+        let result = resolve_settings(registry, &layers, &Constraints::default());
+        if valid {
+            let settings = result.unwrap();
+            let actual = settings.get_str(key).unwrap();
+            assert_eq!(actual.requested(), &value, "{key}");
+            assert_eq!(actual.effective(), &value, "{key}");
+            assert_eq!(actual.source(), Some(SettingSource::Package), "{key}");
+            assert_eq!(actual.constraint_reason(), None, "{key}");
+        } else {
+            assert!(result.is_err(), "{key}: {value:?}");
         }
     }
 
