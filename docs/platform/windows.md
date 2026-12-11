@@ -30,7 +30,7 @@ Desktop-click classification is a Windows-local passive observation, not an inst
 
 ## Session and recovery constraints
 
-The observer independently checks the input desktop and responds to current-session lock/disconnect notifications. Lock, disconnect/logoff, a non-default desktop, or inability to verify the default desktop stops observation and clears retained observations. It does not observe UAC/login desktops, publish a shared session-lock feed, resume itself, or control wallpaper rendering. An application may create a new observer only after its consent policy permits it.
+The observer independently polls the input desktop and responds to current-session lock/disconnect notifications. A detected lock, disconnect/logoff, non-default desktop, or inability to verify the default desktop stops observation and clears retained observations. A received protected-session notification takes priority over queued native events and gates further callback collection before teardown. Desktop polling and notification delivery are not proof that every transition is detected before observation; native lock and secure-desktop validation remain required. The observer does not publish a shared session-lock feed, resume itself, or control wallpaper rendering. An application may create a new observer only after its consent policy permits it.
 
 Automated Windows observer tests do not establish native acceptance. Original icon/menu/application input delivery, high-rate input/event storms, mixed-DPI calibration, lock/secure-desktop transitions, Explorer restart, and revocation while wallpaper rendering continues remain native validation blockers; issue #172 remains open pending these gates, and no native support claim is made here.
 
