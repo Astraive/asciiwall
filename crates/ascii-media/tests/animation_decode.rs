@@ -43,16 +43,18 @@ fn partial_disposal_gif(repeat: Option<gif::Repeat>) -> Vec<u8> {
 }
 
 #[test]
-fn gif_transparent_background_is_used_for_initial_canvas_and_disposal() {
+fn gif_without_global_background_uses_transparent_fallback() {
     let mut encoded = Vec::new();
     {
-        let mut encoder = gif::Encoder::new(&mut encoded, 2, 1, &[0, 0, 0, 255, 0, 0])
-            .unwrap();
+        let palette = vec![0, 0, 0, 255, 0, 0];
+        let mut encoder = gif::Encoder::new(&mut encoded, 2, 1, &[]).unwrap();
         let mut first = gif::Frame::from_indexed_pixels(1, 1, vec![1], Some(0));
+        first.palette = Some(palette.clone());
         first.left = 1;
         first.dispose = gif::DisposalMethod::Background;
         encoder.write_frame(&first).unwrap();
-        let second = gif::Frame::from_indexed_pixels(1, 1, vec![0], Some(0));
+        let mut second = gif::Frame::from_indexed_pixels(1, 1, vec![0], Some(0));
+        second.palette = Some(palette);
         encoder.write_frame(&second).unwrap();
     }
     let resources = DecodeResources::new(1, 1 << 20);
@@ -75,7 +77,14 @@ fn gif_transparent_background_is_used_for_initial_canvas_and_disposal() {
 #[test]
 fn gif_background_policy_handles_distinct_indices_and_local_palettes() {
     let palette = [20, 30, 40, 255, 0, 0, 0, 255, 0, 0, 0, 255];
-    for (local_palette, transparent) in [(false, true), (true, true), (false, false), (true, false)] {
+    for (local_palette, transparent) in [
+        (false, Some(0)),
+        (false, Some(2)),
+        (true, Some(0)),
+        (true, Some(2)),
+        (false, None),
+        (true, None),
+    ] {
         let mut encoded = Vec::new();
         {
             let mut encoder = gif::Encoder::new(&mut encoded, 2, 1, &palette).unwrap();
@@ -83,10 +92,10 @@ fn gif_background_policy_handles_distinct_indices_and_local_palettes() {
                 1,
                 1,
                 vec![1],
-                if transparent { Some(2) } else { None },
+                transparent,
             );
             if local_palette {
-                first.palette = Some(palette.to_vec());
+                first.palette = Some(vec![99, 88, 77, 0, 0, 255, 255, 255, 0, 0, 255, 0]);
             }
             first.left = 1;
             first.dispose = gif::DisposalMethod::Background;
@@ -101,14 +110,43 @@ fn gif_background_policy_handles_distinct_indices_and_local_palettes() {
             &CancellationToken::new(),
         )
         .unwrap();
-        let background = if transparent { [0, 0, 0, 0] } else { [20, 30, 40, 255] };
+        let background = [20, 30, 40, 255];
+        let foreground = if local_palette { [0, 0, 255, 255] } else { [255, 0, 0, 255] };
         assert_eq!(&animation.frames()[0].image().pixels()[..4], &background);
-        assert_eq!(&animation.frames()[0].image().pixels()[4..], &[255, 0, 0, 255]);
+        assert_eq!(&animation.frames()[0].image().pixels()[4..], &foreground);
         assert_eq!(&animation.frames()[1].image().pixels()[..4], &background);
         assert_eq!(&animation.frames()[1].image().pixels()[4..], &background);
         drop(animation);
         assert_eq!(resources.cpu_bytes_in_use(), 0);
         assert_eq!(resources.active_decodes(), 0);
+    }
+}
+
+#[test]
+fn gif_reserved_disposals_are_rejected_before_decoding() {
+    let original = partial_disposal_gif(None);
+    let controls: Vec<_> = original
+        .windows(3)
+        .enumerate()
+        .filter_map(|(position, bytes)| (bytes == [0x21, 0xf9, 4]).then_some(position))
+        .collect();
+    assert!(controls.len() >= 2);
+    for position in [controls[0], controls[1]] {
+        for disposal in 4..=7 {
+            let mut encoded = original.clone();
+            encoded[position + 3] = (encoded[position + 3] & !0x1c) | (disposal << 2);
+            let resources = DecodeResources::new(1, 1 << 20);
+            assert!(matches!(
+                decode_animation(
+                    &mut Cursor::new(encoded),
+                    &limits(resources.clone()),
+                    &CancellationToken::new(),
+                ),
+                Err(Error::Unsupported(UnsupportedReason::UnsupportedFormat))
+            ));
+            assert_eq!(resources.cpu_bytes_in_use(), 0);
+            assert_eq!(resources.active_decodes(), 0);
+        }
     }
 }
 

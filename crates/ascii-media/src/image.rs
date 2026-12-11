@@ -449,6 +449,15 @@ fn inspect_gif_extensions(encoded: &[u8], cancel: &CancellationToken) -> Result<
                         return Err(Error::Unsupported(UnsupportedReason::UnsupportedFormat));
                     }
                 }
+                if label == 0xf9 {
+                    let control = remaining.get(..6).ok_or_else(malformed)?;
+                    if control[0] != 4 || control[5] != 0 {
+                        return Err(malformed());
+                    }
+                    if (control[1] >> 2) & 7 >= 4 {
+                        return Err(Error::Unsupported(UnsupportedReason::UnsupportedFormat));
+                    }
+                }
                 remaining = skip_gif_sub_blocks(remaining, cancel)?;
             }
             0x2c => {
@@ -554,6 +563,8 @@ fn decode_gif_snapshot(
     }
     let repeat = decoder.repeat();
     let mut canvas = zeroed_bytes(usize::try_from(canvas_bytes).map_err(|_| Error::SizeOverflow)?)?;
+    let background = gif_background_pixel(&decoder);
+    fill_canvas_rect(&mut canvas, width, (0, 0, width, height), background, cancel)?;
     let mut frames = Vec::with_capacity(MAX_ANIMATION_FRAMES);
     let mut pending_disposal: Option<PendingGifDisposal> = None;
     let mut work_units = encoded_bytes.checked_mul(2).ok_or(Error::SizeOverflow)?;
@@ -620,11 +631,7 @@ fn decode_gif_snapshot(
             return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
         }
 
-        if frames.is_empty() {
-            let background = gif_background_pixel(&decoder, transparent);
-            fill_canvas_rect(&mut canvas, width, (0, 0, width, height), background, cancel)?;
-        }
-        if let Some((dispose, previous_rect, previous, background)) = pending_disposal.take() {
+        if let Some((dispose, previous_rect, previous)) = pending_disposal.take() {
             match dispose {
                 gif::DisposalMethod::Any | gif::DisposalMethod::Keep => {}
                 gif::DisposalMethod::Background => {
@@ -687,12 +694,7 @@ fn decode_gif_snapshot(
             cancel,
         )?;
         frames.push((frame, duration));
-        pending_disposal = Some((
-            disposal,
-            rect,
-            history,
-            gif_background_pixel(&decoder, transparent),
-        ));
+        pending_disposal = Some((disposal, rect, history));
     }
     if frames.is_empty() {
         return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
@@ -706,7 +708,7 @@ fn decode_gif_snapshot(
     Animation::from_composed_frames(frames, loops)
 }
 
-type PendingGifDisposal = (gif::DisposalMethod, ApngRect, Option<Vec<u8>>, [u8; 4]);
+type PendingGifDisposal = (gif::DisposalMethod, ApngRect, Option<Vec<u8>>);
 
 #[derive(Clone, Copy)]
 struct GifFrameMetadata {
@@ -717,12 +719,7 @@ struct GifFrameMetadata {
     transparent: Option<u8>,
 }
 
-fn gif_background_pixel<R: Read>(decoder: &gif::Decoder<R>, transparent: Option<u8>) -> [u8; 4] {
-    // A transparent index belongs to the frame's active palette, which may
-    // be local and need not share indices with the global background.
-    if transparent.is_some() {
-        return [0, 0, 0, 0];
-    }
+fn gif_background_pixel<R: Read>(decoder: &gif::Decoder<R>) -> [u8; 4] {
     decoder
         .bg_color()
         .and_then(|index| {
