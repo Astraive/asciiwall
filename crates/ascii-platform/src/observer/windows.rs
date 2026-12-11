@@ -356,7 +356,7 @@ impl WindowsObserver {
     /// Returns bounded Windows-specific provenance and confidence metadata.
     #[must_use]
     pub fn windows_snapshot(&self) -> WindowsObserverSnapshot {
-        let data = lock_data(&self.shared);
+        let data = lock_public_data(&self.shared);
         let mut snapshot = WindowsObserverSnapshot {
             windows: [None; MAX_WINDOWS_OBSERVED],
             states: [None; MAX_WINDOWS_OBSERVED],
@@ -384,7 +384,7 @@ impl WindowsObserver {
     /// Drains the Windows-local desktop-click classifications without allocating.
     #[must_use]
     pub fn drain_desktop_clicks(&self) -> DesktopClickBatch {
-        lock_data(&self.shared).click_events.drain()
+        lock_public_data(&self.shared).click_events.drain()
     }
 
     /// Current monotonic milliseconds in this observer instance's clock domain.
@@ -402,11 +402,11 @@ impl Drop for WindowsObserver {
 
 impl HostAdapter for WindowsObserver {
     fn capabilities(&self) -> CapabilitySnapshot {
-        lock_data(&self.shared).capabilities
+        lock_public_data(&self.shared).capabilities
     }
 
     fn reconciliation_snapshot(&self) -> HostStateSnapshot {
-        let data = lock_data(&self.shared);
+        let data = lock_public_data(&self.shared);
         let mut snapshot = HostStateSnapshot::new(data.capabilities);
         if let Some(position) = data.position {
             let _ = snapshot.set_feed(FeedEvent::PointerPosition(position));
@@ -428,7 +428,7 @@ impl HostAdapter for WindowsObserver {
     }
 
     fn poll(&mut self) -> crate::HostEventBatch {
-        lock_data(&self.shared).events.drain()
+        lock_public_data(&self.shared).events.drain()
     }
 }
 
@@ -638,6 +638,23 @@ struct CallbackContext {
     native_events: RefCell<NativeQueue>,
 }
 
+fn queue_session_change(context: &CallbackContext, code: u32) {
+    if protected_session_reason(code).is_some() {
+        context
+            .shared
+            .session_boundary_pending
+            .store(true, Ordering::Release);
+    }
+    if let Ok(mut queue) = context.native_events.try_borrow_mut() {
+        queue.push(NativeEvent::SessionChange { code });
+    } else {
+        context
+            .shared
+            .session_boundary_uncertain
+            .store(true, Ordering::Release);
+    }
+}
+
 thread_local! {
     static CALLBACK_CONTEXT: std::cell::Cell<*const CallbackContext> = const {
         std::cell::Cell::new(null())
@@ -649,6 +666,37 @@ fn lock_data(shared: &SharedInner) -> MutexGuard<'_, ObserverData> {
         .data
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+// A read racing a notification is ordered by this acquire load. Once it observes the
+// boundary, scrub even work published by a worker that was already inside a native call.
+fn lock_public_data(shared: &SharedInner) -> MutexGuard<'_, ObserverData> {
+    let mut data = lock_data(shared);
+    if shared.session_boundary_pending.load(Ordering::Acquire)
+        && shared.session_state.load(Ordering::Acquire) != SESSION_REVOKED
+    {
+        mark_session_suspended_locked(shared, &mut data);
+        let pending = data.events.drain();
+        clear_observations(&mut data);
+        let revision = data.capabilities.revision();
+        for event in pending.iter() {
+            if matches!(
+                event,
+                HostEvent::CapabilityChanged(change)
+                    if change.current().reason() == Some(CapabilityReason::SessionUnavailable)
+            ) {
+                let _ = data.events.push(*event, revision);
+            }
+        }
+        set_consent_capability_status(
+            &mut data,
+            shared.consent,
+            CapabilityAvailability::TemporarilyUnavailable,
+            Some(CapabilityReason::SessionUnavailable),
+            elapsed_ms(shared.started),
+        );
+    }
+    data
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
@@ -1217,6 +1265,10 @@ fn mark_health(data: &mut ObserverData, health: HostHealth) {
 
 fn mark_session_suspended(shared: &SharedInner) {
     let mut data = lock_data(shared);
+    mark_session_suspended_locked(shared, &mut data);
+}
+
+fn mark_session_suspended_locked(shared: &SharedInner, data: &mut ObserverData) {
     if shared
         .session_state
         .compare_exchange(
@@ -1230,9 +1282,9 @@ fn mark_session_suspended(shared: &SharedInner) {
         return;
     }
     let now_ms = elapsed_ms(shared.started);
-    clear_observations(&mut data);
+    clear_observations(data);
     set_consent_capability_status(
-        &mut data,
+        data,
         shared.consent,
         CapabilityAvailability::TemporarilyUnavailable,
         Some(CapabilityReason::SessionUnavailable),
@@ -2591,22 +2643,7 @@ unsafe extern "system" fn observer_window_proc(
                 return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
             }
             WM_WTSSESSION_CHANGE => {
-                if protected_session_reason(wparam as u32).is_some() {
-                    context
-                        .shared
-                        .session_boundary_pending
-                        .store(true, Ordering::Release);
-                }
-                if let Ok(mut queue) = context.native_events.try_borrow_mut() {
-                    queue.push(NativeEvent::SessionChange {
-                        code: wparam as u32,
-                    });
-                } else {
-                    context
-                        .shared
-                        .session_boundary_uncertain
-                        .store(true, Ordering::Release);
-                }
+                queue_session_change(context, wparam as u32);
                 return 0;
             }
             WM_DISPLAYCHANGE => {
@@ -3310,6 +3347,140 @@ mod tests {
     }
 
     #[test]
+    fn public_reads_withdraw_pending_protected_session_observations() {
+        let consent = WindowsObserverConsent::disabled()
+            .approve_pointer_buttons()
+            .approve_window_metadata()
+            .approve_desktop_click_classification();
+        let rect = NativeRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let position = PointerPosition {
+            display: monitor_identity(1, 1, rect).unwrap(),
+            x: 12,
+            y: 34,
+            observed_at_ms: 1,
+        };
+        let buttons = PointerButtonsUpdate {
+            buttons: PointerButtons::new(PointerButtons::LEFT).unwrap(),
+            observed_at_ms: 1,
+        };
+        for code in [
+            WTS_SESSION_LOCK,
+            WTS_SESSION_LOGOFF,
+            WTS_CONSOLE_DISCONNECT,
+            WTS_REMOTE_DISCONNECT,
+        ] {
+            for first_read in 0..5 {
+                let shared = test_shared(consent);
+                let context = CallbackContext {
+                    shared: Arc::clone(&shared),
+                    native_events: RefCell::new(NativeQueue::new()),
+                };
+                let mut observer = WindowsObserver {
+                    shared: Arc::clone(&shared),
+                    worker: None,
+                    worker_thread_id: 0,
+                };
+                let seed = || {
+                    let mut data = lock_data(&shared);
+                    data.position = Some(position);
+                    data.buttons = Some(buttons);
+                    data.windows[0] = Some(test_window_record(
+                        0x100,
+                        WindowOwner {
+                            process_id: 7,
+                            thread_id: 9,
+                        },
+                        WindowIdentity::new(1, Generation::INITIAL),
+                    ));
+                    data.click_events.push(DesktopClickObservation {
+                        position,
+                        button: PointerButtons::LEFT,
+                        hit: DesktopHitClassification::EmptyWallpaper,
+                        observed_at_ms: 1,
+                    });
+                    publish_feed(&mut data, FeedEvent::PointerButtons(buttons));
+                };
+                seed();
+                context
+                    .native_events
+                    .borrow_mut()
+                    .push(NativeEvent::RawInput {
+                        button_flags: RI_MOUSE_LEFT_BUTTON_DOWN,
+                        message_time: 1,
+                        position: Some(Point { x: 12, y: 34 }),
+                    });
+                queue_session_change(&context, code);
+                match first_read {
+                    0 => assert!(
+                        observer
+                            .windows_snapshot()
+                            .states
+                            .iter()
+                            .all(Option::is_none)
+                    ),
+                    1 => assert_eq!(observer.drain_desktop_clicks().len, 0),
+                    2 => assert_eq!(
+                        observer
+                            .capabilities()
+                            .record(CapabilityFeature::PointerButtons, CapabilityScope::Desktop)
+                            .unwrap()
+                            .reason(),
+                        Some(CapabilityReason::SessionUnavailable)
+                    ),
+                    3 => assert_eq!(observer.reconciliation_snapshot().feed_count(), 0),
+                    _ => {
+                        let events = observer.poll();
+                        assert!(
+                            !events
+                                .iter()
+                                .any(|event| matches!(event, HostEvent::Feed(_)))
+                        );
+                        assert!(events.iter().any(|event| matches!(
+                            event,
+                            HostEvent::CapabilityChanged(change)
+                                if change.current().reason()
+                                    == Some(CapabilityReason::SessionUnavailable)
+                        )));
+                    }
+                }
+                // Model a worker that was already inside a native operation when the boundary
+                // arrived. Later reads must not expose any resulting publication either.
+                seed();
+                assert!(
+                    observer
+                        .windows_snapshot()
+                        .states
+                        .iter()
+                        .all(Option::is_none)
+                );
+                assert_eq!(observer.drain_desktop_clicks().len, 0);
+                assert_eq!(observer.reconciliation_snapshot().feed_count(), 0);
+                assert!(
+                    !observer
+                        .poll()
+                        .iter()
+                        .any(|event| matches!(event, HostEvent::Feed(_)))
+                );
+                assert_eq!(context.native_events.borrow().len, 1);
+                observer.revoke().unwrap();
+                assert_eq!(
+                    observer
+                        .capabilities()
+                        .record(CapabilityFeature::PointerButtons, CapabilityScope::Desktop)
+                        .unwrap()
+                        .reason(),
+                    Some(CapabilityReason::PermissionRevoked)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn protected_session_preempts_and_clears_earlier_queued_input() {
         let consent = WindowsObserverConsent::disabled().approve_pointer_buttons();
         for (code, reason) in [
@@ -3337,9 +3508,8 @@ mod tests {
                             queue.push(NativeEvent::DisplayChange);
                         }
                     }
-                    queue.push(NativeEvent::SessionChange { code });
                 }
-                shared.session_boundary_pending.store(true, Ordering::Release);
+                queue_session_change(&context, code);
                 assert!(!accepts_native_observations(&shared));
                 assert_eq!(process_native_queue(&shared, &context, false), Err(reason));
                 assert_eq!(context.native_events.borrow().len, 0);
