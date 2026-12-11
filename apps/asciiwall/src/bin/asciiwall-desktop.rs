@@ -843,9 +843,14 @@ mod desktop {
                 surface_lifecycle_changed,
                 events.reconciliation_revision().is_some(),
             );
-            let lock_boundary = events
+            let last_session_lock_state = events
                 .iter()
-                .any(|event| matches!(event, HostEvent::Feed(FeedEvent::SessionLock { .. })));
+                .filter_map(|event| match event {
+                    HostEvent::Feed(FeedEvent::SessionLock { state, .. }) => Some(*state),
+                    _ => None,
+                })
+                .last();
+            let lock_boundary = last_session_lock_state.is_some();
             let session_locked = events.iter().any(|event| {
                 matches!(
                     event,
@@ -873,7 +878,9 @@ mod desktop {
                 }
             }
             if session_locked {
+                let was_enabled = controls.pointer_observation_enabled() || observer.is_some();
                 controls.set_pointer_observation_enabled(false);
+                controls.set_session_lock_notice(true, last_session_lock_state, was_enabled);
                 if let Some(mut active) = observer.take() {
                     let barrier = active.now_ms();
                     pointer.set_global_enabled(false, barrier);
@@ -881,9 +888,14 @@ mod desktop {
                 } else {
                     pointer.set_global_enabled(false, 0);
                 }
-            } else if lock_boundary && !topology_lifecycle_changed {
-                let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
-                pointer.unavailable(barrier, PointerInputSource::GlobalObserver);
+            } else {
+                if last_session_lock_state == Some(ascii_platform::SessionLockState::Unlocked) {
+                    controls.set_session_lock_notice(false, last_session_lock_state, false);
+                }
+                if lock_boundary && !topology_lifecycle_changed {
+                    let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
+                    pointer.unavailable(barrier, PointerInputSource::GlobalObserver);
+                }
             }
             if controls.is_stopped() {
                 break;
@@ -902,6 +914,7 @@ mod desktop {
             };
             if observer_suspended {
                 controls.set_pointer_observation_enabled(false);
+                controls.set_pointer_observation_suspended();
                 if let Some(mut active) = observer.take() {
                     let barrier = active.now_ms();
                     pointer.set_global_enabled(false, barrier);
@@ -1013,10 +1026,74 @@ mod desktop {
         }
     }
 
+    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    enum ObserverNoticeState {
+        #[default]
+        Default,
+        LockedWhileDisabled,
+        ObserverRevokedByLock,
+        ObserverUnavailable,
+    }
+
+    impl ObserverNoticeState {
+        fn current_message(&self) -> &'static str {
+            match self {
+                Self::Default => privacy_label_text(),
+                Self::LockedWhileDisabled => observer_suspension_message(true, false),
+                Self::ObserverRevokedByLock => observer_suspension_message(true, true),
+                Self::ObserverUnavailable => observer_suspension_message(false, true),
+            }
+        }
+
+        fn session_locked(&mut self, was_enabled: bool) -> &'static str {
+            if was_enabled {
+                *self = Self::ObserverRevokedByLock;
+            } else if *self == Self::Default {
+                *self = Self::LockedWhileDisabled;
+            }
+            self.current_message()
+        }
+
+        fn session_events(
+            &mut self,
+            saw_locked: bool,
+            last_state: Option<ascii_platform::SessionLockState>,
+            was_enabled: bool,
+        ) -> &'static str {
+            if saw_locked {
+                self.session_locked(was_enabled);
+            }
+            if last_state == Some(ascii_platform::SessionLockState::Unlocked) {
+                self.session_unlocked();
+            }
+            self.current_message()
+        }
+
+        fn observer_unavailable(&mut self) -> &'static str {
+            *self = Self::ObserverUnavailable;
+            observer_suspension_message(false, true)
+        }
+
+        fn session_unlocked(&mut self) -> Option<&'static str> {
+            if *self == Self::LockedWhileDisabled {
+                *self = Self::Default;
+                Some(privacy_label_text())
+            } else {
+                None
+            }
+        }
+
+        fn reset(&mut self) {
+            *self = Self::Default;
+        }
+    }
+
     struct ControlWindowState {
         playback: PlaybackState,
         pause_button: HWND,
         pointer_button: HWND,
+        privacy_label: HWND,
+        notice: ObserverNoticeState,
         alive: bool,
     }
 
@@ -1078,6 +1155,22 @@ mod desktop {
         state: Box<ControlWindowState>,
     }
 
+    fn privacy_label_text() -> &'static str {
+        "Global pointer and mouse-button observation is optional.\r\nNo keyboard capture or screenshots.\r\nNo input injection or replay."
+    }
+
+    fn observer_suspension_message(session_locked: bool, was_enabled: bool) -> &'static str {
+        match (session_locked, was_enabled) {
+            (true, true) => {
+                "Global observation stopped because Windows session is locked.\r\nClick Enable after unlocking to consent again."
+            }
+            (true, false) => "Windows session is locked. Global observation remains disabled.",
+            (false, _) => {
+                "Global observation stopped because Windows session is unavailable.\r\nClick Enable to consent again."
+            }
+        }
+    }
+
     fn pointer_observation_label(enabled: bool) -> &'static str {
         if enabled {
             "Disable global pointer and mouse buttons"
@@ -1093,6 +1186,8 @@ mod desktop {
                 playback: PlaybackState::default(),
                 pause_button: null_mut(),
                 pointer_button: null_mut(),
+                privacy_label: null_mut(),
+                notice: ObserverNoticeState::default(),
                 alive: false,
             });
             let title = wide("AsciiWall Desktop");
@@ -1143,6 +1238,25 @@ mod desktop {
             self.state.playback.pointer_observation_enabled = enabled;
             let text = wide(pointer_observation_label(enabled));
             unsafe { SetWindowTextW(self.state.pointer_button, text.as_ptr()) };
+        }
+
+        fn set_session_lock_notice(
+            &mut self,
+            saw_locked: bool,
+            last_state: Option<ascii_platform::SessionLockState>,
+            was_enabled: bool,
+        ) {
+            let text = wide(
+                self.state
+                    .notice
+                    .session_events(saw_locked, last_state, was_enabled),
+            );
+            unsafe { SetWindowTextW(self.state.privacy_label, text.as_ptr()) };
+        }
+
+        fn set_pointer_observation_suspended(&mut self) {
+            let text = wide(self.state.notice.observer_unavailable());
+            unsafe { SetWindowTextW(self.state.privacy_label, text.as_ptr()) };
         }
 
         fn pump_messages(&mut self) {
@@ -1202,9 +1316,7 @@ mod desktop {
             WM_CREATE => {
                 let instance = unsafe { GetModuleHandleW(null()) };
                 let label_class = wide("STATIC");
-                let label = wide(
-                    "Global pointer and mouse-button observation is optional.\r\nNo keyboard capture or screenshots.\r\nNo input injection or replay.",
-                );
+                let label = wide(privacy_label_text());
                 let button_class = wide("BUTTON");
                 let pause_text = wide("Pause");
                 let stop_text = wide("Stop and exit");
@@ -1283,6 +1395,7 @@ mod desktop {
                 unsafe {
                     (*state_pointer).pause_button = pause_button;
                     (*state_pointer).pointer_button = pointer_button;
+                    (*state_pointer).privacy_label = label_window;
                 }
                 0
             }
@@ -1301,7 +1414,13 @@ mod desktop {
                             unsafe { (*state_pointer).playback.toggle_pointer_observation() };
                         let text = wide(pointer_observation_label(enabled));
                         let pointer_button = unsafe { (*state_pointer).pointer_button };
-                        unsafe { SetWindowTextW(pointer_button, text.as_ptr()) };
+                        let privacy_label = unsafe { (*state_pointer).privacy_label };
+                        let default_label = wide(privacy_label_text());
+                        unsafe {
+                            (*state_pointer).notice.reset();
+                            SetWindowTextW(pointer_button, text.as_ptr());
+                            SetWindowTextW(privacy_label, default_label.as_ptr());
+                        }
                         0
                     }
                     STOP_CONTROL_ID => {
@@ -1356,9 +1475,10 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::{
-            CursorHalo, ParticleFieldGenerator, PlaybackState, SCENE_COLUMNS, SCENE_ROWS,
-            SceneDimensions, SceneGlyphs, SceneParameters, SceneResourceBudget, SceneRuntime,
-            detach_all, new_lease_set, observer_session_suspended, reduce_lease_events,
+            CursorHalo, ObserverNoticeState, ParticleFieldGenerator, PlaybackState, SCENE_COLUMNS,
+            SCENE_ROWS, SceneDimensions, SceneGlyphs, SceneParameters, SceneResourceBudget,
+            SceneRuntime, detach_all, new_lease_set, observer_session_suspended,
+            observer_suspension_message, privacy_label_text, reduce_lease_events,
             replace_leases_from_snapshot, styled_cells,
         };
         use ascii_core::{MonitorFallbackMatch, MonitorId, MonitorIdentity};
@@ -1428,6 +1548,91 @@ mod desktop {
             );
             assert!(transient_absence.feeds().next().is_none());
             assert!(!observer_session_suspended(&transient_absence));
+        }
+
+        #[test]
+        fn suspended_observer_notice_is_contextual_and_requires_explicit_re_enable() {
+            let locked_while_enabled = observer_suspension_message(true, true);
+            assert!(locked_while_enabled.contains("observation stopped"));
+            assert!(locked_while_enabled.contains("Click Enable after unlocking"));
+
+            let locked_while_disabled = observer_suspension_message(true, false);
+            assert!(locked_while_disabled.contains("remains disabled"));
+            assert!(!locked_while_disabled.contains("observation stopped"));
+
+            let unavailable = observer_suspension_message(false, true);
+            assert!(unavailable.contains("observation stopped"));
+            assert!(unavailable.contains("Click Enable to consent again"));
+        }
+
+        #[test]
+        fn locked_notice_persists_through_empty_polls_until_unlock_event() {
+            let mut disabled = ObserverNoticeState::default();
+            let locked_notice = disabled.session_locked(false);
+            assert!(locked_notice.contains("remains disabled"));
+
+            for _ in 0..3 {
+                assert_eq!(disabled.current_message(), locked_notice);
+            }
+            assert_eq!(disabled.session_unlocked(), Some(privacy_label_text()));
+
+            let mut revoked = ObserverNoticeState::default();
+            let revoked_notice = revoked.session_locked(true);
+            for _ in 0..3 {
+                assert_eq!(revoked.current_message(), revoked_notice);
+            }
+            assert_eq!(revoked.session_unlocked(), None);
+            assert_eq!(revoked.current_message(), revoked_notice);
+        }
+
+        #[test]
+        fn mixed_session_lock_events_follow_last_state_while_revoking_any_lock() {
+            let unlocked = Some(ascii_platform::SessionLockState::Unlocked);
+            let locked = Some(ascii_platform::SessionLockState::Locked);
+
+            let mut locked_then_unlocked = ObserverNoticeState::default();
+            assert_eq!(
+                locked_then_unlocked.session_events(true, unlocked, false),
+                privacy_label_text()
+            );
+
+            let mut unlocked_then_locked = ObserverNoticeState::default();
+            assert!(
+                unlocked_then_locked
+                    .session_events(true, locked, false)
+                    .contains("remains disabled")
+            );
+
+            let mut active_locked_then_unlocked = ObserverNoticeState::default();
+            let revoked_notice = active_locked_then_unlocked.session_events(true, unlocked, true);
+            assert!(revoked_notice.contains("observation stopped"));
+            assert_eq!(
+                active_locked_then_unlocked.current_message(),
+                revoked_notice
+            );
+        }
+
+        #[test]
+        fn unavailable_notice_survives_empty_and_session_lock_events() {
+            let mut notice = ObserverNoticeState::default();
+            let unavailable_notice = notice.observer_unavailable();
+            assert!(unavailable_notice.contains("session is unavailable"));
+
+            for _ in 0..3 {
+                assert_eq!(notice.current_message(), unavailable_notice);
+            }
+            assert_eq!(
+                notice.session_events(true, Some(ascii_platform::SessionLockState::Locked), false,),
+                unavailable_notice
+            );
+            assert_eq!(
+                notice.session_events(
+                    false,
+                    Some(ascii_platform::SessionLockState::Unlocked),
+                    false,
+                ),
+                unavailable_notice
+            );
         }
 
         #[test]
