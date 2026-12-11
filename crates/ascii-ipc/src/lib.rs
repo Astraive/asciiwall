@@ -1,0 +1,81 @@
+//! Local IPC framing and ownership contracts. The Windows transport uses real, local-only named
+//! pipes. No application executable, native wallpaper consumer, or Unix endpoint is provided.
+
+mod envelope;
+mod handles;
+mod supervisor;
+#[cfg(windows)]
+mod controller;
+#[cfg(windows)]
+mod peer;
+#[cfg(windows)]
+mod transport;
+#[cfg(windows)]
+mod windows_job;
+
+pub use envelope::{
+    Acknowledgement, ClientHello, Envelope, Failure, MAX_CONTROL_BYTES, MAX_JSON_DEPTH, Operation,
+    Outcome, PROTOCOL_VERSION, Rejection, Response, Session, checked_body_len, decode_body,
+    encode_frame,
+};
+pub use handles::{FrameError, FrameSlots, FrameTimestampRange};
+pub use supervisor::{RestartDecision, RestartPolicy};
+#[cfg(windows)]
+pub use controller::{AuthorizedScope, Client, ControllerPipe, Handler, Progress, ServerConnection};
+#[cfg(windows)]
+pub use peer::ControllerProcess;
+#[cfg(windows)]
+pub use windows_job::OwnedHost;
+
+#[derive(Debug)]
+pub enum Error {
+    Io(std::io::Error),
+    Json(serde_json::Error),
+    InvalidFrame,
+    MessageTooLarge,
+    Nesting,
+    UnauthorizedPeer,
+    IncompatibleVersion,
+    EntropyUnavailable,
+    Disconnected,
+    TimedOut,
+    InvalidProgress,
+    InvalidNamespace,
+    InvalidExecutable,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "local IPC I/O failed: {error}"),
+            Self::Json(_) => f.write_str("invalid control JSON"),
+            Self::InvalidFrame => f.write_str("invalid control frame"),
+            Self::MessageTooLarge => f.write_str("control frame exceeds 1 MiB"),
+            Self::Nesting => f.write_str("control JSON nesting exceeds the protocol limit"),
+            Self::UnauthorizedPeer => f.write_str("unauthorized local IPC peer"),
+            Self::IncompatibleVersion => f.write_str("incompatible IPC protocol version"),
+            Self::EntropyUnavailable => f.write_str("cannot issue an IPC session ID"),
+            Self::Disconnected => f.write_str("IPC connection disconnected"),
+            Self::TimedOut => f.write_str("local IPC I/O deadline elapsed"),
+            Self::InvalidProgress => f.write_str("invalid or excessive progress"),
+            Self::InvalidNamespace => f.write_str("invalid application pipe namespace"),
+            Self::InvalidExecutable => f.write_str("invalid absolute executable path or command line"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Json(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
