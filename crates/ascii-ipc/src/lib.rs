@@ -11,6 +11,8 @@ mod job;
 #[cfg(windows)]
 mod peer;
 #[cfg(windows)]
+mod section;
+#[cfg(windows)]
 mod transport;
 #[cfg(windows)]
 mod windows_job;
@@ -28,6 +30,8 @@ pub use controller::{AuthorizedScope, Client, ControllerPipe, Handler, ServerCon
 pub use job::JobContext;
 #[cfg(windows)]
 pub use peer::{ControllerProcess, PeerIdentity};
+#[cfg(windows)]
+pub use section::{FrameLayout, FrameLease, FrameReceiver, FrameSender, SectionError};
 #[cfg(windows)]
 pub use windows_job::OwnedHost;
 

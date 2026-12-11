@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::time::Duration;
@@ -91,6 +91,10 @@ impl OwnedHost {
         Ok(Self { job, process, assignment })
     }
 
+    pub(crate) fn process_handle(&self) -> BorrowedHandle<'_> {
+        self.process.as_handle()
+    }
+
     #[must_use]
     pub fn assignment(&self) -> AssignmentId { self.assignment }
 
@@ -102,19 +106,31 @@ impl OwnedHost {
     }
 
     pub fn wait(&self, timeout: Duration) -> Result<bool, Error> {
-        let timeout_ms = timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
-        // SAFETY: The original owned child handle grants synchronize access and outlives the wait.
-        match unsafe { WaitForSingleObject(self.process.as_raw_handle(), timeout_ms) } {
-            WAIT_OBJECT_0 => Ok(true),
-            WAIT_TIMEOUT => Ok(false),
-            _ => Err(io::Error::last_os_error().into()),
-        }
+        wait_process(&self.process, timeout)
+    }
+
+    pub(crate) fn close_job(self) -> OwnedHandle {
+        let Self { job, process, .. } = self;
+        // Start kill-on-close before waiting. The original process handle pins the child
+        // throughout the wait, even though the job handle (and its authority) is gone.
+        drop(job);
+        process
     }
 
     /// Force-stops this assignment's owned tree when graceful detach did not finish.
     pub fn terminate(&self) -> Result<(), Error> {
         // SAFETY: We own this one private job; no process IDs or externally owned job are accepted.
         require(unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) })
+    }
+}
+
+pub(crate) fn wait_process(process: &OwnedHandle, timeout: Duration) -> Result<bool, Error> {
+    let timeout_ms = timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+    // SAFETY: The original owned child handle grants synchronize access and outlives the wait.
+    match unsafe { WaitForSingleObject(process.as_raw_handle(), timeout_ms) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        _ => Err(io::Error::last_os_error().into()),
     }
 }
 

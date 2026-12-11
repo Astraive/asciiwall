@@ -1,7 +1,7 @@
 use ascii_core::{Budget, CancellationToken, RasterFrameView, ValidatedRasterFrameView, validate_raster_frame};
 use ascii_runtime::{FrameDescriptor, SlotState};
 
-const MAX_SLOTS: usize = 3;
+pub(crate) const MAX_SLOTS: usize = 3;
 
 #[derive(Clone, Copy, Debug)]
 pub struct FrameTimestampRange {
@@ -114,6 +114,19 @@ impl FrameSlots {
         }
         slot.state = SlotState::Consumed;
         Ok(view)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn published_span(&mut self, descriptor: &FrameDescriptor) -> Result<std::ops::Range<usize>, FrameError> {
+        let index = self.check_owner(descriptor)?;
+        self.slot_in_state(descriptor, SlotState::Published)?;
+        self.extent(index, descriptor)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn consume_snapshot(&mut self, descriptor: &FrameDescriptor) -> Result<(), FrameError> {
+        self.slot_in_state(descriptor, SlotState::Published)?.state = SlotState::Consumed;
+        Ok(())
     }
 
     /// Records completion of a consumer, but leaves the slot unavailable to the producer.

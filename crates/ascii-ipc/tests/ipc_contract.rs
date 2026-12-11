@@ -30,7 +30,7 @@ fn length_and_json_depth_are_bounded() {
 
 #[test]
 fn envelope_rejects_duplicate_fields_and_second_length() {
-    let good = br#"{"protocol_version":3,"session_id":"test","request_id":"one","generation":0,"operation":"wallpaper.status","payload":null}"#;
+    let good = br#"{"protocol_version":4,"session_id":"test","request_id":"one","generation":0,"operation":"wallpaper.status","payload":null}"#;
     decode_body::<Envelope>(good).unwrap();
     let prefix = std::str::from_utf8(&good[..good.len() - 1]).unwrap();
     for field in [",\"generation\":1}", ",\"payload_length\":1}"] {
