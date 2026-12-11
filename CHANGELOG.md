@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Bounded assignment preparation to one in-flight worker or unacknowledged completion, atomically ordering dispatch start against cancellation and returning busy requests for retry ([COR-003](docs/architecture/runtime-state-machine.md)); GPU and aggregate resource accounting remain separate.
 - Distinguished preserved, invalidated, and indeterminate assignment-switch outcomes, with bounded host reconciliation and explicit active-resource retirement ([COR-003](docs/architecture/runtime-state-machine.md)); native replacement is not implemented.
+- Added CFG-007's exact 17 portable effects and transition descriptors and resolver constraints that retain requested values while applying caller-supplied bloom capability and accessibility fallbacks. Production registry, renderer, transition, and UI consumers remain unintegrated.
+
 - Added a bounded, read-only Windows desktop hierarchy probe in `ascii-platform`. The feasibility report records the failed clear-color attempt without promoting Windows support ([WND-001](tests/platform/host-probe.md)).
 - Defined the portable WPH-001 v1.2 capability, event, fallback and surface-lease contract with bounded reconciliation, canonical host health and generation-checked retirement. No production host or platform support claim is added.
 - Added generation-checked coordinate transforms, bounded event ordering, clock mapping, and stale-input policies to `ascii-core` ([COR-007](docs/architecture/event-model-and-coordinate-spaces.md)).

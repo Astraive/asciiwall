@@ -7,6 +7,7 @@
 //! resources only from a validated immutable [`SettingsSnapshot`].
 #![deny(unsafe_code)]
 
+mod effects;
 mod controller;
 mod conversion;
 mod document;
@@ -29,6 +30,7 @@ mod property_tests;
 
 pub use controller::{ControllerStatus, SettingChange, SettingsController, SettingsSnapshot};
 pub use conversion::descriptors as conversion_descriptors;
+pub use effects::{descriptors as effects_descriptors, policy_constraints as effects_policy_constraints};
 pub use document::{
     CURRENT_SCHEMA_VERSION, DocumentError, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, MAX_SETTING_ENTRIES,
 };
