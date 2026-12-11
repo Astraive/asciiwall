@@ -20,7 +20,9 @@
 | 14 | network | Explicit optional download failed |
 | 15 | internal | Unexpected invariant failure; safe diagnostic ID supplied |
 
-No success exit for a partially written archive. For batch operations, return a nonzero aggregate code if any item failed and include each result in JSON. Define deterministic error precedence: integrity/security before general validation, then resource, permission, capability, media, graphics, I/O, controller/network, internal. Cancellation before any commit returns 10; completed outputs remain listed explicitly.
+The CLI `convert` command maps usage `2`, validation `3`, capability `4`, permission `5`, media `6`, graphics `7`, I/O `8`, cancelled `10`, and resource-limit `11` results. Density and structural matching both use the shared conversion engines; structural is not an unavailable capability or a density fallback. Source-color fitting uses the shared original-color palette for either matcher. Text/ANSI conversion needs no desktop host; PNG additionally requires an available offscreen graphics adapter/device. A missing adapter/device is capability `4`; device loss, GPU readback, or renderer failures are graphics `7`; decode, conversion, PNG dimensions/resource estimates, or work exceeding configured bounds return resource-limit `11`. Existing-output conflicts take precedence over format and charset validation.
+
+Successful JSON conversion reports the target `loss_notice`; ANSI16/ANSI256/truecolor output additionally reports the shared renderer's `terminal_appearance_notice`. That field is omitted for text and PNG. `--verbose` writes the same notices to stderr; quiet mode suppresses them.
 
 ## Structured result example
 
