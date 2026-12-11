@@ -100,6 +100,10 @@ fn apply_adjustments_with_cancel_check(
     mut is_cancelled: impl FnMut() -> bool,
 ) -> Result<Vec<LinearRgb>, AdjustmentError> {
     validate_settings(settings)?;
+    let mut settings = settings;
+    if settings.edge.is_some_and(|edge| edge.gain == 0.0) {
+        settings.edge = None;
+    }
     let count = width
         .checked_mul(height)
         .ok_or(AdjustmentError::SizeOverflow)?;
@@ -219,11 +223,21 @@ fn adjusted_channels(
     settings: AdjustmentSettings,
 ) -> Result<[f64; 3], AdjustmentError> {
     let [r, g, b] = channels(sample)?;
-    let exposure = 2.0_f64.powf(settings.exposure);
-    let mut c = [r, g, b].map(|v| ((v * exposure - 0.5) * settings.contrast + 0.5).clamp(0.0, 1.0));
-    c = c.map(|v| v.powf(1.0 / settings.gamma));
-    let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-    c = c.map(|v| (y + (v - y) * settings.saturation).clamp(0.0, 1.0));
+    let mut c = [r, g, b];
+    if settings.exposure != 0.0 {
+        let exposure = 2.0_f64.powf(settings.exposure);
+        c = c.map(|v| (v * exposure).clamp(0.0, 1.0));
+    }
+    if settings.contrast != 1.0 {
+        c = c.map(|v| ((v - 0.5) * settings.contrast + 0.5).clamp(0.0, 1.0));
+    }
+    if settings.gamma != 1.0 {
+        c = c.map(|v| v.powf(1.0 / settings.gamma));
+    }
+    if settings.saturation != 1.0 {
+        let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        c = c.map(|v| (y + (v - y) * settings.saturation).clamp(0.0, 1.0));
+    }
     Ok(c)
 }
 

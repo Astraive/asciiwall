@@ -32,10 +32,14 @@ bytes, and charges work before processing. It applies exposure, contrast around 
 gamma, saturation about linear luminance, and optional radius-one 3x3 unsharp emphasis, in that
 order. Channels clamp to `[0,1]` after each stage. Exposure is bounded to `[-8,8]` stops; contrast
 and saturation to `[0,4]`; artistic gamma to `[0.1,4]`; unsharp gain to `[0,1]`. Identity settings
-return exact original sample values. Edge emphasis computes neighbors from the borrowed input and
+return exact original sample values, including an explicitly selected zero edge gain. Zero gain
+uses the no-edge work budget. Edge emphasis computes neighbors from the borrowed input and
 allocates only the output frame; cancellation is polled at bounded sample intervals. Artistic gamma
-is not physical sRGB transfer decoding. Edge halo remains possible; the deterministic edge fixture
-quantifies the response against a no-enhancement baseline on a synthetic sharp transition.
+is not physical sRGB transfer decoding. Edge halo remains possible; the deterministic edge fixtures
+quantify the response against a no-enhancement baseline on synthetic transitions.
+
+This standalone operation requires callers to supply fitted samples. The current density-conversion
+entrypoints do not invoke it, so they do not yet provide an adjusted fit-to-glyph pipeline.
 
 There is no application cache/decode owner or tint/render boundary in this workspace API.
 Consequently this module can specify that adjustment changes occur after reusable normalized
