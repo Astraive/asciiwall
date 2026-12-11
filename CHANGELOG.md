@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-**Repository status:** Design specification, repository-infrastructure baseline, and full `356`-issue planning backlog published on GitHub Project 4 (`278` in `Astraive/asciiwall`, `78` in `Astraive/asciiwall-library`). The Rust workspace contains portable `ascii-core` contracts, bounded `ascii-runtime` handoff and resource-ownership contracts, `ascii-convert` glyph-table and image-processing implementations, `ascii-media` PNG/JPEG decoding, and the bounded `ascii-scene` SCN-001 contract. **No application binary or published release tag exists yet.**
+**Repository status:** Design specification, repository-infrastructure baseline, and full `356`-issue planning backlog published on GitHub Project 4 (`278` in `Astraive/asciiwall`, `78` in `Astraive/asciiwall-library`). The Rust workspace now includes a standalone headless `asciiwall convert` CLI and bounded text, ANSI, source-color, and PNG conversion over the shared decoder, density matcher, and offscreen renderer. This does not claim desktop/native wallpaper support or a published release.
 
 ### Added
 
@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added generation-checked coordinate transforms, bounded event ordering, clock mapping, and stale-input policies to `ascii-core` ([COR-007](docs/architecture/event-model-and-coordinate-spaces.md)).
 - Added `ascii-render`, a bounded wgpu presenter for host-owned targets with packed cell records, an engine glyph atlas, baseline background/glyph draws, and a static-frame cache ([RND-001](docs/engine/gpu-rendering.md)). This is not a native wallpaper host or support claim.
 - Added bounded, headless `.txt` and `.ans` serialization to `ascii-render`, with strict glyph checks, LF-terminated rows, ANSI16/256/truecolor SGR, linear-light alpha compositing, nearest-palette selection, and all-or-error output ([VID-010](docs/engine/pre-rendering-and-export.md#terminal-safety)).
+- Added standalone headless `asciiwall convert` for bounded text, ANSI, and offscreen PNG density output, with source-color fitting delegated to `ascii-convert`, explicit palettes/colors, typed diagnostics, and staged output publication ([CLI-001]).
 - Initial repository MIT license ([LICENSE](LICENSE), `Copyright (c) 2026 Astraive`).
 - Frozen 100-document research and engineering specification pack (`docs/`, merged in PR `#1` at `3801d37`), plus documentation verification report ([docs/quality/documentation-verification.md](docs/quality/documentation-verification.md)).
 - External local-backlog validation and dry-run publication tooling (`scripts/validate-backlog.py`, `scripts/publish-issues.ps1`, [docs/backlog-validation.md](docs/backlog-validation.md), [docs/backlog-publication.md](docs/backlog-publication.md)); live issue creation requires explicit authorization for the requested scope.
