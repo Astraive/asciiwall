@@ -33,6 +33,17 @@ pub enum DitherMode {
     ErrorDiffusion { kernel: ErrorDiffusionKernel },
 }
 
+impl DitherMode {
+    /// Returns the stable identity of this policy before conversion, for cache lookup.
+    ///
+    /// This matches the identity reported by a successful density conversion. Other
+    /// conversion inputs must also be represented in the caller's cache key.
+    #[must_use]
+    pub fn cache_identity(self) -> DitherCacheIdentity {
+        cache_identity(self)
+    }
+}
+
 /// Stable identity of the selected dithering policy, including all mode parameters.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DitherCacheIdentity([u8; 32]);

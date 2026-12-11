@@ -1536,6 +1536,18 @@ fn dither_modes_have_stable_cache_identity_and_deterministic_frames() {
     let diffusion = make(DitherMode::ErrorDiffusion {
         kernel: ErrorDiffusionKernel::FloydSteinberg,
     });
+    let off = make(DitherMode::Off);
+
+    assert_eq!(ordered.cache_identity(), first.dither_cache_identity());
+    assert_eq!(DitherMode::Off.cache_identity(), off.dither_cache_identity());
+    assert_eq!(
+        DitherMode::ErrorDiffusion {
+            kernel: ErrorDiffusionKernel::FloydSteinberg,
+        }
+        .cache_identity(),
+        diffusion.dither_cache_identity()
+    );
+    assert_ne!(DitherMode::Off.cache_identity(), ordered.cache_identity());
 
     assert_eq!(first.frame(), repeated.frame());
     assert_ne!(
