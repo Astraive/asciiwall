@@ -614,11 +614,11 @@ fn feed_available(status: &SceneFeedStatus) -> bool {
 }
 
 fn feed_decision(status: SceneFeedStatus, observation_disabled: bool) -> SceneFeedDecision {
-    let effective_available = feed_available(&status) && !observation_disabled;
+    let available_before_policy = feed_available(&status);
     SceneFeedDecision {
         status,
-        effective_available,
-        blocked_by_policy: observation_disabled,
+        effective_available: available_before_policy && !observation_disabled,
+        blocked_by_policy: available_before_policy && observation_disabled,
     }
 }
 

@@ -225,6 +225,140 @@ fn optional_and_required_capabilities_preserve_every_feed_state_and_reason() {
 }
 
 #[test]
+fn disabled_observation_is_only_reported_as_blocking_an_available_feed() {
+    let mut manifest: ascii_package::Manifest =
+        serde_json::from_str(include_str!("fixtures/manifest.json")).unwrap();
+    manifest.capabilities.optional = vec![ascii_package::Capability::PointerButtons];
+    let click = validate_scene(
+        br##"{"scene_version":"1.0","seed":1,"nodes":[{"id":"click","kind":"click-ripple","params":{"radius_cells":1,"duration_ms":50,"strength":0}}],"edges":[],"output":"click","controls":[]}"##,
+    )
+    .unwrap();
+    let policy = ascii_package::ScenePolicy {
+        observation_disabled: true,
+        ..Default::default()
+    };
+
+    for (state, reason) in [
+        (ascii_package::SceneFeedState::Unknown, "probe-not-run"),
+        (ascii_package::SceneFeedState::Denied, "permission-denied"),
+    ] {
+        let observed = feed_status(state, false, reason);
+        let feeds = ascii_package::SceneFeeds {
+            capabilities: [
+                (ascii_package::Capability::PointerButtons, observed.clone()),
+                (ascii_package::Capability::PointerPosition, observed.clone()),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let plan =
+            ascii_package::validate_scene_capabilities(&click, &manifest, &feeds, &policy).unwrap();
+        let decision = &plan.feed_decisions[&ascii_package::Capability::PointerButtons];
+        assert_eq!(decision.status, observed);
+        assert!(!decision.effective_available);
+        assert!(!decision.blocked_by_policy);
+        assert_eq!(plan.pass_through_nodes, ["click"]);
+
+        manifest.capabilities.required = vec![ascii_package::Capability::PointerButtons];
+        manifest.capabilities.optional.clear();
+        let error = ascii_package::validate_scene_capabilities(&click, &manifest, &feeds, &policy)
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ascii_package::SceneSemanticError::MissingRequiredCapability {
+                    capability: ascii_package::Capability::PointerButtons,
+                    blocked_by_policy: false,
+                    status,
+                    ..
+                } if status == &observed
+            ),
+            "{error}"
+        );
+        manifest.capabilities.required.clear();
+        manifest.capabilities.optional = vec![ascii_package::Capability::PointerButtons];
+    }
+    manifest.capabilities.required = vec![ascii_package::Capability::PointerButtons];
+    manifest.capabilities.optional.clear();
+    let live_buttons = feed_status(
+        ascii_package::SceneFeedState::Supported,
+        true,
+        "buttons-live",
+    );
+    let live_position = feed_status(
+        ascii_package::SceneFeedState::Supported,
+        true,
+        "position-live",
+    );
+    let feeds = ascii_package::SceneFeeds {
+        capabilities: [
+            (
+                ascii_package::Capability::PointerButtons,
+                live_buttons.clone(),
+            ),
+            (
+                ascii_package::Capability::PointerPosition,
+                live_position.clone(),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let error =
+        ascii_package::validate_scene_capabilities(&click, &manifest, &feeds, &policy).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            ascii_package::SceneSemanticError::MissingRequiredCapability {
+                capability: ascii_package::Capability::PointerButtons,
+                blocked_by_policy: true,
+                status,
+                position_status: Some(position),
+            } if status == &live_buttons && position == &live_position
+        ),
+        "{error}"
+    );
+    assert!(error.to_string().contains("buttons-live"), "{error}");
+    assert!(error.to_string().contains("position-live"), "{error}");
+
+    let denied_buttons = feed_status(
+        ascii_package::SceneFeedState::Denied,
+        false,
+        "buttons-denied",
+    );
+    let feeds = ascii_package::SceneFeeds {
+        capabilities: [
+            (
+                ascii_package::Capability::PointerButtons,
+                denied_buttons.clone(),
+            ),
+            (
+                ascii_package::Capability::PointerPosition,
+                live_position.clone(),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let error =
+        ascii_package::validate_scene_capabilities(&click, &manifest, &feeds, &policy).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            ascii_package::SceneSemanticError::MissingRequiredCapability {
+                capability: ascii_package::Capability::PointerButtons,
+                blocked_by_policy: true,
+                status,
+                position_status: Some(position),
+            } if status == &denied_buttons && position == &live_position
+        ),
+        "{error}"
+    );
+    assert!(error.to_string().contains("buttons-denied"), "{error}");
+    assert!(error.to_string().contains("position-live"), "{error}");
+}
+
+#[test]
 fn click_position_state_is_preserved_for_required_and_optional_behavior() {
     let mut manifest: ascii_package::Manifest =
         serde_json::from_str(include_str!("fixtures/manifest.json")).unwrap();
