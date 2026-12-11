@@ -45,7 +45,7 @@ Coverage uses the union of relevant rectangles, not the sum of their areas. Tran
 
 ## Test patterns
 
-Use `ascii_scene::render_calibration` from `ascii-scene` for deterministic diagnostic patterns: numbered cells, corner markers, a phase line, optional pointer crosshair, and opt-in `CalibrationDiagnostics.monitor_label` (non-ASCII/control characters are replaced with `?`). The renderer only produces character storage; it is not evidence of native desktop presentation. Headless tests cover bounded descriptor validation, topology transforms, and deterministic marker rendering, but do not exercise Windows display capture or prove marker visibility.
+Use `ascii_scene::render_calibration` from `ascii-scene` for deterministic diagnostic patterns: numbered cells, corner markers, a phase line, optional pointer crosshair, and opt-in `CalibrationDiagnostics.monitor_label` (non-ASCII/control characters are replaced with `?`). Normalized pointer coordinates select equal-sized cell intervals; the inclusive maximum selects the last cell, while corner markers take priority over the crosshair. The renderer only produces character storage; it is not evidence of native desktop presentation. Headless tests cover bounded descriptor validation, topology transforms, and deterministic marker rendering, but do not exercise Windows display capture or prove marker visibility.
 
 ### Native acceptance gates
 
