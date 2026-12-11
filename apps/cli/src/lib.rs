@@ -858,7 +858,6 @@ mod tests {
     use std::fs;
     use std::io::{self, Write};
     use std::process::ExitCode;
-    #[cfg(windows)]
     use std::sync::Arc;
 
     use ascii_convert::{
