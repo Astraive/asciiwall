@@ -30,7 +30,7 @@ fn length_and_json_depth_are_bounded() {
 
 #[test]
 fn envelope_rejects_duplicate_fields_and_second_length() {
-    let good = br#"{"protocol_version":2,"session_id":"test","request_id":"one","generation":0,"operation":"wallpaper.status","payload":null}"#;
+    let good = br#"{"protocol_version":3,"session_id":"test","request_id":"one","generation":0,"operation":"wallpaper.status","payload":null}"#;
     decode_body::<Envelope>(good).unwrap();
     let prefix = std::str::from_utf8(&good[..good.len() - 1]).unwrap();
     for field in [",\"generation\":1}", ",\"payload_length\":1}"] {
@@ -419,6 +419,102 @@ mod windows {
             drop(client);
             server.join().unwrap();
             assert_eq!(job.executions.load(Ordering::Acquire), 1);
+        });
+    }
+
+    struct PublishResult {
+        revision: AtomicU32,
+        executions: AtomicU32,
+    }
+
+    impl Handler for PublishResult {
+        fn authorize(&self, _: &PeerIdentity, operation: Operation, payload: &Value) -> Result<(), Rejection> {
+            match operation {
+                Operation::PackageImport if matches!(payload.as_str(), Some("large" | "nested" | "before" | "after")) => Ok(()),
+                Operation::WallpaperStatus if payload.is_null() => Ok(()),
+                _ => Err(Rejection::Unauthorized),
+            }
+        }
+
+        fn resolve_scope(&self, operation: Operation, _: &Value) -> Result<AuthorizedScope, Rejection> {
+            let revision = (operation == Operation::PackageImport).then(|| u64::from(self.revision.load(Ordering::Acquire)));
+            Ok(AuthorizedScope { generation: 0, revision })
+        }
+
+        fn execute(&self, operation: Operation, envelope: &Envelope, job: &JobContext) -> Outcome {
+            if operation == Operation::WallpaperStatus {
+                let revision = u64::from(self.revision.load(Ordering::Acquire));
+                return Outcome::Succeeded { revision: Some(revision), result: Value::Null };
+            }
+            self.executions.fetch_add(1, Ordering::AcqRel);
+            let mode = envelope.payload.as_str().unwrap();
+            if mode == "before" {
+                std::panic::resume_unwind(Box::new(()));
+            }
+            assert_eq!(envelope.expected_revision, Some(u64::from(self.revision.load(Ordering::Acquire))));
+            job.begin_commit().unwrap();
+            let revision = u64::from(self.revision.fetch_add(1, Ordering::AcqRel)) + 1;
+            let result = match mode {
+                "after" => std::panic::resume_unwind(Box::new(())),
+                "large" => Value::String("x".repeat(16 << 10)),
+                "nested" => (0..MAX_JSON_DEPTH).fold(Value::Null, |value, _| Value::Array(vec![value])),
+                _ => unreachable!(),
+            };
+            Outcome::Succeeded { revision: Some(revision), result }
+        }
+    }
+
+    #[test]
+    fn publication_outcomes_preserve_revision_or_require_recovery_and_replay_without_rerun() {
+        let namespace = format!("ascii-ipc-publish-final-{}", std::process::id());
+        let mut controller = ControllerPipe::bind(&namespace).unwrap();
+        let owner = ControllerProcess::from_handle(process(std::process::id())).unwrap();
+        let handler = PublishResult { revision: AtomicU32::new(1), executions: AtomicU32::new(0) };
+        let (disconnected, reconnect) = mpsc::sync_channel(1);
+        thread::scope(|scope| {
+            let policy = &handler;
+            let server = scope.spawn(move || {
+                for connection in 0..2 {
+                    {
+                        let mut conn = controller.accept().unwrap();
+                        for _ in 0..5 { conn.serve_next(policy).unwrap(); }
+                        assert!(conn.serve_next(policy).is_err());
+                    }
+                    if connection == 0 { disconnected.send(()).unwrap(); }
+                }
+            });
+            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let cases = [
+                ("large", 1, Outcome::SucceededWithoutResult { revision: Some(2) }),
+                ("nested", 2, Outcome::SucceededWithoutResult { revision: Some(3) }),
+                ("before", 3, Outcome::Failed { reason: Failure::OperationFailed }),
+                ("after", 3, Outcome::Indeterminate),
+            ];
+            for (mode, revision, expected) in &cases {
+                let request = client.session().request((*mode).into(), 0, Operation::PackageImport, Some(*revision), json!(mode));
+                let actual = client.execute(&request, |_| unreachable!()).unwrap().unwrap();
+                assert_eq!(&actual, expected);
+            }
+            let status = client.session().request("recover".into(), 0, Operation::WallpaperStatus, None, Value::Null);
+            assert_eq!(
+                client.execute(&status, |_| unreachable!()).unwrap(),
+                Ok(Outcome::Succeeded { revision: Some(4), result: Value::Null }),
+            );
+            drop(client);
+            reconnect.recv_timeout(Duration::from_secs(4)).unwrap();
+            let mut client = Client::connect(&namespace, &owner).unwrap();
+            for (mode, revision, expected) in cases {
+                let request = client.session().request(mode.into(), 0, Operation::PackageImport, Some(revision), json!(mode));
+                assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Ok(expected));
+            }
+            let status = client.session().request("recover-again".into(), 0, Operation::WallpaperStatus, None, Value::Null);
+            assert_eq!(
+                client.execute(&status, |_| unreachable!()).unwrap(),
+                Ok(Outcome::Succeeded { revision: Some(4), result: Value::Null }),
+            );
+            drop(client);
+            server.join().unwrap();
+            assert_eq!(handler.executions.load(Ordering::Acquire), 4);
         });
     }
 
