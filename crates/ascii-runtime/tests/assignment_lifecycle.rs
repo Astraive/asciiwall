@@ -164,6 +164,35 @@ fn immediate_suspend_action() -> PauseAction {
         transition: TransitionPolicy::Bypass,
     }
 }
+
+#[test]
+fn pause_blockers_dominate_throttle_during_and_after_replacement() {
+    let mut controller = AssignmentController::<Active>::new();
+    let mut host = Host::default();
+    install_initial(&mut controller, &mut host);
+    controller.set_blocker(Blocker::BatterySaver, true);
+    controller.set_blocker(Blocker::UserPause, true);
+    assert_eq!(controller.snapshot().state, AssignmentState::Paused);
+    assert_eq!(controller.snapshot().reason, Some(ReasonCode::UserPause));
+    let job = controller.request(input(2), &mut host).unwrap();
+    assert_eq!(
+        pause_action(controller.snapshot(), suspend_policy()),
+        Ok(PauseAction::FreezeSimulation)
+    );
+    assert_eq!(
+        controller.complete_preparation(job.execute(&mut host), &mut host),
+        CompletionOutcome::Committed
+    );
+    assert_eq!(controller.snapshot().state, AssignmentState::Paused);
+    controller.set_blocker(Blocker::FullscreenPolicy, true);
+    controller.set_blocker(Blocker::UserPause, false);
+    assert_eq!(controller.snapshot().state, AssignmentState::Paused);
+    assert_eq!(controller.snapshot().reason, Some(ReasonCode::FullscreenPolicy));
+    controller.set_blocker(Blocker::FullscreenPolicy, false);
+    assert_eq!(controller.snapshot().state, AssignmentState::Throttled);
+    controller.set_blocker(Blocker::BatterySaver, false);
+    assert_eq!(controller.snapshot().state, AssignmentState::Running);
+}
 #[test]
 fn hard_blocker_during_initial_preparation_invalidates_and_reports_blocker_reason() {
     let mut controller = AssignmentController::<Active>::new();

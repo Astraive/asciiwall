@@ -127,9 +127,11 @@ pub fn pause_action(
         AssignmentState::Throttled => Ok(PauseAction::ThrottleRender),
         AssignmentState::Suspended => Ok(suspend_action(snapshot, suspend_policy)),
         AssignmentState::Preparing | AssignmentState::Failed
-            if snapshot.active_assignment.is_some() && hard_blocker_present(snapshot.blockers) =>
+            if snapshot.active_assignment.is_some() && !snapshot.blockers.is_empty() =>
         {
-            Ok(suspend_action(snapshot, suspend_policy))
+            let mut active_snapshot = snapshot;
+            active_snapshot.state = crate::assignment::state_for(snapshot.blockers);
+            pause_action(active_snapshot, suspend_policy)
         }
         AssignmentState::Stopping => {
             let kind = match snapshot.reason {
@@ -194,7 +196,8 @@ impl ResumeClock {
     ///
     /// The returned plan preserves the source's restore-versus-realign choice. No operating-system
     /// probe or event subscription occurs here; the caller owns those operations and must invoke
-    /// this method only after a successful fresh probe.
+    /// this method only after a successful fresh probe. A lower supplied event sequence never
+    /// reopens events already discarded or accepted in the current sequence domain.
     pub fn resume_after_reprobe(
         &mut self,
         now_ns: u64,
@@ -202,21 +205,22 @@ impl ResumeClock {
         position: PlaybackPositionPolicy,
     ) -> ResumePlan {
         self.baseline_ns = now_ns;
-        self.event_watermark = latest_external_event;
+        self.event_watermark = self.event_watermark.max(latest_external_event);
         ResumePlan {
             position,
             monotonic_baseline_ns: now_ns,
-            discard_external_events_through: latest_external_event,
+            discard_external_events_through: self.event_watermark,
         }
     }
 
     /// Returns elapsed simulation time since the previous tick, clamped to the configured bound.
     ///
     /// The baseline advances to `now_ns` even when the elapsed interval is clamped, so the
-    /// discarded excess is not replayed as repeated catch-up work. A regressing clock yields zero.
+    /// discarded excess is not replayed as repeated catch-up work. A regressing clock yields zero
+    /// and leaves the previous baseline intact.
     pub fn tick_delta_ns(&mut self, now_ns: u64) -> u64 {
         let elapsed = now_ns.saturating_sub(self.baseline_ns);
-        self.baseline_ns = now_ns;
+        self.baseline_ns = self.baseline_ns.max(now_ns);
         elapsed.min(self.max_catch_up_ns.get())
     }
 

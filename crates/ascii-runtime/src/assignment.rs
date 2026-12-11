@@ -110,20 +110,18 @@ impl Blockers {
     }
 }
 
-const fn state_for(blockers: Blockers) -> AssignmentState {
+pub(crate) const fn state_for(blockers: Blockers) -> AssignmentState {
     if blockers.contains(Blocker::SessionLocked)
         || blockers.contains(Blocker::DisplayOff)
         || blockers.contains(Blocker::HostUnavailable)
     {
         AssignmentState::Suspended
-    } else if blockers.contains(Blocker::ThermalPolicy)
-        || blockers.contains(Blocker::LowBattery)
-        || blockers.contains(Blocker::BatterySaver)
-        || blockers.contains(Blocker::ExportContention)
+    } else if blockers.contains(Blocker::UserPause)
+        || blockers.contains(Blocker::FullscreenPolicy)
     {
-        AssignmentState::Throttled
-    } else if !blockers.is_empty() {
         AssignmentState::Paused
+    } else if !blockers.is_empty() {
+        AssignmentState::Throttled
     } else {
         AssignmentState::Running
     }
@@ -136,6 +134,10 @@ const fn reason_for(blockers: Blockers) -> Option<ReasonCode> {
         Some(ReasonCode::DisplayOff)
     } else if blockers.contains(Blocker::HostUnavailable) {
         Some(ReasonCode::HostUnavailable)
+    } else if blockers.contains(Blocker::UserPause) {
+        Some(ReasonCode::UserPause)
+    } else if blockers.contains(Blocker::FullscreenPolicy) {
+        Some(ReasonCode::FullscreenPolicy)
     } else if blockers.contains(Blocker::ThermalPolicy) {
         Some(ReasonCode::ThermalPolicy)
     } else if blockers.contains(Blocker::LowBattery) {
@@ -144,10 +146,6 @@ const fn reason_for(blockers: Blockers) -> Option<ReasonCode> {
         Some(ReasonCode::BatterySaver)
     } else if blockers.contains(Blocker::ExportContention) {
         Some(ReasonCode::ExportContention)
-    } else if blockers.contains(Blocker::FullscreenPolicy) {
-        Some(ReasonCode::FullscreenPolicy)
-    } else if blockers.contains(Blocker::UserPause) {
-        Some(ReasonCode::UserPause)
     } else {
         None
     }
