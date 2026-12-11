@@ -13,6 +13,8 @@ Font lookup is direct and substitution is disabled. A missing cmap entry returns
 `build_glyph_preview` rasterizes one supported scalar through the same glyph-table path and returns row-major 8-bit coverage plus its mean. Its state is `Available`, `Unavailable`, `Invisible`, or `MultiCell`; space remains `Available` with its real blank mask, and unavailable/multi-cell glyphs have no mask. No fallback/tofu mask is synthesized.
 
 The bounded `ascii-media::parse_ascii_clip` reader validates complete uncompressed v1 clips, including glyph entries through the shared strict-scalar predicate, frame index, payload ranges, CRC-32, glyph references, and decoded-memory bounds. Optional codecs remain rejected until enabled by v1 flags. Native/editor integration is still pending: there is no application/editor tree and the editor preview/coverage UI does not consume this API. Text export remains in separate draft PR #333 and must be stacked/merged for that dependent work.
+The complete-frame parser has separate deterministic regressions for adjacent payload ranges (accepted) and cross-frame payload aliasing (rejected). These protect the reader's non-overlap rule; they are not evidence of editor consumption.
+
 
 Each glyph is rasterized with pinned `fontdue 0.9.3` (default features disabled; `hashbrown` enabled, SIMD disabled), centered by advance width and positioned at the configured baseline, then clipped to the cell. Space remains a real measured blank mask. Bounds, coverage-weighted centroid, normalized mean coverage, and four gradient-orientation energy bins come from the resulting mask. The immutable table sorts by measured coverage, then font glyph index, then Unicode scalar.
 
@@ -31,6 +33,8 @@ Version one enforces that repertoire at construction: C0/C1 controls, bidi forma
 - Focused command: `cargo test --locked -p ascii-convert --test repertoire` — 10 tests passed, including all 256 Braille dot patterns at 8×12 and 10×15, complete preset font availability, block alignment/coverage, strict rejections, preview-mask identity, and missing/invisible states.
 - Workspace command: `cargo test --locked --workspace --all-targets` — 165 tests passed across 13 suites in `ascii-core`, `ascii-convert`, and `ascii-media`.
 - Quality commands: `cargo fmt --all -- --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` — passed.
+- Cross-frame payload range regression: `cargo test --locked -p ascii-media --test clip_reader accepts_adjacent_frame_payloads_and_rejects_cross_frame_aliasing` covers valid adjacent frame ranges and rejects aliased payloads.
+
 - Executable smoke: a temporary offline path-dependent binary asserted actual `A` preview-mask equality, blank space preservation, and `C` unavailable status. Output: `preview smoke passed: A=Available coverage=Some(0.21764706), space=Available, C=Unavailable`.
 - Fixture/config evidence (source-generated, rights-cleared, no downloaded assets): `crates/ascii-convert/tests/support/repertoire_font.rs` SHA-256 `5a9e260b31c2f43eacb758d1bedf2fcb1e5c16289ebabf9faeb3bfe637731868`; `crates/ascii-convert/tests/repertoire.rs` SHA-256 `ff80d09fa511f84a84fa662843382424f530facee9257788662488c1414b2228`.
 
