@@ -1480,13 +1480,7 @@ impl WindowsHost {
             // Bound the age of the WTS observation conservatively, not the time elapsed
             // since the desktop check completed.
             self.last_session_check = Some(started_at);
-            if matches!(
-                notifications.lock_feed(self.started_at),
-                Some(FeedEvent::SessionLock {
-                    state: SessionLockState::Locked,
-                    ..
-                })
-            ) {
+            if notifications.lock_blocks_resume() {
                 Err(WindowsHostError::SessionUnavailable)
             } else {
                 require_active_session(active(), input_desktop)
@@ -1998,6 +1992,45 @@ mod tests {
             cancellation,
         )))
         .expect("requires an active default desktop and compatible GPU")
+    }
+
+    #[test]
+    #[ignore = "requires compatible Explorer placement and GPU; creates visible wallpaper briefly"]
+    fn session_lease_lock_survives_disconnect_until_unlock() {
+        let mut host = native_host();
+        let display = *host.display_snapshot().iter().next().unwrap();
+        let old = host.attach(&display).unwrap();
+        let controller = host.controller.as_ref().unwrap();
+        native::send_test_session_lock(controller, true);
+        native::send_test_session_reconnect(controller);
+        assert_eq!(
+            host.check_session(SessionCheck::Fresh),
+            Err(WindowsHostError::SessionUnavailable)
+        );
+        assert_eq!(host.leases.active_count(), 0);
+        assert!(host.surfaces.iter().all(Option::is_none));
+        assert!(host.events.drain().iter().any(
+            |event| matches!(event, HostEvent::SurfaceRetired { lease, .. } if *lease == old)
+        ));
+        assert_eq!(
+            host.check_session_with(
+                SessionCheck::Fresh,
+                Instant::now,
+                native::session_notifications,
+                || panic!("a known lock must block even an active WTS session"),
+                || panic!("a known lock must block even the default desktop"),
+            ),
+            Err(WindowsHostError::SessionUnavailable)
+        );
+        native::send_test_session_lock(host.controller.as_ref().unwrap(), false);
+        host.check_session_with(
+            SessionCheck::Fresh,
+            Instant::now,
+            native::session_notifications,
+            || Ok(true),
+            || Ok(true),
+        )
+        .unwrap();
     }
 
     #[test]
