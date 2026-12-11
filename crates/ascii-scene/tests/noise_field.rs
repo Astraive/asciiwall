@@ -111,6 +111,92 @@ fn render(
     }
     runtime.frame().to_vec()
 }
+// Independent, deliberately direct implementation of the v2 field specification.
+// Seed derivation and glyph ordering are SCN-001/FNT inputs, not noise internals.
+fn reference_preset_cells(config: NoiseFieldConfig, terrain: Option<TerrainControls>) -> Vec<char> {
+    fn lattice(seed: u64, x: u16, y: u16) -> i64 {
+        let mut value = seed
+            ^ u64::from(x).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ u64::from(y).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((value ^ (value >> 31)) >> 48) as i64
+    }
+    fn weight(fraction: u16) -> i64 {
+        let f = i64::from(fraction);
+        let square = f * f / 65_535;
+        let cube = square * f / 65_535;
+        cube * (3 * 65_535 - 2 * f) / 65_535
+    }
+    fn interpolate(left: i64, right: i64, fraction: u16) -> i64 {
+        left + (right - left) * weight(fraction) / 65_535
+    }
+    // Exact boundary vectors, independently derived from the integer formulas.
+    assert_eq!(lattice(0, 0, 0), 0);
+    assert_eq!(weight(0), 0);
+    assert_eq!(weight(32_768), 16_383);
+    assert_eq!(weight(u16::MAX), 65_535);
+    assert_eq!(interpolate(100, 500, 0), 100);
+    assert_eq!(interpolate(100, 500, u16::MAX), 500);
+    assert_eq!(interpolate(0, 65_535, 32_768), 16_383);
+    assert_eq!(u16::MAX.wrapping_add(1), 0);
+
+    let node = "builtin.noise-field.default";
+    let seed = match terrain {
+        Some(controls) => {
+            ascii_scene::derive_effect_seed(1, node, "terrain").unwrap()
+                ^ u64::from(controls.seed())
+        }
+        None => ascii_scene::derive_node_seed(1, node).unwrap(),
+    };
+    let table = fixture();
+    assert_eq!(
+        fixture_hash(&table),
+        "4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0"
+    );
+    let glyphs = [' ', 'A', 'B'];
+    assert_eq!(
+        table
+            .glyphs()
+            .iter()
+            .map(|glyph| glyph.character())
+            .collect::<Vec<_>>(),
+        glyphs
+    );
+    let phase = 600_u64 * u64::from(config.speed_q16()) / 60;
+    let mut cells = Vec::with_capacity(32 * 16);
+    for row in 0_u64..16 {
+        for column in 0_u64..32 {
+            let x = (column * (1_u64 << 32) / u64::from(config.scale_q16())) as u32;
+            let y = ((row * (1_u64 << 32) / u64::from(config.scale_q16())) as u32)
+                .wrapping_add(phase as u32);
+            let x0 = (x >> 16) as u16;
+            let y0 = (y >> 16) as u16;
+            let top = interpolate(
+                lattice(seed, x0, y0),
+                lattice(seed, x0.wrapping_add(1), y0),
+                x as u16,
+            );
+            let bottom = interpolate(
+                lattice(seed, x0, y0.wrapping_add(1)),
+                lattice(seed, x0.wrapping_add(1), y0.wrapping_add(1)),
+                x as u16,
+            );
+            let value = interpolate(top, bottom, y as u16) as u32;
+            let index = match terrain {
+                Some(controls)
+                    if value % controls.contour_spacing_q16()
+                        < controls.contour_spacing_q16().min(1_311) =>
+                {
+                    0
+                }
+                _ => value as usize * (glyphs.len() - 1) / 65_535,
+            };
+            cells.push(glyphs[index]);
+        }
+    }
+    cells
+}
 #[test]
 fn seeded_presets_repeat_and_parameters_stay_exact_v1() {
     assert!(NOISE_ALGORITHM.contains("v2"));
@@ -130,11 +216,11 @@ fn seeded_presets_repeat_and_parameters_stay_exact_v1() {
         ["cloud", "fine-noise", "terrain"]
     );
     let expected = [
-        ("cloud", 0x9589_0574_32bb_37a3),
-        ("fine-noise", 0xaa69_94c4_fd36_aeed),
-        ("terrain", 0xcc60_df6d_b371_e31f),
+        ("cloud", 0x9589_0574_32bb_37a3, 0x5c0c_1617_6fa6_0b0d),
+        ("fine-noise", 0xaa69_94c4_fd36_aeed, 0xc5dc_ca7a_4a33_1b7b),
+        ("terrain", 0xcc60_df6d_b371_e31f, 0x5741_de79_3006_e349),
     ];
-    for (preset, (expected_name, expected_config)) in
+    for (preset, (expected_name, expected_config, expected_cells)) in
         NOISE_FIELD_PRESETS.iter().zip(expected)
     {
         assert_eq!(preset.name, expected_name, "preset order/name changed");
@@ -155,10 +241,18 @@ fn seeded_presets_repeat_and_parameters_stay_exact_v1() {
             "noise preset={} configuration golden changed",
             preset.name
         );
-        println!(
-            "v2 noise preset={} cell hash={:016x}",
-            preset.name,
-            hash(&cells)
+        let reference = reference_preset_cells(preset.config, terrain);
+        assert_eq!(hash(&reference), expected_cells, "reference {}", preset.name);
+        assert_eq!(
+            cells, reference,
+            "noise preset={} differs from reference",
+            preset.name
+        );
+        assert_eq!(
+            hash(&cells),
+            expected_cells,
+            "noise preset={} cell golden changed",
+            preset.name
         );
         assert_eq!(
             cells,
