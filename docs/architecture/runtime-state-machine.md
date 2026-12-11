@@ -20,9 +20,12 @@ Activation is validate, prepare a safe first frame, attach it hidden/ready, then
 
 Snapshots expose state, generation, active assignment identity, independent fixed-size blockers, and bounded `ReasonCode` values only. They retain no paths, window titles, input history, or arbitrary host error text. Blockers independently map policy pause, resource throttling, and session/display/host suspension.
 
-`SwitchTransition::UserRequested` permits a host's configured user wallpaper-switch behavior; immediate startup/recovery replacement and `StopKind::Security`/`Forced` are separate paths. Stop invalidates in-flight work before detach acknowledgement and releases the active resource on completion. No native detach or animation is implemented here. The workspace has no desktop/CLI app consumer yet; consumers can inspect the snapshot API once that surface exists.
+`SwitchTransition::UserRequested` permits a host's configured user wallpaper-switch behavior; immediate startup/recovery replacement and `StopKind::Security`/`Forced` are separate paths. Stop invalidates in-flight work before detach acknowledgement and releases the active resource on completion. No native detach or animation is implemented here.
 
 While `Stopping`, `request` rejects new assignments without advancing the generation or changing the stop reason/token, so the authorized detach acknowledgement remains valid.
+An in-flight user stop can be superseded by a security or forced stop. Once a security or forced stop is active, later stop requests return its unchanged token instead of replacing its reason or invalidating its detach acknowledgement. An acknowledgement for the superseded user stop does not detach.
+
+The Windows desktop runner and standalone conversion CLI do not yet consume these snapshots. The WPH-002 Apply owner must drive the controller with native lifecycle facts and feed the desktop status view from the same snapshot that the CLI queries through authenticated per-session IPC (SEC-001). The CLI must report an unavailable owner explicitly rather than construct a fresh controller and report its initial state.
 
 
 ## Pause reasons are a set, not one boolean
