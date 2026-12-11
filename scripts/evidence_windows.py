@@ -30,12 +30,14 @@ if os.name != "nt":
 # https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes
 _FILE_LIST_DIRECTORY = 0x0001
 _FILE_READ_DATA = 0x0001
+_FILE_WRITE_DATA = 0x0002
 _FILE_READ_ATTRIBUTES = 0x0080
 _DELETE = 0x00010000
 _SYNCHRONIZE = 0x00100000
 _FILE_SHARE_READ = 0x00000001
 _FILE_SHARE_WRITE = 0x00000002
 _FILE_OPEN = 1
+_FILE_CREATE = 2
 _FILE_DIRECTORY_FILE = 0x00000001
 _FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020
 _FILE_NON_DIRECTORY_FILE = 0x00000040
@@ -138,6 +140,10 @@ _ReadFile = _kernel32.ReadFile
 _ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
                       ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
 _ReadFile.restype = wintypes.BOOL
+_WriteFile = _kernel32.WriteFile
+_WriteFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+                       ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+_WriteFile.restype = wintypes.BOOL
 _NtCreateFile = _ntdll.NtCreateFile
 _NtCreateFile.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD, ctypes.POINTER(_ObjectAttributes),
                           ctypes.POINTER(_IoStatusBlock), ctypes.c_void_p, wintypes.ULONG, wintypes.ULONG,
@@ -234,7 +240,8 @@ def _component(name: str) -> bytes:
     return encoded
 
 
-def _open_relative(parent: int, name: str, *, directory: bool, for_delete: bool = False) -> int:
+def _open_relative(parent: int, name: str, *, directory: bool, for_delete: bool = False,
+                   create: bool = False) -> int:
     encoded = _component(name)
     buffer = ctypes.create_string_buffer(encoded, len(encoded) + 2)
     string = _UnicodeString(len(encoded), len(encoded) + 2, ctypes.addressof(buffer))
@@ -243,15 +250,15 @@ def _open_relative(parent: int, name: str, *, directory: bool, for_delete: bool 
     handle = wintypes.HANDLE()
     status_block = _IoStatusBlock()
     access = _FILE_READ_ATTRIBUTES | _SYNCHRONIZE
-    access |= _FILE_LIST_DIRECTORY if directory else _FILE_READ_DATA
+    access |= _FILE_LIST_DIRECTORY if directory else (_FILE_WRITE_DATA if create else _FILE_READ_DATA)
     if for_delete:
         access |= _DELETE
     # Keep directory mutation sharing compatible with child operations;
     # names() is explicitly an observed multi-call enumeration, not a snapshot.
-    share = _FILE_SHARE_READ | (_FILE_SHARE_WRITE if directory else 0)
+    share = 0 if create else _FILE_SHARE_READ | (_FILE_SHARE_WRITE if directory else 0)
     options = _FILE_SYNCHRONOUS_IO_NONALERT | (_FILE_DIRECTORY_FILE if directory else _FILE_NON_DIRECTORY_FILE)
     status = _NtCreateFile(ctypes.byref(handle), access, ctypes.byref(attributes), ctypes.byref(status_block),
-                           None, 0, share, _FILE_OPEN, options, None, 0)
+                           None, 0, share, _FILE_CREATE if create else _FILE_OPEN, options, None, 0)
     if status < 0:
         raise _error(_RtlNtStatusToDosError(status))
     try:
@@ -466,6 +473,25 @@ class Directory:
         except BaseException as primary:
             _close_preserving(handle, primary)
             raise
+
+    def write_new(self, name: str, content: bytes) -> None:
+        """Exclusively create an archive entry relative to the pinned directory."""
+        handle = _open_relative(self._get_handle(), name, directory=False, create=True)
+        try:
+            buffer = ctypes.create_string_buffer(content, len(content))
+            offset = 0
+            while offset < len(content):
+                written = wintypes.DWORD()
+                if not _WriteFile(handle, ctypes.byref(buffer, offset), len(content) - offset,
+                                  ctypes.byref(written), None):
+                    raise _error()
+                if not 0 < written.value <= len(content) - offset:
+                    raise _unsafe()
+                offset += written.value
+        except BaseException as primary:
+            _close_preserving(handle, primary)
+            raise
+        _close(handle)
 
     def names(self, limit: int) -> list[str]:
         """Enumerate bounded observed names through the pinned directory handle.
