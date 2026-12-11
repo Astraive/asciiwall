@@ -21,6 +21,9 @@ impl CliError {
     pub fn capability(message: &'static str) -> Self {
         Self::new(4, "cli.capability-unavailable", "capability", message)
     }
+    pub fn graphics(message: &'static str) -> Self {
+        Self::new(7, "cli.graphics", "graphics", message)
+    }
 
     pub fn permission(message: &'static str) -> Self {
         Self::new(5, "cli.permission-denied", "permission", message)

@@ -15,6 +15,7 @@ use std::io::{self, Write};
 #[cfg(windows)]
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Parser, error::ErrorKind};
 
@@ -22,11 +23,15 @@ use arguments::{AnsiPalette, Cli, Color, Command, Format, Matcher};
 use diagnostic::{CliError, print_error, print_help};
 
 use ascii_convert::{
-    ColorNormalizationError, DensityConversionError, GlyphConfig, NormalizedRasterResources,
+    ColorNormalizationError, DensityConversionError, GlyphConfig, GlyphTable,
+    NormalizedRasterResources,
 };
 use ascii_core::{Budget, CancellationToken, Error, GlyphFailureReason};
 use ascii_media::{DecodeLimits, DecodeResources, decode_image};
-use ascii_render::{AnsiColorMode, ExportError, ExportTarget, export};
+use ascii_render::{
+    AnsiColorMode, DeviceStatus, Error as RenderError, ExportError, ExportTarget, PngExportError,
+    Renderer, export,
+};
 #[cfg(windows)]
 use font::load_glyph_table_with_repertoire_from_file;
 use font::{FontLoadError, load_glyph_table_with_repertoire, open_regular_input_file};
@@ -320,12 +325,6 @@ fn execute(
         )
         .into());
     }
-    if format == Format::Png {
-        return Err(CliError::capability(
-            "PNG still export requires the shared renderer's PNG export provider",
-        )
-        .into());
-    }
     if cancellation.is_cancelled() {
         return Err(CliError::cancelled("conversion was cancelled").into());
     }
@@ -333,7 +332,13 @@ fn execute(
     let font_path = request.font.as_deref().ok_or_else(|| {
         CliError::capability("no built-in font is available; select a local font with --font")
     })?;
-    let budget = Budget::new(8_000_000, 64_000_000, 16_000_000);
+    // PNG readback and scanline encoding have a larger fixed-work footprint than text/ANSI.
+    let max_work_units = if format == Format::Png {
+        160_000_000
+    } else {
+        16_000_000
+    };
+    let budget = Budget::new(8_000_000, 64_000_000, max_work_units);
     let normalized_raster_resources = NormalizedRasterResources::new(budget.max_raster_bytes());
     let geometry = GlyphConfig::new(8.0, 8, 12, 9)
         .map_err(|_| CliError::validation("configured font geometry is invalid"))?;
@@ -407,6 +412,69 @@ fn execute(
         cancellation,
     )
     .map_err(density_error)?;
+    if format == Format::Png {
+        progress(verbose, "rendering PNG output");
+        let mut renderer = create_png_renderer(Arc::new(glyphs), budget, cancellation)?;
+        if request.output.as_os_str() == OsStr::new("-") {
+            renderer
+                .write_png(converted.frame(), &mut *stdout)
+                .map_err(png_export_error)?;
+        } else {
+            let mut render_failure = None;
+            #[cfg(windows)]
+            let publish_result = if offline {
+                let prepared = offline_io
+                    .as_ref()
+                    .and_then(|prepared| prepared.output.as_ref())
+                    .ok_or_else(offline_path_error)?;
+                prepared.publish(request.overwrite, cancellation, |file| {
+                    renderer
+                        .write_png(converted.frame(), file)
+                        .map_err(|error| {
+                            render_failure = Some(png_export_error(error));
+                            io::Error::other("PNG export failed")
+                        })
+                })
+            } else {
+                output::publish_file(&request.output, request.overwrite, cancellation, |file| {
+                    renderer
+                        .write_png(converted.frame(), file)
+                        .map_err(|error| {
+                            render_failure = Some(png_export_error(error));
+                            io::Error::other("PNG export failed")
+                        })
+                })
+            };
+            #[cfg(not(windows))]
+            let publish_result =
+                output::publish_file(&request.output, request.overwrite, cancellation, |file| {
+                    renderer
+                        .write_png(converted.frame(), file)
+                        .map_err(|error| {
+                            render_failure = Some(png_export_error(error));
+                            io::Error::other("PNG export failed")
+                        })
+                });
+            if let Some(error) = render_failure {
+                return Err(error.into());
+            }
+            publish_result.map_err(publish_error)?;
+        }
+        report_success(
+            SuccessReport {
+                json,
+                quiet,
+                verbose,
+                format,
+                columns: converted.frame().size().columns(),
+                rows: converted.frame().size().rows(),
+                loss_notice: "PNG output rasterizes the rendered glyph grid.",
+            },
+            |status| write_success_status(stdout, status),
+        )
+        .map_err(ExecutionError::SuccessStatus)?;
+        return Ok(());
+    }
 
     progress(verbose, "serializing terminal output");
     let target = match format {
@@ -418,13 +486,9 @@ fn execute(
                 AnsiPalette::Truecolor => AnsiColorMode::TrueColor,
             },
         ),
-        Format::Png => {
-            return Err(CliError::capability(
-                "PNG still export requires the shared renderer's PNG export provider",
-            )
-            .into());
-        }
+        Format::Png => unreachable!("PNG was handled above"),
     };
+
     let exported =
         export(converted.frame(), &glyphs, target, &budget, cancellation).map_err(export_error)?;
     let bytes = exported.bytes();
@@ -469,6 +533,66 @@ fn execute(
     Ok(())
 }
 
+fn create_png_renderer<'a>(
+    glyphs: Arc<GlyphTable>,
+    budget: Budget,
+    cancellation: &'a CancellationToken,
+) -> Result<Renderer<'a>, CliError> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+    }))
+    .ok_or_else(|| CliError::capability("no offscreen graphics adapter is available"))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(
+        &wgpu::DeviceDescriptor {
+            label: Some("AsciiWall CLI offscreen PNG renderer"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_defaults(),
+        },
+        None,
+    ))
+    .map_err(|_| CliError::capability("offscreen graphics device creation is unavailable"))?;
+    let status = DeviceStatus::new();
+    let lost_status = status.clone();
+    device.set_device_lost_callback(move |_, _| lost_status.mark_lost());
+    let gpu_error_status = status.clone();
+    device.on_uncaptured_error(Box::new(move |error| match error {
+        wgpu::Error::OutOfMemory { .. } => gpu_error_status.mark_out_of_memory(),
+        wgpu::Error::Validation { .. } => gpu_error_status.mark_failed(),
+    }));
+    Ok(Renderer::new_borrowed(
+        Arc::new(device),
+        Arc::new(queue),
+        glyphs,
+        budget,
+        cancellation,
+        status,
+    ))
+}
+
+fn png_export_error(error: PngExportError) -> CliError {
+    match error {
+        PngExportError::Render(RenderError::Core(error)) => core_error(error),
+        PngExportError::Render(RenderError::DeviceLimit(_)) => {
+            CliError::resource("PNG export exceeds graphics device limits")
+        }
+        PngExportError::Render(RenderError::OutOfMemory) => {
+            CliError::resource("PNG export exceeds available graphics memory")
+        }
+        PngExportError::Render(RenderError::UnsupportedTarget)
+        | PngExportError::DeviceLost
+        | PngExportError::Readback
+        | PngExportError::DeviceFailure => {
+            CliError::graphics("offscreen PNG graphics operation failed")
+        }
+        PngExportError::NonOpaqueBackground => {
+            CliError::validation("PNG export requires opaque cell backgrounds")
+        }
+        PngExportError::Encode(_) => CliError::io("cannot write PNG output"),
+    }
+}
 fn publish_stdout(
     bytes: &[u8],
     cancellation: &CancellationToken,

@@ -131,6 +131,7 @@ version = "0.1.0"
 dependencies = [
  "ascii-convert",
  "ascii-core",
+ "png",
  "pollster",
  "sha2",
  "wgpu",
@@ -168,8 +169,11 @@ dependencies = [
  "clap",
  "ctrlc",
  "libc",
+ "png",
+ "pollster",
  "serde_json",
  "tempfile",
+ "wgpu",
 ]
 
 [[package]]

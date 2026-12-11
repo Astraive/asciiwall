@@ -1,5 +1,6 @@
 //! Validated, bounded wgpu glyph-atlas presentation.
 
+use std::ops::Deref;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -11,9 +12,10 @@ use ascii_core::{
     MalformedReason, validate_frame,
 };
 
+use crate::png_export::{ExportLayout, PngExportError};
 use crate::surface::{
     PresentOutcome, RecoverableReason, RenderTarget, SkippedReason, TargetKey, TargetKind,
-    cached_outcome, surface_error,
+    cached_outcome, invalidate_target_cache, surface_error,
 };
 
 /// Revision of the engine-owned shader, for evidence records.
@@ -53,10 +55,19 @@ impl std::fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-/// Host-updated device-loss signal. Install the host's wgpu lost callback with a clone of this
-/// value, and call `mark_lost`; the renderer does not replace the host's callback.
+/// Host-updated signals for device loss and uncaptured GPU errors.
+///
+/// Install the host's wgpu callbacks with clones of this value; the renderer does not replace them.
 #[derive(Clone, Debug, Default)]
-pub struct DeviceStatus(Arc<AtomicBool>);
+pub struct DeviceStatus(Arc<DeviceSignals>);
+
+#[derive(Debug, Default)]
+struct DeviceSignals {
+    lost: AtomicBool,
+    failed: AtomicBool,
+    out_of_memory: AtomicBool,
+}
+
 impl DeviceStatus {
     /// Creates a live device status.
     #[must_use]
@@ -65,12 +76,30 @@ impl DeviceStatus {
     }
     /// Permanently marks this device as lost. Use a new status for a replacement device.
     pub fn mark_lost(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.lost.store(true, Ordering::Release);
+    }
+    /// Marks an uncaptured GPU error. Subsequent offscreen exports fail instead of using bad data.
+    pub fn mark_failed(&self) {
+        self.0.failed.store(true, Ordering::Release);
+    }
+    /// Marks an out-of-memory error from the device's uncaptured-error callback.
+    pub fn mark_out_of_memory(&self) {
+        self.0.out_of_memory.store(true, Ordering::Release);
     }
     /// Returns whether loss has been signalled by the host.
     #[must_use]
     pub fn is_lost(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.lost.load(Ordering::Acquire)
+    }
+    /// Returns whether the device reported an uncaptured GPU error.
+    #[must_use]
+    pub fn has_failed(&self) -> bool {
+        self.0.failed.load(Ordering::Acquire)
+    }
+    /// Returns whether the device reported an out-of-memory error.
+    #[must_use]
+    pub fn has_out_of_memory(&self) -> bool {
+        self.0.out_of_memory.load(Ordering::Acquire)
     }
 }
 
@@ -307,17 +336,34 @@ struct InFlight {
     _atlas_staging: Option<wgpu::Buffer>,
 }
 
+enum CancellationSource<'a> {
+    Shared(Arc<CancellationToken>),
+    Borrowed(&'a CancellationToken),
+}
+
+impl<'a> Deref for CancellationSource<'a> {
+    type Target = CancellationToken;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Shared(token) => token,
+            Self::Borrowed(token) => token,
+        }
+    }
+}
+
 /// A renderer bound to one host-provided device, queue, immutable font table and budget.
 ///
 /// No device, surface, full-resolution intermediate target or readback is created here. At most
 /// one submission from this renderer is in flight: a subsequent changed scene waits for it before
-/// replacing resources or enqueueing more writes. The host must use the matching device/queue.
-pub struct Renderer {
+/// replacing resources or enqueueing more writes. The host must use the matching device/queue and
+/// install device-lost and uncaptured-error callbacks that update the supplied `DeviceStatus`.
+pub struct Renderer<'a> {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     table: Arc<GlyphTable>,
     budget: Budget,
-    cancellation: Arc<CancellationToken>,
+    cancellation: CancellationSource<'a>,
     status: DeviceStatus,
     atlas: Option<Atlas>,
     resources: Option<GpuResources>,
@@ -329,8 +375,11 @@ pub struct Renderer {
     stats: PresenterStats,
 }
 
-impl Renderer {
-    /// Creates a lazy renderer. Glyph tables and the device remain owned/shared by the host.
+impl Renderer<'static> {
+    /// Creates a lazy renderer sharing an owned cancellation token.
+    ///
+    /// Before rendering, install the device-lost and uncaptured-error callbacks with clones of
+    /// `status`; this constructor does not replace either callback.
     #[must_use]
     pub fn new(
         device: Arc<wgpu::Device>,
@@ -338,6 +387,49 @@ impl Renderer {
         table: Arc<GlyphTable>,
         budget: Budget,
         cancellation: Arc<CancellationToken>,
+        status: DeviceStatus,
+    ) -> Self {
+        Self::with_cancellation_source(
+            device,
+            queue,
+            table,
+            budget,
+            CancellationSource::Shared(cancellation),
+            status,
+        )
+    }
+}
+
+impl<'a> Renderer<'a> {
+    /// Creates a lazy renderer borrowing the caller's cancellation token.
+    ///
+    /// Before rendering, the host must install wgpu device-lost and uncaptured-error callbacks on
+    /// the device using clones of `status`; this constructor does not replace either callback.
+    #[must_use]
+    pub fn new_borrowed(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        table: Arc<GlyphTable>,
+        budget: Budget,
+        cancellation: &'a CancellationToken,
+        status: DeviceStatus,
+    ) -> Self {
+        Self::with_cancellation_source(
+            device,
+            queue,
+            table,
+            budget,
+            CancellationSource::Borrowed(cancellation),
+            status,
+        )
+    }
+
+    fn with_cancellation_source(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        table: Arc<GlyphTable>,
+        budget: Budget,
+        cancellation: CancellationSource<'a>,
         status: DeviceStatus,
     ) -> Self {
         Self {
@@ -360,7 +452,7 @@ impl Renderer {
 
     /// Forces the next valid presentation to redraw without discarding the atlas or cell buffer.
     pub fn invalidate(&mut self) {
-        self.last = None;
+        invalidate_target_cache(&mut self.last);
     }
     /// Returns cumulative API-level instrumentation.
     #[must_use]
@@ -368,6 +460,186 @@ impl Renderer {
         self.stats
     }
 
+    /// Renders an opaque density frame at its native grid size and writes an sRGB RGBA8 PNG.
+    ///
+    /// PNG export clears the cached target before and after drawing so the next host presentation
+    /// redraws even if a host target reuses the offscreen target's identity and revision.
+    /// This blocks for GPU completion and readback. A cancellation signal cannot interrupt a
+    /// driver/device wait, so this call has no bounded wall-time guarantee. It does not alter the
+    /// shared device's error scopes and requires no exclusive scope access. Budget checks cover
+    /// the renderer, offscreen attachment, padded readback, and encoder scratch, not output-writer
+    /// storage. On error or cancellation the writer may contain an incomplete PNG; discard it.
+    pub fn write_png(
+        &mut self,
+        frame: &AsciiFrame,
+        output: impl std::io::Write,
+    ) -> Result<(), PngExportError> {
+        self.invalidate();
+        let result = self.write_png_inner(frame, output);
+        self.invalidate();
+        result
+    }
+
+    fn write_png_inner(
+        &mut self,
+        frame: &AsciiFrame,
+        output: impl std::io::Write,
+    ) -> Result<(), PngExportError> {
+        if self.cancellation.is_cancelled() {
+            return Err(ascii_core::Error::Cancelled.into());
+        }
+        if self.status.is_lost() {
+            return Err(PngExportError::DeviceLost);
+        }
+        if self.status.has_out_of_memory() {
+            return Err(Error::OutOfMemory.into());
+        }
+        if self.status.has_failed() {
+            return Err(PngExportError::DeviceFailure);
+        }
+        let width = frame
+            .size()
+            .columns()
+            .checked_mul(self.table.cell_width())
+            .ok_or(ascii_core::Error::SizeOverflow)?;
+        let height = frame
+            .size()
+            .rows()
+            .checked_mul(self.table.cell_height())
+            .ok_or(ascii_core::Error::SizeOverflow)?;
+        let limits = self.device.limits();
+        let layout = ExportLayout::new(
+            width,
+            height,
+            frame.size().cell_count(),
+            &limits,
+            self.budget,
+        )?;
+        let glyph_count = u32::try_from(self.table.glyphs().len())
+            .map_err(|_| ascii_core::Error::SizeOverflow)?;
+        validate_frame(
+            frame,
+            GlyphTableId::new(*self.table.fingerprint()),
+            glyph_count,
+            &self.budget,
+            &self.cancellation,
+        )?;
+        plan(
+            PlanInput {
+                size: frame.size(),
+                glyph_count,
+                glyph_width: self.table.cell_width(),
+                glyph_height: self.table.cell_height(),
+                target_size: (width, height),
+            },
+            &limits,
+            &layout.render_budget,
+        )?;
+        for (index, cell) in frame.cells().iter().enumerate() {
+            if index.is_multiple_of(POLL_INTERVAL) && self.cancellation.is_cancelled() {
+                return Err(ascii_core::Error::Cancelled.into());
+            }
+            if cell.bg_srgba8()[3] != u8::MAX {
+                return Err(PngExportError::NonOpaqueBackground);
+            }
+        }
+        if self.cancellation.is_cancelled() {
+            return Err(ascii_core::Error::Cancelled.into());
+        }
+        if self.status.is_lost() {
+            return Err(PngExportError::DeviceLost);
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ascii PNG attachment"),
+            size: layout.extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ascii PNG readback"),
+            size: layout.readback_bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let target = RenderTarget::texture(&texture, 0, 0);
+        let outcome = self.present(frame, &target)?;
+        if outcome == PresentOutcome::Recoverable(RecoverableReason::DeviceLost) {
+            return Err(PngExportError::DeviceLost);
+        }
+        if !matches!(outcome, PresentOutcome::Presented { .. }) {
+            return Err(PngExportError::Readback);
+        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ascii PNG readback copy"),
+            });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::ImageCopyBuffer {
+                buffer: &readback,
+                layout: wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(layout.row_pitch),
+                    rows_per_image: Some(height),
+                },
+            },
+            layout.extent,
+        );
+        let submission = self.queue.submit(Some(encoder.finish()));
+        let mapped = readback.slice(..);
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        mapped.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        let _ = self
+            .device
+            .poll(wgpu::Maintain::WaitForSubmissionIndex(submission));
+        let Some(render_in_flight) = self.in_flight.take() else {
+            drop(texture);
+            return Err(self.device_failure());
+        };
+        drop(render_in_flight);
+        drop(texture);
+        match receiver.try_recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) | Err(_) => return Err(self.device_failure()),
+        }
+        if self.cancellation.is_cancelled() {
+            readback.unmap();
+            return Err(ascii_core::Error::Cancelled.into());
+        }
+        if self.status.is_lost() {
+            readback.unmap();
+            return Err(PngExportError::DeviceLost);
+        }
+        if self.status.has_out_of_memory() {
+            readback.unmap();
+            return Err(Error::OutOfMemory.into());
+        }
+        if self.status.has_failed() {
+            readback.unmap();
+            return Err(PngExportError::DeviceFailure);
+        }
+        let result = layout.encode(&mapped.get_mapped_range(), output, &self.cancellation);
+        readback.unmap();
+        result
+    }
+    fn device_failure(&self) -> PngExportError {
+        if self.status.is_lost() {
+            PngExportError::DeviceLost
+        } else if self.status.has_out_of_memory() {
+            Error::OutOfMemory.into()
+        } else if self.status.has_failed() {
+            PngExportError::DeviceFailure
+        } else {
+            PngExportError::Readback
+        }
+    }
     /// Validates and submits the baseline background and instanced-glyph passes.
     pub fn present(
         &mut self,

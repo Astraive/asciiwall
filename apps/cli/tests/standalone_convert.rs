@@ -801,13 +801,27 @@ fn shared_decoder_density_and_text_ansi_export_are_wired_end_to_end() {
         assert!(!message.contains('\x1b'));
         assert_eq!(fs::read(destination).unwrap(), b"preserve this output");
     }
+}
 
-    let png_path = dir.path().join("preserved output.png");
-    fs::write(&png_path, b"preserve this output").unwrap();
+#[test]
+#[ignore = "requires a working offscreen wgpu adapter; run explicitly on a GPU-enabled host"]
+fn cli_png_offscreen_output_decodes_to_visible_pixels() {
+    let dir = tempfile::tempdir().unwrap();
+    let source_path = dir.path().join("rights-cleared source image.png");
+    let font_path = dir.path().join("rights-cleared font.ttf");
+    let png_path = dir.path().join("offscreen output.png");
+    fs::write(&png_path, b"replace this output after complete render").unwrap();
+    fs::write(&source_path, RIGHTS_CLEARED_PNG).unwrap();
+    fs::write(&font_path, synthetic_font::synthetic_font(false)).unwrap();
+
     let png_output = run([
         OsStr::new("--quiet"),
         OsStr::new("convert"),
         source_path.as_os_str(),
+        OsStr::new("--columns"),
+        OsStr::new("12"),
+        OsStr::new("--charset"),
+        OsStr::new(" AB"),
         OsStr::new("--font"),
         font_path.as_os_str(),
         OsStr::new("--format"),
@@ -816,14 +830,138 @@ fn shared_decoder_density_and_text_ansi_export_are_wired_end_to_end() {
         png_path.as_os_str(),
         OsStr::new("--overwrite"),
     ]);
-    assert_eq!(status(&png_output), 4);
-    assert!(png_output.stdout.is_empty());
-    assert!(
-        String::from_utf8(png_output.stderr)
-            .unwrap()
-            .contains("PNG still export")
+    assert_eq!(
+        status(&png_output),
+        0,
+        "offscreen PNG test requires a working adapter: {}",
+        String::from_utf8_lossy(&png_output.stderr)
     );
-    assert_eq!(fs::read(&png_path).unwrap(), b"preserve this output");
+    let decoder = png::Decoder::new(std::io::BufReader::new(fs::File::open(&png_path).unwrap()));
+    let mut reader = decoder.read_info().unwrap();
+    assert_eq!((reader.info().width, reader.info().height), (96, 96));
+    assert_eq!(reader.info().color_type, png::ColorType::Rgba);
+    let mut pixels = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .expect("validated 96x96 RGBA PNG fits in a decoded output buffer")
+    ];
+    let frame = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!((frame.width, frame.height), (96, 96));
+    assert_eq!(frame.buffer_size(), pixels.len());
+    assert!(
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255),
+        "offscreen PNG should contain fully opaque pixels"
+    );
+    assert!(
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[..3] == [255, 255, 255]),
+        "offscreen PNG should contain visible glyph pixels"
+    );
+    assert!(
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[..3] == [0, 0, 0]),
+        "offscreen PNG should contain opaque cell backgrounds"
+    );
+
+    let limited_path = dir.path().join("preserved after PNG render preflight.png");
+    fs::write(&limited_path, b"preserve staged-render failure").unwrap();
+    let limited_output = run([
+        OsStr::new("--quiet"),
+        OsStr::new("convert"),
+        source_path.as_os_str(),
+        OsStr::new("--columns"),
+        OsStr::new("300"),
+        OsStr::new("--charset"),
+        OsStr::new(" AB"),
+        OsStr::new("--font"),
+        font_path.as_os_str(),
+        OsStr::new("--format"),
+        OsStr::new("png"),
+        OsStr::new("--output"),
+        limited_path.as_os_str(),
+        OsStr::new("--overwrite"),
+    ]);
+    assert_eq!(
+        status(&limited_output),
+        11,
+        "PNG render preflight should fail after destination staging: {}",
+        String::from_utf8_lossy(&limited_output.stderr)
+    );
+    assert_eq!(
+        fs::read(&limited_path).unwrap(),
+        b"preserve staged-render failure"
+    );
+}
+
+#[test]
+fn png_cli_decode_failure_preserves_existing_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let invalid_path = dir.path().join("invalid.png");
+    let font_path = dir.path().join("font.ttf");
+    let output_path = dir.path().join("existing.png");
+    fs::write(&invalid_path, b"not a PNG or JPEG").unwrap();
+    fs::write(&font_path, synthetic_font::synthetic_font(false)).unwrap();
+    fs::write(&output_path, b"preserve this output").unwrap();
+
+    let output = run([
+        OsStr::new("--quiet"),
+        OsStr::new("convert"),
+        invalid_path.as_os_str(),
+        OsStr::new("--font"),
+        font_path.as_os_str(),
+        OsStr::new("--columns"),
+        OsStr::new("12"),
+        OsStr::new("--charset"),
+        OsStr::new(" AB"),
+        OsStr::new("--format"),
+        OsStr::new("png"),
+        OsStr::new("--output"),
+        output_path.as_os_str(),
+        OsStr::new("--overwrite"),
+    ]);
+    assert_eq!(status(&output), 6);
+    assert_eq!(fs::read(&output_path).unwrap(), b"preserve this output");
+}
+
+#[test]
+fn png_cli_work_limit_failure_preserves_existing_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let source_path = dir.path().join("source.png");
+    let font_path = dir.path().join("font.ttf");
+    let output_path = dir.path().join("existing.png");
+    fs::write(&source_path, RIGHTS_CLEARED_PNG).unwrap();
+    fs::write(&font_path, synthetic_font::synthetic_font(false)).unwrap();
+    fs::write(&output_path, b"preserve this output").unwrap();
+
+    let output = run([
+        OsStr::new("--quiet"),
+        OsStr::new("convert"),
+        source_path.as_os_str(),
+        OsStr::new("--font"),
+        font_path.as_os_str(),
+        OsStr::new("--columns"),
+        OsStr::new("16384"),
+        OsStr::new("--charset"),
+        OsStr::new(" AB"),
+        OsStr::new("--format"),
+        OsStr::new("png"),
+        OsStr::new("--output"),
+        output_path.as_os_str(),
+        OsStr::new("--overwrite"),
+    ]);
+    assert_eq!(status(&output), 11);
+    assert_eq!(fs::read(&output_path).unwrap(), b"preserve this output");
 }
 
 #[test]

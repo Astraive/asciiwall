@@ -119,6 +119,10 @@ pub(crate) struct TargetKey {
     surface: bool,
 }
 
+pub(crate) fn invalidate_target_cache(cache: &mut Option<(TargetKey, ascii_core::GridSize)>) {
+    *cache = None;
+}
+
 // Host reports take precedence over a static-scene cache hit.
 pub(crate) fn cached_outcome(
     unchanged: bool,
@@ -126,7 +130,7 @@ pub(crate) fn cached_outcome(
     last: &mut Option<(TargetKey, ascii_core::GridSize)>,
 ) -> Option<PresentOutcome> {
     if let Some(reason) = surface_status {
-        *last = None;
+        invalidate_target_cache(last);
         Some(PresentOutcome::Recoverable(reason))
     } else if unchanged {
         Some(PresentOutcome::Skipped(SkippedReason::Unchanged))
@@ -148,6 +152,39 @@ pub(crate) fn surface_error(error: wgpu::SurfaceError) -> Result<PresentOutcome,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn png_target_cache_invalidation_prevents_identity_alias_skip() {
+        let key = TargetKey {
+            identity: 0,
+            revision: 0,
+            width: 8,
+            height: 12,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            surface: false,
+        };
+        let size = ascii_core::GridSize::new(1, 1);
+        let mut last = Some((key, size));
+        let unchanged_cells = true;
+        assert_eq!(
+            cached_outcome(
+                unchanged_cells && last == Some((key, size)),
+                None,
+                &mut last
+            ),
+            Some(PresentOutcome::Skipped(SkippedReason::Unchanged))
+        );
+
+        invalidate_target_cache(&mut last);
+        assert_eq!(
+            cached_outcome(
+                unchanged_cells && last == Some((key, size)),
+                None,
+                &mut last
+            ),
+            None
+        );
+    }
 
     #[test]
     fn reported_loss_wins_over_static_cache_and_recovery_requires_redraw() {

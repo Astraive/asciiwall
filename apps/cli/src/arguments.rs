@@ -70,14 +70,14 @@ pub struct ConvertArgs {
     /// (capability error, exit 4).
     #[arg(long, value_enum, default_value = "mono")]
     pub color: Color,
-    /// sRGB foreground for density matching, as RRGGBB (used by ANSI output).
+    /// sRGB foreground for density matching, as RRGGBB (used by ANSI and PNG output).
     #[arg(long, value_name = "RRGGBB")]
     pub foreground: Option<String>,
-    /// sRGB background for density matching, as RRGGBB (used by ANSI output).
+    /// sRGB background for density matching, as RRGGBB (used by ANSI and PNG output).
     #[arg(long, value_name = "RRGGBB")]
     pub background: Option<String>,
-    /// Output format; inferred from .txt, .ans/.ansi, or .png. PNG is recognized but
-    /// unavailable (capability error, exit 4).
+    /// Output format; inferred from .txt, .ans/.ansi, or .png. PNG rasterizes the density render
+    /// through the offscreen GPU renderer; unavailable adapters return a capability error.
     #[arg(long, value_enum)]
     pub format: Option<Format>,
     /// ANSI palette for ANSI output; defaults to truecolor. Valid only with ANSI output.
