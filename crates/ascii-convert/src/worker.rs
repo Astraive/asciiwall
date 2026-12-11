@@ -204,6 +204,9 @@ impl GenerationController {
     }
 
     /// Advances the active generation and returns its identity.
+    ///
+    /// Generation IDs never wrap. If the current ID is `u64::MAX`, this returns
+    /// [`Error::SizeOverflow`] and leaves the active generation unchanged.
     pub fn advance(&self) -> Result<u64, Error> {
         let mut current = self
             .current
@@ -483,6 +486,53 @@ mod tests {
             .check(&CancellationToken::new())
             .is_ok()
         );
+    }
+
+    #[test]
+    fn generation_exhaustion_never_wraps_or_leaks_worker_slots() {
+        let resources = ConversionResources::new(1024, NonZeroUsize::new(1).unwrap());
+        let generation = GenerationController::new(u64::MAX - 1);
+        let stale_job = JobExecution::begin(
+            Some(&resources),
+            Some(&generation),
+            u64::MAX - 1,
+            NonZeroUsize::new(1).unwrap(),
+            4,
+        )
+        .unwrap();
+
+        assert_eq!(generation.advance(), Ok(u64::MAX));
+        assert_eq!(
+            stale_job.check(&CancellationToken::new()),
+            Err(Error::Cancelled)
+        );
+        drop(stale_job);
+        assert_eq!(resources.active_workers(), 0);
+
+        let current_job = JobExecution::begin(
+            Some(&resources),
+            Some(&generation),
+            u64::MAX,
+            NonZeroUsize::new(1).unwrap(),
+            4,
+        )
+        .unwrap();
+        assert_eq!(generation.advance(), Err(Error::SizeOverflow));
+        assert_eq!(generation.current(), u64::MAX);
+        assert!(current_job.check(&CancellationToken::new()).is_ok());
+
+        let published = AtomicUsize::new(0);
+        assert!(!generation.publish_if_current(u64::MAX - 1, || {
+            published.store(1, Ordering::Release);
+        }));
+        assert_eq!(published.load(Ordering::Acquire), 0);
+        assert!(generation.publish_if_current(u64::MAX, || {
+            published.store(2, Ordering::Release);
+        }));
+        assert_eq!(published.load(Ordering::Acquire), 2);
+
+        drop(current_job);
+        assert_eq!(resources.active_workers(), 0);
     }
 
     #[test]
