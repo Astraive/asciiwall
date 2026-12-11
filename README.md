@@ -1,7 +1,6 @@
 # AsciiWall
 
-> **Project status:** **Research, architecture specification, and repository-infrastructure baseline (pre-implementation).**
-> There are **no compiled application binaries, Rust crates (`Cargo.toml`), installers, or published wallpaper packages** in this repository yet. All application features, CLI commands, and native platform integrations described in `docs/` are planned engineering specifications tracked for implementation.
+> **Project status:** A Rust workspace with engine crates under development. The research pack describes the proposed product; it is not evidence of a released desktop app, CLI, installer, published wallpaper package, or qualified native support.
 
 AsciiWall is a planned open-source, local-first, offline-capable desktop wallpaper application and CLI powered by an original Rust ASCII conversion, procedural scene, and `wgpu`/`egui` rendering engine. It is designed around **capability-aware native desktop adapters** (targeting Windows first, followed by independently gated macOS and named Linux X11, layer-shell Wayland, KDE Plasma, and GNOME adapters) and **declarative `.asciiwall` packages** without accounts, telemetry, hosted servers, or executable package code.
 
@@ -30,18 +29,17 @@ Start with the specification orientation, then inspect the planning and architec
 
 ## Current Repository Contents
 
-Only actual tracked documentation, policies, templates, hooks, and validation/configuration scripts live in this repository today:
+The repository contains the Rust workspace alongside the specification and contribution tooling:
 
 | Path | Current Contents |
 | --- | --- |
 | `LICENSE` | MIT License (`Copyright (c) 2026 Astraive`) |
+| `Cargo.toml`, `crates/` | Rust workspace and engine crates |
 | `docs/` | 100 original specification documents, 11 planning entrypoints, GitHub setup guide, and backlog validation/publication guides |
 | `scripts/` | `check-repository.py`, `check-conventions.py`, `check-powershell.ps1`, `validate-backlog.py`, `publish-issues.ps1`, `configure-github.ps1` |
 | `.github/` | Issue forms (`ISSUE_TEMPLATE/`), PR templates, `CODEOWNERS`, `release.yml`, `dependabot.yml`, `project-management/` static registries, CI workflows |
 | `.githooks/` | Read-only `pre-commit` / `commit-msg` hooks and opt-in `install.ps1` ([.githooks/README.md](.githooks/README.md)) |
 | Root files | `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `GOVERNANCE.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, `VERSIONING.md`, `.editorconfig`, `.gitattributes`, `.gitignore` |
-
-> **No fake scaffolds:** Rust crates, `Cargo.toml`, desktop binaries, bundled fonts, and media fixtures are not yet created; planned module layouts in [docs/architecture/repository-structure.md](docs/architecture/repository-structure.md) are introduced only as real implementation milestones execute.
 
 ---
 
