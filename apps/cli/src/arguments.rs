@@ -72,6 +72,9 @@ pub struct ConvertArgs {
     /// unavailable (capability error, exit 4).
     #[arg(long, value_enum)]
     pub format: Option<Format>,
+    /// ANSI palette for ANSI output; defaults to truecolor. Valid only with ANSI output.
+    #[arg(long, value_enum)]
+    pub ansi_palette: Option<AnsiPalette>,
     /// Replace an existing output only after a complete successful export.
     #[arg(long)]
     pub overwrite: bool,
@@ -87,6 +90,12 @@ pub enum Matcher {
 pub enum Color {
     Mono,
     Source,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum AnsiPalette {
+    Ansi16,
+    Ansi256,
+    Truecolor,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -238,6 +247,12 @@ impl ConvertArgs {
                 ));
             }
         };
+
+        if self.ansi_palette.is_some() && format != Format::Ansi {
+            return Err(CliError::usage(
+                "--ansi-palette is only valid with ANSI output",
+            ));
+        }
 
         let repertoire = GlyphRepertoire::new(&self.charset).map_err(|_| {
             CliError::validation("charset must contain unique supported single-cell glyphs")

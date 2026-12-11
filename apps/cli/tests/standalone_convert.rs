@@ -825,6 +825,62 @@ fn shared_decoder_density_and_text_ansi_export_are_wired_end_to_end() {
     );
     assert_eq!(fs::read(&png_path).unwrap(), b"preserve this output");
 }
+#[test]
+fn ansi_palette_option_selects_shared_export_palette() {
+    let dir = tempfile::tempdir().unwrap();
+    let source_path = dir.path().join("palette source.png");
+    let font_path = dir.path().join("palette font.ttf");
+    fs::write(&source_path, RIGHTS_CLEARED_PNG).unwrap();
+    fs::write(&font_path, synthetic_font::synthetic_font(false)).unwrap();
+
+    for (palette_name, palette) in [
+        ("ansi16", AnsiColorMode::Ansi16),
+        ("ansi256", AnsiColorMode::Ansi256),
+        ("truecolor", AnsiColorMode::TrueColor),
+    ] {
+        let output = run([
+            OsStr::new("convert"),
+            source_path.as_os_str(),
+            OsStr::new("--font"),
+            font_path.as_os_str(),
+            OsStr::new("--columns"),
+            OsStr::new("12"),
+            OsStr::new("--charset"),
+            OsStr::new(" AB"),
+            OsStr::new("--format"),
+            OsStr::new("ansi"),
+            OsStr::new("--ansi-palette"),
+            OsStr::new(palette_name),
+            OsStr::new("--output"),
+            OsStr::new("-"),
+            OsStr::new("--quiet"),
+        ]);
+        assert_eq!(status(&output), 0, "palette: {palette_name}");
+        assert_eq!(
+            output.stdout,
+            shared_engine_export(&source_path, &font_path, ExportTarget::Ansi(palette)),
+            "palette: {palette_name}"
+        );
+    }
+
+    let incompatible = run([
+        OsStr::new("convert"),
+        OsStr::new("unused.png"),
+        OsStr::new("--output"),
+        OsStr::new("-"),
+        OsStr::new("--format"),
+        OsStr::new("txt"),
+        OsStr::new("--ansi-palette"),
+        OsStr::new("ansi256"),
+    ]);
+    assert_eq!(status(&incompatible), 2);
+    assert!(incompatible.stdout.is_empty());
+    assert!(
+        String::from_utf8(incompatible.stderr)
+            .unwrap()
+            .contains("--ansi-palette is only valid with ANSI output")
+    );
+}
 
 #[test]
 fn explicit_font_failures_block_conversion_without_disclosure_or_overwrite() {

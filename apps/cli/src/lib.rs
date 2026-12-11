@@ -18,7 +18,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, error::ErrorKind};
 
-use arguments::{Cli, Color, Command, Format, Matcher};
+use arguments::{AnsiPalette, Cli, Color, Command, Format, Matcher};
 use diagnostic::{CliError, print_error, print_help};
 
 use ascii_convert::{
@@ -409,7 +409,13 @@ fn execute(
     progress(verbose, "serializing terminal output");
     let target = match format {
         Format::Txt => ExportTarget::Text,
-        Format::Ansi => ExportTarget::Ansi(AnsiColorMode::TrueColor),
+        Format::Ansi => ExportTarget::Ansi(
+            match request.ansi_palette.unwrap_or(AnsiPalette::Truecolor) {
+                AnsiPalette::Ansi16 => AnsiColorMode::Ansi16,
+                AnsiPalette::Ansi256 => AnsiColorMode::Ansi256,
+                AnsiPalette::Truecolor => AnsiColorMode::TrueColor,
+            },
+        ),
         Format::Png => {
             return Err(CliError::capability(
                 "PNG still export requires the shared renderer's PNG export provider",
@@ -713,6 +719,7 @@ mod tests {
             charset: " .".to_owned(),
             color: Color::Mono,
             format: Some(Format::Txt),
+            ansi_palette: None,
             overwrite: false,
         };
 
