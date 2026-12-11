@@ -104,7 +104,8 @@ fn pause_rate_change_seek_and_wall_clock_independence_rebase_without_drift() {
     assert_eq!(clock.deadline_for(2_010_001), Err(ClockError::Paused));
     clock.set_rate(rate(3, 2), MonoTime::from_nanos(90_000_000_000)).unwrap();
     clock.resume(MonoTime::from_nanos(100_000_000_000)).unwrap();
-    assert_eq!(clock.media_time_at(MonoTime::from_nanos(102_000_000_000)), Ok(2_012_990));
+    // (102s - 100s) × 1.5 = 3s = 3,000,000us; add the frozen 2,009,990us.
+    assert_eq!(clock.media_time_at(MonoTime::from_nanos(102_000_000_000)), Ok(5_009_990));
     clock.seek(9_000_000, MonoTime::from_nanos(103_000_000_000)).unwrap();
     assert_eq!(clock.media_time_at(MonoTime::from_nanos(103_000_000_000)), Ok(9_000_000));
     clock.rebase_discontinuity(50_000, MonoTime::from_nanos(104_000_000_000)).unwrap();
