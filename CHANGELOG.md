@@ -37,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added `ascii-config` for typed P/A/O/S settings authority, requested/effective snapshots, revision-checked batch writes, bounded canonical TOML, atomic persistence, and explicit repair and backup recovery. Fixed-seed property cases and synthetic v1→v2 fixtures cover parser and persistence failures, rollback, and override preservation. The [CFG-001 implementation boundary](docs/settings/validation-and-migrations.md#cfg-001-implementation-boundary) records the remaining integration and evidence gaps.
 - Added `ascii-package` draft v1 manifest/scene models, checked-in local Draft 2020-12 schemas, bounded schema-backed validation with duplicate-key rejection, declared-asset inventory reconciliation, portable-setting drift checks, exact fixtures, and package contract tests ([PKG-001](docs/package/manifest-schema.md)).
 - Added PKG-003's closed v1 scene registry, bounded semantic preflight for graph topology, settings, resources and capability feeds, and regression fixtures for activation decisions. The preflight remains data-only and adds no runtime executor or host sensor integration.
+- Added PKG-002 manifest semantic validation with portable path/reference checks, bounded package-inventory preflight, license-text evidence, and display-only author URL validation ([PKG-002](docs/package/manifest-schema.md)).
 
 ### Changed
 
