@@ -111,10 +111,7 @@ impl Blockers {
 }
 
 const fn state_for(blockers: Blockers) -> AssignmentState {
-    if blockers.contains(Blocker::SessionLocked)
-        || blockers.contains(Blocker::DisplayOff)
-        || blockers.contains(Blocker::HostUnavailable)
-    {
+    if hard_blocker_reason(blockers).is_some() {
         AssignmentState::Suspended
     } else if blockers.contains(Blocker::ThermalPolicy)
         || blockers.contains(Blocker::LowBattery)
@@ -130,12 +127,8 @@ const fn state_for(blockers: Blockers) -> AssignmentState {
 }
 
 const fn reason_for(blockers: Blockers) -> Option<ReasonCode> {
-    if blockers.contains(Blocker::SessionLocked) {
-        Some(ReasonCode::SessionLocked)
-    } else if blockers.contains(Blocker::DisplayOff) {
-        Some(ReasonCode::DisplayOff)
-    } else if blockers.contains(Blocker::HostUnavailable) {
-        Some(ReasonCode::HostUnavailable)
+    if let Some(reason) = hard_blocker_reason(blockers) {
+        Some(reason)
     } else if blockers.contains(Blocker::ThermalPolicy) {
         Some(ReasonCode::ThermalPolicy)
     } else if blockers.contains(Blocker::LowBattery) {
@@ -338,7 +331,8 @@ impl<A> AssignmentController<A> {
         self.active.as_ref()
     }
 
-    /// Validates before invalidating older work and returns a generation-tagged preparation job.
+    /// Rejects requests while stopping or hard-blocked without calling the host.
+    /// Otherwise, validates before invalidating older work and returning a preparation job.
     /// A failed validation leaves the existing active assignment and pending valid work untouched.
     pub fn request<H>(
         &mut self,
@@ -350,6 +344,9 @@ impl<A> AssignmentController<A> {
     {
         if self.state == AssignmentState::Stopping {
             return Err(ReasonCode::StopInProgress);
+        }
+        if let Some(reason) = hard_blocker_reason(self.blockers) {
+            return Err(reason);
         }
         let previous_state = self.state;
         let previous_reason = self.reason;
@@ -405,16 +402,6 @@ impl<A> AssignmentController<A> {
                 return CompletionOutcome::Failed(reason);
             }
         };
-        if let Some(reason) = hard_blocker_reason(self.blockers) {
-            self.state = if self.active.is_some() {
-                state_for(self.blockers)
-            } else {
-                AssignmentState::Unloaded
-            };
-            self.reason = Some(reason);
-            return CompletionOutcome::Failed(reason);
-        }
-
         match host.switch(self.active.as_ref(), attached, completion.transition) {
             Ok(active) => {
                 self.active = Some(active);
@@ -431,32 +418,41 @@ impl<A> AssignmentController<A> {
         }
     }
 
-    /// Tracks environment blockers and derives presentation state only for an active assignment.
+    /// Tracks blockers even during stop and detach without changing the stop reason.
+    /// Session lock, display off, and host loss immediately invalidate pending preparation.
     pub fn set_blocker(&mut self, blocker: Blocker, present: bool) {
-        if matches!(
-            self.state,
-            AssignmentState::Stopping | AssignmentState::Detached
-        ) {
-            return;
-        }
         if present {
             self.blockers.insert(blocker);
         } else {
             self.blockers.remove(blocker);
         }
-        if self.active.is_some() {
-            if matches!(
-                self.state,
-                AssignmentState::Running
-                    | AssignmentState::Paused
-                    | AssignmentState::Throttled
-                    | AssignmentState::Suspended
-            ) {
+
+        if (self.state == AssignmentState::Preparing
+            || (self.state == AssignmentState::Failed && self.active.is_some()))
+            && let Some(reason) = hard_blocker_reason(self.blockers)
+        {
+            if self.state == AssignmentState::Preparing {
+                self.generation = self.generation.checked_next().unwrap_or(self.generation);
+            }
+            self.state = if self.active.is_some() {
+                AssignmentState::Suspended
+            } else {
+                AssignmentState::Unloaded
+            };
+            self.reason = Some(reason);
+            return;
+        }
+
+        match self.state {
+            AssignmentState::Running
+            | AssignmentState::Paused
+            | AssignmentState::Throttled
+            | AssignmentState::Suspended => {
                 self.state = state_for(self.blockers);
                 self.reason = reason_for(self.blockers);
             }
-        } else if self.state == AssignmentState::Unloaded {
-            self.reason = reason_for(self.blockers);
+            AssignmentState::Unloaded => self.reason = reason_for(self.blockers),
+            _ => {}
         }
     }
 
@@ -472,7 +468,6 @@ impl<A> AssignmentController<A> {
         }
         self.generation = self.generation.checked_next().unwrap_or(self.generation);
         self.state = AssignmentState::Stopping;
-        self.blockers = Blockers::default();
         self.reason = Some(match kind {
             StopKind::User => ReasonCode::UserStop,
             StopKind::Security => ReasonCode::SecurityStop,
@@ -511,14 +506,13 @@ impl<A> AssignmentController<A> {
         })
     }
 
-    /// Returns a fully detached controller to its initial empty state.
+    /// Returns a fully detached controller to unloaded while retaining current blockers.
     pub fn reset_unloaded(&mut self) -> bool {
         if self.state != AssignmentState::Detached || self.active.is_some() {
             return false;
         }
         self.state = AssignmentState::Unloaded;
-        self.reason = None;
-        self.blockers = Blockers::default();
+        self.reason = reason_for(self.blockers);
         true
     }
 }
