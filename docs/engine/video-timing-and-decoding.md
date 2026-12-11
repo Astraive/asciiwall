@@ -20,8 +20,9 @@ Looping drains correctly and returns to the chosen loop start. A seamless-loop o
 
 ## Animated images
 
-`ascii-media::decode_animation` supports 8-bit APNG whose default PNG image is also the first
-animation frame, plus GIF89a/GIF87a animations. APNG partial rectangles are checked against the
+`ascii-media::decode_animation` supports 8-bit APNG, including a separate default PNG image,
+plus GIF89a/GIF87a animations. A separate default image is validated but does not seed the
+animation canvas. APNG partial rectangles are checked against the
 canvas; source/source-over blending and none/background/previous disposal are composed before
 publication, with PNG orientation applied once to the full canvas. GIF uses the pinned `gif` 0.14.0
 low-level decoder, checks every frame rectangle, preserves palette transparency, and composes
@@ -38,7 +39,7 @@ Encoded input, GIF per-frame decoder scratch, canvas, previous-rectangle restore
 full-canvas history are bounded by `DecodeLimits`, `Budget`, and `DecodeResources`; cancellation is
 checked between frames, compressed-input refills, and composition/normalization rows.
 
-GIF still-image decoding remains disabled. 16-bit and separate-default APNG, animated WebP, and all
+GIF still-image decoding remains disabled. 16-bit APNG, animated WebP, and all
 WebP pixel decoding remain disabled; WebP's pinned lossless meta-code can allocate unbounded Huffman
 groups outside the memory ledger. No CLI doctor/import surface exists yet, and the library API is
 not wired to application preview/export; those acceptance items remain open. Do not infer support
