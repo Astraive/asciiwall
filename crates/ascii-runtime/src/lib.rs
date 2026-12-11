@@ -42,6 +42,7 @@ pub mod pause;
 mod queues;
 mod raster_consumer;
 pub mod storage;
+pub mod clock;
 
 pub use assignment::{
     ApplyInput, AssignmentController, AssignmentHost, AssignmentSnapshot, AssignmentState, Blocker,
