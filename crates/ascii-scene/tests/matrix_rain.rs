@@ -157,17 +157,50 @@ fn fixed_seed_and_timeline_reproduce_matrix_cells_and_stay_in_grid() {
     );
 
     let edge_dimensions = SceneDimensions::new(1, 1).unwrap();
-    let mut bounded = runtime(
-        1,
-        edge_dimensions,
-        MatrixRainConfig::new(1.0, 10.0, 200, 0).unwrap(),
-        &glyphs,
-    );
-    for _ in 0..120 {
+    let edge_config = MatrixRainConfig::new(1.0, 10.0, 200, 0).unwrap();
+    let mut bounded = runtime(1, edge_dimensions, edge_config, &glyphs);
+    let mut bounded_replay = runtime(1, edge_dimensions, edge_config, &glyphs);
+    for _ in 0..600 {
         bounded
             .advance(Duration::from_nanos(16_666_667), &snapshots)
             .unwrap();
-        assert_eq!(bounded.frame().len(), 1);
+        bounded_replay
+            .advance(Duration::from_nanos(16_666_667), &snapshots)
+            .unwrap();
+        assert_eq!(bounded.frame(), bounded_replay.frame());
+        assert_eq!(bounded.frame().len(), edge_dimensions.cell_count());
+    }
+}
+
+#[test]
+fn each_preset_replays_a_bounded_600_step_timeline_without_feed() {
+    let glyphs = table();
+    let dimensions = SceneDimensions::new(32, 16).unwrap();
+    let snapshots = ascii_scene::ApprovedSnapshots::empty();
+
+    for preset in MATRIX_RAIN_PRESETS {
+        let mut first = runtime(0x0153, dimensions, preset.config, &glyphs);
+        let mut second = runtime(0x0153, dimensions, preset.config, &glyphs);
+        let estimate = first.resource_estimate();
+        assert!(estimate.total_bytes() <= 1_048_576);
+        assert!(estimate.work_units() <= 1_000_000);
+
+        for _ in 0..600 {
+            first
+                .advance(Duration::from_nanos(16_666_667), &snapshots)
+                .unwrap();
+            second
+                .advance(Duration::from_nanos(16_666_667), &snapshots)
+                .unwrap();
+            assert_eq!(first.frame(), second.frame(), "preset {}", preset.name);
+            assert_eq!(first.frame().len(), dimensions.cell_count());
+        }
+
+        if preset.motion == ascii_scene::PresetMotion::Static {
+            assert_eq!(first.simulation_step_count(), 0);
+        } else {
+            assert_eq!(first.simulation_step_count(), 600);
+        }
     }
 }
 
