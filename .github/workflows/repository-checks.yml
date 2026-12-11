@@ -86,6 +86,9 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Check QA-102 evidence result attribution
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 341 && matrix.os == 'ubuntu-latest'
+        run: python scripts/test_qa_102_ci_evidence.py
       - name: Install pinned Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       - name: Record installed compiler versions

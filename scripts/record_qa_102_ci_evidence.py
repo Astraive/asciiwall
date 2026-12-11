@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -54,6 +55,22 @@ def test_binary(target_dir: Path, target_name: str) -> Path:
         raise RuntimeError(f"expected one compiled {target_name} test executable, found {len(candidates)}")
     return candidates[0]
 
+def run_exact_test(binary: Path, name: str) -> str:
+    """Require an actual passing test, not libtest's successful zero-test exit."""
+    result = subprocess.run(
+        [str(binary), "--exact", name, "--color", "never"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0 or not re.search(
+        r"(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored;", result.stdout
+    ):
+        raise RuntimeError(f"expected exactly one passing test {name}: {result.stdout}\n{result.stderr}")
+    return result.stdout
+
+
 def require_env(name: str) -> str:
     value = os.environ.get(name)
     if not value:
@@ -86,6 +103,12 @@ def main() -> int:
     media_source_hash = sha256(MEDIA_SOURCE)
     ec010_fixture_hash = sha256(EC010_FIXTURE)
     ec009_source_hash = sha256(NOT_RUN_SOURCE)
+    test_logs = {}
+    for ec_id, names in CONVERT_TESTS.items():
+        test_logs[ec_id] = "".join(
+            run_exact_test(convert_binary, name) for name in names.split("; ")
+        )
+    test_logs["EC-010"] = run_exact_test(media_binary, EC010_TEST)
 
     records: list[dict[str, Any]] = []
     for ec_id, test_names in CONVERT_TESTS.items():
@@ -125,6 +148,8 @@ def main() -> int:
                 "source_hash": convert_source_hash,
                 "binary_hash": sha256(convert_binary),
                 "fixture_hash": fixture_hash,
+                "test_log": f"{ec_id.lower()}.log",
+                "test_log_sha256": sha256_text(test_logs[ec_id]),
                 "fixture_description": "Inline scenario fixture definitions in the hashed Rust test source; fixture digest binds the source hash and exact test name(s).",
             }
         )
@@ -165,6 +190,8 @@ def main() -> int:
             "source_hash": media_source_hash,
             "binary_hash": sha256(media_binary),
             "fixture_hash": ec010_fixture_hash,
+            "test_log": "ec-010.log",
+            "test_log_sha256": sha256_text(test_logs["EC-010"]),
             "fixture_description": "Persisted EC-010 JPEG fixture; fixture_hash is the SHA-256 of the exact checked-in bytes.",
         }
     )
@@ -237,6 +264,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="qa-102-evidence-") as temporary:
         staging = Path(temporary) / "artifact"
         staging.mkdir()
+        for ec_id, log in test_logs.items():
+            (staging / f"{ec_id.lower()}.log").write_text(log, encoding="utf-8", newline="")
         (staging / "run.json").write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         for index, record in enumerate(records):
             input_path = Path(temporary) / f"record-input-{index}.json"
