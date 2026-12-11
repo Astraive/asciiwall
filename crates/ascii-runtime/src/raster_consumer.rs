@@ -13,12 +13,14 @@ use std::mem::size_of;
 use std::vec::Vec;
 
 use ascii_convert::{
-    ConversionSettings, GlyphTable, GridSizing, LinearRgb, NormalizedRasterResources,
-    convert_density,
+    ColorFitError, ColorNormalizationError, ColorNormalizationWarning, ConversionSettings,
+    DensityConversion, DensityConversionError, FitTransform, GlyphTable, GridSizing, LinearRgb,
+    NormalizedRasterResources, PaletteError, SamplingIdentity, SamplingOptions,
+    convert_density_detailed, preflight_sampling,
 };
 use ascii_core::{
     AsciiFrame, Budget, CancellationToken, Error as CoreError, FrameMetadata, GlyphTableId,
-    RasterFrameView, validate_raster_frame,
+    MalformedReason, RasterFrameView, UnsupportedReason, validate_raster_frame,
 };
 
 use crate::{
@@ -40,6 +42,8 @@ pub enum RasterConsumerError {
     },
     /// Core raster validation or density conversion rejected the frame.
     Conversion(CoreError),
+    /// The consumer cannot retain and account for quality-patch buffers.
+    QualityPatchesUnsupported,
 }
 
 impl core::fmt::Display for RasterConsumerError {
@@ -54,6 +58,9 @@ impl core::fmt::Display for RasterConsumerError {
                 "published raster has {byte_length} bytes; consumer scratch bound is {max_bytes}"
             ),
             Self::Conversion(error) => write!(formatter, "raster conversion failed: {error}"),
+            Self::QualityPatchesUnsupported => {
+                formatter.write_str("raster consumer does not support retained quality patches")
+            }
         }
     }
 }
@@ -75,8 +82,8 @@ impl From<CoreError> for RasterConsumerError {
 /// A synchronous consumer with a fixed reusable raster-copy buffer.
 ///
 /// Construct it with the same [`ResourceBudget`] used by the handoff so its scratch bytes share
-/// the application's aggregate CPU-memory ceiling. The configured sizing and colors are fixed for
-/// the consumer lifetime; create a new consumer when those conversion settings change.
+/// the application's aggregate CPU-memory ceiling. Sizing and colors are fixed at construction;
+/// sampling policy can be changed with [`Self::set_sampling`].
 #[derive(Debug)]
 pub struct RasterToAsciiConsumer {
     resource_budget: ResourceBudget,
@@ -86,6 +93,7 @@ pub struct RasterToAsciiConsumer {
     sizing: GridSizing,
     foreground: LinearRgb,
     background: LinearRgb,
+    sampling: SamplingOptions,
     normalized_resources: NormalizedRasterResources,
 }
 
@@ -123,8 +131,27 @@ impl RasterToAsciiConsumer {
             sizing,
             foreground,
             background,
+            sampling: SamplingOptions::default(),
             normalized_resources,
         })
+    }
+
+    /// Selects shared fit and filter settings for received rasters.
+    ///
+    /// Quality patches are rejected because this process-local consumer does not retain or account
+    /// for their buffers. Rejected settings leave the existing policy and consumer resources intact.
+    pub fn set_sampling(&mut self, sampling: SamplingOptions) -> Result<(), RasterConsumerError> {
+        if sampling.patch().is_some() {
+            return Err(RasterConsumerError::QualityPatchesUnsupported);
+        }
+        self.sampling = sampling;
+        Ok(())
+    }
+
+    /// Returns the configured sampling policy.
+    #[must_use]
+    pub const fn sampling(&self) -> SamplingOptions {
+        self.sampling
     }
 
     /// Returns the configured maximum number of source bytes copied into scratch.
@@ -162,14 +189,14 @@ impl RasterToAsciiConsumer {
         let result = self.convert_lease(&lease, descriptor, glyphs, budget, cancellation);
 
         match result {
-            Ok((frame, output_permit)) => {
+            Ok((conversion, output_permit)) => {
                 token.acknowledge();
-                Ok(Some(ConvertedFrame {
-                    frame,
+                Ok(Some(ConvertedFrame::new(
+                    conversion,
                     descriptor,
-                    _lease: lease,
-                    _output_permit: output_permit,
-                }))
+                    lease,
+                    output_permit,
+                )))
             }
             Err(error) => {
                 token.acknowledge();
@@ -186,7 +213,7 @@ impl RasterToAsciiConsumer {
         glyphs: &GlyphTable,
         budget: &Budget,
         cancellation: &CancellationToken,
-    ) -> Result<(AsciiFrame, MemoryPermit), RasterConsumerError> {
+    ) -> Result<(DensityConversion, MemoryPermit), RasterConsumerError> {
         let byte_length =
             usize::try_from(descriptor.byte_length).map_err(|_| RuntimeError::MappingBounds)?;
         if byte_length > self.scratch_bound {
@@ -208,12 +235,44 @@ impl RasterToAsciiConsumer {
             })
             .map_err(RasterConsumerError::Runtime)??;
 
-        let output_grid = self.sizing.resolve(
-            descriptor.width,
-            descriptor.height,
-            glyphs.cell_width(),
-            glyphs.cell_height(),
-        )?;
+        let row_stride =
+            usize::try_from(descriptor.row_stride).map_err(|_| RuntimeError::MappingBounds)?;
+        let timestamp_us = i64::try_from(descriptor.media_timestamp_ns / 1_000)
+            .map_err(|_| RuntimeError::SizeOverflow)?;
+        let metadata = FrameMetadata::new(
+            GlyphTableId::new(*glyphs.fingerprint()),
+            descriptor.publication_id,
+            descriptor.generation,
+            timestamp_us,
+            0,
+        );
+        let settings = ConversionSettings::new(
+            self.sizing,
+            metadata,
+            cancellation,
+            self.foreground,
+            self.background,
+        )?
+        .with_sampling(self.sampling);
+
+        // Keep the aggregate CPU permit over preflight, raster validation, and conversion.
+        let _cpu_permit = self.resource_budget.try_acquire_cpu()?;
+        let output_grid = preflight_sampling(
+            RasterFrameView::new(
+                descriptor.width,
+                descriptor.height,
+                row_stride,
+                descriptor.format,
+                descriptor.color,
+                descriptor.orientation,
+                &self.scratch[..byte_length],
+            ),
+            glyphs,
+            &settings,
+            budget,
+        )
+        .map_err(map_density_conversion_error)?
+        .grid_size();
         let output_cells = usize::try_from(output_grid.columns())
             .map_err(|_| RuntimeError::SizeOverflow)?
             .checked_mul(
@@ -228,66 +287,106 @@ impl RasterToAsciiConsumer {
             0,
         ))?;
 
-        let row_stride =
-            usize::try_from(descriptor.row_stride).map_err(|_| RuntimeError::MappingBounds)?;
-        let input = RasterFrameView::new(
-            descriptor.width,
-            descriptor.height,
-            row_stride,
-            descriptor.format,
-            descriptor.color,
-            descriptor.orientation,
-            &self.scratch[..byte_length],
-        );
-        let timestamp_us = i64::try_from(descriptor.media_timestamp_ns / 1_000)
-            .map_err(|_| RuntimeError::SizeOverflow)?;
-        let metadata = FrameMetadata::new(
-            GlyphTableId::new(*glyphs.fingerprint()),
-            descriptor.publication_id,
-            descriptor.generation,
-            timestamp_us,
-            0,
-        );
-
-        // Keep the aggregate CPU permit over both checked raster validation and the real converter.
-        let _cpu_permit = self.resource_budget.try_acquire_cpu()?;
-        let validated = validate_raster_frame(input, budget, cancellation)?;
-        let settings = ConversionSettings::new(
-            self.sizing,
-            metadata,
+        let validated = validate_raster_frame(
+            RasterFrameView::new(
+                descriptor.width,
+                descriptor.height,
+                row_stride,
+                descriptor.format,
+                descriptor.color,
+                descriptor.orientation,
+                &self.scratch[..byte_length],
+            ),
+            budget,
             cancellation,
-            self.foreground,
-            self.background,
         )?;
-        let frame = convert_density(
+        let conversion = convert_density_detailed(
             validated.view(),
             glyphs,
             &settings,
             budget,
             &self.normalized_resources,
         )
-        .map_err(RasterConsumerError::Conversion)?;
-        Ok((frame, output_permit))
+        .map_err(map_density_conversion_error)?;
+        Ok((conversion, output_permit))
     }
 }
+fn map_density_conversion_error(error: DensityConversionError) -> RasterConsumerError {
+    let core = match error {
+        DensityConversionError::Core(error)
+        | DensityConversionError::ColorNormalization(ColorNormalizationError::Raster(error))
+        | DensityConversionError::ColorFit(ColorFitError::Core(error))
+        | DensityConversionError::ColorFit(ColorFitError::Palette(PaletteError::Core(error))) => {
+            error
+        }
+        DensityConversionError::ColorNormalization(ColorNormalizationError::UnsupportedColor(
+            _,
+        )) => CoreError::Unsupported(UnsupportedReason::ColorDescription),
+        DensityConversionError::ColorNormalization(ColorNormalizationError::InvalidSample(_))
+        | DensityConversionError::ColorFit(ColorFitError::InvalidPatch)
+        | DensityConversionError::ColorFit(ColorFitError::Palette(
+            PaletteError::InvalidDefinition,
+        )) => CoreError::Malformed(MalformedReason::InvalidConfiguration),
+    };
+    RasterConsumerError::Conversion(core)
+}
 
-/// An owned ASCII result that retains its acknowledged source lease and output permit.
+/// An owned ASCII result with its sampling geometry, acknowledged source lease, and output permit.
 ///
 /// Only borrowed access to the [`AsciiFrame`] is exposed: consuming or moving its owned cell buffer
 /// out of this wrapper would detach it from the runtime's output accounting.
 #[derive(Debug)]
 pub struct ConvertedFrame {
     frame: AsciiFrame,
+    transform: FitTransform,
+    sampling_identity: SamplingIdentity,
+    normalization_warning: Option<ColorNormalizationWarning>,
     descriptor: FrameDescriptor,
     _lease: FrameLease,
     _output_permit: MemoryPermit,
 }
 
 impl ConvertedFrame {
+    fn new(
+        conversion: DensityConversion,
+        descriptor: FrameDescriptor,
+        lease: FrameLease,
+        output_permit: MemoryPermit,
+    ) -> Self {
+        Self {
+            transform: conversion.transform(),
+            sampling_identity: conversion.sampling_identity(),
+            normalization_warning: conversion.normalization_warning(),
+            frame: conversion.into_frame(),
+            descriptor,
+            _lease: lease,
+            _output_permit: output_permit,
+        }
+    }
+
     /// Borrows the converted ASCII frame while its runtime output permit remains held.
     #[must_use]
     pub const fn frame(&self) -> &AsciiFrame {
         &self.frame
+    }
+
+    /// Returns the exact mapping used to sample this frame.
+    ///
+    /// Source coordinates are pixel edges after raster orientation normalization.
+    #[must_use]
+    pub const fn transform(&self) -> FitTransform {
+        self.transform
+    }
+
+    /// Returns the stable sampling identity, not a complete conversion cache key.
+    #[must_use]
+    pub const fn sampling_identity(&self) -> SamplingIdentity {
+        self.sampling_identity
+    }
+    /// Returns the explicit warning for unknown source color metadata, if any.
+    #[must_use]
+    pub const fn normalization_warning(&self) -> Option<ColorNormalizationWarning> {
+        self.normalization_warning
     }
 
     /// Returns the exact pool, generation, slot, and publication identity of the consumed raster.
@@ -311,12 +410,13 @@ mod tests {
         RuntimeError, SlotState,
     };
     use ascii_convert::{
-        GlyphConfig, GlyphRepertoire, GridSizing, LinearRgb, NormalizedRasterResources,
-        build_glyph_table,
+        ColorNormalizationWarning, ConversionSettings, CropRect, FitMode, GlyphConfig,
+        GlyphRepertoire, GridSizing, LinearRgb, NormalizedRasterResources, PatchDimensions,
+        SamplingFilter, SamplingOptions, build_glyph_table, preflight_sampling,
     };
     use ascii_core::{
-        AlphaMode, Budget, CancellationToken, ColorDescription, GlyphTableId, PixelFormat,
-        RasterOrientation,
+        AlphaMode, Budget, CancellationToken, ColorDescription, ColorPrimaries, FrameMetadata,
+        GlyphTableId, PixelFormat, RasterFrameView, RasterOrientation, TransferFunction,
     };
     use std::mem::size_of;
 
@@ -403,6 +503,71 @@ mod tests {
     }
 
     #[test]
+    fn returned_sampling_geometry_maps_output_to_source() {
+        let resources = resource_budget();
+        let handoff = BoundedHandoff::new(&resources, 9, 1, 3, 1, 1).unwrap();
+        let sizing = GridSizing::fixed_pixel_surface(17, 13);
+        let mut consumer = RasterToAsciiConsumer::new(
+            &resources,
+            3,
+            sizing,
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+            NormalizedRasterResources::new(1 << 20),
+        )
+        .unwrap();
+        let table = glyph_table();
+        let budget = core_budget();
+        let cancellation = CancellationToken::new();
+        let descriptor = submit_one(&handoff, 123_456_789, &[255, 255, 255]);
+        let settings = ConversionSettings::new(
+            sizing,
+            FrameMetadata::new(
+                GlyphTableId::new(*table.fingerprint()),
+                descriptor.publication_id,
+                descriptor.generation,
+                123_456,
+                0,
+            ),
+            &cancellation,
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+        )
+        .unwrap();
+        let expected = preflight_sampling(
+            RasterFrameView::new(
+                descriptor.width,
+                descriptor.height,
+                usize::try_from(descriptor.row_stride).unwrap(),
+                descriptor.format,
+                descriptor.color,
+                descriptor.orientation,
+                &[],
+            ),
+            &table,
+            &settings,
+            &budget,
+        )
+        .unwrap();
+        let output = consumer
+            .convert_next(&handoff, &table, &budget, &cancellation)
+            .unwrap()
+            .unwrap();
+        assert_output_is_bound(&output, descriptor, &table);
+        assert_eq!(output.sampling_identity(), expected.sampling_identity());
+        let transform = output.transform();
+        assert_eq!(transform, expected.transform());
+        assert_eq!(transform.display_dimensions(), (16, 12));
+        assert_eq!(
+            transform.map_display_to_source(5.0, 3.0),
+            Some((0.25, 0.25))
+        );
+        assert_eq!(transform.map_display_to_source(1.0, 6.0), None);
+        assert_eq!(transform.map_display_to_source(16.5, 6.0), None);
+        assert_eq!(transform.map_display_to_source(8.0, 12.5), None);
+    }
+
+    #[test]
     fn bounded_handoff_raster_is_copied_and_converted_with_identity_and_reused_scratch() {
         let resources = resource_budget();
         let handoff = BoundedHandoff::new(&resources, 9, 1, 3, 1, 1).unwrap();
@@ -418,6 +583,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_output_is_bound(&first, first_descriptor, &table);
+        let first_sampling_identity = first.sampling_identity();
+        assert_eq!(first.normalization_warning(), None);
         assert_eq!(
             handoff.slot_state(first_descriptor.slot_id).unwrap(),
             SlotState::Consumed
@@ -451,6 +618,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_output_is_bound(&second, second_descriptor, &table);
+        assert_eq!(second.sampling_identity(), first_sampling_identity);
         assert_eq!(
             resources.snapshot().memory.cpu_bytes,
             memory_after_construction.cpu_bytes + output_bytes
@@ -460,6 +628,258 @@ mod tests {
         drop(second);
         assert_eq!(resources.snapshot().outputs, 0);
         assert_eq!(resources.snapshot().memory, memory_after_construction);
+    }
+
+    #[test]
+    fn sampling_policy_returns_matching_transform_and_identity_without_mutating_on_rejection() {
+        let resources = resource_budget();
+        let handoff = BoundedHandoff::new(&resources, 9, 1, 3, 1, 1).unwrap();
+        let sizing = GridSizing::fixed_pixel_surface(17, 13);
+        let mut consumer = RasterToAsciiConsumer::new(
+            &resources,
+            3,
+            sizing,
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+            NormalizedRasterResources::new(1 << 20),
+        )
+        .unwrap();
+        let table = glyph_table();
+        let pixels = [128, 128, 128];
+        let descriptor = submit_one(&handoff, 123_000, &pixels);
+        let policy = SamplingOptions::new(
+            FitMode::CustomCrop(CropRect::new(0.25, 0.25, 0.5, 0.5).unwrap()),
+            SamplingFilter::Box,
+            None,
+        );
+        consumer.set_sampling(policy).unwrap();
+        let memory_before_rejection = resources.snapshot().memory;
+
+        let rejected = SamplingOptions::new(
+            FitMode::Contain,
+            SamplingFilter::Box,
+            Some(PatchDimensions::new(1, 1).unwrap()),
+        );
+        assert_eq!(
+            consumer.set_sampling(rejected),
+            Err(RasterConsumerError::QualityPatchesUnsupported)
+        );
+        assert_eq!(consumer.sampling(), policy);
+        assert_eq!(resources.snapshot().memory, memory_before_rejection);
+
+        let cancellation = CancellationToken::new();
+        let budget = core_budget();
+        let settings = ConversionSettings::new(
+            sizing,
+            FrameMetadata::new(
+                GlyphTableId::new(*table.fingerprint()),
+                descriptor.publication_id,
+                descriptor.generation,
+                i64::try_from(descriptor.media_timestamp_ns / 1_000).unwrap(),
+                0,
+            ),
+            &cancellation,
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+        )
+        .unwrap()
+        .with_sampling(policy);
+        let expected = preflight_sampling(
+            RasterFrameView::new(
+                descriptor.width,
+                descriptor.height,
+                usize::try_from(descriptor.row_stride).unwrap(),
+                descriptor.format,
+                descriptor.color,
+                descriptor.orientation,
+                &pixels,
+            ),
+            &table,
+            &settings,
+            &budget,
+        )
+        .unwrap();
+        let output = consumer
+            .convert_next(&handoff, &table, &budget, &cancellation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(output.transform(), expected.transform());
+        assert_eq!(output.sampling_identity(), expected.sampling_identity());
+        assert_eq!(
+            output.transform().map_display_to_source(0.0, 0.0),
+            Some((0.25, 0.25))
+        );
+        assert_eq!(
+            output.transform().map_display_to_source(8.0, 6.0),
+            Some((0.375, 0.375))
+        );
+    }
+
+    #[test]
+    fn custom_crop_output_memory_matches_the_actual_ascii_frame() {
+        let resources = resource_budget();
+        let handoff = BoundedHandoff::new(&resources, 9, 1, 24, 1, 1).unwrap();
+        let mut consumer = RasterToAsciiConsumer::new(
+            &resources,
+            24,
+            GridSizing::columns(2),
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+            NormalizedRasterResources::new(1 << 20),
+        )
+        .unwrap();
+        consumer
+            .set_sampling(SamplingOptions::new(
+                FitMode::CustomCrop(CropRect::new(0.0, 0.0, 0.2, 1.0).unwrap()),
+                SamplingFilter::Box,
+                None,
+            ))
+            .unwrap();
+        let table = glyph_table();
+        let pixels = [127; 24];
+        let descriptor = handoff
+            .submit_frame(
+                RasterDescriptorMetadata {
+                    width: 4,
+                    height: 2,
+                    row_stride: 12,
+                    format: PixelFormat::rgb8(),
+                    color: ColorDescription::srgb(AlphaMode::Opaque),
+                    orientation: RasterOrientation::TopDown,
+                    media_timestamp_ns: 321_000,
+                },
+                &pixels,
+                &core_budget(),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        let baseline = resources.snapshot().memory;
+        let output = consumer
+            .convert_next(&handoff, &table, &core_budget(), &CancellationToken::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(output.frame().cells().len(), 6);
+        let actual_output_bytes = u64::try_from(
+            output
+                .frame()
+                .cells()
+                .len()
+                .checked_mul(size_of::<ascii_core::AsciiCell>())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            resources.snapshot().memory.cpu_bytes,
+            baseline.cpu_bytes + actual_output_bytes
+        );
+        assert_eq!(
+            handoff.slot_state(descriptor.slot_id).unwrap(),
+            SlotState::Consumed
+        );
+    }
+
+    #[test]
+    fn custom_crop_rejects_output_when_only_uncropped_estimate_fits() {
+        let resources = resource_budget();
+        let handoff = BoundedHandoff::new(&resources, 9, 1, 24, 1, 1).unwrap();
+        let mut consumer = RasterToAsciiConsumer::new(
+            &resources,
+            24,
+            GridSizing::columns(2),
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+            NormalizedRasterResources::new(1 << 20),
+        )
+        .unwrap();
+        consumer
+            .set_sampling(SamplingOptions::new(
+                FitMode::CustomCrop(CropRect::new(0.0, 0.0, 0.2, 1.0).unwrap()),
+                SamplingFilter::Box,
+                None,
+            ))
+            .unwrap();
+        let table = glyph_table();
+        let pixels = [127; 24];
+        let descriptor = handoff
+            .submit_frame(
+                RasterDescriptorMetadata {
+                    width: 4,
+                    height: 2,
+                    row_stride: 12,
+                    format: PixelFormat::rgb8(),
+                    color: ColorDescription::srgb(AlphaMode::Opaque),
+                    orientation: RasterOrientation::TopDown,
+                    media_timestamp_ns: 321_000,
+                },
+                &pixels,
+                &core_budget(),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        let baseline = resources.snapshot().memory;
+        let uncropped_output_bytes = u64::try_from(2 * size_of::<ascii_core::AsciiCell>()).unwrap();
+        let held_bytes = (1 << 20) - baseline.cpu_bytes - uncropped_output_bytes;
+        let blocker = resources
+            .try_reserve_memory(MemoryUsage::new(held_bytes, 0))
+            .unwrap();
+
+        assert!(matches!(
+            consumer.convert_next(&handoff, &table, &core_budget(), &CancellationToken::new()),
+            Err(RasterConsumerError::Runtime(
+                RuntimeError::MemoryBudgetExceeded
+            ))
+        ));
+        assert_eq!(
+            handoff.slot_state(descriptor.slot_id).unwrap(),
+            SlotState::Free
+        );
+        assert_eq!(resources.snapshot().outputs, 0);
+        assert_eq!(
+            resources.snapshot().memory.cpu_bytes,
+            baseline.cpu_bytes + held_bytes
+        );
+        drop(blocker);
+        assert_eq!(resources.snapshot().memory, baseline);
+    }
+
+    #[test]
+    fn converted_frame_retains_unknown_sdr_normalization_warning() {
+        let resources = resource_budget();
+        let handoff = BoundedHandoff::new(&resources, 9, 1, 3, 1, 1).unwrap();
+        let mut consumer = consumer(&resources, 3);
+        let table = glyph_table();
+
+        submit_one(&handoff, 123_000, &[128, 128, 128]);
+        let known_profile = consumer
+            .convert_next(&handoff, &table, &core_budget(), &CancellationToken::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(known_profile.normalization_warning(), None);
+        drop(known_profile);
+
+        handoff
+            .submit_frame(
+                RasterDescriptorMetadata {
+                    color: ColorDescription::new(
+                        ColorPrimaries::Other(7),
+                        TransferFunction::Other(9),
+                        AlphaMode::Opaque,
+                    ),
+                    ..metadata(456_000)
+                },
+                &[128, 128, 128],
+                &core_budget(),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        let unknown_profile = consumer
+            .convert_next(&handoff, &table, &core_budget(), &CancellationToken::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            unknown_profile.normalization_warning(),
+            Some(ColorNormalizationWarning::AssumedSrgbForUnknownProfile)
+        );
     }
 
     #[test]
@@ -544,7 +964,7 @@ mod tests {
             .unwrap();
         lease.pin_output().unwrap();
         let token = lease.completion_token().unwrap();
-        let (frame, output_permit) = consumer
+        let (conversion, output_permit) = consumer
             .convert_lease(
                 &lease,
                 descriptor,
@@ -557,12 +977,7 @@ mod tests {
 
         handoff.invalidate_generation(10).unwrap();
         token.acknowledge();
-        let output = ConvertedFrame {
-            frame,
-            descriptor,
-            _lease: lease,
-            _output_permit: output_permit,
-        };
+        let output = ConvertedFrame::new(conversion, descriptor, lease, output_permit);
 
         assert_eq!(resources.snapshot().outputs, 1);
         assert_output_is_bound(&output, descriptor, &table);

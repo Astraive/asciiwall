@@ -35,6 +35,8 @@ const MAX_PATCH_DIMENSION: u32 = 64;
 const MAX_PATCH_PIXELS: u64 = 4096;
 const SAMPLER_CANCEL_INTERVAL: u64 = 256;
 const PATCH_INITIALIZATION_CANCEL_INTERVAL: usize = 256;
+#[cfg(test)]
+pub(crate) type SampleCancellationPoll<'a> = dyn Fn(usize, &[f32]) -> bool + 'a;
 
 /// A pixel-edge rectangle in source or destination coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -487,6 +489,36 @@ impl SamplingIdentity {
         &self.0
     }
 }
+/// Resolved grid, transform, and sampling identity, without a converted frame.
+///
+/// The identity describes only sampling. It is one component of a conversion cache key,
+/// not a substitute for source content, font, palette, or pipeline identities.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SamplingPreflight {
+    grid_size: GridSize,
+    transform: FitTransform,
+    identity: SamplingIdentity,
+}
+
+impl SamplingPreflight {
+    /// Returns the resolved output cell grid.
+    #[must_use]
+    pub const fn grid_size(&self) -> GridSize {
+        self.grid_size
+    }
+
+    /// Returns the exact source/display mapping used by density sampling.
+    #[must_use]
+    pub const fn transform(&self) -> FitTransform {
+        self.transform
+    }
+
+    /// Returns the stable identity of the resolved sampling geometry and policy.
+    #[must_use]
+    pub const fn sampling_identity(&self) -> SamplingIdentity {
+        self.identity
+    }
+}
 
 /// Per-cell luminance and mean absolute horizontal/vertical finite-difference descriptors.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -624,6 +656,7 @@ pub(crate) struct SamplingPlan {
     transform: FitTransform,
     options: SamplingOptions,
     identity: SamplingIdentity,
+    preflight: SamplingPreflight,
 }
 
 impl SamplingPlan {
@@ -633,6 +666,10 @@ impl SamplingPlan {
 
     pub(crate) const fn identity(self) -> SamplingIdentity {
         self.identity
+    }
+
+    pub(crate) const fn preflight(&self) -> &SamplingPreflight {
+        &self.preflight
     }
 
     pub(crate) fn allocate_patches(
@@ -730,6 +767,7 @@ impl SamplingPlan {
         background: LinearRgb,
         cancellation: &CancellationToken,
         patch_output: Option<&mut [f32]>,
+        #[cfg(test)] sample_cancel_poll: Option<&SampleCancellationPoll<'_>>,
     ) -> Result<(f64, Option<PatchDescriptors>), Error> {
         if cancellation.is_cancelled() {
             return Err(Error::Cancelled);
@@ -758,10 +796,15 @@ impl SamplingPlan {
                         .checked_mul(patch_width)
                         .and_then(|start| start.checked_add(patch_x))
                         .ok_or(Error::SizeOverflow)?;
-                    if (index as u64).is_multiple_of(SAMPLER_CANCEL_INTERVAL)
-                        && cancellation.is_cancelled()
-                    {
-                        return Err(Error::Cancelled);
+                    if (index as u64).is_multiple_of(SAMPLER_CANCEL_INTERVAL) {
+                        #[cfg(test)]
+                        let injected_cancel =
+                            sample_cancel_poll.is_some_and(|poll| poll(index, output));
+                        #[cfg(not(test))]
+                        let injected_cancel = false;
+                        if cancellation.is_cancelled() || injected_cancel {
+                            return Err(Error::Cancelled);
+                        }
                     }
                     let x0 = display_x + display_width * patch_x as f64 / patch_width_f64;
                     let x1 = display_x + display_width * (patch_x + 1) as f64 / patch_width_f64;
@@ -883,11 +926,28 @@ impl SamplingPlan {
                 if !source_offset_x0.is_finite()
                     || !source_offset_y0.is_finite()
                     || !span_x.is_finite()
-                    || span_x <= 0.0
+                    || span_x < 0.0
                     || !span_y.is_finite()
-                    || span_y <= 0.0
+                    || span_y < 0.0
                 {
                     return Err(Error::SizeOverflow);
+                }
+                if span_x == 0.0 || span_y == 0.0 {
+                    let display_sample = SamplingRect::new(
+                        display_x0,
+                        display_y0,
+                        display_x1 - display_x0,
+                        display_y1 - display_y0,
+                    )?;
+                    return sample_collapsed_box_footprint(
+                        raster,
+                        self.transform,
+                        display_sample,
+                        background,
+                        cancellation,
+                        work,
+                        color_output,
+                    );
                 }
                 let raster_x_extent = raster
                     .width()
@@ -982,6 +1042,241 @@ impl SamplingPlan {
                 Ok(weighted_luminance + background.luminance().value() * uncovered_weight)
             }
         }
+    }
+}
+
+fn sample_collapsed_box_footprint(
+    raster: &NormalizedRaster,
+    transform: FitTransform,
+    display_sample: SamplingRect,
+    background: LinearRgb,
+    cancellation: &CancellationToken,
+    work: &mut u64,
+    color_output: Option<&mut LinearRgb>,
+) -> Result<f64, Error> {
+    let source_rect = transform.source_rect;
+    let display_rect = transform.display_rect;
+    let sample_start_x = (display_sample.x - display_rect.x) / display_rect.width;
+    let sample_start_y = (display_sample.y - display_rect.y) / display_rect.height;
+    let sample_end_x = (display_sample.right() - display_rect.x) / display_rect.width;
+    let sample_end_y = (display_sample.bottom() - display_rect.y) / display_rect.height;
+    let footprint_width = sample_end_x - sample_start_x;
+    let footprint_height = sample_end_y - sample_start_y;
+    if !footprint_width.is_finite()
+        || !footprint_height.is_finite()
+        || footprint_width <= 0.0
+        || footprint_height <= 0.0
+    {
+        return Err(Error::SizeOverflow);
+    }
+    let covered_fraction_x = ((sample_end_x.min(1.0) - sample_start_x.max(0.0)).max(0.0)
+        / footprint_width)
+        .clamp(0.0, 1.0);
+    let covered_fraction_y = ((sample_end_y.min(1.0) - sample_start_y.max(0.0)).max(0.0)
+        / footprint_height)
+        .clamp(0.0, 1.0);
+    let mut weighted_luminance = 0.0;
+    let mut weighted_red = 0.0;
+    let mut weighted_green = 0.0;
+    let mut weighted_blue = 0.0;
+    if covered_fraction_x > 0.0 && covered_fraction_y > 0.0 {
+        let ranges = collapsed_box_sample_candidate_ranges(
+            source_rect,
+            display_rect,
+            display_sample,
+            raster.width(),
+            raster.height(),
+        )?;
+        for_each_collapsed_box_sample_candidate(
+            ranges,
+            |y| {
+                let weight_y = normalized_pixel_overlap(
+                    sample_start_y,
+                    sample_end_y,
+                    source_rect.y,
+                    source_rect.height,
+                    f64::from(y),
+                );
+                Ok((weight_y > 0.0).then_some(weight_y))
+            },
+            |x, y, weight_y| {
+                let weight_x = normalized_pixel_overlap(
+                    sample_start_x,
+                    sample_end_x,
+                    source_rect.x,
+                    source_rect.width,
+                    f64::from(x),
+                );
+                let area_weight = weight_x * weight_y;
+                if area_weight <= 0.0 {
+                    return Ok(());
+                }
+                charge_sampler_work(work, || cancellation.is_cancelled())?;
+                let pixel = raster.pixels()[pixel_index(x, y, raster.width())?];
+                weighted_luminance += pixel_luminance(pixel, background) * area_weight;
+                if color_output.is_some() {
+                    let color = pixel.composite_over(background);
+                    weighted_red += color.red() * area_weight;
+                    weighted_green += color.green() * area_weight;
+                    weighted_blue += color.blue() * area_weight;
+                }
+                Ok(())
+            },
+        )?;
+    }
+    let uncovered_fraction = (1.0 - covered_fraction_x * covered_fraction_y).max(0.0);
+    if let Some(output) = color_output {
+        *output = LinearRgb::new(
+            (weighted_red + background.red() * uncovered_fraction).clamp(0.0, 1.0),
+            (weighted_green + background.green() * uncovered_fraction).clamp(0.0, 1.0),
+            (weighted_blue + background.blue() * uncovered_fraction).clamp(0.0, 1.0),
+        )
+        .map_err(|_| Error::Malformed(MalformedReason::InvalidConfiguration))?;
+    }
+    Ok(weighted_luminance + background.luminance().value() * uncovered_fraction)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct BoxSampleCandidateRanges {
+    first_x: u32,
+    end_x: u32,
+    first_y: u32,
+    end_y: u32,
+}
+
+fn collapsed_box_sample_candidate_ranges(
+    source_rect: SamplingRect,
+    display_rect: SamplingRect,
+    display_sample: SamplingRect,
+    raster_width: u32,
+    raster_height: u32,
+) -> Result<BoxSampleCandidateRanges, Error> {
+    let source_offset_x =
+        (display_sample.x - display_rect.x) * source_rect.width / display_rect.width;
+    let source_offset_y =
+        (display_sample.y - display_rect.y) * source_rect.height / display_rect.height;
+    let span_x = display_sample.width * source_rect.width / display_rect.width;
+    let span_y = display_sample.height * source_rect.height / display_rect.height;
+    let mut ranges = BoxSampleCandidateRanges {
+        first_x: source_rect.x.floor().max(0.0) as u32,
+        end_x: source_rect.right().ceil().min(f64::from(raster_width)) as u32,
+        first_y: source_rect.y.floor().max(0.0) as u32,
+        end_y: source_rect.bottom().ceil().min(f64::from(raster_height)) as u32,
+    };
+    if span_x == 0.0
+        && span_y > 0.0
+        && let Some(interval) = collapsed_box_sample_axis_interval(
+            source_rect.y,
+            source_rect.height,
+            source_offset_y,
+            span_y,
+            raster_height,
+        )?
+    {
+        ranges.first_y = ranges.first_y.max(interval.first_pixel);
+        ranges.end_y = ranges.end_y.min(interval.end_pixel);
+    }
+    if span_y == 0.0
+        && span_x > 0.0
+        && let Some(interval) = collapsed_box_sample_axis_interval(
+            source_rect.x,
+            source_rect.width,
+            source_offset_x,
+            span_x,
+            raster_width,
+        )?
+    {
+        ranges.first_x = ranges.first_x.max(interval.first_pixel);
+        ranges.end_x = ranges.end_x.min(interval.end_pixel);
+    }
+    Ok(ranges)
+}
+
+#[inline]
+fn for_each_collapsed_box_sample_candidate(
+    ranges: BoxSampleCandidateRanges,
+    mut row_weight: impl FnMut(u32) -> Result<Option<f64>, Error>,
+    mut visit_pixel: impl FnMut(u32, u32, f64) -> Result<(), Error>,
+) -> Result<(), Error> {
+    for y in ranges.first_y..ranges.end_y {
+        let Some(weight_y) = row_weight(y)? else {
+            continue;
+        };
+        for x in ranges.first_x..ranges.end_x {
+            visit_pixel(x, y, weight_y)?;
+        }
+    }
+    Ok(())
+}
+
+#[inline]
+fn charge_sampler_work(
+    work: &mut u64,
+    mut is_cancelled: impl FnMut() -> bool,
+) -> Result<(), Error> {
+    *work = work.checked_add(1).ok_or(Error::SizeOverflow)?;
+    if (*work).is_multiple_of(SAMPLER_CANCEL_INTERVAL) && is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    Ok(())
+}
+
+fn collapsed_box_sample_axis_interval(
+    source_start: f64,
+    source_extent: f64,
+    source_offset: f64,
+    sample_span: f64,
+    raster_extent: u32,
+) -> Result<Option<BoxAxisInterval>, Error> {
+    let source_origin = source_start.floor() as u32;
+    let source_fraction = source_start - f64::from(source_origin);
+    let remaining_extent = raster_extent
+        .checked_sub(source_origin)
+        .ok_or(Error::SizeOverflow)?;
+    let crop_extent = source_extent.min(f64::from(remaining_extent) - source_fraction);
+    box_axis_interval(
+        source_origin,
+        source_fraction,
+        source_offset,
+        sample_span,
+        crop_extent,
+        raster_extent,
+    )
+}
+
+fn normalized_pixel_overlap(
+    sample_start: f64,
+    sample_end: f64,
+    source_origin: f64,
+    source_extent: f64,
+    pixel_start: f64,
+) -> f64 {
+    let source_end = source_origin + source_extent;
+    let pixel_start_fraction =
+        normalized_source_boundary_fraction(pixel_start, source_origin, source_end, source_extent);
+    let pixel_end_fraction = normalized_source_boundary_fraction(
+        pixel_start + 1.0,
+        source_origin,
+        source_end,
+        source_extent,
+    );
+    let overlap_start = sample_start.max(pixel_start_fraction).max(0.0);
+    let overlap_end = sample_end.min(pixel_end_fraction).min(1.0);
+    (overlap_end - overlap_start).max(0.0) / (sample_end - sample_start)
+}
+
+fn normalized_source_boundary_fraction(
+    boundary: f64,
+    source_origin: f64,
+    source_end: f64,
+    source_extent: f64,
+) -> f64 {
+    if boundary <= source_origin {
+        0.0
+    } else if boundary >= source_end {
+        1.0
+    } else {
+        (boundary - source_origin) / source_extent
     }
 }
 
@@ -1324,10 +1619,16 @@ pub(crate) fn prepare_sampling(
     }
 
     let identity = sampling_identity(transform, grid, cell_width, cell_height, options);
+    let preflight = SamplingPreflight {
+        grid_size: grid,
+        transform,
+        identity,
+    };
     Ok(SamplingPlan {
         transform,
         options,
         identity,
+        preflight,
     })
 }
 
