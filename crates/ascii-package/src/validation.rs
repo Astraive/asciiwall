@@ -1,5 +1,10 @@
 use std::{fmt, sync::LazyLock};
 
+use serde::{
+    Deserialize, Deserializer,
+    de::{MapAccess, SeqAccess, Visitor},
+};
+
 use crate::{AssetInventory, Manifest, Scene, ValidatedManifest};
 
 /// Maximum byte size accepted for an untrusted manifest document.
@@ -29,7 +34,7 @@ pub fn validate_scene(bytes: &[u8]) -> Result<Scene, Error> {
         });
     }
     check_json_depth(bytes)?;
-    let document: serde_json::Value = serde_json::from_slice(bytes).map_err(|error| Error {
+    let document = parse_json_rejecting_duplicate_keys(bytes).map_err(|error| Error {
         kind: ErrorKind::Structural,
         location: json_location(&error),
         message: "scene document is not valid JSON".into(),
@@ -82,7 +87,7 @@ pub fn validate_manifest(
         });
     }
     check_json_depth(bytes)?;
-    let document: serde_json::Value = serde_json::from_slice(bytes).map_err(|error| Error {
+    let document = parse_json_rejecting_duplicate_keys(bytes).map_err(|error| Error {
         kind: ErrorKind::Structural,
         location: json_location(&error),
         message: "manifest document is not valid JSON".into(),
@@ -103,6 +108,99 @@ pub fn validate_manifest(
         .map_err(|_| structural("$", "manifest type conversion failed"))?;
     validate_asset_inventory(&manifest, inventory)?;
     Ok(ValidatedManifest { manifest })
+}
+
+fn parse_json_rejecting_duplicate_keys(
+    bytes: &[u8],
+) -> Result<serde_json::Value, serde_json::Error> {
+    serde_json::from_slice::<UniqueJsonValue>(bytes).map(|value| value.0)
+}
+
+struct UniqueJsonValue(serde_json::Value);
+
+impl<'de> Deserialize<'de> for UniqueJsonValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(UniqueJsonVisitor)
+    }
+}
+
+struct UniqueJsonVisitor;
+
+impl<'de> Visitor<'de> for UniqueJsonVisitor {
+    type Value = UniqueJsonValue;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value with unique object keys")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(UniqueJsonValue(serde_json::Value::Bool(value)))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(UniqueJsonValue(serde_json::Value::Number(value.into())))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(UniqueJsonValue(serde_json::Value::Number(value.into())))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        serde_json::Number::from_f64(value)
+            .map(|number| UniqueJsonValue(serde_json::Value::Number(number)))
+            .ok_or_else(|| E::custom("non-finite JSON number"))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(UniqueJsonValue(serde_json::Value::String(value.to_owned())))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+        Ok(UniqueJsonValue(serde_json::Value::String(value)))
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(UniqueJsonValue(serde_json::Value::Null))
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.visit_unit()
+    }
+
+    fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut values = Vec::new();
+        while let Some(value) = sequence.next_element::<UniqueJsonValue>()? {
+            values.push(value.0);
+        }
+        Ok(UniqueJsonValue(serde_json::Value::Array(values)))
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut values = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if values.contains_key(&key) {
+                return Err(serde::de::Error::custom("duplicate JSON object key"));
+            }
+            let value = map.next_value::<UniqueJsonValue>()?;
+            values.insert(key, value.0);
+        }
+        Ok(UniqueJsonValue(serde_json::Value::Object(values)))
+    }
 }
 
 fn check_json_depth(bytes: &[u8]) -> Result<(), Error> {
@@ -186,6 +284,37 @@ fn validate_asset_inventory(manifest: &Manifest, inventory: &AssetInventory) -> 
                 message: "declared asset size or digest differs from inventory".into(),
             });
         }
+    }
+    let check_reference = |path: &str, location: String| {
+        if declared.contains(path) {
+            Ok(())
+        } else {
+            Err(Error {
+                kind: ErrorKind::InventoryMismatch,
+                location,
+                message: "referenced asset is not declared in manifest assets".into(),
+            })
+        }
+    };
+    let source_path = match &manifest.source {
+        crate::Source::Scene { path }
+        | crate::Source::Image { path }
+        | crate::Source::Video { path }
+        | crate::Source::AsciiClip { path }
+        | crate::Source::RenderedVideo { path } => path,
+    };
+    check_reference(source_path, "$.source.path".into())?;
+    for (index, path) in manifest.license_files.iter().enumerate() {
+        check_reference(path, format!("$.license_files[{index}]"))?;
+    }
+    if let Some(preview) = &manifest.preview {
+        check_reference(&preview.path, "$.preview.path".into())?;
+    }
+    if let Some(fallback) = &manifest.fallback {
+        check_reference(&fallback.path, "$.fallback.path".into())?;
+    }
+    if let Some(font) = &manifest.font {
+        check_reference(&font.path, "$.font.path".into())?;
     }
     if declared.len() != inventory.assets.len() {
         return Err(Error {

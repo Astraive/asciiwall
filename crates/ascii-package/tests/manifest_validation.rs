@@ -15,7 +15,10 @@ const BASIC: &[u8] = br#"{
   "settings": {},
   "capabilities": {"required": [], "optional": []},
   "tags": [],
-  "assets": [{"path": "assets/source.png", "media_type": "image/png", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 0, "license": "CC0-1.0"}]
+  "assets": [
+    {"path": "assets/source.png", "media_type": "image/png", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 0, "license": "CC0-1.0"},
+    {"path": "licenses/artwork.txt", "media_type": "text/plain", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "size": 0, "license": "CC0-1.0"}
+  ]
 }"#;
 
 fn inventory_for(bytes: &[u8]) -> AssetInventory {
@@ -86,6 +89,42 @@ fn rejects_oversized_manifest_before_parsing() {
     let bytes = vec![b' '; ascii_package::MAX_MANIFEST_BYTES + 1];
     let error = validate_manifest(&bytes, &AssetInventory::default()).unwrap_err();
     assert_eq!(error.kind, ErrorKind::TooLarge);
+}
+
+#[test]
+fn rejects_duplicate_json_keys_in_manifests_and_scenes() {
+    let valid = std::str::from_utf8(BASIC).unwrap();
+    assert!(validate_manifest(BASIC, &inventory_for(BASIC)).is_ok());
+
+    let top_level = valid.replacen(
+        "\"format\": \"asciiwall\",",
+        "\"format\": \"asciiwall\", \"format\": \"asciiwall\",",
+        1,
+    );
+    let error = validate_manifest(top_level.as_bytes(), &inventory_for(BASIC)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Structural);
+
+    let nested_escape_equivalent = valid.replacen(
+        "\"engine\": {\"min_version\": \"1.0.0\", \"features_required\": []}",
+        "\"engine\": {\"min_version\": \"1.0.0\", \"min_\\u0076ersion\": \"1.0.0\", \"features_required\": []}",
+        1,
+    );
+    let error =
+        validate_manifest(nested_escape_equivalent.as_bytes(), &inventory_for(BASIC)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Structural);
+
+    let scene = br##"{
+      "scene_version":"1.0",
+      "seed":1,
+      "nodes":[{"id":"solid","kind":"solid","params":{"color":"#112233ff","c\u006flor":"#112233ff"}}],
+      "edges":[],
+      "output":"solid",
+      "controls":[]
+    }"##;
+    assert_eq!(
+        ascii_package::validate_scene(scene).unwrap_err().kind,
+        ErrorKind::Structural
+    );
 }
 
 #[test]
@@ -351,4 +390,21 @@ fn rejects_missing_asset_inventory_entry() {
     let error = validate_manifest(BASIC, &AssetInventory::default()).unwrap_err();
     assert_eq!(error.kind, ErrorKind::InventoryMismatch);
     assert!(error.location.contains("assets[0]"));
+}
+
+#[test]
+fn rejects_references_outside_the_declared_asset_inventory() {
+    let mut manifest: serde_json::Value = serde_json::from_slice(BASIC).unwrap();
+    manifest["source"]["path"] = "assets/missing.png".into();
+    let bytes = serde_json::to_vec(&manifest).unwrap();
+    let error = validate_manifest(&bytes, &inventory_for(BASIC)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InventoryMismatch);
+    assert_eq!(error.location, "$.source.path");
+
+    manifest["source"]["path"] = "assets/source.png".into();
+    manifest["preview"] = serde_json::json!({"path": "previews/missing.png"});
+    let bytes = serde_json::to_vec(&manifest).unwrap();
+    let error = validate_manifest(&bytes, &inventory_for(BASIC)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InventoryMismatch);
+    assert_eq!(error.location, "$.preview.path");
 }
