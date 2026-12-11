@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added the first-party `ascii-scene` SCN-001 contract: validated typed parameters and descriptor limits, a sealed executable generator trait with generic `SceneRuntime`, SplitMix64 node/effect streams, bounded Q16.16 simulation, reusable character buffers, capability-filtered snapshots, deterministic normalized-pointer attraction and recorded-event replay, aggregate resource reservations, and exact-step export with explicit idle fallback. This SCN-001 contract does not add CFG/PKG schemas, application UI, wallpaper, thumbnail, or native consumer.
 - Added `ascii-config` for typed P/A/O/S settings authority, requested/effective snapshots, revision-checked batch writes, bounded canonical TOML, atomic persistence, and explicit repair and backup recovery. Fixed-seed property cases and synthetic v1→v2 fixtures cover parser and persistence failures, rollback, and override preservation. The [CFG-001 implementation boundary](docs/settings/validation-and-migrations.md#cfg-001-implementation-boundary) records the remaining integration and evidence gaps.
 - Added `ascii-package` draft v1 manifest/scene models, checked-in local Draft 2020-12 schemas, bounded schema-backed validation with duplicate-key rejection, declared-asset inventory reconciliation, portable-setting drift checks, exact fixtures, and package contract tests ([PKG-001](docs/package/manifest-schema.md)).
+- Added PKG-003's closed v1 scene registry, bounded semantic preflight for graph topology, settings, resources and capability feeds, and regression fixtures for activation decisions. The preflight remains data-only and adds no runtime executor or host sensor integration.
 
 ### Changed
 
@@ -48,6 +49,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Documented the PowerShell 7.5+ minimum requirement (`ConvertFrom-Json -DateKind String`) for `scripts/publish-issues.ps1` in [docs/backlog-publication.md](docs/backlog-publication.md).
 
 ### Fixed
+- Report observation policy as blocking only when a feed was otherwise available, preserving truthful unknown/denied feed diagnostics ([PKG-003]).
 
 - [COR-009] Continue cache eviction past lock-blocked entries sharing an LRU tick; test identity
   changes for every GPU uniform independently.
