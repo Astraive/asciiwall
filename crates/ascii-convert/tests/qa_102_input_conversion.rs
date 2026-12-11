@@ -23,10 +23,16 @@ use support::synthetic_font::synthetic_font;
 const CELL_WIDTH: u32 = 8;
 const CELL_HEIGHT: u32 = 12;
 
+fn record_fixture(name: &str, bytes: &[u8]) {
+    println!("QA102_FIXTURE {name} {:x}", Sha256::digest(bytes));
+}
+
 fn glyph_table() -> GlyphTable {
     let repertoire = GlyphRepertoire::new("BA ").expect("fixture repertoire is supported");
+    let font = synthetic_font(false);
+    record_fixture("font", &font);
     build_glyph_table(
-        &synthetic_font(false),
+        &font,
         &repertoire,
         &GlyphConfig::new(8.0, CELL_WIDTH, CELL_HEIGHT, 9)
             .expect("synthetic glyph geometry is valid"),
@@ -117,6 +123,7 @@ fn ec_006_unsupported_hdr_and_profile_errors_are_actionable_through_public_conve
         ),
     ];
     let source = [40, 96, 180];
+    record_fixture("source", &source);
     let resources = normalized_resources_for_pixels(1);
 
     for (color, expected_reason, expected_message) in scenarios {
@@ -185,6 +192,8 @@ fn ec_007_black_white_and_flat_images_map_stably_by_measured_glyph_coverage() {
         image::codecs::png::PngEncoder::new(&mut encoded_png)
             .write_image(&source, 8, 12, image::ColorType::L8.into())
             .expect("synthetic flat PNG fixture encodes");
+        record_fixture("source", &source);
+        record_fixture("png", &encoded_png);
         let mut encoded_input = Cursor::new(encoded_png.as_slice());
         let decoded = decode_image(&mut encoded_input, &limits, &cancellation)
             .expect("synthetic flat PNG decodes");
@@ -304,6 +313,8 @@ fn ec_008_padded_odd_stride_preserves_visible_rows_and_ignores_padding() {
     // Three gray pixels plus two poison padding bytes per row; the final row ends at its last pixel.
     let padded_odd_stride = [0, 0, 0, 0xE1, 0x7C, 255, 255, 255];
     let different_padding = [0, 0, 0, 0x7C, 0xE1, 255, 255, 255];
+    record_fixture("padded", &padded_odd_stride);
+    record_fixture("alternate-padding", &different_padding);
     // Two compared outputs remain live while each conversion temporarily needs a third raster.
     let resources = normalized_resources_for_pixels(3 * 3 * 2);
     let normalized = normalize_raster(
@@ -400,6 +411,8 @@ fn ec_008_decoder_stride_preserves_odd_width_rows_through_conversion() {
     image::codecs::png::PngEncoder::new(&mut encoded_png)
         .write_image(&source, WIDTH, HEIGHT, image::ColorType::L8.into())
         .expect("synthetic odd-width PNG fixture encodes");
+    record_fixture("source", &source);
+    record_fixture("png", &encoded_png);
     println!(
         "EC-008 decoder row regression: fixture_sha256={:x}",
         Sha256::digest(&encoded_png)

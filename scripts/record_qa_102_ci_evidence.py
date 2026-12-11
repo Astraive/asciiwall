@@ -21,12 +21,23 @@ CONVERT_SOURCE = ROOT / "crates/ascii-convert/tests/qa_102_input_conversion.rs"
 MEDIA_SOURCE = ROOT / "crates/ascii-media/tests/image_decode_jpeg_controls.rs"
 EC010_FIXTURE = ROOT / "crates/ascii-media/tests/fixtures/ec010-oversized-budget.jpg"
 NOT_RUN_SOURCE = ROOT / "docs/quality/edge-case-matrix.md"
+FONT_GENERATOR = ROOT / "crates/ascii-convert/tests/support/synthetic_font.rs"
+LOCKFILE = ROOT / "Cargo.lock"
 CONVERT_TESTS = {
     "EC-006": "ec_006_unsupported_hdr_and_profile_errors_are_actionable_through_public_conversion",
     "EC-007": "ec_007_black_white_and_flat_images_map_stably_by_measured_glyph_coverage",
     "EC-008": "ec_008_padded_odd_stride_preserves_visible_rows_and_ignores_padding; ec_008_decoder_stride_preserves_odd_width_rows_through_conversion",
 }
 EC010_TEST = "oversized_jpeg_fixture_is_rejected_by_public_decoder_with_raster_budget_error"
+FIXTURE_PARTS = {
+    CONVERT_TESTS["EC-006"]: ["font", "source"],
+    CONVERT_TESTS["EC-007"]: ["font", "source", "png", "source", "png", "source", "png"],
+    CONVERT_TESTS["EC-008"].split("; ")[0]: ["padded", "alternate-padding", "font"],
+    CONVERT_TESTS["EC-008"].split("; ")[1]: ["source", "png", "font"],
+    EC010_TEST: [],
+}
+FIXTURE_MARKER = re.compile(r"QA102_FIXTURE ([a-z-]+) ([0-9a-f]{64})(?=\r?$)", re.MULTILINE)
+SUMMARY = re.compile(r"(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored;[^\r\n]*$")
 
 
 def sha256(path: Path) -> str:
@@ -56,19 +67,38 @@ def test_binary(target_dir: Path, target_name: str) -> Path:
     return candidates[0]
 
 def run_exact_test(binary: Path, name: str) -> str:
-    """Require an actual passing test, not libtest's successful zero-test exit."""
+    """Return only structured, validated output from one named libtest execution."""
     result = subprocess.run(
-        [str(binary), "--exact", name, "--color", "never"],
+        [str(binary), "--exact", name, "--nocapture", "--color", "never"],
         cwd=ROOT,
         capture_output=True,
         text=True,
+        errors="replace",
         check=False,
     )
-    if result.returncode != 0 or not re.search(
-        r"(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored;", result.stdout
-    ):
-        raise RuntimeError(f"expected exactly one passing test {name}: {result.stdout}\n{result.stderr}")
-    return result.stdout
+    summaries = SUMMARY.findall(result.stdout)
+    named = re.findall(r"(?m)^test " + re.escape(name) + r" \.\.\. ", result.stdout)
+    parts = FIXTURE_MARKER.findall(result.stdout)
+    if (result.returncode != 0 or len(summaries) != 1 or len(named) != 1
+            or [part for part, _ in parts] != FIXTURE_PARTS[name]):
+        raise RuntimeError(f"QA-102 exact test failed validation: {name}")
+    lines = [f"test {name}: passed"]
+    lines.extend(f"QA102_FIXTURE {part} {digest}" for part, digest in parts)
+    return "\n".join(lines) + "\n"
+
+
+def fixture_manifest(test_log: str, source_hash: str, font_hash: str, lock_hash: str) -> dict[str, Any]:
+    """Bind observed fixture bytes to settings/generator source and dependency versions."""
+    return {
+        "format": "qa-102-generated-fixtures-v2",
+        "test_source_sha256": source_hash,
+        "font_generator_sha256": font_hash,
+        "cargo_lock_sha256": lock_hash,
+        "observed_parts": [
+            {"name": name, "sha256": digest}
+            for name, digest in FIXTURE_MARKER.findall(test_log)
+        ],
+    }
 
 
 def require_env(name: str) -> str:
@@ -103,6 +133,8 @@ def main() -> int:
     media_source_hash = sha256(MEDIA_SOURCE)
     ec010_fixture_hash = sha256(EC010_FIXTURE)
     ec009_source_hash = sha256(NOT_RUN_SOURCE)
+    font_hash = sha256(FONT_GENERATOR)
+    lock_hash = sha256(LOCKFILE)
     test_logs = {}
     for ec_id, names in CONVERT_TESTS.items():
         test_logs[ec_id] = "".join(
@@ -112,7 +144,8 @@ def main() -> int:
 
     records: list[dict[str, Any]] = []
     for ec_id, test_names in CONVERT_TESTS.items():
-        fixture_hash = sha256_text(f"qa-102-inline-fixture-v1\0{ec_id}\0{convert_source_hash}\0{test_names}")
+        manifest = fixture_manifest(test_logs[ec_id], convert_source_hash, font_hash, lock_hash)
+        fixture_hash = sha256_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
         records.append(
             {
                 "file": f"{ec_id.lower()}.json",
@@ -150,7 +183,8 @@ def main() -> int:
                 "fixture_hash": fixture_hash,
                 "test_log": f"{ec_id.lower()}.log",
                 "test_log_sha256": sha256_text(test_logs[ec_id]),
-                "fixture_description": "Inline scenario fixture definitions in the hashed Rust test source; fixture digest binds the source hash and exact test name(s).",
+                "fixture_manifest": manifest,
+                "fixture_description": "Digest of observed generated fixture byte hashes and test/settings, font generator, and dependency lockfile identities.",
             }
         )
 
