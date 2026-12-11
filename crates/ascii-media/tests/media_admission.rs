@@ -196,6 +196,102 @@ fn encoded_input_budget_failure_reclaims_admission_and_recovers() {
     );
 }
 
+// A seekable local stream can report its full extent and still end early while being read.
+// One-byte reads also exercise every short-read boundary in the generated corpus.
+struct ShortReader<'a> {
+    cursor: Cursor<&'a [u8]>,
+    eof_at: Option<u64>,
+    interrupt_once: bool,
+    largest_request: usize,
+}
+
+impl Read for ShortReader<'_> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        self.largest_request = self.largest_request.max(output.len());
+        if self.interrupt_once {
+            self.interrupt_once = false;
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if self.eof_at.is_some_and(|end| self.cursor.position() >= end) {
+            return Ok(0);
+        }
+        let count = output.len().min(1);
+        self.cursor.read(&mut output[..count])
+    }
+}
+
+impl Seek for ShortReader<'_> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.cursor.seek(position)
+    }
+}
+
+fn decode_short(
+    kind: FixtureKind,
+    input: &mut ShortReader<'_>,
+    limits: &DecodeLimits,
+) -> Result<(), Error> {
+    let token = CancellationToken::new();
+    match kind {
+        FixtureKind::Png | FixtureKind::Jpeg => decode_image(input, limits, &token).map(drop),
+        FixtureKind::Apng | FixtureKind::Gif => decode_animation(input, limits, &token).map(drop),
+    }
+}
+
+#[test]
+fn short_stream_failures_preserve_live_outputs_and_recover_across_codecs() {
+    let resources = DecodeResources::new(1, 1 << 20);
+    let decode_limits = limits(resources.clone());
+    let token = CancellationToken::new();
+    let still = decode_image(&mut Cursor::new(png()), &decode_limits, &token).unwrap();
+    let animation = decode_animation(&mut Cursor::new(gif()), &decode_limits, &token).unwrap();
+    let still_pixels = still.pixels().to_vec();
+    let animation_pixels = animation.frames()[0].image().pixels().to_vec();
+    let retained = resources.cpu_bytes_in_use();
+    assert!(retained > 0);
+    assert_eq!(resources.active_decodes(), 0);
+
+    for (kind, valid) in [
+        (FixtureKind::Png, png()),
+        (FixtureKind::Jpeg, jpeg()),
+        (FixtureKind::Gif, gif()),
+        (FixtureKind::Apng, apng()),
+    ] {
+        // Fail after sniffing, when the encoded snapshot has already been reserved.
+        let mut truncated = ShortReader {
+            cursor: Cursor::new(&valid),
+            eof_at: Some(13),
+            interrupt_once: true,
+            largest_request: 0,
+        };
+        assert!(matches!(
+            decode_short(kind, &mut truncated, &decode_limits),
+            Err(Error::Malformed(ascii_core::MalformedReason::InvalidEncodedData))
+        ));
+        assert!(truncated.largest_request <= 128);
+        assert_eq!(resources.active_decodes(), 0);
+        assert_eq!(resources.cpu_bytes_in_use(), retained);
+        assert_eq!(still.pixels(), still_pixels);
+        assert_eq!(animation.frames()[0].image().pixels(), animation_pixels);
+
+        let mut complete = ShortReader {
+            cursor: Cursor::new(&valid),
+            eof_at: None,
+            interrupt_once: true,
+            largest_request: 0,
+        };
+        assert!(decode_short(kind, &mut complete, &decode_limits).is_ok());
+        assert!(complete.largest_request <= 128);
+        assert_eq!(resources.active_decodes(), 0);
+        assert_eq!(resources.cpu_bytes_in_use(), retained);
+    }
+
+    drop(still);
+    assert!(resources.cpu_bytes_in_use() > 0);
+    drop(animation);
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+}
+
 struct HeldReader {
     cursor: Cursor<Vec<u8>>,
     entered: mpsc::Sender<()>,

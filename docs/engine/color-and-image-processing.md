@@ -166,6 +166,13 @@ After every mutation the test checks shared-ledger usage returns to baseline and
 fixture again with that ledger. A separate zero-raster-budget case checks a typed budget rejection,
 ledger reclamation, and subsequent valid PNG decode. This is bounded deterministic test coverage.
 
+The short-stream regression uses the same synthetic fixtures with one-byte reads and one
+interrupted read per stream. It injects an early EOF after format sniffing, requires a typed
+malformed error, and retries each complete format while previously decoded still and animation
+outputs remain alive. Their pixels and ledger charges must survive failed and successful decodes,
+and the charges must be released when the outputs are dropped. This test does not establish
+coverage for blocking readers or an external consumer's admission policy.
+
 The isolated `fuzz/` cargo-fuzz workspace seeds `image_decode` with valid small PNG, JPEG, APNG, and
 GIF files while retaining malformed PNG/JPEG/GIF signature and truncated-GIF inputs. Source values
 are the repository-owned `png()`, `jpeg()`, `apng()`, and `gif()` fixtures in
