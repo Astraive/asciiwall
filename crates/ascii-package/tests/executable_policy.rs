@@ -61,6 +61,9 @@ fn validate_asset(
                 },
             ),
         ]),
+        directories: Default::default(),
+        duplicate_paths: Vec::new(),
+        license_texts: Default::default(),
     };
     validate_manifest(&serde_json::to_vec(&manifest).unwrap(), &inventory)
 }
