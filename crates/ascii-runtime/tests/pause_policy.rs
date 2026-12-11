@@ -230,6 +230,26 @@ fn resume_preserves_restore_or_realign_source_policy() {
 }
 
 #[test]
+fn resumed_watermark_never_reaccepts_previously_seen_events() {
+    let mut clock = ResumeClock::new(100, 10, NonZeroU64::new(100).unwrap());
+    assert!(clock.accept_external_event(20));
+    let plan = clock.resume_after_reprobe(200, 15, PlaybackPositionPolicy::RestoreSavedPosition);
+    assert_eq!(plan.discard_external_events_through, 20);
+    assert!(!clock.accept_external_event(16));
+    assert!(!clock.accept_external_event(20));
+    assert!(clock.accept_external_event(21));
+}
+
+#[test]
+fn regressing_tick_does_not_count_elapsed_time_twice() {
+    let mut clock = ResumeClock::new(100, 0, NonZeroU64::new(100).unwrap());
+    assert_eq!(clock.tick_delta_ns(110), 10);
+    assert_eq!(clock.tick_delta_ns(105), 0);
+    assert_eq!(clock.tick_delta_ns(110), 0);
+    assert_eq!(clock.tick_delta_ns(115), 5);
+}
+
+#[test]
 fn non_pause_lifecycle_states_are_not_misreported_as_running() {
     let snapshot = snapshot(AssignmentState::Preparing, Blockers::default(), None);
     assert_eq!(
