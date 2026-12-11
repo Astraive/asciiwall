@@ -4,10 +4,14 @@ mod synthetic_font;
 
 use std::{sync::Arc, time::Instant};
 
-use ascii_convert::{GlyphConfig, GlyphRepertoire, GlyphTable, build_glyph_table};
+use ascii_convert::{
+    ColorFitStrategy, ConversionSettings, EncodedSrgb, GlyphConfig, GlyphRepertoire, GlyphTable,
+    GridSizing, LinearRgb, NormalizedRasterResources, Palette, PaletteDefinition,
+    PaletteDistanceSpace, build_glyph_table, convert_density_detailed, decode_srgb,
+};
 use ascii_core::{
-    AsciiCell, AsciiFrame, Budget, CancellationToken, FrameMetadata, GlyphTableId, GridSize,
-    MalformedReason,
+    AlphaMode, AsciiCell, AsciiFrame, Budget, CancellationToken, ColorDescription, FrameMetadata,
+    GlyphTableId, GridSize, MalformedReason, PixelFormat, RasterFrameView, RasterOrientation,
 };
 use ascii_render::{
     DeviceStatus, Error, PresentOutcome, RecoverableReason, RenderTarget, Renderer,
@@ -240,6 +244,129 @@ fn compare_golden(frame: &AsciiFrame, table: &GlyphTable, pixels: &[u8], stride:
         max_delta <= 4 && mean <= 1.0 && weighted_max <= 4.0 && weighted_mean <= 1.0,
         "sRGB perceptually weighted golden tolerance exceeded"
     );
+}
+
+#[test]
+#[ignore = "requires a real offscreen wgpu adapter"]
+fn fitted_density_png_decodes_resolved_foreground_and_background() {
+    let (table, budget, token) = fixtures();
+    let glyph = table
+        .glyphs()
+        .iter()
+        .find(|glyph| glyph.character() == 'A')
+        .unwrap();
+    let mask = glyph.mask();
+    let (rows, remainder) = mask.as_chunks::<8>();
+    assert!(remainder.is_empty());
+    assert_eq!(rows.len(), 12);
+    assert!(
+        rows.iter()
+            .zip(rows.iter().rev())
+            .any(|(top, bottom)| top != bottom),
+        "the pinned coverage must distinguish top-down from vertically flipped"
+    );
+    let foreground_pixel = mask.iter().position(|&coverage| coverage == 255).unwrap();
+    let background_pixel = mask.iter().position(|&coverage| coverage == 0).unwrap();
+    let source_cell = AsciiCell::new(0, [208, 173, 77, 255], [30, 74, 139, 255]);
+    let mut input = [0; 8 * 12 * 3];
+    let (source_pixels, remainder) = input.as_chunks_mut::<3>();
+    assert!(remainder.is_empty());
+    for (pixel, &coverage) in source_pixels.iter_mut().zip(mask) {
+        pixel.copy_from_slice(&reference_pixel(source_cell, coverage)[..3]);
+    }
+
+    // These fixed palette endpoints intentionally differ from the source ends. A copy of the
+    // source, rather than rendering the reconstructed glyph, cannot pass the decoded assertion.
+    let foreground = [218, 177, 84, 255];
+    let background = [25, 64, 146, 255];
+    let decode_rgb = |rgba: [u8; 4]| {
+        let [r, g, b, _] = rgba.map(|channel| f64::from(channel) / 255.0);
+        decode_srgb(EncodedSrgb::new(r, g, b).unwrap())
+    };
+    let colors = [decode_rgb(foreground), decode_rgb(background)];
+    let palette = Palette::new(
+        PaletteDefinition::Fixed(&colors),
+        PaletteDistanceSpace::LinearRgb,
+        &budget,
+        &token,
+    )
+    .unwrap();
+    let settings = ConversionSettings::new(
+        GridSizing::fixed_pixel_surface(8, 12),
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+        &token,
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .unwrap()
+    .with_color_fit(&palette, ColorFitStrategy::TwoColorLeastSquares);
+    let converted = convert_density_detailed(
+        RasterFrameView::new(
+            8,
+            12,
+            8 * 3,
+            PixelFormat::rgb8(),
+            ColorDescription::srgb(AlphaMode::Opaque),
+            RasterOrientation::TopDown,
+            &input,
+        ),
+        &table,
+        &settings,
+        &budget,
+        &NormalizedRasterResources::new(budget.max_raster_bytes()),
+    )
+    .expect("fitted density conversion succeeds");
+    let frame = converted.frame();
+    assert_eq!(frame.size(), GridSize::new(1, 1));
+    let cell = frame.cells()[0];
+    assert_eq!(table.glyphs()[cell.glyph() as usize].mask(), mask);
+    assert_eq!(cell.fg_srgba8(), foreground);
+    assert_eq!(cell.bg_srgba8(), background);
+
+    let (device, queue) = native_device();
+    let mut exporter = Renderer::new(
+        device,
+        queue,
+        table.clone(),
+        budget,
+        token,
+        DeviceStatus::new(),
+    );
+    let mut encoded = Vec::new();
+    exporter
+        .write_png(frame, &mut encoded)
+        .expect("PNG export succeeds");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(encoded))
+        .read_info()
+        .expect("exported PNG header decodes");
+    assert_eq!(
+        reader.info().srgb,
+        Some(png::SrgbRenderingIntent::Perceptual)
+    );
+    let mut pixels = [0; 8 * 12 * 4];
+    let info = reader
+        .next_frame(&mut pixels)
+        .expect("exported PNG pixels decode");
+    reader.finish().expect("exported PNG has a complete stream");
+    assert_eq!((info.width, info.height), (8, 12));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert_eq!(info.bit_depth, png::BitDepth::Eight);
+
+    for (index, expected) in [
+        (foreground_pixel, foreground),
+        (background_pixel, background),
+    ] {
+        let actual = &pixels[index * 4..index * 4 + 4];
+        assert_eq!(actual[3], 255);
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(&a, b)| a.abs_diff(b) <= 2),
+            "pixel {index}: {actual:?} differs from resolved color {expected:?}"
+        );
+    }
+    compare_golden(frame, &table, &pixels, 8 * 4);
 }
 
 #[test]

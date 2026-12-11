@@ -7,14 +7,116 @@
 mod support;
 
 use ascii_convert::{
-    GlyphConfig, GlyphRepertoire, GlyphTable, build_glyph_table, is_supported_single_cell_scalar,
+    ColorFitStrategy, ConversionSettings, EncodedSrgb, GlyphConfig, GlyphRepertoire, GlyphTable,
+    GridSizing, LinearRgb, NormalizedRasterResources, OutputEncoding, Palette, PaletteDefinition,
+    PaletteDistanceSpace, build_glyph_table, convert_density_detailed, decode_srgb, encode_output,
+    is_supported_single_cell_scalar,
 };
 use ascii_core::{
-    AsciiCell, AsciiFrame, Budget, BudgetKind, CancellationToken, Error, FrameMetadata,
-    GlyphFailureReason, GlyphTableId, GridSize, MalformedReason,
+    AlphaMode, AsciiCell, AsciiFrame, Budget, BudgetKind, CancellationToken, ColorDescription,
+    Error, FrameMetadata, GlyphFailureReason, GlyphTableId, GridSize, MalformedReason, PixelFormat,
+    RasterFrameView, RasterOrientation,
 };
 use ascii_render::{AnsiColorMode, ExportError, ExportTarget, export};
 use support::synthetic_font::synthetic_font;
+
+#[test]
+fn fitted_color_conversion_exports_its_resolved_colors_to_ansi() {
+    let table = build_table(" █");
+    let cancellation = CancellationToken::new();
+    let expected_foreground = [218, 177, 84, 255];
+    let expected_background = [25, 64, 146, 255];
+    let decode_rgb = |[red, green, blue, _]: [u8; 4]| {
+        decode_srgb(
+            EncodedSrgb::new(
+                f64::from(red) / 255.0,
+                f64::from(green) / 255.0,
+                f64::from(blue) / 255.0,
+            )
+            .unwrap(),
+        )
+    };
+    let foreground = decode_rgb(expected_foreground);
+    let background = decode_rgb(expected_background);
+    let palette_colors = [foreground, background];
+    let palette = Palette::new(
+        PaletteDefinition::Fixed(&palette_colors),
+        PaletteDistanceSpace::LinearRgb,
+        &FONT_BUDGET,
+        &cancellation,
+    )
+    .unwrap();
+    let settings = ConversionSettings::new(
+        GridSizing::fixed_pixel_surface(8, 12),
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+        &cancellation,
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .unwrap()
+    .with_color_fit(&palette, ColorFitStrategy::TwoColorLeastSquares);
+    let source_mask = table
+        .glyphs()
+        .iter()
+        .find(|glyph| glyph.character() == '█')
+        .expect("the synthetic fixture contains the block glyph")
+        .mask();
+    let mut pixels = vec![0; 8 * 12 * 3];
+    let (source_pixels, remainder) = pixels.as_chunks_mut::<3>();
+    assert!(remainder.is_empty());
+    for (pixel, &coverage) in source_pixels.iter_mut().zip(source_mask) {
+        let coverage = f64::from(coverage) / 255.0;
+        let source = LinearRgb::new(
+            background.red() + (foreground.red() - background.red()) * coverage,
+            background.green() + (foreground.green() - background.green()) * coverage,
+            background.blue() + (foreground.blue() - background.blue()) * coverage,
+        )
+        .unwrap();
+        pixel.copy_from_slice(&encode_output(source, OutputEncoding::Srgb8).channels());
+    }
+    let converted = convert_density_detailed(
+        RasterFrameView::new(
+            8,
+            12,
+            8 * 3,
+            PixelFormat::rgb8(),
+            ColorDescription::srgb(AlphaMode::Opaque),
+            RasterOrientation::TopDown,
+            &pixels,
+        ),
+        &table,
+        &settings,
+        &FONT_BUDGET,
+        &NormalizedRasterResources::new(FONT_BUDGET.max_raster_bytes()),
+    )
+    .expect("synthetic raster converts with fitted colors");
+    let frame = converted.frame();
+    let cell = frame.cells()[0];
+    let source_glyph_index = table
+        .glyphs()
+        .iter()
+        .position(|glyph| glyph.character() == '█')
+        .expect("the synthetic fixture contains the block glyph");
+    assert_eq!(
+        cell.glyph(),
+        u32::try_from(source_glyph_index).unwrap(),
+        "the source mask has zero reconstruction error before sRGB8 quantization"
+    );
+    assert_eq!(cell.fg_srgba8(), expected_foreground);
+    assert_eq!(cell.bg_srgba8(), expected_background);
+    let output = export(
+        frame,
+        &table,
+        ExportTarget::Ansi(AnsiColorMode::TrueColor),
+        &FONT_BUDGET,
+        &cancellation,
+    )
+    .expect("fitted frame exports to ANSI");
+    assert_eq!(
+        output.bytes(),
+        "\x1b[0m\x1b[38;2;218;177;84;48;2;25;64;146m█\x1b[0m\n".as_bytes()
+    );
+}
 
 const FONT_BUDGET: Budget = Budget::new(1_000_000, 1_000_000, 1_000_000);
 const FG: [u8; 4] = [255, 0, 0, 255];
@@ -100,6 +202,7 @@ fn text_ansi_golden() {
         text.loss_notice(),
         "Plain text preserves the printable character grid but loses the source font, colors, and motion; character-cell aspect depends on the viewer's font and layout."
     );
+    assert_eq!(text.terminal_appearance_notice(), None);
 
     let ansi = export(
         &frame,
@@ -117,6 +220,12 @@ fn text_ansi_golden() {
         ansi.loss_notice(),
         "ANSI true-color output flattens background alpha against black and foreground alpha against the flattened background; it uses direct sRGB color parameters but loses the source font and live effects, and character-cell aspect depends on the terminal font and layout."
     );
+    assert_eq!(
+        ansi.terminal_appearance_notice(),
+        Some(
+            "Terminal color management and display settings may change the appearance of direct sRGB parameters."
+        )
+    );
     for (mode, palette_cell) in [
         (AnsiColorMode::Ansi16, "\x1b[91;104m"),
         (AnsiColorMode::Ansi256, "\x1b[38;5;9;48;5;12m"),
@@ -133,6 +242,16 @@ fn text_ansi_golden() {
             "\x1b[0m{palette_cell} {palette_cell}█{palette_cell}⠁\x1b[0m\n{palette_cell}⠁{palette_cell} {palette_cell}█\x1b[0m\n"
         );
         assert_eq!(ansi.bytes(), expected.as_bytes());
+        let expected_notice = match mode {
+            AnsiColorMode::Ansi16 => {
+                "The terminal's ANSI 16-color palette and color management determine the appearance of quantized colors."
+            }
+            AnsiColorMode::Ansi256 => {
+                "The terminal's ANSI 256-color palette and color management determine the appearance of quantized colors."
+            }
+            AnsiColorMode::TrueColor => unreachable!(),
+        };
+        assert_eq!(ansi.terminal_appearance_notice(), Some(expected_notice));
     }
 }
 
