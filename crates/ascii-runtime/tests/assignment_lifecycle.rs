@@ -64,6 +64,8 @@ struct Host {
     prepare_fails: bool,
     attach_fails: bool,
     switch_fails: bool,
+    validate_count: usize,
+    attach_count: usize,
     switch_count: usize,
 }
 
@@ -74,6 +76,7 @@ impl AssignmentHost for Host {
     type Active = Active;
 
     fn validate(&mut self, input: &Input) -> Result<(), ReasonCode> {
+        self.validate_count += 1;
         if input.validation_fails {
             Err(ReasonCode::InvalidAssignment)
         } else {
@@ -93,6 +96,7 @@ impl AssignmentHost for Host {
     }
 
     fn attach_hidden(&mut self, prepared: Prepared) -> Result<Attached, ReasonCode> {
+        self.attach_count += 1;
         if self.attach_fails {
             Err(ReasonCode::AttachmentFailed)
         } else {
@@ -392,7 +396,7 @@ fn user_stop_has_distinct_reason_and_releases_active_resource() {
 }
 
 #[test]
-fn hard_blockers_during_preparation_never_switch_replacement() {
+fn hard_blockers_invalidate_replacement_before_hidden_attachment() {
     for (blocker, reason) in [
         (Blocker::SessionLocked, ReasonCode::SessionLocked),
         (Blocker::DisplayOff, ReasonCode::DisplayOff),
@@ -402,72 +406,185 @@ fn hard_blockers_during_preparation_never_switch_replacement() {
         let mut host = Host::default();
         install_initial(&mut controller, &mut host);
         let job = controller.request(input(9), &mut host).unwrap();
+        let generation = job.generation();
         let completion = job.execute(&mut host);
-        let switch_count = host.switch_count;
-        let drops_before_completion = host.drops.count();
+
         controller.set_blocker(blocker, true);
+        let blocked = controller.snapshot();
+        assert_ne!(blocked.generation, generation);
+        assert_eq!(blocked.state, AssignmentState::Suspended);
+        assert_eq!(blocked.reason, Some(reason));
+        assert!(blocked.blockers.contains(blocker));
+        assert_eq!(blocked.active_assignment, Some(assignment(1)));
 
         assert_eq!(
-            controller.complete_preparation(completion, &mut host),
-            CompletionOutcome::Failed(reason)
+            controller.request(input(10), &mut host).map(|_| ()),
+            Err(reason)
         );
-        assert_eq!(host.switch_count, switch_count);
-        assert_eq!(host.drops.count(), drops_before_completion + 1);
-        assert_eq!(controller.snapshot().state, AssignmentState::Suspended);
-        assert_eq!(controller.snapshot().reason, Some(reason));
-        assert_eq!(controller.snapshot().active_assignment, Some(assignment(1)));
+        assert_eq!(host.validate_count, 2);
+        assert_eq!(
+            controller.complete_preparation(completion, &mut host),
+            CompletionOutcome::Stale
+        );
+        assert_eq!(controller.snapshot(), blocked);
+        assert_eq!(host.attach_count, 1);
+        assert_eq!(host.switch_count, 1);
+        assert_eq!(host.drops.count(), 1);
         assert_eq!(
             controller.active_resource().map(|resource| resource.id),
             Some(1)
         );
+
+        controller.set_blocker(blocker, false);
+        assert_eq!(controller.snapshot().state, AssignmentState::Running);
+        assert_eq!(controller.snapshot().active_assignment, Some(assignment(1)));
     }
 }
 
 #[test]
-fn hard_blocker_during_initial_preparation_never_switches_assignment() {
+fn clearing_hard_blockers_does_not_revive_initial_preparation() {
     let mut controller = AssignmentController::<Active>::new();
     let mut host = Host::default();
+    let job = controller.request(input(11), &mut host).unwrap();
+    let generation = job.generation();
 
     controller.set_blocker(Blocker::DisplayOff, true);
-    assert_eq!(controller.snapshot().state, AssignmentState::Unloaded);
-    assert!(controller.snapshot().blockers.contains(Blocker::DisplayOff));
-    assert_eq!(controller.snapshot().reason, Some(ReasonCode::DisplayOff));
-
-    let job = controller.request(input(11), &mut host).unwrap();
-    assert!(controller.snapshot().blockers.contains(Blocker::DisplayOff));
-    let completion = job.execute(&mut host);
-    let drops_before_completion = host.drops.count();
+    let blocked = controller.snapshot();
+    assert_eq!(blocked.state, AssignmentState::Unloaded);
+    assert_ne!(blocked.generation, generation);
+    assert_eq!(blocked.reason, Some(ReasonCode::DisplayOff));
+    assert_eq!(blocked.active_assignment, None);
     controller.set_blocker(Blocker::SessionLocked, true);
-
-    assert_eq!(controller.snapshot().state, AssignmentState::Preparing);
-    assert_eq!(
-        controller.complete_preparation(completion, &mut host),
-        CompletionOutcome::Failed(ReasonCode::SessionLocked)
-    );
-    assert_eq!(host.switch_count, 0);
-    assert_eq!(host.drops.count(), drops_before_completion + 1);
-    assert_eq!(controller.snapshot().state, AssignmentState::Unloaded);
-    assert_eq!(
-        controller.snapshot().reason,
-        Some(ReasonCode::SessionLocked)
-    );
-    assert!(
-        controller
-            .snapshot()
-            .blockers
-            .contains(Blocker::SessionLocked)
-    );
-    assert!(controller.snapshot().blockers.contains(Blocker::DisplayOff));
-    assert_eq!(controller.snapshot().active_assignment, None);
-    assert!(controller.active_resource().is_none());
-
+    assert_eq!(controller.snapshot().reason, Some(ReasonCode::SessionLocked));
     controller.set_blocker(Blocker::SessionLocked, false);
-    assert_eq!(controller.snapshot().state, AssignmentState::Unloaded);
     assert_eq!(controller.snapshot().reason, Some(ReasonCode::DisplayOff));
+    assert_eq!(
+        controller.request(input(12), &mut host).map(|_| ()),
+        Err(ReasonCode::DisplayOff)
+    );
+    assert_eq!(host.validate_count, 1);
+
     controller.set_blocker(Blocker::DisplayOff, false);
-    assert_eq!(controller.snapshot().state, AssignmentState::Unloaded);
+    let unblocked = controller.snapshot();
+    assert_eq!(unblocked.state, AssignmentState::Unloaded);
+    assert_eq!(unblocked.reason, None);
+    assert_eq!(
+        controller.complete_preparation(job.execute(&mut host), &mut host),
+        CompletionOutcome::Stale
+    );
+    assert_eq!(controller.snapshot(), unblocked);
+    assert!(controller.active_resource().is_none());
+    assert_eq!(host.attach_count, 0);
+    assert_eq!(host.switch_count, 0);
+    assert_eq!(host.drops.count(), 1);
+
+    let fresh = controller.request(input(12), &mut host).unwrap();
+    assert_eq!(
+        controller.complete_preparation(fresh.execute(&mut host), &mut host),
+        CompletionOutcome::Committed
+    );
+    assert_eq!(controller.snapshot().active_assignment, Some(assignment(12)));
+    assert_eq!(host.attach_count, 1);
+    assert_eq!(host.switch_count, 1);
+}
+
+#[test]
+fn hard_blocker_suspends_the_active_assignment_after_a_failed_replacement() {
+    let mut controller = AssignmentController::<Active>::new();
+    let mut host = Host::default();
+    install_initial(&mut controller, &mut host);
+    host.prepare_fails = true;
+    let job = controller.request(input(9), &mut host).unwrap();
+    assert_eq!(
+        controller.complete_preparation(job.execute(&mut host), &mut host),
+        CompletionOutcome::Failed(ReasonCode::PreparationFailed)
+    );
+    assert_eq!(controller.snapshot().state, AssignmentState::Failed);
+    let generation = controller.snapshot().generation;
+
+    controller.set_blocker(Blocker::HostUnavailable, true);
+    let blocked = controller.snapshot();
+    assert_eq!(blocked.state, AssignmentState::Suspended);
+    assert_eq!(blocked.reason, Some(ReasonCode::HostUnavailable));
+    assert_eq!(blocked.generation, generation);
+    assert_eq!(blocked.active_assignment, Some(assignment(1)));
+
+    controller.set_blocker(Blocker::HostUnavailable, false);
+    assert_eq!(controller.snapshot().state, AssignmentState::Running);
     assert_eq!(controller.snapshot().reason, None);
-    assert_eq!(controller.snapshot().active_assignment, None);
+    assert_eq!(controller.active_resource().map(|active| active.id), Some(1));
+    assert_eq!(host.drops.count(), 0);
+}
+
+#[test]
+fn stop_and_reset_preserve_current_blockers_until_explicitly_cleared() {
+    for (kind, stop_reason) in [
+        (StopKind::User, ReasonCode::UserStop),
+        (StopKind::Security, ReasonCode::SecurityStop),
+        (StopKind::Forced, ReasonCode::ForcedStop),
+    ] {
+        let mut controller = AssignmentController::<Active>::new();
+        let mut host = Host::default();
+        install_initial(&mut controller, &mut host);
+        controller.set_blocker(Blocker::SessionLocked, true);
+
+        let token = controller.begin_stop(kind);
+        controller.set_blocker(Blocker::DisplayOff, true);
+        let stopping = controller.snapshot();
+        assert_eq!(stopping.state, AssignmentState::Stopping);
+        assert_eq!(stopping.reason, Some(stop_reason));
+        assert!(stopping.blockers.contains(Blocker::SessionLocked));
+        assert!(stopping.blockers.contains(Blocker::DisplayOff));
+        assert_eq!(
+            controller.request(input(2), &mut host).map(|_| ()),
+            Err(ReasonCode::StopInProgress)
+        );
+        assert_eq!(controller.snapshot(), stopping);
+        assert!(controller.complete_stop(token));
+        assert_eq!(host.drops.count(), 1);
+
+        controller.set_blocker(Blocker::DisplayOff, false);
+        controller.set_blocker(Blocker::HostUnavailable, true);
+        let detached = controller.snapshot();
+        assert_eq!(detached.state, AssignmentState::Detached);
+        assert_eq!(detached.reason, Some(stop_reason));
+        assert!(detached.blockers.contains(Blocker::SessionLocked));
+        assert!(!detached.blockers.contains(Blocker::DisplayOff));
+        assert!(detached.blockers.contains(Blocker::HostUnavailable));
+        assert_eq!(
+            controller.request(input(2), &mut host).map(|_| ()),
+            Err(ReasonCode::SessionLocked)
+        );
+        assert_eq!(controller.snapshot(), detached);
+
+        assert!(controller.reset_unloaded());
+        let unloaded = controller.snapshot();
+        assert_eq!(unloaded.state, AssignmentState::Unloaded);
+        assert_eq!(unloaded.blockers, detached.blockers);
+        assert_eq!(unloaded.reason, Some(ReasonCode::SessionLocked));
+        assert_eq!(
+            controller.request(input(2), &mut host).map(|_| ()),
+            Err(ReasonCode::SessionLocked)
+        );
+        controller.set_blocker(Blocker::SessionLocked, false);
+        assert_eq!(controller.snapshot().reason, Some(ReasonCode::HostUnavailable));
+        assert_eq!(
+            controller.request(input(2), &mut host).map(|_| ()),
+            Err(ReasonCode::HostUnavailable)
+        );
+        assert_eq!(host.validate_count, 1);
+        assert_eq!(host.attach_count, 1);
+        assert_eq!(host.switch_count, 1);
+
+        controller.set_blocker(Blocker::HostUnavailable, false);
+        let fresh = controller.request(input(2), &mut host).unwrap();
+        assert_eq!(
+            controller.complete_preparation(fresh.execute(&mut host), &mut host),
+            CompletionOutcome::Committed
+        );
+        assert_eq!(controller.snapshot().state, AssignmentState::Running);
+        assert_eq!(controller.snapshot().active_assignment, Some(assignment(2)));
+    }
 }
 
 #[test]
