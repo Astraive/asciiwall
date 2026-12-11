@@ -147,9 +147,9 @@ pub(super) enum NativeError {
 
 thread_local! {
     static CREATION_STAGE: Cell<u32> = const { Cell::new(0) };
-    // Every registered controller on this thread receives changes for the same process session.
-    static SESSION_NOTIFICATIONS: Cell<SessionNotifications> =
-        Cell::new(SessionNotifications::default());
+    // Controllers on this thread observe the same session while at least one is registered.
+    static SESSION_NOTIFICATIONS: Cell<SessionNotificationRegistry> =
+        Cell::new(SessionNotificationRegistry::default());
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1578,9 +1578,20 @@ pub(super) fn default_input_desktop() -> Result<bool, NativeError> {
 }
 
 pub(super) fn register_session_notifications(hwnd: HWND) -> Result<(), NativeError> {
+    SESSION_NOTIFICATIONS.with(|registry| {
+        let mut state = registry.get();
+        state.register();
+        registry.set(state);
+    });
     // SAFETY: hwnd is an owned hidden controller window with a message queue.
     if unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) } == 0 {
-        return Err(win32_error("WTSRegisterSessionNotification"));
+        let error = win32_error("WTSRegisterSessionNotification");
+        SESSION_NOTIFICATIONS.with(|registry| {
+            let mut state = registry.get();
+            state.unregister();
+            registry.set(state);
+        });
+        return Err(error);
     }
     Ok(())
 }
@@ -1588,6 +1599,11 @@ pub(super) fn register_session_notifications(hwnd: HWND) -> Result<(), NativeErr
 pub(super) fn unregister_session_notifications(hwnd: HWND) {
     // SAFETY: unregisters the notification registration owned by this adapter.
     unsafe { WTSUnRegisterSessionNotification(hwnd) };
+    SESSION_NOTIFICATIONS.with(|registry| {
+        let mut state = registry.get();
+        state.unregister();
+        registry.set(state);
+    });
 }
 
 pub(super) fn register_taskbar_created() -> Result<u32, NativeError> {
@@ -1600,6 +1616,32 @@ pub(super) fn register_taskbar_created() -> Result<u32, NativeError> {
         Err(win32_error("RegisterWindowMessageW(TaskbarCreated)"))
     } else {
         Ok(message)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct SessionNotificationRegistry {
+    controllers: usize,
+    notifications: SessionNotifications,
+}
+
+impl SessionNotificationRegistry {
+    fn register(&mut self) {
+        self.controllers += 1;
+    }
+
+    fn unregister(&mut self) {
+        debug_assert!(self.controllers > 0);
+        self.controllers -= 1;
+        if self.controllers == 0 {
+            self.notifications = SessionNotifications::default();
+        }
+    }
+
+    fn observe(&mut self, reason: WPARAM, observed_at: Instant) {
+        if self.controllers != 0 {
+            self.notifications.observe(reason, observed_at);
+        }
     }
 }
 
@@ -1671,7 +1713,7 @@ impl SessionNotifications {
 }
 
 pub(super) fn session_notifications() -> SessionNotifications {
-    SESSION_NOTIFICATIONS.with(Cell::get)
+    SESSION_NOTIFICATIONS.with(|registry| registry.get().notifications)
 }
 
 #[cfg(test)]
@@ -1811,6 +1853,38 @@ unsafe extern "system" fn window_proc(
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::WS_VISIBLE;
+
+    #[test]
+    fn session_registry_retains_lock_until_last_controller_stops() {
+        let mut registry = SessionNotificationRegistry::default();
+        let now = Instant::now();
+        registry.register();
+        registry.register();
+        registry.observe(WTS_SESSION_LOCK, now);
+        registry.unregister();
+        registry.observe(WTS_SESSION_REMOTE_DISCONNECT, now);
+        registry.observe(WTS_SESSION_REMOTE_CONNECT, now);
+        assert!(registry.notifications.lock_blocks_resume());
+        assert_eq!(registry.notifications.lock_feed(now), None);
+        registry.observe(WTS_SESSION_UNLOCK, now);
+        assert!(!registry.notifications.lock_blocks_resume());
+        assert_eq!(
+            registry.notifications.lock_feed(now),
+            Some(crate::FeedEvent::SessionLock {
+                state: crate::SessionLockState::Unlocked,
+                observed_at_ms: 0,
+            })
+        );
+        registry.observe(WTS_SESSION_LOCK, now);
+        registry.unregister();
+        assert_eq!(registry.notifications, SessionNotifications::default());
+        registry.observe(WTS_SESSION_LOCK, now);
+        assert_eq!(registry.notifications, SessionNotifications::default());
+        registry.register();
+        assert!(!registry.notifications.lock_blocks_resume());
+        assert_eq!(registry.notifications.lock_feed(now), None);
+        registry.unregister();
+    }
 
     #[test]
     fn reconnect_notification_does_not_erase_batched_disconnect() {
