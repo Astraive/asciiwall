@@ -56,7 +56,7 @@ fn required_feed_error_display_is_bounded_by_reason_code_limit() {
     let mut manifest: ascii_package::Manifest =
         serde_json::from_str(include_str!("fixtures/manifest.json")).unwrap();
     manifest.capabilities.required = vec![ascii_package::Capability::PointerButtons];
-    manifest.capabilities.optional.clear();
+    manifest.capabilities.optional = vec![ascii_package::Capability::PointerPosition];
     let click = validate_scene(
         br##"{"scene_version":"1.0","seed":1,"nodes":[{"id":"click","kind":"click-ripple","params":{"radius_cells":1,"duration_ms":50,"strength":0}}],"edges":[],"output":"click","controls":[]}"##,
     )
@@ -111,10 +111,227 @@ fn click_feeds(buttons: ascii_package::SceneFeedStatus) -> ascii_package::SceneF
 }
 
 #[test]
+fn click_ripple_requires_declared_position_feed_before_activation() {
+    let click = validate_scene(
+        br##"{"scene_version":"1.0","seed":1,"nodes":[{"id":"click","kind":"click-ripple","params":{"radius_cells":1,"duration_ms":50,"strength":0}}],"edges":[],"output":"click","controls":[]}"##,
+    )
+    .unwrap();
+    let mut manifest: ascii_package::Manifest =
+        serde_json::from_str(include_str!("fixtures/manifest.json")).unwrap();
+    manifest.capabilities.optional = vec![
+        ascii_package::Capability::PointerButtons,
+        ascii_package::Capability::PointerPosition,
+    ];
+    let feeds = click_feeds(feed_status(
+        ascii_package::SceneFeedState::Supported,
+        true,
+        "supported",
+    ));
+    let plan = ascii_package::validate_scene_capabilities(
+        &click,
+        &manifest,
+        &feeds,
+        &ascii_package::ScenePolicy::default(),
+    )
+    .unwrap();
+    assert!(plan.pass_through_nodes.is_empty());
+    assert!(
+        plan.feed_decisions
+            .contains_key(&ascii_package::Capability::PointerPosition)
+    );
+
+    manifest.capabilities.optional = vec![ascii_package::Capability::PointerButtons];
+    assert!(matches!(
+        ascii_package::validate_scene_capabilities(
+            &click,
+            &manifest,
+            &feeds,
+            &ascii_package::ScenePolicy::default()
+        ),
+        Err(ascii_package::SceneSemanticError::InvalidCapability {
+            capability: ascii_package::Capability::PointerPosition,
+            ..
+        })
+    ));
+
+    manifest.capabilities.required = vec![ascii_package::Capability::PointerPosition];
+    manifest.capabilities.optional = vec![ascii_package::Capability::PointerButtons];
+    let feeds = ascii_package::SceneFeeds {
+        capabilities: [
+            (
+                ascii_package::Capability::PointerButtons,
+                feed_status(ascii_package::SceneFeedState::Supported, true, "supported"),
+            ),
+            (
+                ascii_package::Capability::PointerPosition,
+                feed_status(
+                    ascii_package::SceneFeedState::Unavailable,
+                    false,
+                    "position-unavailable",
+                ),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    assert!(matches!(
+        ascii_package::validate_scene_capabilities(
+            &click,
+            &manifest,
+            &feeds,
+            &ascii_package::ScenePolicy::default()
+        ),
+        Err(ascii_package::SceneSemanticError::MissingRequiredCapability {
+            capability: ascii_package::Capability::PointerPosition,
+            status,
+            ..
+        }) if status.state == ascii_package::SceneFeedState::Unavailable
+            && status.reason.as_str() == "position-unavailable"
+    ));
+}
+
+#[test]
+fn click_ripple_joint_feed_statuses_respect_each_declaration() {
+    let click = validate_scene(
+        br##"{"scene_version":"1.0","seed":1,"nodes":[{"id":"click","kind":"click-ripple","params":{"radius_cells":1,"duration_ms":50,"strength":0}}],"edges":[],"output":"click","controls":[]}"##,
+    )
+    .unwrap();
+    let mut manifest: ascii_package::Manifest =
+        serde_json::from_str(include_str!("fixtures/manifest.json")).unwrap();
+    let unavailable_buttons = feed_status(
+        ascii_package::SceneFeedState::Unavailable,
+        false,
+        "buttons-unavailable",
+    );
+    let unavailable_position = feed_status(
+        ascii_package::SceneFeedState::Unavailable,
+        false,
+        "position-unavailable",
+    );
+    let available_buttons = feed_status(
+        ascii_package::SceneFeedState::Supported,
+        true,
+        "buttons-supported",
+    );
+    let available_position = feed_status(
+        ascii_package::SceneFeedState::Supported,
+        true,
+        "position-supported",
+    );
+
+    manifest.capabilities.optional = vec![
+        ascii_package::Capability::PointerButtons,
+        ascii_package::Capability::PointerPosition,
+    ];
+    let plan = ascii_package::validate_scene_capabilities(
+        &click,
+        &manifest,
+        &ascii_package::SceneFeeds {
+            capabilities: [
+                (
+                    ascii_package::Capability::PointerButtons,
+                    unavailable_buttons.clone(),
+                ),
+                (
+                    ascii_package::Capability::PointerPosition,
+                    unavailable_position.clone(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        },
+        &ascii_package::ScenePolicy::default(),
+    )
+    .unwrap();
+    assert_eq!(plan.pass_through_nodes, ["click"]);
+
+    manifest.capabilities.required = vec![ascii_package::Capability::PointerPosition];
+    manifest.capabilities.optional = vec![ascii_package::Capability::PointerButtons];
+    assert!(matches!(
+        ascii_package::validate_scene_capabilities(
+            &click,
+            &manifest,
+            &ascii_package::SceneFeeds {
+                capabilities: [
+                    (
+                        ascii_package::Capability::PointerButtons,
+                        available_buttons.clone(),
+                    ),
+                    (
+                        ascii_package::Capability::PointerPosition,
+                        unavailable_position.clone(),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &ascii_package::ScenePolicy::default()
+        ),
+        Err(ascii_package::SceneSemanticError::MissingRequiredCapability {
+            capability: ascii_package::Capability::PointerPosition,
+            status,
+            ..
+        }) if status.state == ascii_package::SceneFeedState::Unavailable
+    ));
+
+    manifest.capabilities.required = vec![ascii_package::Capability::PointerButtons];
+    manifest.capabilities.optional = vec![ascii_package::Capability::PointerPosition];
+    let plan = ascii_package::validate_scene_capabilities(
+        &click,
+        &manifest,
+        &ascii_package::SceneFeeds {
+            capabilities: [
+                (
+                    ascii_package::Capability::PointerButtons,
+                    available_buttons.clone(),
+                ),
+                (
+                    ascii_package::Capability::PointerPosition,
+                    unavailable_position.clone(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        },
+        &ascii_package::ScenePolicy::default(),
+    )
+    .unwrap();
+    assert_eq!(plan.pass_through_nodes, ["click"]);
+
+    manifest.capabilities.required.clear();
+    manifest.capabilities.optional = vec![
+        ascii_package::Capability::PointerButtons,
+        ascii_package::Capability::PointerPosition,
+    ];
+    let plan = ascii_package::validate_scene_capabilities(
+        &click,
+        &manifest,
+        &ascii_package::SceneFeeds {
+            capabilities: [
+                (ascii_package::Capability::PointerButtons, available_buttons),
+                (
+                    ascii_package::Capability::PointerPosition,
+                    available_position,
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        },
+        &ascii_package::ScenePolicy::default(),
+    )
+    .unwrap();
+    assert!(plan.pass_through_nodes.is_empty());
+    assert!(plan.feed_decisions[&ascii_package::Capability::PointerPosition].effective_available);
+}
+
+#[test]
 fn optional_and_required_capabilities_preserve_every_feed_state_and_reason() {
     let mut optional: ascii_package::Manifest =
         serde_json::from_str(include_str!("fixtures/manifest.json")).unwrap();
-    optional.capabilities.optional = vec![ascii_package::Capability::PointerButtons];
+    optional.capabilities.optional = vec![
+        ascii_package::Capability::PointerButtons,
+        ascii_package::Capability::PointerPosition,
+    ];
     let click = validate_scene(
         br##"{"scene_version":"1.0","seed":1,"nodes":[{"id":"click","kind":"click-ripple","params":{"radius_cells":1,"duration_ms":50,"strength":0}}],"edges":[],"output":"click","controls":[]}"##,
     )
@@ -177,7 +394,7 @@ fn optional_and_required_capabilities_preserve_every_feed_state_and_reason() {
 
         let mut required = optional.clone();
         required.capabilities.required = vec![ascii_package::Capability::PointerButtons];
-        required.capabilities.optional.clear();
+        required.capabilities.optional = vec![ascii_package::Capability::PointerPosition];
         let result = ascii_package::validate_scene_capabilities(
             &click,
             &required,
@@ -228,7 +445,10 @@ fn optional_and_required_capabilities_preserve_every_feed_state_and_reason() {
 fn disabled_observation_is_only_reported_as_blocking_an_available_feed() {
     let mut manifest: ascii_package::Manifest =
         serde_json::from_str(include_str!("fixtures/manifest.json")).unwrap();
-    manifest.capabilities.optional = vec![ascii_package::Capability::PointerButtons];
+    manifest.capabilities.optional = vec![
+        ascii_package::Capability::PointerButtons,
+        ascii_package::Capability::PointerPosition,
+    ];
     let click = validate_scene(
         br##"{"scene_version":"1.0","seed":1,"nodes":[{"id":"click","kind":"click-ripple","params":{"radius_cells":1,"duration_ms":50,"strength":0}}],"edges":[],"output":"click","controls":[]}"##,
     )
@@ -260,7 +480,7 @@ fn disabled_observation_is_only_reported_as_blocking_an_available_feed() {
         assert_eq!(plan.pass_through_nodes, ["click"]);
 
         manifest.capabilities.required = vec![ascii_package::Capability::PointerButtons];
-        manifest.capabilities.optional.clear();
+        manifest.capabilities.optional = vec![ascii_package::Capability::PointerPosition];
         let error = ascii_package::validate_scene_capabilities(&click, &manifest, &feeds, &policy)
             .unwrap_err();
         assert!(
@@ -276,10 +496,13 @@ fn disabled_observation_is_only_reported_as_blocking_an_available_feed() {
             "{error}"
         );
         manifest.capabilities.required.clear();
-        manifest.capabilities.optional = vec![ascii_package::Capability::PointerButtons];
+        manifest.capabilities.optional = vec![
+            ascii_package::Capability::PointerButtons,
+            ascii_package::Capability::PointerPosition,
+        ];
     }
     manifest.capabilities.required = vec![ascii_package::Capability::PointerButtons];
-    manifest.capabilities.optional.clear();
+    manifest.capabilities.optional = vec![ascii_package::Capability::PointerPosition];
     let live_buttons = feed_status(
         ascii_package::SceneFeedState::Supported,
         true,
@@ -362,7 +585,10 @@ fn disabled_observation_is_only_reported_as_blocking_an_available_feed() {
 fn click_position_state_is_preserved_for_required_and_optional_behavior() {
     let mut manifest: ascii_package::Manifest =
         serde_json::from_str(include_str!("fixtures/manifest.json")).unwrap();
-    manifest.capabilities.optional = vec![ascii_package::Capability::PointerButtons];
+    manifest.capabilities.optional = vec![
+        ascii_package::Capability::PointerButtons,
+        ascii_package::Capability::PointerPosition,
+    ];
     let click = validate_scene(
         br##"{"scene_version":"1.0","seed":1,"nodes":[{"id":"click","kind":"click-ripple","params":{"radius_cells":1,"duration_ms":50,"strength":0}}],"edges":[],"output":"click","controls":[]}"##,
     )
@@ -407,23 +633,22 @@ fn click_position_state_is_preserved_for_required_and_optional_behavior() {
             position
         );
 
-        manifest.capabilities.required = vec![ascii_package::Capability::PointerButtons];
-        manifest.capabilities.optional.clear();
-        assert!(matches!(
-            ascii_package::validate_scene_capabilities(
-                &click,
-                &manifest,
-                &feeds,
-                &ascii_package::ScenePolicy::default()
-            ),
-            Err(ascii_package::SceneSemanticError::MissingRequiredCapability {
-                capability: ascii_package::Capability::PointerButtons,
-                position_status: Some(observed),
-                ..
-            }) if observed == position
-        ));
+        let button_required_position_optional = ascii_package::validate_scene_capabilities(
+            &click,
+            &manifest,
+            &feeds,
+            &ascii_package::ScenePolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            button_required_position_optional.pass_through_nodes,
+            ["click"]
+        );
         manifest.capabilities.required.clear();
-        manifest.capabilities.optional = vec![ascii_package::Capability::PointerButtons];
+        manifest.capabilities.optional = vec![
+            ascii_package::Capability::PointerButtons,
+            ascii_package::Capability::PointerPosition,
+        ];
     }
 }
 

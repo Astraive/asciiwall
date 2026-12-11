@@ -50,6 +50,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - Report observation policy as blocking only when a feed was otherwise available, preserving truthful unknown/denied feed diagnostics ([PKG-003]).
+- Require click-ripple's pointer-buttons and pointer-position feeds to be declared before preflight; unavailable required feeds block activation while optional feeds retain pass-through behavior ([PKG-003]).
 
 - [COR-009] Continue cache eviction past lock-blocked entries sharing an LRU tick; test identity
   changes for every GPU uniform independently.
