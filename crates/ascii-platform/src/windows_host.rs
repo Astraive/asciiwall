@@ -1077,12 +1077,17 @@ impl WindowsHost {
         if recover {
             match result {
                 Err(_) if !self.session_blocked => self.invalidate_shell(),
-                Ok(changed) if !was_available || changed => {
+                Ok(changed) => {
+                    let has_desired = self.desired.iter().any(Option::is_some);
                     if self.device_status.is_lost() {
                         self.fail_device();
-                    } else if self.desired.iter().any(Option::is_some) {
+                    } else if has_desired && (!was_available || changed) {
                         self.schedule_recovery(true);
-                    } else if !was_available && !self.recovery_circuit_open {
+                    } else if idle_topology_can_restore_health(
+                        self.leases.capabilities().health(),
+                        has_desired,
+                        self.recovery_circuit_open,
+                    ) {
                         self.set_health(HostHealth::Degraded);
                     }
                 }
@@ -1803,6 +1808,16 @@ fn next_monitor_id() -> Option<MonitorId> {
     MonitorId::new(bytes).ok()
 }
 
+// Called only after a successful topology refresh and a fresh session check. This does not
+// certify Explorer placement: attach still performs its full shell and nonactivation checks.
+fn idle_topology_can_restore_health(
+    health: HostHealth,
+    has_desired: bool,
+    recovery_circuit_open: bool,
+) -> bool {
+    health == HostHealth::Unavailable && !has_desired && !recovery_circuit_open
+}
+
 fn recovery_delay(attempt: u8) -> Duration {
     let shift = u32::from(attempt.min(4));
     RECOVERY_BASE_DELAY
@@ -2257,6 +2272,58 @@ mod tests {
             host.check_session(SessionCheck::Fresh).unwrap();
             host.refresh_topology(true).unwrap();
         }
+    }
+
+    #[test]
+    fn idle_topology_recovery_allows_a_fresh_lease_without_masking_faults() {
+        let owner = HostIdentity::new(
+            "test.windows-idle-recovery",
+            AdapterVersion {
+                major: 1,
+                minor: 0,
+                patch: 0,
+            },
+            1,
+        )
+        .unwrap();
+        let mut leases = SurfaceLeaseRegistry::<1>::new(owner, HostRestrictions::empty()).unwrap();
+        let display = MonitorIdentity::new(
+            MonitorId::new([1; 16]).unwrap(),
+            MonitorFallbackMatch::new(0, 0, 1920, 1080).unwrap(),
+        );
+        leases.update_host_health(HostHealth::Unavailable).unwrap();
+        assert_eq!(
+            leases.attach(display),
+            Err(SurfaceLeaseError::HostNotPresentable)
+        );
+        assert!(idle_topology_can_restore_health(
+            leases.capabilities().health(),
+            false,
+            false,
+        ));
+        leases.update_host_health(HostHealth::Degraded).unwrap();
+        assert!(leases.attach(display).is_ok());
+
+        assert!(!idle_topology_can_restore_health(
+            HostHealth::Unavailable,
+            true,
+            false
+        ));
+        assert!(!idle_topology_can_restore_health(
+            HostHealth::Unavailable,
+            false,
+            true
+        ));
+        assert!(!idle_topology_can_restore_health(
+            HostHealth::Faulted,
+            false,
+            false
+        ));
+        assert!(!idle_topology_can_restore_health(
+            HostHealth::Healthy,
+            false,
+            false
+        ));
     }
 
     #[test]

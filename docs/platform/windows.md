@@ -18,6 +18,8 @@ The host creates a hidden, disabled, nonactivating popup, converts it to a layer
 
 The host re-enumerates the full physical-pixel topology instead of trusting display-change message dimensions. [S58](../research/source-register.md#s58) It discards stale shell references, retries with capped exponential backoff, and opens the recovery circuit after five failed attempts. Canonical [WPH-001 health](../architecture/capabilities-and-fallbacks.md#implemented-contract-boundary-wph-001) retires active leases on non-presentable transitions. Recovery creates new leases; an application can explicitly retry or stop by dropping the host. This adapter does not mutate or restore static wallpaper settings.
 
+If no outputs are desired after a shell loss, a successful topology refresh and fresh session check return an unavailable host to degraded health, unless the recovery circuit is open or the device is lost. This permits a new attach attempt; it does not assert that the Explorer hierarchy is valid, which attach checks independently.
+
 ## Pointer and window feeds
 
 A passive raw-input registration is a candidate for background mouse button observation. Do not use flags that suppress normal legacy delivery or capture the device. Raw relative movement is not a global cursor location; obtain and transform desktop coordinates separately. [S07](../research/source-register.md#s07) [S08](../research/source-register.md#s08)
