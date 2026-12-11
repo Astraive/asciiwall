@@ -1608,6 +1608,7 @@ pub(super) struct SessionNotifications {
     revision: u64,
     blocked_revision: u64,
     lock_revision: u64,
+    lock_blocks_resume: bool,
     lock_observation: Option<(crate::SessionLockState, Instant)>,
 }
 
@@ -1636,6 +1637,7 @@ impl SessionNotifications {
                 } else {
                     crate::SessionLockState::Unlocked
                 };
+                self.lock_blocks_resume = reason == WTS_SESSION_LOCK;
                 self.lock_observation = Some((state, observed_at));
             }
             WTS_CONSOLE_DISCONNECT | WTS_SESSION_REMOTE_DISCONNECT | WTS_SESSION_LOGOFF => {
@@ -1652,6 +1654,10 @@ impl SessionNotifications {
 
     pub(super) fn lock_changed_since(self, previous: Self) -> bool {
         self.lock_revision != previous.lock_revision
+    }
+
+    pub(super) fn lock_blocks_resume(self) -> bool {
+        self.lock_blocks_resume
     }
 
     pub(super) fn lock_feed(self, started_at: Instant) -> Option<crate::FeedEvent> {
@@ -1683,6 +1689,21 @@ pub(super) fn send_test_session_lock(controller: &Window, locked: bool) {
             0,
         )
     };
+}
+
+#[cfg(test)]
+pub(super) fn send_test_session_reconnect(controller: &Window) {
+    // SAFETY: the controller is owned by the test host on the same thread.
+    unsafe {
+        for reason in [WTS_SESSION_REMOTE_DISCONNECT, WTS_SESSION_REMOTE_CONNECT] {
+            windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(
+                controller.hwnd(),
+                WM_WTSSESSION_CHANGE,
+                reason,
+                0,
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1818,6 +1839,7 @@ mod tests {
         assert_eq!(notifications.lock_feed(started_at), None);
 
         notifications.observe(WTS_SESSION_LOCK, observed_at);
+        assert!(notifications.lock_blocks_resume());
         let locked = Some(crate::FeedEvent::SessionLock {
             state: crate::SessionLockState::Locked,
             observed_at_ms: 17,
@@ -1851,7 +1873,9 @@ mod tests {
             assert!(disconnected.blocked_since(before_wake));
             assert!(disconnected.lock_changed_since(before_wake));
             assert_eq!(disconnected.lock_feed(started_at), None);
+            assert!(disconnected.lock_blocks_resume());
             disconnected.observe(WTS_SESSION_UNLOCK, later);
+            assert!(!disconnected.lock_blocks_resume());
             assert_eq!(
                 disconnected.lock_feed(started_at),
                 Some(crate::FeedEvent::SessionLock {
