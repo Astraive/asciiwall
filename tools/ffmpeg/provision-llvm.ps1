@@ -36,23 +36,44 @@ if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
 $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($archiveHash -ne $archiveSha256) { throw "Cached LLVM archive SHA-256 mismatch: $archiveHash" }
 
-$tar = Join-Path $Msys2Root 'usr\bin\tar.exe'
-if (-not (Test-Path -LiteralPath $tar -PathType Leaf)) { throw "Missing isolated MSYS2 tar: $tar" }
-# Bindgen needs libclang and its bundled compiler resource headers, not the
-# executable toolchain, so extract only those reviewed files from the pinned tar.
-$patterns = @(
-    'clang+llvm-20.1.8-x86_64-pc-windows-msvc/bin/libclang.dll',
-    'clang+llvm-20.1.8-x86_64-pc-windows-msvc/bin/LLVM.dll',
-    'clang+llvm-20.1.8-x86_64-pc-windows-msvc/lib/clang/20/include'
-)
-& $tar -xJf $archive -C $rootPath --strip-components=1 @patterns
-if ($LASTEXITCODE -ne 0) { throw "Pinned LLVM resource extraction failed ($LASTEXITCODE)." }
-$libclang = Join-Path $rootPath 'bin\libclang.dll'
-$llvmDll = Join-Path $rootPath 'bin\LLVM.dll'
-$resourceInclude = Join-Path $rootPath 'lib\clang\20\include'
-foreach ($path in @($libclang, $llvmDll, $resourceInclude)) {
-    if (-not (Test-Path -LiteralPath $path)) { throw "Missing extracted pinned LLVM resource: $path" }
-}
+ $tar = Join-Path $Msys2Root 'usr\bin\tar.exe'
+ $cygpath = Join-Path $Msys2Root 'usr\bin\cygpath.exe'
+ if (-not (Test-Path -LiteralPath $tar -PathType Leaf)) { throw "Missing isolated MSYS2 tar: $tar" }
+ if (-not (Test-Path -LiteralPath $cygpath -PathType Leaf)) { throw "Missing isolated MSYS2 cygpath: $cygpath" }
+ # Bindgen needs libclang and its bundled compiler resource headers, not the
+ # executable toolchain, so extract only these reviewed members from the pinned tar.
+ $patterns = @(
+     'clang+llvm-20.1.8-x86_64-pc-windows-msvc/bin/libclang.dll',
+     'clang+llvm-20.1.8-x86_64-pc-windows-msvc/bin/LLVM.dll',
+     'clang+llvm-20.1.8-x86_64-pc-windows-msvc/lib/clang/20/include'
+ )
+ $previousArgConvExcl = $env:MSYS2_ARG_CONV_EXCL
+ $stagingRoot = Join-Path (Split-Path -Parent $rootPath) ('.llvm-extract-' + [Guid]::NewGuid().ToString('N'))
+ try {
+     $env:MSYS2_ARG_CONV_EXCL = '*'
+     $archiveUnixOutput = & $cygpath -u $archive 2>&1
+     if ($LASTEXITCODE -ne 0) { throw 'Could not convert verified LLVM archive path to MSYS format.' }
+     $archiveUnix = ($archiveUnixOutput | Select-Object -First 1).Trim()
+     $stagingUnixOutput = & $cygpath -u $stagingRoot 2>&1
+     if ($LASTEXITCODE -ne 0) { throw 'Could not convert temporary LLVM extraction path to MSYS format.' }
+     $stagingUnix = ($stagingUnixOutput | Select-Object -First 1).Trim()
+     New-Item -ItemType Directory -Path $stagingRoot | Out-Null
+     $extractArguments = @('-xJf', $archiveUnix, '-C', $stagingUnix, '--strip-components=1', '--no-same-owner', '--no-same-permissions') + $patterns
+     & $tar @extractArguments
+     if ($LASTEXITCODE -ne 0) { throw "Pinned LLVM resource extraction failed ($LASTEXITCODE); the verified archive was preserved." }
+     foreach ($relativePath in @('bin\libclang.dll', 'bin\LLVM.dll', 'lib\clang\20\include')) {
+         if (-not (Test-Path -LiteralPath (Join-Path $stagingRoot $relativePath))) { throw "Missing extracted pinned LLVM resource: $relativePath" }
+     }
+     foreach ($entry in Get-ChildItem -LiteralPath $stagingRoot -Force) {
+         Move-Item -LiteralPath $entry.FullName -Destination $rootPath
+     }
+ } finally {
+     if ($null -eq $previousArgConvExcl) { Remove-Item Env:MSYS2_ARG_CONV_EXCL -ErrorAction SilentlyContinue } else { $env:MSYS2_ARG_CONV_EXCL = $previousArgConvExcl }
+     if (Test-Path -LiteralPath $stagingRoot) { Remove-Item -LiteralPath $stagingRoot -Recurse -Force }
+ }
+ $libclang = Join-Path $rootPath 'bin\libclang.dll'
+ $llvmDll = Join-Path $rootPath 'bin\LLVM.dll'
+ $resourceInclude = Join-Path $rootPath 'lib\clang\20\include'
 
 $files = @(Get-ChildItem -LiteralPath $rootPath -File -Recurse | Sort-Object FullName)
 $manifest = [ordered]@{

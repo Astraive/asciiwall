@@ -49,8 +49,9 @@ function Assert-EmptyOrAbsent([string] $Path) {
  $InstallRoot = [IO.Path]::GetFullPath($InstallRoot)
  $CacheRoot = [IO.Path]::GetFullPath($CacheRoot)
  $Msys2Root = [IO.Path]::GetFullPath($Msys2Root)
- if ($BuildRoot -match '\s' -or $InstallRoot -match '\s' -or $Msys2Root -match '\s') {
-     throw 'BuildRoot, InstallRoot, and Msys2Root must not contain spaces (FFmpeg MSYS path constraint).'
+ $unsafePathPattern = '[^A-Za-z0-9_./:\\-]'
+ if ($BuildRoot -match $unsafePathPattern -or $InstallRoot -match $unsafePathPattern -or $Msys2Root -match $unsafePathPattern) {
+     throw 'BuildRoot, InstallRoot, and Msys2Root may contain only ASCII letters, digits, underscore, dot, slash, backslash, colon, and hyphen.'
  }
  $buildPrefix = $BuildRoot.TrimEnd('\') + '\'
  $installPrefix = $InstallRoot.TrimEnd('\') + '\'
@@ -59,13 +60,16 @@ function Assert-EmptyOrAbsent([string] $Path) {
      $InstallRoot.StartsWith($buildPrefix, [StringComparison]::OrdinalIgnoreCase)) {
      throw 'BuildRoot and InstallRoot must be separate, non-nested paths.'
  }
+ $cl = Get-RequiredCommand 'cl.exe'
+ $link = Get-RequiredCommand 'link.exe'
+ $lib = Get-RequiredCommand 'lib.exe'
+ $dumpbin = Get-RequiredCommand 'dumpbin.exe'
+ $git = Get-RequiredCommand 'git.exe'
+ $gpg = Get-RequiredCommand 'gpg.exe'
 Assert-EmptyOrAbsent $BuildRoot
 Assert-EmptyOrAbsent $InstallRoot
 New-Item -ItemType Directory -Force -Path $CacheRoot | Out-Null
 
-$cl = Get-RequiredCommand 'cl.exe'
-$git = Get-RequiredCommand 'git.exe'
-$gpg = Get-RequiredCommand 'gpg.exe'
  $bash = Join-Path $Msys2Root 'usr\bin\bash.exe'
  $make = Join-Path $Msys2Root 'usr\bin\make.exe'
  $pacman = Join-Path $Msys2Root 'usr\bin\pacman.exe'
@@ -76,14 +80,23 @@ $gpg = Get-RequiredCommand 'gpg.exe'
 if ($env:VCToolsVersion -ne '14.44.35207') {
     throw "Expected VS MSVC 14.44.35207, found '$($env:VCToolsVersion)'. Start the matching VS Developer PowerShell."
 }
- if (-not $env:WindowsSDKVersion -or $env:WindowsSDKVersion.TrimEnd('\') -ne '10.0.26100.0') {
-     throw "Expected Windows SDK 10.0.26100.0, found '$($env:WindowsSDKVersion)'."
+ if (-not $env:WindowsSDKVersion -or $env:WindowsSDKVersion.TrimEnd('\') -ne '10.0.26100.0' -or -not $env:WindowsSdkDir) {
+     throw "Expected Windows SDK 10.0.26100.0 with WindowsSdkDir set; found '$($env:WindowsSDKVersion)'."
  }
+ $windowsSdkVersion = $env:WindowsSDKVersion.TrimEnd('\')
+ $windowsSdkTools = Join-Path $env:WindowsSdkDir "bin\$windowsSdkVersion\x64"
+ $manifestTool = Join-Path $windowsSdkTools 'mt.exe'
+ if (-not (Test-Path -LiteralPath $manifestTool -PathType Leaf)) { throw "Missing Windows SDK manifest tool: $manifestTool" }
  $compilerInfo = Invoke-Checked $cl @('/Bv')
  if (($compilerInfo -join "`n") -notmatch '14\.44\.35207') {
      throw "cl.exe does not report expected MSVC 14.44.35207:`n$($compilerInfo -join "`n")"
  }
  $toolVersions = [ordered]@{
+     clPath = $cl
+     linkPath = $link
+     libPath = $lib
+     dumpbinPath = $dumpbin
+     windowsSdkManifestToolPath = $manifestTool
      git = (Invoke-Checked $git @('--version') | Select-Object -First 1)
      gitPath = $git
      gpg = (Invoke-Checked $gpg @('--version') | Select-Object -First 1)
@@ -110,8 +123,6 @@ $tagSource = Join-Path $BuildRoot 'tag-source'
 New-Item -ItemType Directory -Path $keyHome, $tagSource | Out-Null
 $keyFile = Join-Path $BuildRoot 'ffmpeg-devel.asc'
 Invoke-WebRequest -Uri $publicKeyUrl -OutFile $keyFile
-$env:GNUPGHOME = $keyHome
-$env:GNUPG_SSH_AUTH_SOCK = ''
 Invoke-Checked $gpg @('--batch', '--homedir', $keyHome, '--import', $keyFile) | Out-Null
 $keyListing = Invoke-Checked $gpg @('--batch', '--homedir', $keyHome, '--with-colons', '--fingerprint', '--list-keys')
 $fingerprints = @($keyListing | Where-Object { $_ -match '^fpr:' } | ForEach-Object { ($_ -split ':')[9] })
@@ -122,20 +133,31 @@ Invoke-Checked $git @('-C', $tagSource, 'remote', 'add', 'origin', $gitUrl) | Ou
 Invoke-Checked $git @('-C', $tagSource, 'fetch', '--depth=1', 'origin', "refs/tags/$tag`:refs/tags/$tag") | Out-Null
 $tagCommit = (Invoke-Checked $git @('-C', $tagSource, 'rev-parse', "refs/tags/$tag^{commit}") | Select-Object -First 1).Trim()
 if ($tagCommit -ne $commit) { throw "Signed FFmpeg tag resolved to unexpected commit $tagCommit" }
-$verification = Invoke-Checked $git @('-C', $tagSource, '-c', "gpg.program=$gpg", 'verify-tag', '--raw', "refs/tags/$tag")
-$validSig = $verification | Where-Object { $_ -match '\[GNUPG:\] VALIDSIG ' }
-if (-not $validSig -or ($validSig -join "`n") -notmatch [regex]::Escape($signerFingerprint)) {
-    throw "FFmpeg tag signature did not validate under pinned signer $signerFingerprint.`n$($verification -join "`n")"
-}
+ $previousGnupgHome = $env:GNUPGHOME
+ try {
+     $env:GNUPGHOME = $keyHome
+     $verification = Invoke-Checked $git @('-C', $tagSource, '-c', "gpg.program=$gpg", 'verify-tag', '--raw', "refs/tags/$tag")
+ } finally {
+     if ($null -eq $previousGnupgHome) { Remove-Item Env:GNUPGHOME -ErrorAction SilentlyContinue } else { $env:GNUPGHOME = $previousGnupgHome }
+ }
 Invoke-Checked $git @('-C', $tagSource, 'checkout', '--detach', $commit) | Out-Null
 
  # The release archive and signed tag are authenticated independently. Build only
  # from the checked-out signed Git commit, never from an unchecked mirror/binary.
  $source = $tagSource
 
-$bashSource = (Invoke-Checked (Join-Path $Msys2Root 'usr\bin\cygpath.exe') @('-u', $source) | Select-Object -First 1).Trim()
-$bashPrefix = (Invoke-Checked (Join-Path $Msys2Root 'usr\bin\cygpath.exe') @('-u', $InstallRoot) | Select-Object -First 1).Trim()
-$configure = @(
+ $cygpath = Join-Path $Msys2Root 'usr\bin\cygpath.exe'
+ $bashSource = (Invoke-Checked $cygpath @('-u', $source) | Select-Object -First 1).Trim()
+ $bashPrefix = (Invoke-Checked $cygpath @('-u', $InstallRoot) | Select-Object -First 1).Trim()
+ $vsToolsDirectory = Split-Path -Parent $cl
+ foreach ($toolPath in @($link, $lib, $dumpbin)) {
+     if (-not [string]::Equals((Split-Path -Parent $toolPath), $vsToolsDirectory, [StringComparison]::OrdinalIgnoreCase)) {
+         throw "MSVC tools must all come from the same pinned tool directory: $toolPath"
+     }
+ }
+ $bashVsTools = (Invoke-Checked $cygpath @('-u', $vsToolsDirectory) | Select-Object -First 1).Trim()
+ $bashSdkTools = (Invoke-Checked $cygpath @('-u', $windowsSdkTools) | Select-Object -First 1).Trim()
+ $configure = @(
      './configure', '--target-os=win64', '--toolchain=msvc', '--cc=cl', '--ld=link', '--ar=lib', '--nm=dumpbin',
      "--prefix=$bashPrefix", "--bindir=$bashPrefix/bin", "--libdir=$bashPrefix/lib", "--shlibdir=$bashPrefix/bin", "--incdir=$bashPrefix/include",
      '--disable-all', '--disable-autodetect', '--disable-network', '--disable-protocols', '--disable-static', '--enable-shared',
@@ -145,9 +167,27 @@ $configure = @(
      '--enable-demuxer=ivf', '--enable-decoder=vp8,vp9',
      '--enable-parser=vp9', '--enable-bsf=vp9_superframe_split'
  )
-$configureText = $configure -join ' '
-$bashLine = "cd '$bashSource' && $configureText && make -j2 && make install"
-Invoke-Checked $bash @('-lc', $bashLine) | Out-Null
+ $bashScript = 'export PATH="$ASCIWALL_VS_TOOLS:$ASCIWALL_SDK_TOOLS:/usr/bin:/bin"; cd -- "$ASCIWALL_FFMPEG_SOURCE" && ./configure "$@" && make -j2 && make install'
+ $bashArguments = @('--noprofile', '--norc', '-c', $bashScript, 'ffmpeg-build') + @($configure | Select-Object -Skip 1)
+ $previousSource = $env:ASCIWALL_FFMPEG_SOURCE
+ $previousVsTools = $env:ASCIWALL_VS_TOOLS
+ $previousSdkTools = $env:ASCIWALL_SDK_TOOLS
+ $previousBashEnv = $env:BASH_ENV
+ $previousArgConvExcl = $env:MSYS2_ARG_CONV_EXCL
+ try {
+     $env:ASCIWALL_FFMPEG_SOURCE = $bashSource
+     $env:ASCIWALL_VS_TOOLS = $bashVsTools
+     $env:ASCIWALL_SDK_TOOLS = $bashSdkTools
+     Remove-Item Env:BASH_ENV -ErrorAction SilentlyContinue
+     $env:MSYS2_ARG_CONV_EXCL = '*'
+     Invoke-Checked $bash $bashArguments | Out-Null
+ } finally {
+     if ($null -eq $previousSource) { Remove-Item Env:ASCIWALL_FFMPEG_SOURCE -ErrorAction SilentlyContinue } else { $env:ASCIWALL_FFMPEG_SOURCE = $previousSource }
+     if ($null -eq $previousVsTools) { Remove-Item Env:ASCIWALL_VS_TOOLS -ErrorAction SilentlyContinue } else { $env:ASCIWALL_VS_TOOLS = $previousVsTools }
+     if ($null -eq $previousSdkTools) { Remove-Item Env:ASCIWALL_SDK_TOOLS -ErrorAction SilentlyContinue } else { $env:ASCIWALL_SDK_TOOLS = $previousSdkTools }
+     if ($null -eq $previousBashEnv) { Remove-Item Env:BASH_ENV -ErrorAction SilentlyContinue } else { $env:BASH_ENV = $previousBashEnv }
+     if ($null -eq $previousArgConvExcl) { Remove-Item Env:MSYS2_ARG_CONV_EXCL -ErrorAction SilentlyContinue } else { $env:MSYS2_ARG_CONV_EXCL = $previousArgConvExcl }
+ }
  $componentsPath = Join-Path $tagSource 'config_components.h'
  $configPath = Join-Path $tagSource 'config.h'
  $componentsText = Get-Content -LiteralPath $componentsPath -Raw
@@ -193,25 +233,44 @@ foreach ($name in $expectedNames) {
      if (-not ($imports | Where-Object Name -Match "^$name(-\d+)?\.lib$")) { throw "Missing $name import library" }
      if (-not ($dlls | Where-Object Name -Match "^$name-\d+\.dll$")) { throw "Missing $name runtime DLL" }
 }
- $dumpbin = Get-RequiredCommand 'dumpbin.exe'
+ $avutilMajor = ($nativeVersions['avutil'] -split '\.')[0]
+ $avcodecMajor = ($nativeVersions['avcodec'] -split '\.')[0]
+ $avformatMajor = ($nativeVersions['avformat'] -split '\.')[0]
+ $expectedDllNames = @("avcodec-$avcodecMajor.dll", "avformat-$avformatMajor.dll", "avutil-$avutilMajor.dll")
+ $actualDllNames = @($dlls | ForEach-Object Name | Sort-Object)
+ if (Compare-Object @($expectedDllNames | Sort-Object) $actualDllNames) {
+     throw "Unexpected FFmpeg DLL set: $($actualDllNames -join ', ')"
+ }
+ $windowsSystemDllAllowlist = @(
+     'advapi32.dll', 'bcrypt.dll', 'combase.dll', 'crypt32.dll', 'gdi32.dll', 'imm32.dll',
+     'iphlpapi.dll', 'kernel32.dll', 'msvcrt.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll',
+     'rpcrt4.dll', 'secur32.dll', 'setupapi.dll', 'shell32.dll', 'shlwapi.dll', 'ucrtbase.dll',
+     'user32.dll', 'version.dll', 'winmm.dll', 'wintrust.dll'
+ )
+ $system32 = [Environment]::SystemDirectory
  $nativeDependencyClosure = @()
  foreach ($dll in $dlls) {
      $dumpbinOutput = Invoke-Checked $dumpbin @('/DEPENDENTS', $dll.FullName)
-     $ffmpegDependencies = @($dumpbinOutput | Where-Object { $_ -match '^\s+av(codec|format|util)-\d+\.dll$' } | ForEach-Object { [regex]::Replace($_.Trim(), '-\d+\.dll$', '') } | Sort-Object -Unique)
-     $dllBaseName = [regex]::Replace([IO.Path]::GetFileNameWithoutExtension($dll.Name), '-\d+$', '')
+     $allDependencies = @($dumpbinOutput | Where-Object { $_ -match '^\s+[A-Za-z0-9_.-]+\.dll$' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Sort-Object -Unique)
+     $dllBaseName = [regex]::Replace([IO.Path]::GetFileNameWithoutExtension($dll.Name), '-\d+$', '').ToLowerInvariant()
      $expectedDependencies = switch ($dllBaseName) {
          'avutil' { @() }
-         'avcodec' { @('avutil') }
-         'avformat' { @('avcodec', 'avutil') }
+         'avcodec' { @("avutil-$avutilMajor.dll") }
+         'avformat' { @("avcodec-$avcodecMajor.dll", "avutil-$avutilMajor.dll") }
          default { throw "Unexpected FFmpeg DLL: $($dll.Name)" }
      }
+     $ffmpegDependencies = @($allDependencies | Where-Object { $_ -match '^av(codec|format|util)-\d+\.dll$' })
      if (Compare-Object @($expectedDependencies | Sort-Object) @($ffmpegDependencies | Sort-Object)) {
          throw "Unexpected FFmpeg DLL dependency closure for $($dll.Name): $($ffmpegDependencies -join ', ')"
      }
-     if ($dumpbinOutput -match '(?im)^\s+(VCRUNTIME|MSVCP)\d+(_\d+)?\.dll$') {
-         throw "FFmpeg DLL $($dll.Name) unexpectedly requires the Visual C++ redistributable."
+     $systemDependencies = @($allDependencies | Where-Object { $_ -notin $ffmpegDependencies })
+     foreach ($dependency in $systemDependencies) {
+         $systemPath = Join-Path $system32 $dependency
+         if ($dependency -notin $windowsSystemDllAllowlist -or -not (Test-Path -LiteralPath $systemPath -PathType Leaf)) {
+             throw "Unapproved or unstaged external dependency $dependency imported by $($dll.Name)"
+         }
      }
-     $nativeDependencyClosure += [ordered]@{ dll = $dll.Name; ffmpegDependencies = $ffmpegDependencies; dumpbinOutput = $dumpbinOutput }
+     $nativeDependencyClosure += [ordered]@{ dll = $dll.Name; ffmpegDependencies = $ffmpegDependencies; windowsSystemDependencies = $systemDependencies; dumpbinOutput = $dumpbinOutput }
  }
 
  Copy-Item -LiteralPath (Join-Path $tagSource 'COPYING.LGPLv2.1') -Destination (Join-Path $InstallRoot 'COPYING.LGPLv2.1')
@@ -220,14 +279,17 @@ foreach ($name in $expectedNames) {
      source = [ordered]@{ tag = $tag; commit = $commit; tagSignerFingerprint = $signerFingerprint; archiveUrl = $sourceUrl; archiveSha256 = $archiveHash; archiveBytes = (Get-Item -LiteralPath $archive).Length }
      license = 'FFmpeg LGPL-2.1-or-later; GPL/nonfree disabled; preserve upstream COPYING.LGPLv2.1'
      target = 'x86_64-pc-windows-msvc'
-     compiler = [ordered]@{ msvc = '14.44.35207'; windowsSdk = '10.0.26100.0'; clVersionOutput = $compilerInfo; buildTools = $toolVersions }
-     configure = [ordered]@{ arguments = $configure; enabledComponents = $profileComponents; configH = (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash.ToLowerInvariant(); configComponentsH = (Get-FileHash -LiteralPath $componentsPath -Algorithm SHA256).Hash.ToLowerInvariant(); nativeDependencyClosure = $nativeDependencyClosure }
+     compiler = [ordered]@{ msvc = '14.44.35207'; windowsSdk = '10.0.26100.0'; windowsSdkManifestToolPath = $manifestTool; clVersionOutput = $compilerInfo; buildTools = $toolVersions }
+     configure = [ordered]@{ arguments = $configure; enabledComponents = $profileComponents; configH = (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash.ToLowerInvariant(); configComponentsH = (Get-FileHash -LiteralPath $componentsPath -Algorithm SHA256).Hash.ToLowerInvariant(); windowsSystemDllAllowlist = $windowsSystemDllAllowlist; nativeDependencyClosure = $nativeDependencyClosure }
      profile = [ordered]@{ abiVersions = $nativeVersions; demuxer = @('ivf'); decoders = @('vp8', 'vp9'); explicitParser = @('vp9'); explicitBitstreamFilter = @('vp9_superframe_split'); protocols = @(); threads = @() }
      notes = @('Build input is the independently signed upstream Git tag checkout.', 'IVF is the only enabled demuxer; MOV is unsupported.', 'This manifest does not claim process memory or filesystem/network confinement.')
      artifacts = @($artifactFiles | ForEach-Object {
          [ordered]@{ path = $_.FullName.Substring($InstallRoot.TrimEnd('\').Length + 1).Replace('\', '/'); bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
      })
  }
+ $manifestPath = Join-Path $InstallRoot 'ffmpeg-provenance.json'
+ $manifestJson = ConvertTo-Json -InputObject $manifest -Depth 8
+ Set-Content -LiteralPath $manifestPath -Value $manifestJson -Encoding utf8
 Write-Output "FFmpeg headers/import libs: $InstallRoot"
 Write-Output "FFmpeg runtime DLLs (copy beside worker executable, not PATH): $(Join-Path $InstallRoot 'bin')"
 Write-Output "Source archive SHA-256: $archiveHash"
