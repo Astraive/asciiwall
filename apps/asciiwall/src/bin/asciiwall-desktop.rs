@@ -293,6 +293,25 @@ mod desktop {
             self.retry_at.is_some_and(|deadline| now < deadline)
         }
 
+        fn waiting_coverage_at(&self, now: Instant) -> Option<Coverage> {
+            self.waiting_at(now).then_some(Coverage::Retry)
+        }
+
+        fn attach_failure(
+            &mut self,
+            error: &WindowsHostError,
+            interrupted: bool,
+            now: Instant,
+        ) -> Option<Coverage> {
+            if interrupted {
+                Some(Coverage::Interrupted)
+            } else if self.defer_if_shell_absent(error, now) {
+                Some(Coverage::Retry)
+            } else {
+                None
+            }
+        }
+
         fn defer_if_shell_absent(&mut self, error: &WindowsHostError, now: Instant) -> bool {
             if !matches!(
                 error,
@@ -319,19 +338,53 @@ mod desktop {
         }
     }
 
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Coverage {
+        Complete,
+        Retry,
+        Interrupted,
+    }
+
+    impl Coverage {
+        fn wallpaper_available(self, health: HostHealth, has_leases: bool) -> bool {
+            self != Self::Interrupted
+                && matches!(health, HostHealth::Healthy | HostHealth::Degraded)
+                && has_leases
+        }
+    }
+
+    fn playback_elapsed(
+        last_update: &mut Option<Instant>,
+        now: Instant,
+        paused: bool,
+        wallpaper_available: bool,
+        leases_changed: bool,
+        topology_changed: bool,
+    ) -> Option<Duration> {
+        if paused || !wallpaper_available {
+            *last_update = None;
+            return None;
+        }
+        let previous = last_update.replace(now)?;
+        if leases_changed || topology_changed {
+            return None;
+        }
+        Some(now.saturating_duration_since(previous))
+    }
+
     fn cover_connected_displays(
         host: &mut WindowsHost,
         controls: &mut ControlWindow,
         leases: &mut Vec<SurfaceLease>,
         covered_topology: &mut Option<u64>,
         attach_retry: &mut NewOutputAttachRetry,
-    ) -> Result<bool, Box<dyn Error>> {
-        if attach_retry.waiting_at(Instant::now()) {
-            return Ok(false);
+    ) -> Result<Coverage, Box<dyn Error>> {
+        if let Some(coverage) = attach_retry.waiting_coverage_at(Instant::now()) {
+            return Ok(coverage);
         }
         let displays = host.display_snapshot();
         if *covered_topology == Some(displays.revision()) {
-            return Ok(true);
+            return Ok(Coverage::Complete);
         }
         // This app has one shared scene, not persistent per-monitor assignments.
         // Use the adapter's current identities; do not guess which monitor was replugged.
@@ -344,17 +397,18 @@ mod desktop {
             }
             controls.pump_messages();
             if controls.is_stopped() {
-                return Ok(false);
+                return Ok(Coverage::Interrupted);
             }
             let lease = match host.attach(display) {
                 Ok(lease) => lease,
                 Err(error) => {
-                    if attach_retry.defer_if_shell_absent(&error, Instant::now())
-                        || host_interrupted(host, &error)
-                    {
-                        // Explorer can disappear before the host observes new health,
-                        // and this output is not part of host recovery until attach succeeds.
-                        return Ok(false);
+                    if let Some(coverage) = attach_retry.attach_failure(
+                        &error,
+                        host_interrupted(host, &error),
+                        Instant::now(),
+                    ) {
+                        // A retry leaves existing leases usable; an interruption does not.
+                        return Ok(coverage);
                     }
                     return Err(error.into());
                 }
@@ -363,7 +417,7 @@ mod desktop {
         }
         *covered_topology = Some(displays.revision());
         attach_retry.clear();
-        Ok(true)
+        Ok(Coverage::Complete)
     }
 
     fn new_lease_set() -> io::Result<Vec<SurfaceLease>> {
@@ -524,22 +578,37 @@ mod desktop {
         leases: &[SurfaceLease],
         frame: &Arc<AsciiFrame>,
     ) -> Result<bool, WindowsHostError> {
+        present_leases(leases, |lease| {
+            host.present(lease, Arc::clone(frame))
+                .map(|_| ())
+                .map_err(|error| (error, host.capabilities().health()))
+        })
+    }
+
+    fn present_leases(
+        leases: &[SurfaceLease],
+        mut present: impl FnMut(SurfaceLease) -> Result<(), (WindowsHostError, HostHealth)>,
+    ) -> Result<bool, WindowsHostError> {
         let mut submitted = false;
         for &lease in leases {
-            match host.present(lease, Arc::clone(frame)) {
-                Ok(_) => submitted = true,
-                Err(error) if host_interrupted(host, &error) => {
+            match present(lease) {
+                Ok(()) => submitted = true,
+                Err((error, health)) if interrupted_at_health(&error, health) => {
                     // The adapter invalidated presentation and owns bounded recovery.
                     // Leave any other leases alone until the next event batch.
                     break;
                 }
-                Err(error) => return Err(error),
+                Err((error, _)) => return Err(error),
             }
         }
         Ok(submitted)
     }
 
     fn host_interrupted(host: &WindowsHost, error: &WindowsHostError) -> bool {
+        interrupted_at_health(error, host.capabilities().health())
+    }
+
+    fn interrupted_at_health(error: &WindowsHostError, health: HostHealth) -> bool {
         matches!(
             error,
             WindowsHostError::SessionUnavailable | WindowsHostError::SecureDesktop
@@ -547,8 +616,10 @@ mod desktop {
             error,
             WindowsHostError::PlacementVerificationFailed
                 | WindowsHostError::Win32 { .. }
-                | WindowsHostError::Lease(SurfaceLeaseError::RetiredLease)
-        ) && host.capabilities().health() == HostHealth::Unavailable)
+                | WindowsHostError::Lease(
+                    SurfaceLeaseError::RetiredLease | SurfaceLeaseError::HostNotPresentable
+                )
+        ) && health == HostHealth::Unavailable)
     }
 
     fn animate(
@@ -582,36 +653,39 @@ mod desktop {
             }
             let leases_changed = update_host_leases(host, leases, &events)?;
             let previous_topology = covered_topology;
-            let mut presentable = matches!(health, HostHealth::Healthy | HostHealth::Degraded);
-            if !presentable {
+            let mut coverage = Coverage::Complete;
+            if !matches!(health, HostHealth::Healthy | HostHealth::Degraded) {
                 last_topology_check = None;
             } else if leases_changed
                 || last_topology_check.is_none_or(|last: Instant| {
                     last.elapsed() >= DISPLAY_COVERAGE_CHECK_INTERVAL
                 })
             {
-                presentable = cover_connected_displays(
+                coverage = cover_connected_displays(
                     host,
                     controls,
                     leases,
                     &mut covered_topology,
                     &mut attach_retry,
                 )?;
-                last_topology_check = presentable.then(Instant::now);
+                last_topology_check = (coverage == Coverage::Complete).then(Instant::now);
             }
             if controls.is_stopped() {
                 break;
             }
-            let wallpaper_available = presentable && !leases.is_empty();
+            // Attach can interrupt the host after the health sampled above.
+            let wallpaper_available =
+                coverage.wallpaper_available(host.capabilities().health(), !leases.is_empty());
             controls.update_status(wallpaper_available)?;
             let now = Instant::now();
-            if controls.is_paused() || !wallpaper_available {
-                last_update = None;
-            } else if let Some(previous) = last_update.replace(now)
-                && !leases_changed
-                && covered_topology == previous_topology
-            {
-                let elapsed = now.saturating_duration_since(previous);
+            if let Some(elapsed) = playback_elapsed(
+                &mut last_update,
+                now,
+                controls.is_paused(),
+                wallpaper_available,
+                leases_changed,
+                covered_topology != previous_topology,
+            ) {
                 let report = scene.advance(elapsed, &ApprovedSnapshots::empty())?;
                 if report.output_refreshed()
                     && has_visible_change(scene.frame(), &current_frame, context.glyphs)?
@@ -1013,16 +1087,16 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::{
-            DISPLAY_COVERAGE_CHECK_INTERVAL, MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS,
+            Coverage, DISPLAY_COVERAGE_CHECK_INTERVAL, MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS,
             NewOutputAttachRetry, ParticleFieldGenerator, PlaybackState, SceneDimensions,
             SceneParameters, SceneResourceBudget, SceneRuntime, detach_all, new_lease_set,
-            reduce_lease_events, replace_leases_from_snapshot,
+            playback_elapsed, present_leases, reduce_lease_events, replace_leases_from_snapshot,
         };
         use ascii_core::{MonitorFallbackMatch, MonitorId, MonitorIdentity};
         use ascii_platform::{
             AdapterVersion, HostEvent, HostEventQueue, HostHealth, HostIdentity, HostRestrictions,
             HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS, ObservationReason, ProbeStatus,
-            SurfaceLeaseRegistry, SurfaceRetirementReason, WindowsHostError,
+            SurfaceLeaseError, SurfaceLeaseRegistry, SurfaceRetirementReason, WindowsHostError,
         };
         use ascii_scene::ApprovedSnapshots;
         use std::time::{Duration, Instant};
@@ -1083,6 +1157,172 @@ mod desktop {
                 assert!(!retry.waiting_at(now));
             }
             assert!(!retry.defer_if_shell_absent(&shell_gone, now));
+        }
+
+        #[test]
+        fn missing_output_retry_keeps_existing_lease_animating() {
+            let mut registry = SurfaceLeaseRegistry::<MAX_WINDOWS_HOST_DISPLAYS>::new(
+                fixture_host(),
+                HostRestrictions::empty(),
+            )
+            .unwrap();
+            registry.update_host_health(HostHealth::Healthy).unwrap();
+            let old_lease = registry.attach(fixture_display(1)).unwrap();
+            let mut leases = new_lease_set().unwrap();
+            leases.push(old_lease);
+            let mut retry = NewOutputAttachRetry::default();
+            let start = Instant::now();
+            let shell_gone = WindowsHostError::ShellUnavailable;
+            let coverage = retry.attach_failure(&shell_gone, false, start).unwrap();
+            assert_eq!(coverage, Coverage::Retry);
+            assert!(!coverage.wallpaper_available(HostHealth::Healthy, false));
+
+            let budget = SceneResourceBudget::new(1_048_576);
+            let parameters = SceneParameters::new(0xA51C_2026, 1.0, 128, 60, true).unwrap();
+            let mut scene = SceneRuntime::try_new(
+                parameters,
+                SceneDimensions::new(64, 36).unwrap(),
+                ParticleFieldGenerator::default(),
+                &budget,
+            )
+            .unwrap();
+            let initial = scene.frame().to_vec();
+            let mut last_update = None;
+            let mut eligible_frames = 0;
+            for tick in 0..29 {
+                let now = start + Duration::from_millis(tick * 17);
+                let waiting = retry.waiting_coverage_at(now).unwrap();
+                let available = waiting.wallpaper_available(HostHealth::Healthy, !leases.is_empty());
+                if let Some(elapsed) =
+                    playback_elapsed(&mut last_update, now, false, available, false, false)
+                {
+                    let report = scene.advance(elapsed, &ApprovedSnapshots::empty()).unwrap();
+                    if report.output_refreshed() && scene.frame() != initial {
+                        assert_eq!(leases.as_slice(), &[old_lease]);
+                        eligible_frames += 1;
+                    }
+                }
+            }
+            assert!(
+                eligible_frames > 0,
+                "existing display must remain eligible for advancing frames"
+            );
+
+            let paused_at = start + Duration::from_millis(493);
+            assert!(
+                playback_elapsed(&mut last_update, paused_at, true, true, false, false).is_none()
+            );
+            assert!(
+                playback_elapsed(&mut last_update, paused_at, false, true, false, false).is_none()
+            );
+            assert!(!Coverage::Interrupted.wallpaper_available(HostHealth::Healthy, true));
+            assert!(!Coverage::Retry.wallpaper_available(HostHealth::Unavailable, true));
+            assert!(
+                playback_elapsed(&mut last_update, paused_at, false, false, false, false).is_none()
+            );
+            assert_eq!(
+                retry.attach_failure(&WindowsHostError::SessionUnavailable, true, paused_at),
+                Some(Coverage::Interrupted)
+            );
+
+            registry.retire(old_lease).unwrap();
+            let replacement = registry.attach(fixture_display(1)).unwrap();
+            let mut queue = HostEventQueue::new();
+            assert!(queue.push(
+                HostEvent::SurfaceRetired {
+                    lease: old_lease,
+                    reason: SurfaceRetirementReason::SurfaceRecreated,
+                },
+                1,
+            ));
+            assert!(queue.push(HostEvent::SurfaceAttached(replacement), 2));
+            reduce_lease_events(&mut leases, &queue.drain()).unwrap();
+            assert_eq!(leases.as_slice(), &[replacement]);
+            assert!(
+                playback_elapsed(&mut last_update, paused_at, false, true, false, false).is_none()
+            );
+            assert!(
+                playback_elapsed(&mut last_update, paused_at, false, true, true, false).is_none()
+            );
+            assert!(
+                playback_elapsed(
+                    &mut last_update,
+                    paused_at + Duration::from_millis(17),
+                    false,
+                    true,
+                    false,
+                    false,
+                )
+                .is_some()
+            );
+
+            let mut now = start + DISPLAY_COVERAGE_CHECK_INTERVAL;
+            for _ in 2..MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS {
+                assert_eq!(retry.waiting_coverage_at(now), None);
+                assert_eq!(
+                    retry.attach_failure(&shell_gone, false, now),
+                    Some(Coverage::Retry)
+                );
+                now += DISPLAY_COVERAGE_CHECK_INTERVAL;
+            }
+            assert_eq!(retry.attach_failure(&shell_gone, false, now), None);
+            retry.clear();
+            assert_eq!(retry.waiting_coverage_at(now), None);
+        }
+
+        #[test]
+        fn multi_display_present_stops_on_unavailable_host_but_preserves_errors() {
+            let mut registry = SurfaceLeaseRegistry::<MAX_WINDOWS_HOST_DISPLAYS>::new(
+                fixture_host(),
+                HostRestrictions::empty(),
+            )
+            .unwrap();
+            registry.update_host_health(HostHealth::Healthy).unwrap();
+            let leases = [
+                registry.attach(fixture_display(1)).unwrap(),
+                registry.attach(fixture_display(2)).unwrap(),
+                registry.attach(fixture_display(3)).unwrap(),
+            ];
+            let mut calls = Vec::new();
+            let submitted = present_leases(&leases, |lease| {
+                calls.push(lease);
+                if lease == leases[0] {
+                    Ok(())
+                } else {
+                    Err((
+                        WindowsHostError::Lease(SurfaceLeaseError::HostNotPresentable),
+                        HostHealth::Unavailable,
+                    ))
+                }
+            })
+            .unwrap();
+            assert!(submitted);
+            assert_eq!(calls, leases[..2]);
+
+            let mut calls = 0;
+            let result = present_leases(&leases, |_| {
+                calls += 1;
+                Err((
+                    WindowsHostError::Lease(SurfaceLeaseError::HostNotPresentable),
+                    HostHealth::Faulted,
+                ))
+            });
+            assert!(matches!(
+                result,
+                Err(WindowsHostError::Lease(SurfaceLeaseError::HostNotPresentable))
+            ));
+            assert_eq!(calls, 1);
+
+            let result = present_leases(&leases, |_| {
+                Err((
+                    WindowsHostError::Lease(SurfaceLeaseError::StaleGeneration),
+                    HostHealth::Unavailable,
+                ))
+            });
+            assert!(matches!(
+                result,
+                Err(WindowsHostError::Lease(SurfaceLeaseError::StaleGeneration))
+            ));
         }
 
         #[test]
