@@ -1,13 +1,15 @@
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::thread;
 use std::time::{Duration, Instant};
 
+use ascii_core::CancellationToken;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use windows_sys::Win32::Foundation::HANDLE;
 
 use crate::envelope::{MAX_RESULT_BYTES, encode_frame_limited, valid_request_id};
+use crate::job::{JobContext, Stop};
 use crate::peer::{PeerIdentity, Principal, accept_session};
 use crate::transport::Pipe;
 use crate::{
@@ -15,7 +17,11 @@ use crate::{
     PROTOCOL_VERSION, Rejection, Response, Session,
 };
 
-const MAX_PROGRESS: u8 = 16;
+const CONTROL_POLL: Duration = Duration::from_millis(20);
+const MAX_JOB_TIME: Duration = Duration::from_secs(120);
+const CLEANUP_GRACE: Duration = Duration::from_secs(5);
+// Time for the trusted worker's short cleanup/commit and delivery of the last frames.
+const FINAL_DELIVERY_GRACE: Duration = Duration::from_secs(15);
 const MAX_REQUESTS_PER_CONNECTION: u8 = 32;
 const JOURNAL_ENTRIES: usize = 256;
 const REPLAY_WINDOW: Duration = Duration::from_secs(60);
@@ -27,47 +33,28 @@ pub struct AuthorizedScope {
     pub revision: Option<u64>,
 }
 
-/// Handler on the controller's serialized control worker. Never implement this by blocking an
-/// OS callback. Operations routed to a separate actor must re-check revision/generation there
-/// before committing state.
-///
-/// This adapter handles short requests only: execution owns the sole connection until the final
-/// response and cannot service a simultaneous `job.cancel`. An application must not authorize
-/// long operations without an independently owned bounded job and cancellation path.
-pub trait Handler {
+/// Trusted application code. Authorization and scope lookup run on the pipe owner, and must
+/// not wait on the worker, UI or native callbacks. Execution runs on the sole job worker.
+pub trait Handler: Sync {
     /// Checks current permission for the authenticated peer and validates this payload, including
-    /// when the request would only read a cached result. Must not depend on a live assignment:
-    /// the operation being replayed may have retired it. Deny unsupported operations here.
-    fn authorize(&mut self, peer: &PeerIdentity, operation: Operation, payload: &Value) -> Result<(), Rejection>;
+    /// a `job.cancel` control and a request that would only read a cached result. Must not depend
+    /// on live assignment state: the operation being replayed may have retired it.
+    fn authorize(&self, peer: &PeerIdentity, operation: Operation, payload: &Value) -> Result<(), Rejection>;
 
-    /// Resolves authoritative live state for a new request; never called during replay.
-    fn resolve_scope(&mut self, operation: Operation, payload: &Value) -> Result<AuthorizedScope, Rejection>;
+    /// Resolves authoritative live state for a new application request, never replay or cancel.
+    fn resolve_scope(&self, operation: Operation, payload: &Value) -> Result<AuthorizedScope, Rejection>;
 
-    fn execute(&mut self, operation: Operation, envelope: &Envelope, progress: &mut Progress<'_>) -> Outcome;
+    /// Stage work in bounded, cooperative units. Poll or pass the cancellation token into core
+    /// work and release staging before returning. Mutations must recheck revision and generation
+    /// under the authoritative state owner and acquire `job.begin_commit()` before publishing.
+    fn execute(&self, operation: Operation, envelope: &Envelope, job: &JobContext) -> Outcome;
 }
 
-/// The only progress path available to a handler. Nothing is queued unboundedly.
-pub struct Progress<'a> {
-    pipe: &'a mut Pipe,
-    request_id: &'a str,
-    sent: u8,
-    last: Option<u8>,
-    delivery_failed: bool,
-}
+struct StopOnDrop<'a>(&'a JobContext);
 
-impl Progress<'_> {
-    pub fn report(&mut self, percent: u8) -> Result<(), Error> {
-        if self.delivery_failed {
-            return Err(Error::Disconnected);
-        }
-        if self.sent == MAX_PROGRESS || percent >= 100 || self.last.is_some_and(|last| percent <= last) {
-            return Err(Error::InvalidProgress);
-        }
-        self.sent += 1;
-        self.last = Some(percent);
-        let sent = self.pipe.send(&Reply::Progress { request_id: self.request_id, percent });
-        self.delivery_failed = sent.is_err();
-        sent
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.stop(Stop::Disconnected);
     }
 }
 
@@ -109,12 +96,29 @@ impl ControllerPipe {
             Ok((peer, session))
         })();
         match accepted {
-            Ok((peer, session)) => Ok(ServerConnection { controller: self, peer, session, remaining: MAX_REQUESTS_PER_CONNECTION }),
+            Ok((peer, session)) => Ok(ServerConnection {
+                controller: self, peer, session, remaining: MAX_REQUESTS_PER_CONNECTION, closed: false,
+            }),
             Err(error) => {
                 self.pipe.disconnect();
                 Err(error)
             }
         }
+    }
+
+    fn remember(&mut self, id: &str, digest: [u8; 32], outcome: &Outcome) -> Result<(), Error> {
+        let mut encoded_final = Vec::new();
+        if encode_outcome(&mut encoded_final, id, outcome).is_err() {
+            encode_outcome(&mut encoded_final, id, &Outcome::Failed { reason: Failure::ResultTooLarge })?;
+        }
+        // Only the pipe owner can insert, and admission reserved space before either job
+        // or cancel could be accepted. Record before making any attempt at final delivery.
+        self.journal.insert(id.into(), JournalEntry { digest, encoded_final, finished: Instant::now() });
+        Ok(())
+    }
+
+    fn send_final(&self, id: &str) -> Result<(), Error> {
+        self.pipe.send_encoded(&self.journal[id].encoded_final)
     }
 }
 
@@ -123,49 +127,102 @@ pub struct ServerConnection<'a> {
     peer: PeerIdentity,
     session: Session,
     remaining: u8,
+    closed: bool,
 }
 
 impl ServerConnection<'_> {
-    pub fn serve_next(&mut self, handler: &mut impl Handler) -> Result<(), Error> {
-        if self.remaining == 0 {
+    /// Services one initial envelope and, if it starts a job, its in-flight control traffic.
+    pub fn serve_next(&mut self, handler: &impl Handler) -> Result<(), Error> {
+        // Keep at least one authenticated control envelope available while a job is active.
+        if self.remaining < 2 {
+            if !self.closed {
+                self.controller.pipe.wait_for_client_at_limit();
+                self.close();
+            }
             return Err(Error::Disconnected);
         }
-        self.remaining -= 1;
         let result = self.serve(handler);
         if result.is_err() {
             self.remaining = 0;
+            self.close();
         }
         result
     }
 
-    fn serve(&mut self, handler: &mut impl Handler) -> Result<(), Error> {
+    fn close(&mut self) {
+        if !self.closed {
+            self.controller.pipe.disconnect();
+            self.closed = true;
+        }
+    }
+
+    fn receive(&mut self) -> Result<Envelope, Error> {
+        if self.remaining == 0 {
+            return Err(Error::Disconnected);
+        }
+        self.remaining -= 1;
         let controller = &mut *self.controller;
         let envelope: Envelope = controller.pipe.receive(|pipe| self.peer.verify_message(pipe, &controller.principal))?;
         if !valid_request_id(&envelope.request_id) {
             return Err(Error::InvalidFrame);
         }
+        Ok(envelope)
+    }
+
+    fn authorize_new(
+        &mut self,
+        handler: &impl Handler,
+        envelope: &Envelope,
+    ) -> Result<Option<(Operation, [u8; 32])>, Error> {
+        let controller = &mut *self.controller;
         let id = envelope.request_id.as_str();
-        if envelope.protocol_version != PROTOCOL_VERSION {
-            return reject(&mut controller.pipe, id, Rejection::Version);
-        }
-        if envelope.session_id != self.session.id() {
-            return reject(&mut controller.pipe, id, Rejection::Session);
+        let refusal = if envelope.protocol_version != PROTOCOL_VERSION {
+            Some(Rejection::Version)
+        } else if envelope.session_id != self.session.id() {
+            Some(Rejection::Session)
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            reject(&mut controller.pipe, id, reason)?;
+            return Ok(None);
         }
         let Some(operation) = Operation::parse(&envelope.operation) else {
-            return reject(&mut controller.pipe, id, Rejection::Unauthorized);
+            reject(&mut controller.pipe, id, Rejection::Unauthorized)?;
+            return Ok(None);
         };
         self.peer.ensure_alive()?;
-        if let Err(reason) = handler.authorize(&self.peer, operation, &envelope.payload) {
-            return reject(&mut controller.pipe, id, reason);
+        let permission = catch_unwind(AssertUnwindSafe(|| handler.authorize(&self.peer, operation, &envelope.payload)))
+            .unwrap_or(Err(Rejection::Unauthorized));
+        if let Err(reason) = permission {
+            reject(&mut controller.pipe, id, reason)?;
+            return Ok(None);
         }
+        let digest = fingerprint(envelope)?;
         let now = Instant::now();
         if let Some(entry) = controller.journal.get(id).filter(|entry| now.duration_since(entry.finished) < REPLAY_WINDOW) {
-            if entry.digest != fingerprint(&envelope)? {
-                return reject(&mut controller.pipe, id, Rejection::IdempotencyConflict);
+            if entry.digest != digest {
+                reject(&mut controller.pipe, id, Rejection::IdempotencyConflict)?;
+            } else {
+                accepted(&mut controller.pipe, id, true)?;
+                controller.pipe.send_encoded(&entry.encoded_final)?;
             }
-            accepted(&mut controller.pipe, id, true)?;
-            return controller.pipe.send_encoded(&entry.encoded_final);
+            return Ok(None);
         }
+        Ok(Some((operation, digest)))
+    }
+
+    fn serve(&mut self, handler: &impl Handler) -> Result<(), Error> {
+        let envelope = self.receive()?;
+        let Some((operation, digest)) = self.authorize_new(handler, &envelope)? else {
+            return Ok(());
+        };
+        let id = envelope.request_id.as_str();
+        if operation == Operation::JobCancel {
+            let reason = cancel_target(&envelope).err().unwrap_or(Rejection::NotCancellable);
+            return reject(&mut self.controller.pipe, id, reason);
+        }
+        let controller = &mut *self.controller;
         // A replay is not a new operation. Resolve live assignment state only for a new ID:
         // e.g. the original Stop may already have retired the assignment and its revision.
         let scope = match handler.resolve_scope(operation, &envelope.payload) {
@@ -188,44 +245,144 @@ impl ServerConnection<'_> {
             }
             _ => {}
         }
+        let now = Instant::now();
         controller.journal.retain(|_, entry| now.duration_since(entry.finished) < REPLAY_WINDOW);
-        if controller.journal.len() == JOURNAL_ENTRIES {
+        if controller.journal.len() >= JOURNAL_ENTRIES - 1 {
             return reject(&mut controller.pipe, id, Rejection::Busy);
         }
-        let digest = fingerprint(&envelope)?;
 
         self.peer.ensure_alive()?;
-        accepted(&mut controller.pipe, id, false)?;
-        let mut progress = Progress { pipe: &mut controller.pipe, request_id: id, sent: 0, last: None, delivery_failed: false };
-        let outcome = catch_unwind(AssertUnwindSafe(|| handler.execute(operation, &envelope, &mut progress)))
-            .unwrap_or(Outcome::Failed { reason: Failure::OperationFailed });
-        let delivery_failed = progress.delivery_failed;
-        // Store exactly the bounded wire final to avoid reserializing on send or reconnect.
-        let mut encoded_final = Vec::new();
-        if encode_outcome(&mut encoded_final, id, &outcome).is_err() {
-            encode_outcome(&mut encoded_final, id, &Outcome::Failed { reason: Failure::ResultTooLarge })?;
+        if let Err(error) = accepted(&mut controller.pipe, id, false) {
+            // A transport failure may be ambiguous to the reader. No work has started.
+            controller.remember(id, digest, &Outcome::Failed { reason: Failure::Disconnected })?;
+            return Err(error);
         }
-        let entry = controller.journal.entry(id.into()).or_insert(JournalEntry { digest, encoded_final, finished: Instant::now() });
-        // Retain the outcome before sending it: a disconnect after execution must not rerun it.
-        if delivery_failed {
-            return Err(Error::Disconnected);
-        }
-        controller.pipe.send_encoded(&entry.encoded_final)
+
+        let deadline = Instant::now() + MAX_JOB_TIME;
+        let job = JobContext::new(deadline);
+        let (outcome, delivery) = thread::scope(|scope| {
+            let _stop = StopOnDrop(&job);
+            let worker = thread::Builder::new().spawn_scoped(scope, || {
+                let outcome = catch_unwind(AssertUnwindSafe(|| handler.execute(operation, &envelope, &job)))
+                    .unwrap_or(Outcome::Failed { reason: Failure::OperationFailed });
+                job.finish(outcome, operation.requires_revision())
+            });
+            let Ok(worker) = worker else {
+                return (Outcome::Failed { reason: Failure::OperationFailed }, Ok(()));
+            };
+            let delivery = self.drive_job(handler, id, digest, &job, &worker, deadline + CLEANUP_GRACE);
+            if delivery.is_err() {
+                // Release the authenticated session promptly. Do not recycle the worker slot
+                // or publish a guessed outcome before the trusted worker actually returns.
+                job.stop(Stop::Disconnected);
+                self.close();
+            }
+            let outcome = worker.join().unwrap_or_else(|_| {
+                job.finish(Outcome::Failed { reason: Failure::OperationFailed }, false)
+            });
+            (outcome, delivery)
+        });
+        self.controller.remember(id, digest, &outcome)?;
+        delivery?;
+        self.controller.send_final(id)
     }
+
+    fn drive_job(
+        &mut self,
+        handler: &impl Handler,
+        id: &str,
+        digest: [u8; 32],
+        job: &JobContext,
+        worker: &thread::ScopedJoinHandle<'_, Outcome>,
+        cleanup_deadline: Instant,
+    ) -> Result<(), Error> {
+        let mut last = None;
+        loop {
+            job.expire();
+            if Instant::now() >= cleanup_deadline && !worker.is_finished() {
+                return Err(Error::TimedOut);
+            }
+            self.peer.ensure_alive()?;
+            if self.controller.pipe.readable()? {
+                let control = self.receive()?;
+                self.serve_control(handler, &control, id, digest, job)?;
+            }
+            let finished = worker.is_finished();
+            if job.checkpoint().is_ok()
+                && let Some(percent) = job.latest_progress()
+                && last != Some(percent)
+            {
+                self.controller.pipe.send(&Reply::Progress { request_id: id, percent })?;
+                last = Some(percent);
+            }
+            if finished {
+                return Ok(());
+            }
+            thread::sleep(CONTROL_POLL);
+        }
+    }
+
+    fn serve_control(
+        &mut self,
+        handler: &impl Handler,
+        envelope: &Envelope,
+        active: &str,
+        active_digest: [u8; 32],
+        job: &JobContext,
+    ) -> Result<(), Error> {
+        let Some((operation, digest)) = self.authorize_new(handler, envelope)? else {
+            return Ok(());
+        };
+        let id = envelope.request_id.as_str();
+        let controller = &mut *self.controller;
+        if id == active {
+            let reason = if digest == active_digest { Rejection::Busy } else { Rejection::IdempotencyConflict };
+            return reject(&mut controller.pipe, id, reason);
+        }
+        if operation != Operation::JobCancel {
+            return reject(&mut controller.pipe, id, Rejection::Busy);
+        }
+        let target = match cancel_target(envelope) {
+            Ok(target) => target,
+            Err(reason) => return reject(&mut controller.pipe, id, reason),
+        };
+        self.peer.ensure_alive()?;
+        job.expire();
+        if target != active || !job.stop(Stop::Requested) {
+            return reject(&mut controller.pipe, id, Rejection::NotCancellable);
+        }
+        controller.remember(id, digest, &Outcome::Succeeded { revision: None, result: Value::Null })?;
+        accepted(&mut controller.pipe, id, false)?;
+        controller.send_final(id)
+    }
+}
+
+fn cancel_target(envelope: &Envelope) -> Result<&str, Rejection> {
+    if envelope.generation != 0 {
+        return Err(Rejection::StaleGeneration);
+    }
+    if envelope.expected_revision.is_some() {
+        return Err(Rejection::InvalidPayload);
+    }
+    envelope.payload.as_object()
+        .filter(|object| object.len() == 1)
+        .and_then(|object| object.get("request_id"))
+        .and_then(Value::as_str)
+        .filter(|id| valid_request_id(id) && *id != envelope.request_id)
+        .ok_or(Rejection::InvalidPayload)
 }
 
 impl Drop for ServerConnection<'_> {
     fn drop(&mut self) {
-        self.controller.pipe.disconnect();
+        self.close();
     }
 }
 
-/// Client side of an authenticated controller connection. There is at most one request in flight.
+/// Client side of one authenticated controller session, with at most one active job.
 pub struct Client<'a> {
-    pipe: Pipe,
+    pipe: Option<Pipe>,
     owner: &'a ControllerProcess,
     session: Session,
-    usable: bool,
 }
 
 impl<'a> Client<'a> {
@@ -241,7 +398,7 @@ impl<'a> Client<'a> {
         {
             return Err(Error::InvalidFrame);
         }
-        Ok(Self { pipe, owner, session, usable: true })
+        Ok(Self { pipe: Some(pipe), owner, session })
     }
 
     #[must_use]
@@ -249,47 +406,115 @@ impl<'a> Client<'a> {
         &self.session
     }
 
-    /// Runs a request and checks that the controller follows the bounded ack/progress/final sequence.
-    pub fn execute(&mut self, request: &Envelope, mut on_progress: impl FnMut(u8)) -> Result<Result<Outcome, Rejection>, Error> {
-        if !self.usable {
-            return Err(Error::Disconnected);
+    /// Runs one request, with an absolute job deadline independent of progress arrival.
+    /// Progress callbacks must return promptly and may miss coalesced intermediate values.
+    pub fn execute(&mut self, request: &Envelope, on_progress: impl FnMut(u8)) -> Result<Result<Outcome, Rejection>, Error> {
+        self.execute_inner(request, None, on_progress)
+    }
+
+    /// While the request is active, a local signal (e.g. Ctrl+C) sends one authenticated
+    /// `job.cancel` on this same connection. Use a fresh ID for that control. Cancellation
+    /// races commit: this returns the original job's actual final outcome, not the receipt.
+    pub fn execute_cancellable(
+        &mut self,
+        request: &Envelope,
+        cancel_id: &str,
+        signal: &CancellationToken,
+        on_progress: impl FnMut(u8),
+    ) -> Result<Result<Outcome, Rejection>, Error> {
+        if !valid_request_id(cancel_id) || cancel_id == request.request_id || request.operation == Operation::JobCancel.name() {
+            return Err(Error::InvalidFrame);
         }
+        self.execute_inner(request, Some((cancel_id, signal)), on_progress)
+    }
+
+    fn execute_inner(
+        &mut self,
+        request: &Envelope,
+        cancel: Option<(&str, &CancellationToken)>,
+        on_progress: impl FnMut(u8),
+    ) -> Result<Result<Outcome, Rejection>, Error> {
         if !valid_request_id(&request.request_id) {
             return Err(Error::InvalidFrame);
         }
-        self.usable = false;
+        // On an I/O or protocol error (or a panicking application callback), drop the actual
+        // pipe promptly instead of leaving a poisoned local connection holding the worker.
+        let mut pipe = self.pipe.take().ok_or(Error::Disconnected)?;
+        let result = self.exchange(&mut pipe, request, cancel, on_progress);
+        if result.is_ok() {
+            self.pipe = Some(pipe);
+        }
+        result
+    }
+
+    fn exchange(
+        &self,
+        pipe: &mut Pipe,
+        request: &Envelope,
+        mut cancel: Option<(&str, &CancellationToken)>,
+        mut on_progress: impl FnMut(u8),
+    ) -> Result<Result<Outcome, Rejection>, Error> {
         self.owner.ensure_alive()?;
-        self.pipe.send(request)?;
-        let replayed = match self.response()? {
+        pipe.send(request)?;
+        let replayed = match pipe.receive(|_| self.owner.ensure_alive())? {
             Response::Ack { request_id, acknowledgement } if request_id == request.request_id => match acknowledgement {
                 Acknowledgement::Accepted { replayed } => replayed,
-                Acknowledgement::Rejected { reason } => {
-                    self.usable = true;
-                    return Ok(Err(reason));
-                }
+                Acknowledgement::Rejected { reason } => return Ok(Err(reason)),
             },
             _ => return Err(Error::InvalidFrame),
         };
+        let deadline = Instant::now() + MAX_JOB_TIME + FINAL_DELIVERY_GRACE;
         let mut last = None;
-        for count in 0..=MAX_PROGRESS {
-            match self.response()? {
+        let mut outcome = None;
+        let mut pending_cancel = None;
+        loop {
+            if pending_cancel.is_none() && let Some(outcome) = outcome.take() {
+                return Ok(Ok(outcome));
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::TimedOut);
+            }
+            self.owner.ensure_alive()?;
+            if !pipe.readable()? {
+                if !replayed && outcome.is_none()
+                    && let Some((id, _)) = cancel.filter(|(_, signal)| signal.is_cancelled())
+                {
+                    let request = self.session.request(
+                        id.to_owned(), 0, Operation::JobCancel, None,
+                        serde_json::json!({ "request_id": request.request_id }),
+                    );
+                    pipe.send(&request)?;
+                    pending_cancel = Some((id, false));
+                    cancel = None;
+                } else {
+                    thread::sleep(CONTROL_POLL);
+                }
+                continue;
+            }
+            match pipe.receive(|_| self.owner.ensure_alive())? {
                 Response::Progress { request_id, percent } if request_id == request.request_id
-                    && !replayed && count < MAX_PROGRESS && percent < 100 && last.is_none_or(|prev| percent > prev) => {
+                    && outcome.is_none() && !replayed && percent < 100 && last.is_none_or(|prev| percent > prev) =>
+                {
                     last = Some(percent);
                     on_progress(percent);
                 }
-                Response::Final { request_id, outcome } if request_id == request.request_id => {
-                    self.usable = true;
-                    return Ok(Ok(outcome));
+                Response::Final { request_id, outcome: final_outcome } if request_id == request.request_id && outcome.is_none() => {
+                    outcome = Some(final_outcome);
+                }
+                Response::Ack { request_id, acknowledgement } if pending_cancel == Some((request_id.as_str(), false)) => {
+                    pending_cancel = match acknowledgement {
+                        Acknowledgement::Accepted { .. } => pending_cancel.map(|(id, _)| (id, true)),
+                        Acknowledgement::Rejected { .. } => None,
+                    };
+                }
+                Response::Final { request_id, outcome: Outcome::Succeeded { revision: None, result: Value::Null } }
+                    if pending_cancel == Some((request_id.as_str(), true)) =>
+                {
+                    pending_cancel = None;
                 }
                 _ => return Err(Error::InvalidFrame),
             }
         }
-        Err(Error::InvalidFrame)
-    }
-
-    fn response(&mut self) -> Result<Response, Error> {
-        self.pipe.receive(|_: HANDLE| self.owner.ensure_alive())
     }
 }
 
@@ -355,4 +580,117 @@ fn fingerprint(envelope: &Envelope) -> Result<[u8; 32], Error> {
     serde_json::to_writer(&mut hashing, &(envelope.protocol_version, envelope.generation,
         &envelope.operation, envelope.expected_revision, &envelope.payload)).map_err(Error::Json)?;
     Ok(hashing.0.finalize().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use serde_json::json;
+    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    use super::*;
+    use crate::peer::owned;
+
+    struct Policy {
+        cancel_allowed: AtomicBool,
+    }
+
+    impl Handler for Policy {
+        fn authorize(&self, _: &PeerIdentity, operation: Operation, _: &Value) -> Result<(), Rejection> {
+            match operation {
+                Operation::DisplaysList => Ok(()),
+                Operation::JobCancel if self.cancel_allowed.load(Ordering::Acquire) => Ok(()),
+                _ => Err(Rejection::Unauthorized),
+            }
+        }
+
+        fn resolve_scope(&self, operation: Operation, _: &Value) -> Result<AuthorizedScope, Rejection> {
+            assert_eq!(operation, Operation::DisplaysList);
+            Ok(AuthorizedScope { generation: 0, revision: None })
+        }
+
+        fn execute(&self, operation: Operation, _: &Envelope, job: &JobContext) -> Outcome {
+            assert_eq!(operation, Operation::DisplaysList);
+            job.report_progress(0).unwrap();
+            let limit = Instant::now() + Duration::from_secs(15);
+            loop {
+                if let Err(reason) = job.checkpoint() {
+                    return Outcome::Failed { reason };
+                }
+                if Instant::now() >= limit {
+                    return Outcome::Failed { reason: Failure::OperationFailed };
+                }
+                thread::sleep(CONTROL_POLL);
+            }
+        }
+    }
+
+    fn read_reply(pipe: &mut Pipe, owner: &ControllerProcess) -> Response {
+        pipe.receive(|_| owner.ensure_alive()).unwrap()
+    }
+
+    fn denied(pipe: &mut Pipe, owner: &ControllerProcess, envelope: &Envelope, reason: Rejection) {
+        pipe.send(envelope).unwrap();
+        assert_eq!(read_reply(pipe, owner), Response::Ack {
+            request_id: envelope.request_id.clone(),
+            acknowledgement: Acknowledgement::Rejected { reason },
+        });
+    }
+
+    #[test]
+    fn in_flight_controls_require_current_authority_session_and_target() {
+        let pid = std::process::id();
+        let namespace = format!("ascii-ipc-live-auth-{pid}");
+        let mut controller = ControllerPipe::bind(&namespace).unwrap();
+        let policy = Policy { cancel_allowed: AtomicBool::new(false) };
+        // SAFETY: Acquire a fresh query/synchronize handle to the real test process.
+        let handle = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) }).unwrap();
+        let owner = ControllerProcess::from_handle(handle).unwrap();
+        thread::scope(|scope| {
+            let handler = &policy;
+            let server = scope.spawn(move || {
+                let mut conn = controller.accept().unwrap();
+                conn.serve_next(handler).unwrap();
+                assert!(conn.serve_next(handler).is_err());
+            });
+            let mut client = Client::connect(&namespace, &owner).unwrap();
+            let mut pipe = client.pipe.take().unwrap();
+            let session = client.session();
+            let mut target = session.request("target".into(), 0, Operation::DisplaysList, None, Value::Null);
+            pipe.send(&target).unwrap();
+            assert_eq!(read_reply(&mut pipe, &owner), Response::Ack {
+                request_id: "target".into(), acknowledgement: Acknowledgement::Accepted { replayed: false },
+            });
+            assert_eq!(read_reply(&mut pipe, &owner), Response::Progress { request_id: "target".into(), percent: 0 });
+            denied(&mut pipe, &owner, &target, Rejection::Busy);
+            target.payload = json!(1);
+            denied(&mut pipe, &owner, &target, Rejection::IdempotencyConflict);
+
+            let mut cancel = session.request("cancel".into(), 0, Operation::JobCancel, None, json!({"request_id":"target"}));
+            denied(&mut pipe, &owner, &cancel, Rejection::Unauthorized);
+            policy.cancel_allowed.store(true, Ordering::Release);
+            cancel.session_id = "not-the-handshake-session".into();
+            denied(&mut pipe, &owner, &cancel, Rejection::Session);
+            cancel.session_id = session.id().into();
+            cancel.payload = json!({"request_id":"target","extra":true});
+            denied(&mut pipe, &owner, &cancel, Rejection::InvalidPayload);
+            cancel.payload = json!({"request_id":"different"});
+            denied(&mut pipe, &owner, &cancel, Rejection::NotCancellable);
+            cancel.payload = json!({"request_id":"target"});
+            pipe.send(&cancel).unwrap();
+            assert_eq!(read_reply(&mut pipe, &owner), Response::Ack {
+                request_id: "cancel".into(), acknowledgement: Acknowledgement::Accepted { replayed: false },
+            });
+            assert_eq!(read_reply(&mut pipe, &owner), Response::Final {
+                request_id: "cancel".into(), outcome: Outcome::Succeeded { revision: None, result: Value::Null },
+            });
+            assert_eq!(read_reply(&mut pipe, &owner), Response::Final {
+                request_id: "target".into(), outcome: Outcome::Failed { reason: Failure::Cancelled },
+            });
+            drop(pipe);
+            server.join().unwrap();
+        });
+    }
 }

@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::Error;
 
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 pub const MAX_CONTROL_BYTES: usize = 1 << 20;
 pub const MAX_JSON_DEPTH: usize = 32;
 #[cfg(windows)]
@@ -134,6 +134,7 @@ pub enum Rejection {
     RevisionConflict { current_revision: u64 },
     IdempotencyConflict,
     Busy,
+    NotCancellable,
     InvalidPayload,
 }
 
@@ -149,6 +150,7 @@ pub enum Acknowledgement {
 pub enum Failure {
     Cancelled,
     Disconnected,
+    TimedOut,
     OperationFailed,
     ResultTooLarge,
 }

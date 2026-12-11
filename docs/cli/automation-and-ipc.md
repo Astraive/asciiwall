@@ -14,7 +14,7 @@ A four-byte unsigned little-endian length prefix frames each JSON body. Control 
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "session_id": "opaque-handshake-session",
   "request_id": "cli-42",
   "generation": 0,
@@ -29,6 +29,8 @@ The display ID is illustrative and local, not a portable hardware identity. A pa
 ## Cancellation and idempotence
 
 Long-running jobs return a job ID and progress events. Ctrl+C requests cancellation, then exits after bounded cleanup. Repeating a request with the same request ID must not duplicate an import/apply operation inside the controller's bounded deduplication window.
+
+In the Windows draft-2 adapter, the request ID is also the job ID. The initiating connection sends `job.cancel` with its current session, a fresh request ID, generation zero, no expected revision, and `{"request_id":"<active-job-id>"}` as the payload. The receipt and original final outcome are separate. A cancellation that lost to publication yields `not_cancellable`; wait for the original outcome rather than reporting successful cancellation. Progress is monotonic and may be coalesced, and silence is governed by an absolute job deadline rather than the per-frame I/O timeout. See the [Windows implementation boundary](../architecture/process-model-and-ipc.md#sec-001-windows-implementation-boundary) for limits and remaining launcher/CLI integration.
 
 Commands that change settings or assignments use revisions. A conflict returns the current revision and safe explanation. Do not overwrite unrelated changes as a convenience fallback.
 

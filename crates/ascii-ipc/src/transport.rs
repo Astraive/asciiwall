@@ -17,7 +17,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PeekNamedPipe,
     PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE,
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent};
@@ -111,6 +111,25 @@ impl Pipe {
         // SAFETY: A listener connection uses this once; no asynchronous I/O is outstanding.
         // A closed or never connected client also needs no flushing before the instance is reused.
         unsafe { DisconnectNamedPipe(self.raw()) };
+    }
+
+    /// Checks for input or a broken connection without consuming the next message. In
+    /// particular this does not change the message whose writer the server will impersonate.
+    pub(crate) fn readable(&self) -> Result<bool, Error> {
+        let mut available = 0;
+        // SAFETY: This is an overlapped pipe with a single read owner. We ask only for
+        // metadata; `available` is writable and no pointers escape the call.
+        require(unsafe {
+            PeekNamedPipe(self.raw(), null_mut(), 0, null_mut(), &mut available, null_mut())
+        })?;
+        Ok(available != 0)
+    }
+
+    /// At the envelope limit, give the client its usual idle I/O window to consume the
+    /// final reply. Stop sooner if it closes or tries to send another frame.
+    pub(crate) fn wait_for_client_at_limit(&self) {
+        let mut prefix = [0; 4];
+        let _ = self.read(Instant::now() + IO_TIMEOUT, prefix.as_mut_ptr(), prefix.len());
     }
 
     pub(crate) fn receive<T: DeserializeOwned>(
