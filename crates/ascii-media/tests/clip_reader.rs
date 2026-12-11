@@ -54,6 +54,37 @@ fn crc32(bytes: &[u8]) -> u32 {
     }
     !crc
 }
+fn two_frame_clip() -> Vec<u8> {
+    let single = valid_clip();
+    let second_index = INDEX_OFFSET + INDEX_LEN;
+    let first_payload = second_index + INDEX_LEN;
+    let second_payload = first_payload + PAYLOAD_LEN;
+    let mut bytes = vec![0; second_payload + PAYLOAD_LEN];
+    bytes[..HEADER_LEN].copy_from_slice(&single[..HEADER_LEN]);
+    bytes[36..44].copy_from_slice(&2u64.to_le_bytes());
+    bytes[GLYPH_OFFSET..GLYPH_OFFSET + GLYPH_TABLE_LEN]
+        .copy_from_slice(&single[GLYPH_OFFSET..GLYPH_OFFSET + GLYPH_TABLE_LEN]);
+    bytes[INDEX_OFFSET..INDEX_OFFSET + INDEX_LEN]
+        .copy_from_slice(&single[INDEX_OFFSET..INDEX_OFFSET + INDEX_LEN]);
+    bytes[INDEX_OFFSET + 16..INDEX_OFFSET + 24]
+        .copy_from_slice(&(first_payload as u64).to_le_bytes());
+    bytes[first_payload..first_payload + PAYLOAD_LEN]
+        .copy_from_slice(&single[PAYLOAD_OFFSET..PAYLOAD_OFFSET + PAYLOAD_LEN]);
+
+    bytes.copy_within(first_payload..first_payload + PAYLOAD_LEN, second_payload);
+    bytes[second_payload..second_payload + 4].copy_from_slice(&1u32.to_le_bytes());
+    bytes[second_payload + 4..second_payload + 8].copy_from_slice(&[0, 255, 0, 255]);
+    bytes[second_payload + 8..second_payload + 12].copy_from_slice(&[8, 7, 6, 255]);
+    let checksum = crc32(&bytes[second_payload..second_payload + PAYLOAD_LEN]);
+    let second = &mut bytes[second_index..second_index + INDEX_LEN];
+    second[0..8].copy_from_slice(&10i64.to_le_bytes());
+    second[8..16].copy_from_slice(&20_000u64.to_le_bytes());
+    second[16..24].copy_from_slice(&(second_payload as u64).to_le_bytes());
+    second[24..28].copy_from_slice(&(PAYLOAD_LEN as u32).to_le_bytes());
+    second[28..32].copy_from_slice(&(PAYLOAD_LEN as u32).to_le_bytes());
+    second[36..40].copy_from_slice(&checksum.to_le_bytes());
+    bytes
+}
 
 #[test]
 fn imports_complete_frame_and_preserves_valid_glyph_table_order() {
@@ -184,6 +215,39 @@ fn rejects_invalid_frame_metadata_and_payload_overlaps() {
         Err(ClipReadError::InvalidFrame {
             index: 0,
             reason: ClipFrameError::PayloadOverlap
+        })
+    );
+}
+
+#[test]
+fn accepts_adjacent_frame_payloads_and_rejects_cross_frame_aliasing() {
+    let adjacent = two_frame_clip();
+    let clip = parse_ascii_clip(&adjacent).expect("adjacent payloads are valid");
+    assert_eq!(clip.frames().len(), 2);
+    let first = &clip.frames()[0];
+    assert_eq!(first.pts_us(), -10);
+    assert_eq!(first.duration_us(), 10_000);
+    assert_eq!(first.cells()[0].glyph_index(), 0);
+    assert_eq!(first.cells()[0].foreground(), [255, 0, 0, 255]);
+    let second = &clip.frames()[1];
+    assert_eq!(second.pts_us(), 10);
+    assert_eq!(second.duration_us(), 20_000);
+    assert_eq!(second.cells()[0].glyph_index(), 1);
+    assert_eq!(second.cells()[0].foreground(), [0, 255, 0, 255]);
+    assert_eq!(second.cells()[0].background(), [8, 7, 6, 255]);
+
+    let mut aliased = adjacent;
+    aliased[INDEX_OFFSET + INDEX_LEN + 16..INDEX_OFFSET + INDEX_LEN + 24]
+        .copy_from_slice(&((INDEX_OFFSET + 2 * INDEX_LEN) as u64).to_le_bytes());
+    let mut first_checksum = [0; 4];
+    first_checksum.copy_from_slice(&aliased[INDEX_OFFSET + 36..INDEX_OFFSET + 40]);
+    aliased[INDEX_OFFSET + INDEX_LEN + 36..INDEX_OFFSET + INDEX_LEN + 40]
+        .copy_from_slice(&first_checksum);
+    assert_eq!(
+        parse_ascii_clip(&aliased),
+        Err(ClipReadError::OverlappingSections {
+            first: "frame payload",
+            second: "another frame payload"
         })
     );
 }
