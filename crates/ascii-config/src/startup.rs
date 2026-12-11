@@ -143,6 +143,29 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
+    fn disabled_or_zero_retry_policy_never_validates_restore_candidate() {
+        let policy = RestorePolicy::new(2, 100).unwrap();
+        let no_retries = RestorePolicy::new(0, 100).unwrap();
+        let mut state = RestoreFailureState::default();
+        let validations = AtomicUsize::new(0);
+
+        let disabled = state.validate_before_restore(false, Some(10), policy, "wallpaper", |_| {
+            validations.fetch_add(1, Ordering::Relaxed);
+            Ok::<_, ()>(())
+        });
+        assert_eq!(disabled, Err(RestoreGateError::Disabled));
+
+        let zero_retry =
+            state.validate_before_restore(true, Some(10), no_retries, "wallpaper", |_| {
+                validations.fetch_add(1, Ordering::Relaxed);
+                Ok::<_, ()>(())
+            });
+        assert_eq!(zero_retry, Err(RestoreGateError::Suppressed));
+        assert_eq!(validations.load(Ordering::Relaxed), 0);
+        assert_eq!(state, RestoreFailureState::default());
+    }
+
+    #[test]
     fn validates_candidate_before_return_and_suppresses_repeated_failures() {
         let policy = RestorePolicy::new(2, 300_000).unwrap();
         let mut state = RestoreFailureState::default();
