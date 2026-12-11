@@ -36,8 +36,10 @@ and final frame validation. Sampling identity is only one component of a
 [conversion cache key](../architecture/storage-and-cache.md#cache-identity); it does not identify
 source contents, glyphs, colors, or pipeline versions.
 
-`ascii_runtime::RasterToAsciiConsumer` retains the transform and sampling identity from the
-actual density conversion on `ConvertedFrame`. Consumers can call
+`ascii_runtime::RasterToAsciiConsumer` accepts shared fit and filter settings and explicitly rejects
+quality-patch requests because it does not retain or account for their buffers. It retains the
+transform and sampling identity from the actual density conversion on `ConvertedFrame`. Consumers
+can call
 `output.transform().map_display_to_source(x, y)` with grid-local pixel-edge coordinates to map a
 point back to the orientation-normalized source. The mapping rejects contain letterboxes and
 unused right/bottom pixels on a fixed surface. The wrapper still holds the acknowledged source

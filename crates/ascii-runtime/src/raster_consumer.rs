@@ -15,7 +15,7 @@ use std::vec::Vec;
 use ascii_convert::{
     ColorNormalizationError, ConversionSettings, DensityConversion, DensityConversionError,
     FitTransform, GlyphTable, GridSizing, LinearRgb, NormalizedRasterResources, SamplingIdentity,
-    convert_density_detailed,
+    SamplingOptions, convert_density_detailed,
 };
 use ascii_core::{
     AsciiFrame, Budget, CancellationToken, Error as CoreError, FrameMetadata, GlyphTableId,
@@ -41,6 +41,8 @@ pub enum RasterConsumerError {
     },
     /// Core raster validation or density conversion rejected the frame.
     Conversion(CoreError),
+    /// The consumer cannot yet retain and account for quality-patch buffers.
+    QualityPatchesUnsupported,
 }
 
 impl core::fmt::Display for RasterConsumerError {
@@ -55,6 +57,9 @@ impl core::fmt::Display for RasterConsumerError {
                 "published raster has {byte_length} bytes; consumer scratch bound is {max_bytes}"
             ),
             Self::Conversion(error) => write!(formatter, "raster conversion failed: {error}"),
+            Self::QualityPatchesUnsupported => {
+                formatter.write_str("raster consumer does not support retained quality patches")
+            }
         }
     }
 }
@@ -76,8 +81,8 @@ impl From<CoreError> for RasterConsumerError {
 /// A synchronous consumer with a fixed reusable raster-copy buffer.
 ///
 /// Construct it with the same [`ResourceBudget`] used by the handoff so its scratch bytes share
-/// the application's aggregate CPU-memory ceiling. The configured sizing and colors are fixed for
-/// the consumer lifetime; create a new consumer when those conversion settings change.
+/// the application's aggregate CPU-memory ceiling. Sizing and colors are fixed at construction;
+/// sampling policy can be changed with [`Self::set_sampling`].
 #[derive(Debug)]
 pub struct RasterToAsciiConsumer {
     resource_budget: ResourceBudget,
@@ -87,6 +92,7 @@ pub struct RasterToAsciiConsumer {
     sizing: GridSizing,
     foreground: LinearRgb,
     background: LinearRgb,
+    sampling: SamplingOptions,
     normalized_resources: NormalizedRasterResources,
 }
 
@@ -124,8 +130,27 @@ impl RasterToAsciiConsumer {
             sizing,
             foreground,
             background,
+            sampling: SamplingOptions::default(),
             normalized_resources,
         })
+    }
+
+    /// Selects shared fit and filter settings for received rasters.
+    ///
+    /// Quality patches are rejected because this process-local consumer does not retain or account
+    /// for their buffers. Rejected settings leave the existing policy and consumer resources intact.
+    pub fn set_sampling(&mut self, sampling: SamplingOptions) -> Result<(), RasterConsumerError> {
+        if sampling.patch().is_some() {
+            return Err(RasterConsumerError::QualityPatchesUnsupported);
+        }
+        self.sampling = sampling;
+        Ok(())
+    }
+
+    /// Returns the configured sampling policy.
+    #[must_use]
+    pub const fn sampling(&self) -> SamplingOptions {
+        self.sampling
     }
 
     /// Returns the configured maximum number of source bytes copied into scratch.
@@ -259,7 +284,8 @@ impl RasterToAsciiConsumer {
             cancellation,
             self.foreground,
             self.background,
-        )?;
+        )?
+        .with_sampling(self.sampling);
         let conversion = convert_density_detailed(
             validated.view(),
             glyphs,
@@ -359,8 +385,9 @@ mod tests {
         RuntimeError, SlotState,
     };
     use ascii_convert::{
-        ConversionSettings, GlyphConfig, GlyphRepertoire, GridSizing, LinearRgb,
-        NormalizedRasterResources, build_glyph_table, preflight_sampling,
+        ConversionSettings, CropRect, FitMode, GlyphConfig, GlyphRepertoire, GridSizing, LinearRgb,
+        NormalizedRasterResources, PatchDimensions, SamplingFilter, SamplingOptions,
+        build_glyph_table, preflight_sampling,
     };
     use ascii_core::{
         AlphaMode, Budget, CancellationToken, ColorDescription, FrameMetadata, GlyphTableId,
@@ -514,6 +541,97 @@ mod tests {
         assert_eq!(transform.map_display_to_source(1.0, 6.0), None); // letterbox
         assert_eq!(transform.map_display_to_source(16.5, 6.0), None); // right leftover
         assert_eq!(transform.map_display_to_source(8.0, 12.5), None); // bottom leftover
+    }
+
+    #[test]
+    fn consumer_sampling_options_drive_conversion_mapping_and_identity() {
+        let resources = resource_budget();
+        let handoff = BoundedHandoff::new(&resources, 9, 1, 3, 1, 1).unwrap();
+        let sizing = GridSizing::fixed_pixel_surface(17, 13);
+        let sampling = SamplingOptions::new(
+            FitMode::CustomCrop(CropRect::new(0.25, 0.25, 0.5, 0.5).unwrap()),
+            SamplingFilter::Box,
+            None,
+        );
+        let mut consumer = RasterToAsciiConsumer::new(
+            &resources,
+            3,
+            sizing,
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+            NormalizedRasterResources::new(1 << 20),
+        )
+        .unwrap();
+        consumer.set_sampling(sampling).unwrap();
+        assert_eq!(consumer.sampling(), sampling);
+
+        let table = glyph_table();
+        let budget = core_budget();
+        let cancellation = CancellationToken::new();
+        let descriptor = submit_one(&handoff, 123_456_789, &[255, 255, 255]);
+        let settings = ConversionSettings::new(
+            sizing,
+            FrameMetadata::new(
+                GlyphTableId::new(*table.fingerprint()),
+                descriptor.publication_id,
+                descriptor.generation,
+                123_456,
+                0,
+            ),
+            &cancellation,
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+        )
+        .unwrap()
+        .with_sampling(sampling);
+        let preflight = preflight_sampling(
+            RasterFrameView::new(
+                descriptor.width,
+                descriptor.height,
+                usize::try_from(descriptor.row_stride).unwrap(),
+                descriptor.format,
+                descriptor.color,
+                descriptor.orientation,
+                &[],
+            ),
+            &table,
+            &settings,
+            &budget,
+        )
+        .unwrap();
+
+        let output = consumer
+            .convert_next(&handoff, &table, &budget, &cancellation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(output.sampling_identity(), preflight.sampling_identity());
+        assert_eq!(output.transform(), preflight.transform());
+        assert_eq!(
+            output.transform().map_display_to_source(0.0, 0.0),
+            Some((0.25, 0.25))
+        );
+        assert_eq!(
+            output.transform().map_display_to_source(8.0, 6.0),
+            Some((0.375, 0.375)) // center of source crop edges [0.25, 0.5]
+        );
+    }
+    #[test]
+    fn consumer_rejects_quality_patches_before_conversion_or_reservation() {
+        let resources = resource_budget();
+        let mut consumer = consumer(&resources, 3);
+        let memory_before = resources.snapshot().memory;
+        let sampling = SamplingOptions::new(
+            FitMode::Contain,
+            SamplingFilter::Box,
+            Some(PatchDimensions::new(1, 1).unwrap()),
+        );
+
+        assert_eq!(
+            consumer.set_sampling(sampling),
+            Err(RasterConsumerError::QualityPatchesUnsupported)
+        );
+        assert_eq!(consumer.sampling(), SamplingOptions::default());
+        assert_eq!(resources.snapshot().memory, memory_before);
     }
 
     #[test]
