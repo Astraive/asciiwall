@@ -396,6 +396,9 @@ impl AtlasCache {
     /// Atlases referenced by renderers or submitted work remain resident. This does not poll
     /// the device or wait for the GPU; retire unneeded renderers and drive queue completion
     /// before reclaiming their entries.
+    ///
+    /// Presentation never evicts implicitly. A miss that cannot fit alongside resident atlases
+    /// fails with a raster-byte budget error even if some of those atlases are idle.
     pub fn reclaim_unused(&self) -> u64 {
         self.entries
             .lock()
@@ -434,23 +437,13 @@ impl AtlasCache {
             return Ok((atlas.clone(), false));
         }
 
-        let remaining_bytes = self
-            .max_bytes
-            .checked_sub(plan.atlas_bytes)
+        // Admission cannot free the old texture and still preserve it if the replacement
+        // is cancelled. Keep reclamation separate from this cancellable operation.
+        let resident_bytes = entries
+            .bytes
+            .checked_add(plan.atlas_bytes)
+            .filter(|&bytes| bytes <= self.max_bytes)
             .ok_or(ascii_core::Error::BudgetExceeded(BudgetKind::RasterBytes))?;
-        let needs_reclaim = entries.bytes > remaining_bytes;
-        if needs_reclaim {
-            // Validate the whole admission before evicting any cache-only generations.
-            let pinned_bytes = entries
-                .atlases
-                .values()
-                .filter(|atlas| Arc::strong_count(atlas) > 1)
-                .map(|atlas| atlas.bytes)
-                .sum::<u64>();
-            if pinned_bytes > remaining_bytes {
-                return Err(ascii_core::Error::BudgetExceeded(BudgetKind::RasterBytes).into());
-            }
-        }
         entries
             .atlases
             .try_reserve(1)
@@ -468,11 +461,6 @@ impl AtlasCache {
         staging.unmap();
         if cancellation.is_cancelled() {
             return Err(ascii_core::Error::Cancelled.into());
-        }
-        // Packing can be cancelled. Keep idle generations until the replacement is
-        // ready to allocate, then reclaim only if the new texture needs the space.
-        if needs_reclaim {
-            entries.reclaim_unused();
         }
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ascii glyph masks"),
@@ -524,13 +512,17 @@ impl AtlasCache {
                 depth_or_array_layers: 1,
             },
         );
-        self.queue.submit(Some(encoder.finish()));
+        let upload = encoder.finish();
+        if cancellation.is_cancelled() {
+            return Err(ascii_core::Error::Cancelled.into());
+        }
+        self.queue.submit(Some(upload));
         let queued_atlas = atlas.clone();
         self.queue.on_submitted_work_done(move || {
             drop(staging);
             drop(queued_atlas);
         });
-        entries.bytes += plan.atlas_bytes;
+        entries.bytes = resident_bytes;
         entries.atlases.insert(key, atlas.clone());
         Ok((atlas, true))
     }
@@ -1210,18 +1202,35 @@ mod tests {
         assert!(cache.acquire(&table, original, integer, &active).unwrap().1);
         let _ = device.poll(wgpu::Maintain::Wait);
 
+        let filtered = AtlasSamplingMode::Linear;
+        let replacement = plans(filtered);
+        assert_eq!(
+            cache.acquire(&table, replacement, filtered, &active).err(),
+            Some(Error::Core(ascii_core::Error::BudgetExceeded(
+                BudgetKind::RasterBytes
+            )))
+        );
+
         let cancelled = CancellationToken::new();
         cancelled.cancel();
-        let filtered = AtlasSamplingMode::Linear;
         assert_eq!(
             cache
-                .acquire(&table, plans(filtered), filtered, &cancelled)
+                .acquire(&table, replacement, filtered, &cancelled)
                 .err(),
             Some(Error::Core(ascii_core::Error::Cancelled))
         );
         assert_eq!(cache.resident_bytes(), original.atlas_bytes);
         assert!(!cache.acquire(&table, original, integer, &active).unwrap().1);
         assert_eq!(cache.reclaim_unused(), original.atlas_bytes);
+        // Host reclamation is independent of the candidate: having capacity on retry
+        // must not resurrect a cancelled admission.
+        assert_eq!(
+            cache
+                .acquire(&table, replacement, filtered, &cancelled)
+                .err(),
+            Some(Error::Core(ascii_core::Error::Cancelled))
+        );
+        assert_eq!(cache.resident_bytes(), 0);
     }
 
     #[test]

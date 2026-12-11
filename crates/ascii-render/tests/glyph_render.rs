@@ -667,6 +667,9 @@ fn same_device_cache_reuses_fingerprints_and_rejects_generation_without_replacem
     assert_eq!(second.stats().atlas_cache_hits, 1);
     assert_eq!(second.stats().atlas_textures, 0);
     assert_eq!(cache.resident_bytes(), cache_bytes);
+    let pressure = Err(Error::Core(ascii_core::Error::BudgetExceeded(
+        ascii_core::BudgetKind::RasterBytes,
+    )));
 
     let mut filtered = Renderer::new_with_cache_and_sampling(
         cache.clone(),
@@ -676,12 +679,7 @@ fn same_device_cache_reuses_fingerprints_and_rejects_generation_without_replacem
         DeviceStatus::new(),
         AtlasSamplingMode::Linear,
     );
-    assert_eq!(
-        filtered.present(&original_frame, &second_target),
-        Err(Error::Core(ascii_core::Error::BudgetExceeded(
-            ascii_core::BudgetKind::RasterBytes
-        )))
-    );
+    assert_eq!(filtered.present(&original_frame, &second_target), pressure);
     assert_eq!(cache.resident_bytes(), cache_bytes);
 
     let alternate = Arc::new(
@@ -705,12 +703,8 @@ fn same_device_cache_reuses_fingerprints_and_rejects_generation_without_replacem
         token.clone(),
         DeviceStatus::new(),
     );
-    assert_eq!(
-        third.present(&alternate_frame, &third_target),
-        Err(Error::Core(ascii_core::Error::BudgetExceeded(
-            ascii_core::BudgetKind::RasterBytes
-        )))
-    );
+    let before_pressure = third.stats();
+    assert_eq!(third.present(&alternate_frame, &third_target), pressure);
     assert_eq!(cache.resident_bytes(), cache_bytes);
     drop(second);
     assert_eq!(cache.resident_bytes(), cache_bytes);
@@ -722,6 +716,13 @@ fn same_device_cache_reuses_fingerprints_and_rejects_generation_without_replacem
 
     drop(first);
     let _ = device.poll(wgpu::Maintain::Wait);
+    // Now the old atlas is idle, but only explicit reclamation may free it.
+    assert_eq!(third.present(&alternate_frame, &third_target), pressure);
+    assert_eq!(third.stats(), before_pressure);
+    assert_eq!(cache.resident_bytes(), cache_bytes);
+    assert_eq!(cache.reclaim_unused(), cache_bytes);
+    assert_eq!(cache.resident_bytes(), 0);
+
     assert_eq!(
         third.present(&alternate_frame, &third_target),
         Ok(PresentOutcome::Presented { suboptimal: false })
