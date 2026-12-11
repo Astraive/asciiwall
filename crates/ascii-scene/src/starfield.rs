@@ -354,23 +354,7 @@ impl<'a> StarfieldGenerator<'a> {
     }
 }
 
-impl crate::generator::sealed::Sealed for StarfieldGenerator<'_> {
-    fn additional_export_work_units(
-        &self,
-        _dimensions: SceneDimensions,
-        simulation_steps: u64,
-    ) -> Result<u64, Error> {
-        // Exact export performs one fixed step per advance; charge the single-step event-scan
-        // bound for each step. A stopped field performs no steps.
-        if self.config.speed_q16 == 0 {
-            return Ok(0);
-        }
-        let per_step = u64::try_from(MAX_APPROVED_BUTTON_EVENTS).map_err(|_| Error::SizeOverflow)?;
-        simulation_steps
-            .checked_mul(per_step)
-            .ok_or(Error::SizeOverflow)
-    }
-}
+impl crate::generator::sealed::Sealed for StarfieldGenerator<'_> {}
 
 impl SceneGenerator for StarfieldGenerator<'_> {
     fn descriptor(&self) -> &'static GeneratorDescriptor {

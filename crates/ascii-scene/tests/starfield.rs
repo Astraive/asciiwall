@@ -60,6 +60,7 @@ fn execute_starfield_export<'a>(
     glyphs: &'a ascii_convert::GlyphTable,
     parameters: SceneParameters,
     dimensions: SceneDimensions,
+    step_index: u64,
     budget: &SceneResourceBudget,
 ) -> ascii_scene::ExportedFrame<'a, StarfieldGenerator<'a>> {
     ExportContext::new(
@@ -72,7 +73,7 @@ fn execute_starfield_export<'a>(
     .unwrap()
     .execute_frame_with(
         dimensions,
-        600,
+        step_index,
         budget,
         StarfieldGenerator::new("starfield", StarfieldConfig::warp(), glyphs),
     )
@@ -200,6 +201,79 @@ fn offline_export_pins_starfield_identity_timeline_and_cells() {
     assert_eq!(exported.font_identity(), *glyphs.fingerprint());
     assert_eq!(exported.step_index(), 600);
     assert_eq!(hash(exported.cells()), 0x0f70_90f8_c4d3_4773);
+}
+
+#[test]
+fn full_warp_export_reuses_one_bounded_runtime_and_matches_live_output() {
+    let glyphs = table();
+    let config = StarfieldConfig::warp();
+    let mut live = runtime(0x154, 2_000, config, &glyphs);
+    let dimensions = live.dimensions();
+    let state_bytes = live.resource_estimate().total_bytes();
+    let budget = SceneResourceBudget::new(state_bytes);
+    let context = ExportContext::new(
+        live.parameters(),
+        1_735_689_600_000,
+        [0xa5; 32],
+        *glyphs.fingerprint(),
+        ExportSignalTrack::IdleFallback,
+    )
+    .unwrap();
+    let export = |step| {
+        context.execute_frame_with(
+            dimensions,
+            step,
+            &budget,
+            StarfieldGenerator::new("starfield", config, &glyphs),
+        )
+    };
+    let work_limit = Error::BudgetExceeded(BudgetKind::WorkUnits);
+    assert!(matches!(export(600), Err(error) if error == work_limit));
+    assert_eq!(budget.reserved_bytes(), 0);
+
+    let mut frame = export(0).unwrap();
+    // 2,256 work units per step plus a 5,200-unit grid/particle refresh: 441 steps
+    // would use 1,000,096 units, while 440 are under the 1,000,000-unit cap.
+    assert_eq!(frame.advance_to_step(441), Err(work_limit));
+    assert_eq!(frame.step_index(), 0);
+    assert_eq!(frame.cells(), live.frame());
+
+    for step in [440, 600] {
+        for _ in frame.step_index()..step {
+            live.advance(Duration::from_nanos(16_666_667), &Default::default())
+                .unwrap();
+        }
+        frame.advance_to_step(step).unwrap();
+        assert_eq!(frame.step_index(), step);
+        assert_eq!(frame.cells(), live.frame());
+        assert_eq!(budget.reserved_bytes(), state_bytes);
+    }
+    assert_eq!(
+        frame.advance_to_step(599),
+        Err(Error::Malformed(MalformedReason::InvalidConfiguration))
+    );
+    frame.advance_to_step(600).unwrap();
+    assert_eq!(frame.step_index(), 600);
+    assert_eq!(frame.cells(), live.frame());
+
+    let metadata = FrameMetadata::new(
+        GlyphTableId::new(*glyphs.fingerprint()),
+        600,
+        1,
+        10_000_000,
+        16_667,
+    );
+    let output_budget = Budget::new(1_000_000, 0, 1_000_000);
+    let token = CancellationToken::new();
+    assert_eq!(
+        frame
+            .render_ascii_frame(metadata, &output_budget, &token)
+            .unwrap(),
+        live.render_ascii_frame(metadata, &output_budget, &token)
+            .unwrap()
+    );
+    drop(frame);
+    assert_eq!(budget.reserved_bytes(), 0);
 }
 
 #[test]
@@ -370,14 +444,22 @@ fn deterministic_export_replays_starfield_pointer_and_button_events() {
     )];
 
     let pointer_frame =
-        execute_starfield_export(&pointer_track, &glyphs, parameters, dimensions, &budget);
+        execute_starfield_export(&pointer_track, &glyphs, parameters, dimensions, 600, &budget);
     let button_frame =
-        execute_starfield_export(&button_track, &glyphs, parameters, dimensions, &budget);
-    let repeated_button_frame =
-        execute_starfield_export(&button_track, &glyphs, parameters, dimensions, &budget);
+        execute_starfield_export(&button_track, &glyphs, parameters, dimensions, 600, &budget);
+    let mut continued_button_frame =
+        execute_starfield_export(&button_track, &glyphs, parameters, dimensions, 60, &budget);
+    assert_eq!(
+        continued_button_frame.advance_to_step(6_000),
+        Err(Error::BudgetExceeded(BudgetKind::WorkUnits))
+    );
+    assert_eq!(continued_button_frame.step_index(), 60);
+    for step in [61, 120, 600] {
+        continued_button_frame.advance_to_step(step).unwrap();
+    }
     let center_frame =
-        execute_starfield_export(&center_track, &glyphs, parameters, dimensions, &budget);
-    assert_eq!(button_frame.cells(), repeated_button_frame.cells());
+        execute_starfield_export(&center_track, &glyphs, parameters, dimensions, 600, &budget);
+    assert_eq!(button_frame.cells(), continued_button_frame.cells());
     assert_ne!(button_frame.cells(), pointer_frame.cells());
     assert_ne!(pointer_frame.cells(), center_frame.cells());
     let metadata = FrameMetadata::new(
@@ -394,7 +476,7 @@ fn deterministic_export_replays_starfield_pointer_and_button_events() {
             .render_ascii_frame(metadata, &output_budget, &token)
             .unwrap()
     };
-    assert_eq!(colored(&button_frame), colored(&repeated_button_frame));
+    assert_eq!(colored(&button_frame), colored(&continued_button_frame));
     assert_ne!(colored(&button_frame), colored(&pointer_frame));
     let mut over_limit_track = Vec::with_capacity(MAX_APPROVED_BUTTON_EVENTS + 2);
     over_limit_track.extend_from_slice(&pointer_track);
@@ -408,7 +490,7 @@ fn deterministic_export_replays_starfield_pointer_and_button_events() {
         ));
     }
     let over_limit_frame =
-        execute_starfield_export(&over_limit_track, &glyphs, parameters, dimensions, &budget);
+        execute_starfield_export(&over_limit_track, &glyphs, parameters, dimensions, 600, &budget);
     assert_eq!(over_limit_frame.cells(), pointer_frame.cells());
     assert_eq!(button_frame.step_index(), 600);
 }
@@ -437,6 +519,25 @@ fn still_and_reduced_motion_do_not_evolve_after_initial_render() {
         }
         assert_eq!(hash(scene.frame()), initial_hash);
         assert_eq!(scene.simulation_step_count(), 0);
+
+        let mut exported = ExportContext::new(
+            parameters,
+            0,
+            [0; 32],
+            *glyphs.fingerprint(),
+            ExportSignalTrack::IdleFallback,
+        )
+        .unwrap()
+        .execute_frame_with(
+            scene.dimensions(),
+            0,
+            &SceneResourceBudget::default(),
+            StarfieldGenerator::new("starfield", config, &glyphs),
+        )
+        .unwrap();
+        exported.advance_to_step(u64::MAX).unwrap();
+        assert_eq!(exported.step_index(), u64::MAX);
+        assert_eq!(exported.cells(), scene.frame());
     }
 }
 
