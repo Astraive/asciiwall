@@ -102,6 +102,7 @@ pub fn validate_manifest(
     validate_schema(manifest_validator()?, &document, "manifest")?;
     let manifest: Manifest = serde_json::from_value(document)
         .map_err(|_| structural("$", "manifest type conversion failed"))?;
+    crate::manifest_semantics::validate_inventory_entry_count(inventory)?;
     crate::manifest_semantics::validate_manifest_semantics(&manifest, inventory)?;
     crate::manifest_semantics::validate_asset_inventory(bytes, &manifest, inventory)?;
     Ok(ValidatedManifest { manifest })

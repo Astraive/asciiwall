@@ -426,6 +426,24 @@ fn rejects_overlapping_capabilities_and_undeclared_files() {
 }
 
 #[test]
+fn oversized_inventory_preempts_manifest_license_evidence_scan() {
+    let document = String::from_utf8(BASIC.to_vec()).unwrap().replacen(
+        "\"license\": \"CC0-1.0\"",
+        "\"license\": \"LicenseRef-Example\"",
+        1,
+    );
+    let mut inventory = inventory_for(document.as_bytes());
+    for index in 0..4094 {
+        inventory.directories.insert(format!("dir{index}"));
+    }
+
+    let error = validate_manifest(document.as_bytes(), &inventory).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Semantic);
+    assert_eq!(error.location, "$.inventory");
+    assert!(error.message.contains("entry limit"));
+}
+
+#[test]
 fn enforces_entry_and_expanded_size_budgets() {
     let mut inventory = inventory_for(BASIC);
     for index in 0..4093 {
@@ -437,6 +455,17 @@ fn enforces_entry_and_expanded_size_budgets() {
         validate_manifest(BASIC, &inventory).unwrap_err().kind,
         ErrorKind::Semantic
     );
+
+    let mut oversized = inventory_for(BASIC);
+    for index in 0..4093 {
+        oversized.directories.insert(format!("dir{index}"));
+    }
+    oversized.directories.insert("bad//path".into());
+    let error = validate_manifest(BASIC, &oversized).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Semantic);
+    assert_eq!(error.location, "$.inventory");
+    assert!(error.message.contains("entry limit"));
+
     let mut document = String::from_utf8(BASIC.to_vec()).unwrap();
     document = document.replace("\"size\": 0", "\"size\": 1073741824");
     let mut manifest: Manifest = serde_json::from_str(&document).unwrap();
@@ -489,6 +518,52 @@ fn requires_license_text_evidence_and_package_font_asset() {
         .kind,
         ErrorKind::Semantic
     );
+}
+
+#[test]
+fn distinct_license_refs_report_missing_assets_before_package_license() {
+    let mut manifest: serde_json::Value = serde_json::from_slice(BASIC).unwrap();
+    manifest["license"] = "LicenseRef-Package".into();
+    manifest["assets"][0]["license"] = "LicenseRef-First".into();
+    manifest["assets"][1]["license"] = "LicenseRef-Second".into();
+    let document = serde_json::to_vec(&manifest).unwrap();
+    let mut inventory = inventory_for(&document);
+    inventory
+        .license_texts
+        .insert(("licenses/artwork.txt".into(), "LicenseRef-Package".into()));
+
+    let error = validate_manifest(&document, &inventory).unwrap_err();
+    assert_eq!(error.location, "$.assets[0].license");
+    inventory
+        .license_texts
+        .insert(("licenses/artwork.txt".into(), "LicenseRef-First".into()));
+    let error = validate_manifest(&document, &inventory).unwrap_err();
+    assert_eq!(error.location, "$.assets[1].license");
+    inventory
+        .license_texts
+        .insert(("licenses/artwork.txt".into(), "LicenseRef-Second".into()));
+    assert!(validate_manifest(&document, &inventory).is_ok());
+}
+
+#[test]
+fn shared_license_ref_requires_evidence_from_a_listed_license_file() {
+    let mut manifest: serde_json::Value = serde_json::from_slice(BASIC).unwrap();
+    manifest["license"] = "LicenseRef-Shared".into();
+    for asset in manifest["assets"].as_array_mut().unwrap() {
+        asset["license"] = "LicenseRef-Shared".into();
+    }
+    let document = serde_json::to_vec(&manifest).unwrap();
+    let mut inventory = inventory_for(&document);
+    inventory
+        .license_texts
+        .insert(("unlisted/evidence.txt".into(), "LicenseRef-Shared".into()));
+
+    let error = validate_manifest(&document, &inventory).unwrap_err();
+    assert_eq!(error.location, "$.assets[0].license");
+    inventory
+        .license_texts
+        .insert(("licenses/artwork.txt".into(), "LicenseRef-Shared".into()));
+    assert!(validate_manifest(&document, &inventory).is_ok());
 }
 
 #[test]

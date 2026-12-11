@@ -79,16 +79,32 @@ pub(crate) fn validate_manifest_semantics(
         }
     }
 
+    let mut missing_licenses: BTreeSet<_> = manifest
+        .assets
+        .iter()
+        .filter_map(|asset| {
+            asset
+                .license
+                .starts_with("LicenseRef-")
+                .then_some(asset.license.as_str())
+        })
+        .collect();
+    if manifest.license.starts_with("LicenseRef-") {
+        missing_licenses.insert(manifest.license.as_str());
+    }
+    if !missing_licenses.is_empty() {
+        for (path, identifier) in &inventory.license_texts {
+            if license_paths.contains(path.as_str())
+                && missing_licenses.remove(identifier.as_str())
+                && missing_licenses.is_empty()
+            {
+                break;
+            }
+        }
+    }
     for (index, asset) in manifest.assets.iter().enumerate() {
         if asset.license.starts_with("LicenseRef-")
-            && !manifest.license_files.iter().any(|path| {
-                inventory
-                    .license_texts
-                    .iter()
-                    .any(|(evidence_path, identifier)| {
-                        evidence_path == path && identifier == &asset.license
-                    })
-            })
+            && missing_licenses.contains(asset.license.as_str())
         {
             return Err(semantic(
                 &format!("$.assets[{index}].license"),
@@ -97,14 +113,7 @@ pub(crate) fn validate_manifest_semantics(
         }
     }
     if manifest.license.starts_with("LicenseRef-")
-        && !manifest.license_files.iter().any(|path| {
-            inventory
-                .license_texts
-                .iter()
-                .any(|(evidence_path, identifier)| {
-                    evidence_path == path && identifier == &manifest.license
-                })
-        })
+        && missing_licenses.contains(manifest.license.as_str())
     {
         return Err(semantic(
             "$.license",
@@ -117,6 +126,23 @@ pub(crate) fn validate_manifest_semantics(
         return Err(semantic(
             "$.settings.font.face",
             "package-font requires a declared font asset",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_inventory_entry_count(inventory: &AssetInventory) -> Result<(), Error> {
+    let entries = inventory
+        .assets
+        .len()
+        .checked_add(inventory.directories.len())
+        .and_then(|count| count.checked_add(inventory.duplicate_paths.len()))
+        .and_then(|count| count.checked_add(1))
+        .ok_or_else(|| semantic("$.inventory", "entry count exceeds the supported range"))?;
+    if entries > MAX_PACKAGE_ENTRIES {
+        return Err(semantic(
+            "$.inventory",
+            "package exceeds the v1 entry limit",
         ));
     }
     Ok(())
@@ -199,19 +225,7 @@ pub(crate) fn validate_asset_inventory(
             parent = prefix;
         }
     }
-    let entries = inventory
-        .assets
-        .len()
-        .checked_add(inventory.directories.len())
-        .and_then(|count| count.checked_add(inventory.duplicate_paths.len()))
-        .and_then(|count| count.checked_add(1))
-        .ok_or_else(|| semantic("$.inventory", "entry count exceeds the supported range"))?;
-    if entries > MAX_PACKAGE_ENTRIES {
-        return Err(semantic(
-            "$.inventory",
-            "package exceeds the v1 entry limit",
-        ));
-    }
+
     if expanded_bytes > MAX_EXPANDED_BYTES {
         return Err(semantic(
             "$.inventory",

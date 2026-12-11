@@ -29,6 +29,8 @@ pub struct Asset {
 /// Read-only actual package entries supplied by an archive/filesystem phase.
 /// `assets` contains regular files other than the root manifest; directory
 /// records, duplicate-entry facts, and license-text evidence are separate.
+/// The 4096-entry v1 budget counts assets, directories, duplicate records, and the
+/// root manifest (one entry); license-text evidence is metadata, not an entry.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AssetInventory {
     pub assets: BTreeMap<String, InventoryEntry>,
