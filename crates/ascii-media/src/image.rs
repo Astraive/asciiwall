@@ -2079,6 +2079,13 @@ fn inspect_webp_container(
     encoded: &[u8],
     cancel: &CancellationToken,
 ) -> Result<WebpContainerInfo, Error> {
+    inspect_webp_container_with_poller(encoded, &mut || check_cancel(cancel))
+}
+
+fn inspect_webp_container_with_poller(
+    encoded: &[u8],
+    poll_cancel: &mut impl FnMut() -> Result<(), Error>,
+) -> Result<WebpContainerInfo, Error> {
     if encoded.len() < 12
         || encoded[..4] != *b"RIFF"
         || encoded[8..12] != *b"WEBP"
@@ -2104,7 +2111,7 @@ fn inspect_webp_container(
     let mut first_chunk = true;
     let mut offset = 12_usize;
     while offset < encoded.len() {
-        check_cancel_periodically(cancel, offset)?;
+        poll_cancel()?;
         let header_end = offset
             .checked_add(8)
             .ok_or(Error::Malformed(MalformedReason::InvalidEncodedData))?;
@@ -2145,7 +2152,7 @@ fn inspect_webp_container(
                 saw_anim = true;
             }
             b"ANMF" => {
-                if !saw_anim || !valid_webp_frame_data(data) || data[15] & 0xfc != 0 {
+                if !saw_anim || !valid_webp_frame_data(data, poll_cancel)? || data[15] & 0xfc != 0 {
                     return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
                 }
                 saw_frame = true;
@@ -2173,52 +2180,56 @@ fn inspect_webp_container(
     Ok(info)
 }
 
-fn valid_webp_frame_data(data: &[u8]) -> bool {
+fn valid_webp_frame_data(
+    data: &[u8],
+    poll_cancel: &mut impl FnMut() -> Result<(), Error>,
+) -> Result<bool, Error> {
     if data.len() < 24 {
-        return false;
+        return Ok(false);
     }
     let chunks = &data[16..];
     let mut offset = 0_usize;
     let mut saw_alpha = false;
     let mut saw_image = false;
     while offset < chunks.len() {
+        poll_cancel()?;
         let Some(header_end) = offset.checked_add(8) else {
-            return false;
+            return Ok(false);
         };
         let Some(header) = chunks.get(offset..header_end) else {
-            return false;
+            return Ok(false);
         };
         let chunk_size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
         let Some(data_end) = header_end.checked_add(chunk_size) else {
-            return false;
+            return Ok(false);
         };
         let Some(padded_end) = data_end.checked_add(chunk_size & 1) else {
-            return false;
+            return Ok(false);
         };
         let Some(chunk_data) = chunks.get(header_end..data_end) else {
-            return false;
+            return Ok(false);
         };
         if padded_end > chunks.len()
             || (chunk_size & 1 != 0 && chunks[data_end] != 0)
             || chunk_size == 0
             || saw_image
         {
-            return false;
+            return Ok(false);
         }
         match &header[..4] {
             b"ALPH" if !saw_alpha => saw_alpha = true,
             b"VP8 " => {
                 if saw_alpha && chunk_data.is_empty() {
-                    return false;
+                    return Ok(false);
                 }
                 saw_image = true;
             }
             b"VP8L" if !saw_alpha => saw_image = true,
-            _ => return false,
+            _ => return Ok(false),
         }
         offset = padded_end;
     }
-    saw_image && offset == chunks.len()
+    Ok(saw_image && offset == chunks.len())
 }
 
 fn zeroed_bytes(len: usize) -> Result<Vec<u8>, Error> {
@@ -2287,6 +2298,52 @@ fn map_io_error(error: io::Error, cancel: &CancellationToken) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webp_many_small_chunks_poll_without_offset_alignment() {
+        let mut bytes = b"RIFF\0\0\0\0WEBP".to_vec();
+        for _ in 0..4096 {
+            bytes.extend_from_slice(b"JUNK\0\0\0\0");
+        }
+        bytes.extend_from_slice(b"VP8 \x01\0\0\0\0\0");
+        let size = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&size.to_le_bytes());
+
+        let cancel = CancellationToken::new();
+        let mut polls = 0;
+        let result = inspect_webp_container_with_poller(&bytes, &mut || {
+            polls += 1;
+            if polls == 100 {
+                cancel.cancel();
+            }
+            check_cancel(&cancel)
+        });
+        assert!(matches!(result, Err(Error::Cancelled)));
+        assert_eq!(polls, 100);
+    }
+
+    #[test]
+    fn webp_frame_scan_polls_between_nested_chunks() {
+        let mut frame = vec![0; 16];
+        frame.extend_from_slice(b"ALPH\x01\0\0\0\0\0");
+        frame.extend_from_slice(b"VP8 \x01\0\0\0\0\0");
+
+        let cancel = CancellationToken::new();
+        let mut polls = 0;
+        let result = valid_webp_frame_data(&frame, &mut || {
+            polls += 1;
+            if polls == 2 {
+                cancel.cancel();
+            }
+            check_cancel(&cancel)
+        });
+        assert!(matches!(result, Err(Error::Cancelled)));
+        assert_eq!(polls, 2);
+        assert!(matches!(
+            valid_webp_frame_data(&frame, &mut || Ok(())),
+            Ok(true)
+        ));
+    }
 
     #[test]
     fn png_crc_matches_the_png_reference_vector() {
