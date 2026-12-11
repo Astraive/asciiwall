@@ -61,6 +61,15 @@ pub enum ExportSignalTrack<'a> {
     IdleFallback,
 }
 
+impl<'a> ExportSignalTrack<'a> {
+    fn events(self) -> &'a [RecordedEvent] {
+        match self {
+            Self::Recorded(events) => events,
+            Self::IdleFallback => &[],
+        }
+    }
+}
+
 /// Complete caller-supplied identity and timeline inputs for deterministic scene export.
 #[derive(Clone, Copy, Debug)]
 pub struct ExportContext<'a> {
@@ -78,6 +87,8 @@ pub struct ExportedFrame<'a, G: SceneGenerator = ParticleFieldGenerator<'static>
     font_identity: [u8; 32],
     step_index: u64,
     signal_track: ExportSignalTrack<'a>,
+    replay: ReplayCursor,
+    work_per_step: u64,
     runtime: SceneRuntime<G>,
 }
 
@@ -148,6 +159,28 @@ impl ExportedFrame<'_, MatrixRainGenerator<'_>> {
 }
 
 impl ExportedFrame<'_, StarfieldGenerator<'_>> {
+    /// Advances the prepared export to a later absolute fixed step without restarting replay.
+    ///
+    /// Each call preflights only the new simulation steps, the unconsumed event bound, and one
+    /// character-grid refresh against the unchanged export work ceiling. Split longer timelines
+    /// across calls; the event cursor and last approved pointer position persist between them.
+    /// Repeating the current step is a no-op. A rejected target leaves state and output unchanged.
+    pub fn advance_to_step(&mut self, step_index: u64) -> Result<(), Error> {
+        let steps = step_index
+            .checked_sub(self.step_index)
+            .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
+        if steps != 0 && self.work_per_step != 0 {
+            let events = self.signal_track.events();
+            let fixed_work = self.runtime.dimensions().cell_count() as u64
+                + u64::from(self.runtime.parameters().max_particles())
+                + (events.len() - self.replay.next_event) as u64;
+            validate_export_work(fixed_work, steps, self.work_per_step)?;
+            self.replay.advance(&mut self.runtime, events, steps)?;
+        }
+        self.step_index = step_index;
+        Ok(())
+    }
+
     /// Snapshots the exact exported starfield step as a color-preserving ASCII frame.
     ///
     /// The metadata's glyph-table identity must match both the selected export identity and the
@@ -262,67 +295,78 @@ impl<'a> ExportContext<'a> {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
         validate_signal_track(generator.descriptor(), self.signal_track)?;
-        let event_count = match self.signal_track {
-            ExportSignalTrack::Recorded(events) => events.len(),
-            ExportSignalTrack::IdleFallback => 0,
-        };
-
-        let simulation_steps = if self.parameters.is_static() || generator.is_static() {
+        let events = self.signal_track.events();
+        let particle_count = u64::from(self.parameters.max_particles());
+        let work_per_step = if self.parameters.is_static() || generator.is_static() {
             0
         } else {
-            step_index
+            // Each exact replay iteration applies a single step, not an interactive catch-up.
+            generator
+                .additional_work_units_per_advance(dimensions, &self.parameters, 1)?
+                .checked_add(particle_count.max(1))
+                .ok_or(Error::SizeOverflow)?
         };
-        let particle_count = u64::from(self.parameters.max_particles());
-        let render_passes = if simulation_steps == 0 { 1_u64 } else { 2 };
-        let particle_passes = render_passes.checked_add(1).ok_or(Error::SizeOverflow)?;
-        let render_work = u64::try_from(dimensions.cell_count())
-            .map_err(|_| Error::SizeOverflow)?
-            .checked_mul(render_passes)
-            .ok_or(Error::SizeOverflow)?;
-        let particle_work = particle_count
-            .checked_mul(particle_passes)
-            .ok_or(Error::SizeOverflow)?;
-        let step_work = simulation_steps
-            .checked_mul(particle_count.max(1))
-            .ok_or(Error::SizeOverflow)?;
-        // Exact export performs one fixed step per advance. Charge the generator's checked
-        // single-step bound for each step; the interactive catch-up multiplier is not applicable.
-        let generator_work_per_step =
-            generator.additional_work_units_per_advance(dimensions, &self.parameters, 1)?;
-        let generator_work = simulation_steps
-            .checked_mul(generator_work_per_step)
-            .ok_or(Error::SizeOverflow)?;
-        let event_work = u64::try_from(event_count)
-            .map_err(|_| Error::SizeOverflow)?
-            .checked_mul(2)
-            .ok_or(Error::SizeOverflow)?;
-        let work_units = render_work
-            .checked_add(particle_work)
-            .and_then(|work| work.checked_add(step_work))
-            .and_then(|work| work.checked_add(generator_work))
-            .and_then(|work| work.checked_add(event_work))
-            .ok_or(Error::SizeOverflow)?;
-        if work_units > MAX_SIMULATION_WORK_UNITS {
-            return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
-        }
+        let advances = step_index != 0 && work_per_step != 0;
+        let render_passes = 1 + u64::from(advances);
+        // Grid, particle and event counts are already bounded. Charge initialization, rendering
+        // and both the validation and possible replay of the complete immutable event track.
+        let fixed_work = (dimensions.cell_count() as u64 + particle_count) * render_passes
+            + particle_count
+            + 2 * events.len() as u64;
+        validate_export_work(fixed_work, step_index, work_per_step)?;
 
         let mut runtime = SceneRuntime::try_new(self.parameters, dimensions, generator, budget)?;
-        let events: &[RecordedEvent] = match self.signal_track {
-            ExportSignalTrack::Recorded(events) => events,
-            ExportSignalTrack::IdleFallback => &[],
-        };
-        let mut next_event = 0;
-        let mut pointer_position: Option<NormalizedPoint> = None;
+        let mut replay = ReplayCursor::default();
+        if advances {
+            replay.advance(&mut runtime, events, step_index)?;
+        }
+        Ok(ExportedFrame {
+            selected_start_timestamp_unix_ms: self.selected_start_timestamp_unix_ms,
+            settings_fingerprint: self.settings_fingerprint,
+            font_identity: self.font_identity,
+            step_index,
+            signal_track: self.signal_track,
+            replay,
+            work_per_step,
+            runtime,
+        })
+    }
+}
+
+fn validate_export_work(fixed_work: u64, steps: u64, work_per_step: u64) -> Result<(), Error> {
+    let work = steps
+        .checked_mul(work_per_step)
+        .and_then(|step_work| fixed_work.checked_add(step_work))
+        .ok_or(Error::SizeOverflow)?;
+    if work > MAX_SIMULATION_WORK_UNITS {
+        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct ReplayCursor {
+    next_event: usize,
+    pointer_position: Option<NormalizedPoint>,
+}
+
+impl ReplayCursor {
+    fn advance<G: SceneGenerator>(
+        &mut self,
+        runtime: &mut SceneRuntime<G>,
+        events: &[RecordedEvent],
+        steps: u64,
+    ) -> Result<(), Error> {
         let capabilities = SnapshotCapabilities::new(true, true, false, false);
-        runtime.advance_exact_steps_with(step_index, |current_step, button_buffer| {
+        runtime.advance_exact_steps_with(steps, |current_step, button_buffer| {
             let mut button_count = 0;
-            while let Some(event) = events.get(next_event) {
+            while let Some(event) = events.get(self.next_event) {
                 if event.step_index() > current_step {
                     break;
                 }
                 match event.kind() {
                     RecordedEventKind::PointerPosition(position) => {
-                        pointer_position = Some(position);
+                        self.pointer_position = Some(position);
                     }
                     RecordedEventKind::PointerButton { button, pressed } => {
                         if button_count < button_buffer.len() {
@@ -332,25 +376,17 @@ impl<'a> ExportContext<'a> {
                         }
                     }
                 }
-                next_event += 1;
+                self.next_event += 1;
             }
             ApprovedSnapshots::filter(
                 capabilities,
                 SnapshotCandidates::new(
-                    pointer_position,
+                    self.pointer_position,
                     Some(&button_buffer[..button_count]),
                     None,
                     None,
                 ),
             )
-        })?;
-        Ok(ExportedFrame {
-            selected_start_timestamp_unix_ms: self.selected_start_timestamp_unix_ms,
-            settings_fingerprint: self.settings_fingerprint,
-            font_identity: self.font_identity,
-            step_index,
-            signal_track: self.signal_track,
-            runtime,
         })
     }
 }
