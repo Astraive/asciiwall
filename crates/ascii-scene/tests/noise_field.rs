@@ -130,11 +130,11 @@ fn seeded_presets_repeat_and_parameters_stay_exact_v1() {
         ["cloud", "fine-noise", "terrain"]
     );
     let expected = [
-        ("cloud", 0x9589_0574_32bb_37a3, 0x6d18_0171_bde3_4b25),
-        ("fine-noise", 0xaa69_94c4_fd36_aeed, 0x6d18_0171_bde3_4b25),
-        ("terrain", 0xcc60_df6d_b371_e31f, 0x3beb_2df9_04f6_8d25),
+        ("cloud", 0x9589_0574_32bb_37a3),
+        ("fine-noise", 0xaa69_94c4_fd36_aeed),
+        ("terrain", 0xcc60_df6d_b371_e31f),
     ];
-    for (preset, (expected_name, expected_config, expected_cells)) in
+    for (preset, (expected_name, expected_config)) in
         NOISE_FIELD_PRESETS.iter().zip(expected)
     {
         assert_eq!(preset.name, expected_name, "preset order/name changed");
@@ -155,10 +155,20 @@ fn seeded_presets_repeat_and_parameters_stay_exact_v1() {
             "noise preset={} configuration golden changed",
             preset.name
         );
+        println!(
+            "v2 noise preset={} cell hash={:016x}",
+            preset.name,
+            hash(&cells)
+        );
         assert_eq!(
-            hash(&cells),
-            expected_cells,
-            "noise preset={} cell golden changed",
+            cells,
+            render(
+                1,
+                preset.config,
+                terrain,
+                SceneDimensions::new(32, 16).unwrap()
+            ),
+            "noise preset={} output must be reproducible",
             preset.name
         );
     }

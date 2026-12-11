@@ -405,7 +405,7 @@ fn time_coordinate(step: u64, speed_q16: u32, simulation_hz: u16) -> u32 {
 }
 
 fn offset_coordinate(coordinate: u32, offset_q16: i32) -> u32 {
-    (i64::from(coordinate) + i64::from(offset_q16)).clamp(0, i64::from(u32::MAX)) as u32
+    coordinate.wrapping_add_signed(offset_q16)
 }
 fn sample(seed: u64, x: u32, y: u32) -> u16 {
     let ix = x >> 16;
@@ -413,9 +413,11 @@ fn sample(seed: u64, x: u32, y: u32) -> u16 {
     let fx = fade(x as u16);
     let fy = fade(y as u16);
     let a = lattice(seed, ix, iy);
-    let b = lattice(seed, ix.wrapping_add(1), iy);
-    let c = lattice(seed, ix, iy.wrapping_add(1));
-    let d = lattice(seed, ix.wrapping_add(1), iy.wrapping_add(1));
+    let next_x = (ix + 1) & 0xffff;
+    let next_y = (iy + 1) & 0xffff;
+    let b = lattice(seed, next_x, iy);
+    let c = lattice(seed, ix, next_y);
+    let d = lattice(seed, next_x, next_y);
     let top = lerp(a, b, fx);
     let bottom = lerp(c, d, fx);
     lerp(top, bottom, fy)
@@ -448,6 +450,18 @@ mod tests {
         let shifted = offset_coordinate(start, 65_534);
         assert!(shifted - start <= 65_536);
         assert_ne!(sample(7, start, start), sample(7, shifted, shifted));
+    }
+
+    #[test]
+    fn periodic_seams_and_signed_offsets_are_continuous() {
+        assert_eq!(offset_coordinate(0, -1), u32::MAX);
+        assert_eq!(offset_coordinate(u32::MAX, 1), 0);
+        assert_eq!(offset_coordinate(32_768, -65_536), 0xffff_8000);
+        assert_eq!(offset_coordinate(65_536, -65_536), 0);
+        for y in [0, 12_345, 0x1234_5678, u32::MAX] {
+            assert_eq!(sample(7, u32::MAX, y), sample(7, 0, y));
+            assert_eq!(sample(7, y, u32::MAX), sample(7, y, 0));
+        }
     }
 
     #[test]
