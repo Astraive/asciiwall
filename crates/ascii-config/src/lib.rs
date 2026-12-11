@@ -19,6 +19,7 @@ mod registry;
 mod resolve;
 mod startup;
 mod store;
+pub mod playback_scene;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows_acl;
