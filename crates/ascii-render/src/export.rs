@@ -129,6 +129,25 @@ impl ExportOutput {
             }
         }
     }
+    /// Returns the terminal-appearance caveat carried with ANSI export metadata.
+    ///
+    /// Terminal configuration, including its palette and color-management behavior, can change
+    /// the appearance of emitted colors. Plain-text exports do not carry color metadata.
+    #[must_use]
+    pub const fn terminal_appearance_notice(&self) -> Option<&'static str> {
+        match self.target {
+            ExportTarget::Text => None,
+            ExportTarget::Ansi(AnsiColorMode::TrueColor) => Some(
+                "Terminal color management and display settings may change the appearance of direct sRGB parameters.",
+            ),
+            ExportTarget::Ansi(AnsiColorMode::Ansi16) => Some(
+                "The terminal's ANSI 16-color palette and color management determine the appearance of quantized colors.",
+            ),
+            ExportTarget::Ansi(AnsiColorMode::Ansi256) => Some(
+                "The terminal's ANSI 256-color palette and color management determine the appearance of quantized colors.",
+            ),
+        }
+    }
 }
 
 /// Serializes a frame after revalidating its binding, cell indices, and every glyph-table entry.
