@@ -218,6 +218,7 @@ impl TimestampDiagnostics {
     const BACKWARD_PTS: u8 = 4;
     const MISSING_DURATION: u8 = 8;
     const INVALID_DURATION: u8 = 16;
+    const OVERLAPPING_PTS: u8 = 32;
 
     #[must_use]
     pub const fn missing_pts(self) -> bool { self.0 & Self::MISSING_PTS != 0 }
@@ -229,6 +230,9 @@ impl TimestampDiagnostics {
     pub const fn missing_duration(self) -> bool { self.0 & Self::MISSING_DURATION != 0 }
     #[must_use]
     pub const fn invalid_duration(self) -> bool { self.0 & Self::INVALID_DURATION != 0 }
+
+    #[must_use]
+    pub const fn overlapping_pts(self) -> bool { self.0 & Self::OVERLAPPING_PTS != 0 }
 }
 
 /// Source timing retained beside the monotonic scheduling values used by the runtime.
@@ -256,8 +260,10 @@ impl ScheduledFrame {
 }
 
 /// Deterministic timestamp repair: missing PTS starts at zero or the prior frame end; repeated or
-/// backward PTS is moved to the prior end; negative PTS is rejected. Missing/nonpositive duration
-/// uses the configured positive fallback. Source tick values remain available for diagnostics.
+/// backward source PTS is moved to the prior frame end. Increasing source PTS is preserved even if
+/// it overlaps the prior duration, with a diagnostic; if it would reorder a frame placed by a
+/// missing-PTS repair, it is moved to the prior end and diagnosed. Negative PTS is rejected.
+/// Missing/nonpositive duration uses the configured positive fallback. Source ticks are retained.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TimestampNormalizer {
     time_base: TimeBase,
@@ -288,13 +294,27 @@ impl TimestampNormalizer {
         };
         let previous_end = self.previous.map(ScheduledFrame::end_us).transpose()?;
         let pts_us = match (candidate_us, previous_end, self.previous) {
-            (Some(value), Some(end), Some(_)) if value < end => {
-                if self.previous_source_pts_ticks == pts_ticks {
-                    diagnostics.0 |= TimestampDiagnostics::REPEATED_PTS;
-                } else {
-                    diagnostics.0 |= TimestampDiagnostics::BACKWARD_PTS;
+            (Some(value), Some(end), Some(previous)) => {
+                match (pts_ticks, self.previous_source_pts_ticks) {
+                    (Some(ticks), Some(previous_ticks)) if ticks == previous_ticks => {
+                        diagnostics.0 |= TimestampDiagnostics::REPEATED_PTS;
+                        end
+                    }
+                    (Some(ticks), Some(previous_ticks)) if ticks < previous_ticks => {
+                        diagnostics.0 |= TimestampDiagnostics::BACKWARD_PTS;
+                        end
+                    }
+                    _ if value < previous.pts_us => {
+                        diagnostics.0 |= TimestampDiagnostics::OVERLAPPING_PTS;
+                        end
+                    }
+                    _ => {
+                        if value < end {
+                            diagnostics.0 |= TimestampDiagnostics::OVERLAPPING_PTS;
+                        }
+                        value
+                    }
                 }
-                end
             }
             (Some(value), _, _) => value,
             (None, Some(end), _) => end,
