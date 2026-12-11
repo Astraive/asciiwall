@@ -221,13 +221,62 @@ pub enum InvalidationClass {
     Restart,
 }
 
-/// Cross-field semantic check attached to a descriptor.
+/// A parsed, straight-alpha RGBA color represented by exact 8-bit channels.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Rgba8 {
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
+    pub alpha: u8,
+}
+
+/// Parses the source registry's exact `#rrggbbaa` representation.
+pub fn parse_rgba8(value: &str) -> Result<Rgba8, RgbaError> {
+    let digits = value
+        .strip_prefix('#')
+        .filter(|digits| digits.len() == 8)
+        .ok_or(RgbaError)?;
+    let packed = digits.bytes().try_fold(0_u32, |packed, byte| {
+        let digit = match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'a'..=b'f' => byte - b'a' + 10,
+            b'A'..=b'F' => byte - b'A' + 10,
+            _ => return Err(RgbaError),
+        };
+        Ok((packed << 4) | u32::from(digit))
+    })?;
+    let [red, green, blue, alpha] = packed.to_be_bytes();
+    Ok(Rgba8 {
+        red,
+        green,
+        blue,
+        alpha,
+    })
+}
+
+/// The color value was not an exact eight-digit hexadecimal RGBA string.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RgbaError;
+
+impl fmt::Display for RgbaError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("color must be RGBA #rrggbbaa")
+    }
+}
+
+impl std::error::Error for RgbaError {}
+
+/// Cross-field or semantic check attached to a descriptor.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SemanticValidator {
     None,
     MustBeTrue,
     LessThan(SettingKey),
     GreaterThan(SettingKey),
+    /// An exact #rrggbbaa hexadecimal string.
+    Rgba8,
+    /// This value or its related numeric value must be positive when both keys are registered.
+    AtLeastOnePositive(SettingKey),
 }
 
 /// One authoritative descriptor for a setting.

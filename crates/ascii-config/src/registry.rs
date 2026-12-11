@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::model::{SemanticValidator, SettingDescriptor, SettingKey, SettingType};
-use crate::resolve::{Constraints, ResolveError, SettingLayers, resolve_settings};
+use crate::resolve::{Constraints, ResolveError, SettingLayers, resolve_settings, validate_value};
 
 /// Immutable authoritative index of setting descriptors.
 #[derive(Clone, Debug, Default)]
@@ -31,6 +31,15 @@ impl Registry {
                         ));
                     }
                 }
+                SemanticValidator::Rgba8 => {
+                    if !matches!(&descriptor.value_type, SettingType::String { .. }) {
+                        return Err(RegistryError::IncompatibleSemanticHook(
+                            descriptor.key.clone(),
+                        ));
+                    }
+                    validate_value(descriptor, &descriptor.default)
+                        .map_err(RegistryError::InvalidDefaults)?;
+                }
                 SemanticValidator::LessThan(other) | SemanticValidator::GreaterThan(other) => {
                     let Some(other_descriptor) = by_key.get(other) else {
                         return Err(RegistryError::MissingSemanticKey(
@@ -42,6 +51,16 @@ impl Registry {
                         .value_type
                         .same_numeric_kind(&other_descriptor.value_type)
                     {
+                        return Err(RegistryError::IncompatibleSemanticHook(
+                            descriptor.key.clone(),
+                        ));
+                    }
+                }
+                SemanticValidator::AtLeastOnePositive(other) => {
+                    let related_type = by_key
+                        .get(other)
+                        .map_or(&descriptor.value_type, |related| &related.value_type);
+                    if !descriptor.value_type.same_numeric_kind(related_type) {
                         return Err(RegistryError::IncompatibleSemanticHook(
                             descriptor.key.clone(),
                         ));

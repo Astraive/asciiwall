@@ -1,7 +1,8 @@
 use ascii_config::{
-    Constraints, InvalidationClass, Registry, SettingKey, SettingLayers, SettingPhase,
+    ConstraintReason, Constraints, EffectiveConstraint, InvalidationClass, Registry, RegistryError,
+    ResolveError, SemanticValidator, SettingDescriptor, SettingKey, SettingLayers, SettingPhase,
     SettingScope, SettingSource, SettingType, SettingValue, conversion_descriptors, parse_rgba8,
-    resolve_settings, validate_conversion_semantics,
+    resolve_settings,
 };
 #[test]
 fn every_cfg005_default_and_domain_metadata_is_exact() {
@@ -150,32 +151,152 @@ fn declared_numeric_endpoints_and_rejections_resolve_as_declared() {
 }
 
 #[test]
-fn public_conversion_descriptors_resolve_and_enforce_semantics() {
+fn every_color_requires_exact_rgba_in_requests_and_policy_fallbacks() {
     let registry = Registry::new(conversion_descriptors().unwrap()).unwrap();
-    assert_eq!(registry.len(), 21);
+    for name in ["color.foreground", "color.background", "color.secondary"] {
+        let key = SettingKey::new(name).unwrap();
+        let mut layers = SettingLayers::default();
+        let valid = SettingValue::text("#A1b2C380");
+        layers.set(SettingSource::Assignment, key.clone(), valid.clone());
+        let settings = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+        assert_eq!(settings.get(&key).unwrap().effective(), &valid);
+        assert_eq!(parse_rgba8("#A1b2C380").unwrap().alpha, 0x80);
 
-    let mut package = SettingLayers::default();
-    package.set(
-        SettingSource::Package,
-        SettingKey::new("color.foreground").unwrap(),
-        SettingValue::text("#11223380"),
-    );
-    let settings = resolve_settings(&registry, &package, &Constraints::default()).unwrap();
-    validate_conversion_semantics(&settings).unwrap();
-    assert_eq!(parse_rgba8("#11223380").unwrap().alpha, 0x80);
+        for malformed in ["#112233", "#1122338g", "#+1223380", "#é223380"] {
+            let value = SettingValue::text(malformed);
+            let mut constraints = Constraints::default();
+            constraints.set(
+                key.clone(),
+                EffectiveConstraint::Unavailable {
+                    fallback: value.clone(),
+                    reason: ConstraintReason::CapabilityUnavailable,
+                },
+            );
+            assert_eq!(
+                resolve_settings(&registry, &layers, &constraints),
+                Err(ResolveError::InvalidConstraint(key.clone())),
+                "{name}: {malformed} cannot become an effective fallback",
+            );
 
-    package.set(
+            layers.set(SettingSource::Package, key.clone(), value);
+            let violation = Err(ResolveError::SemanticViolation {
+                key: key.clone(),
+                related: None,
+            });
+            assert_eq!(
+                resolve_settings(&registry, &layers, &Constraints::default()),
+                violation,
+                "{name}: precedence cannot hide {malformed}",
+            );
+            layers.remove(SettingSource::Assignment, &key);
+            assert_eq!(
+                resolve_settings(&registry, &layers, &Constraints::default()),
+                violation,
+                "{name}: {malformed} cannot be the effective color",
+            );
+            layers.remove(SettingSource::Package, &key);
+            layers.set(SettingSource::Assignment, key.clone(), valid.clone());
+        }
+    }
+}
+
+#[test]
+fn zero_matcher_weights_fail_for_requested_and_effective_pairs() {
+    let registry = Registry::new(conversion_descriptors().unwrap()).unwrap();
+    let tone = SettingKey::new("conversion.tone-weight").unwrap();
+    let shape = SettingKey::new("conversion.shape-weight").unwrap();
+    let violation = Err(ResolveError::SemanticViolation {
+        key: tone.clone(),
+        related: Some(shape.clone()),
+    });
+    let mut layers = SettingLayers::default();
+    layers.set(
         SettingSource::Package,
-        SettingKey::new("conversion.tone-weight").unwrap(),
+        tone.clone(),
         SettingValue::Number(0.0),
     );
-    package.set(
-        SettingSource::Package,
-        SettingKey::new("conversion.shape-weight").unwrap(),
+    layers.set(
+        SettingSource::Preset,
+        shape.clone(),
         SettingValue::Number(0.0),
     );
-    let settings = resolve_settings(&registry, &package, &Constraints::default()).unwrap();
-    assert!(validate_conversion_semantics(&settings).is_err());
+    assert_eq!(
+        resolve_settings(&registry, &layers, &Constraints::default()),
+        violation,
+    );
+
+    let mut constraints = Constraints::default();
+    constraints.set(
+        tone.clone(),
+        EffectiveConstraint::Unavailable {
+            fallback: SettingValue::Number(1.0),
+            reason: ConstraintReason::ResourceLimit,
+        },
+    );
+    assert_eq!(resolve_settings(&registry, &layers, &constraints), violation);
+
+    layers.remove(SettingSource::Preset, &shape);
+    let settings = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+    assert_eq!(
+        settings.get(&tone).unwrap().effective(),
+        &SettingValue::Number(0.0),
+    );
+    assert_eq!(
+        settings.get(&shape).unwrap().effective(),
+        &SettingValue::Number(1.0),
+    );
+
+    constraints.remove(&tone);
+    constraints.set(
+        shape,
+        EffectiveConstraint::AtMost {
+            value: SettingValue::Number(0.0),
+            reason: ConstraintReason::ResourceLimit,
+        },
+    );
+    assert_eq!(resolve_settings(&registry, &layers, &constraints), violation);
+}
+
+#[test]
+fn a_partial_registry_does_not_require_the_other_matcher_weight() {
+    for name in ["conversion.tone-weight", "conversion.shape-weight"] {
+        let registry = Registry::new(
+            conversion_descriptors()
+                .unwrap()
+                .into_iter()
+                .filter(|descriptor| descriptor.key().as_str() == name),
+        )
+        .unwrap();
+        let key = SettingKey::new(name).unwrap();
+        let zero = SettingValue::Number(0.0);
+        let mut layers = SettingLayers::default();
+        layers.set(SettingSource::Package, key.clone(), zero.clone());
+        let settings = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+        assert_eq!(settings.get(&key).unwrap().effective(), &zero);
+    }
+}
+
+#[test]
+fn rgba_hooks_validate_defaults_without_requiring_other_descriptors() {
+    let key = SettingKey::new("test.tint").unwrap();
+    let descriptor = SettingDescriptor::new(
+        key.clone(),
+        SettingValue::text("#012345"),
+        SettingType::String { max_chars: 9 },
+        SettingScope::P,
+        SettingPhase::V1,
+        None,
+        InvalidationClass::Uniform,
+        SemanticValidator::Rgba8,
+    )
+    .unwrap();
+    assert_eq!(
+        Registry::new([descriptor]).unwrap_err(),
+        RegistryError::InvalidDefaults(ResolveError::SemanticViolation {
+            key,
+            related: None,
+        }),
+    );
 }
 
 #[test]
