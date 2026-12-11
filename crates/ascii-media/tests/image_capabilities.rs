@@ -132,6 +132,35 @@ fn empty_size_consistent_webp_container_is_malformed() {
 }
 
 #[test]
+fn still_webp_requires_one_nonempty_image_chunk() {
+    assert_malformed_webp_chunks(&[(b"JUNK", &[0])]);
+    assert_malformed_webp_chunks(&[(b"VP8X", &[0; 10])]);
+    assert_malformed_webp_chunks(&[(b"VP8 ", &[])]);
+    assert_malformed_webp_chunks(&[(b"VP8L", &[])]);
+    assert_malformed_webp_chunks(&[(b"VP8 ", &[0]), (b"VP8L", &[0])]);
+}
+
+#[test]
+fn still_webp_image_chunks_remain_unsupported_not_malformed() {
+    for fourcc in [b"VP8 ", b"VP8L"] {
+        assert!(matches!(
+            decode(&webp_with_chunks(&[(fourcc, &[0])])),
+            Err(Error::Unsupported(UnsupportedReason::UnsupportedFormat))
+        ));
+    }
+}
+
+#[test]
+fn animated_webp_cannot_include_a_top_level_still_image() {
+    let vp8x = *b"\x02\0\0\0\0\0\0\0\0\0";
+    assert_malformed_webp_chunks(&[
+        (b"VP8X", &vp8x),
+        (b"ANIM", &[0; 6]),
+        (b"VP8 ", &[0]),
+    ]);
+}
+
+#[test]
 fn nonzero_odd_riff_chunk_padding_is_rejected() {
     let fixture = b"RIFF\x0e\0\0\0WEBPJUNK\x01\0\0\0\0\x01";
     assert!(matches!(

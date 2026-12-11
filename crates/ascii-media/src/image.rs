@@ -2100,6 +2100,7 @@ fn inspect_webp_container(
     let mut saw_vp8x = false;
     let mut saw_anim = false;
     let mut saw_frame = false;
+    let mut saw_still_image = false;
     let mut first_chunk = true;
     let mut offset = 12_usize;
     while offset < encoded.len() {
@@ -2149,12 +2150,21 @@ fn inspect_webp_container(
                 }
                 saw_frame = true;
             }
+            b"VP8 " | b"VP8L" => {
+                if info.animated || saw_still_image || data.is_empty() {
+                    return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+                }
+                saw_still_image = true;
+            }
             _ => {}
         }
         first_chunk = false;
         offset = padded_end;
     }
     if info.animated && (!saw_anim || !saw_frame) {
+        return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+    }
+    if !info.animated && !saw_still_image {
         return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
     }
     if offset != encoded.len() {
