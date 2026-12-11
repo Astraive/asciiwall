@@ -1,7 +1,10 @@
-use ascii_core::{BudgetKind, Error, MalformedReason};
+use ascii_core::{
+    AsciiFrame, Budget, BudgetKind, CancellationToken, Error, FrameMetadata, MalformedReason,
+};
 
 use crate::descriptor::ResourceEstimate;
 use crate::generator::{ParticleFieldGenerator, SceneGenerator, SceneRuntime};
+use crate::matrix_rain::MatrixRainGenerator;
 use crate::params::{
     MAX_CATCH_UP_STEPS, MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters,
 };
@@ -122,6 +125,25 @@ impl<'a, G: SceneGenerator> ExportedFrame<'a, G> {
     #[must_use]
     pub const fn resource_estimate(&self) -> ResourceEstimate {
         self.runtime.resource_estimate()
+    }
+}
+
+impl ExportedFrame<'_, MatrixRainGenerator<'_>> {
+    /// Renders the exact exported step as a color-preserving ASCII frame without replaying it.
+    ///
+    /// Frame metadata must agree with the font identity selected for export and the actual
+    /// immutable table. Export identity and step information remain on this `ExportedFrame`.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
     }
 }
 
