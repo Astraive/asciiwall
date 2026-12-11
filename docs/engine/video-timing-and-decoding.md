@@ -42,6 +42,7 @@ the common preview/export selection primitive and holds the last frame after fin
 Encoded input, GIF per-frame decoder scratch, canvas, previous-rectangle restore, and retained
 full-canvas history are bounded by `DecodeLimits`, `Budget`, and `DecodeResources`; cancellation is
 checked between frames, compressed-input refills, and composition/normalization rows.
+GIF canvas initialization is charged against the work budget before allocation and filling.
 
 GIF still-image decoding remains disabled. 16-bit APNG, animated WebP, and all
 WebP pixel decoding remain disabled; WebP's pinned lossless meta-code can allocate unbounded Huffman

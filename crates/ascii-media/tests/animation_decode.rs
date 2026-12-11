@@ -695,6 +695,75 @@ fn gif_exact_budget_does_not_double_charge_the_encoded_snapshot() {
 }
 
 #[test]
+fn gif_initial_canvas_work_is_checked_before_allocation_without_double_charge() {
+    let mut encoded = Vec::new();
+    {
+        let mut encoder =
+            gif::Encoder::new(&mut encoded, 256, 256, &[0, 0, 0, 255, 0, 0]).unwrap();
+        let frame = gif::Frame::from_indexed_pixels(1, 1, vec![1], None);
+        encoder.write_frame(&frame).unwrap();
+    }
+    let pixels = 256_u64 * 256;
+    let encoded_work = 2 * u64::try_from(encoded.len()).unwrap();
+    let initial_work = encoded_work + 2 * pixels;
+    let full_work = encoded_work + 6 * pixels + 1;
+    for (work_budget, succeeds) in [
+        (initial_work - 1, false),
+        (full_work - 1, false),
+        (full_work, true),
+    ] {
+        let resources = DecodeResources::new(1, 16 << 20);
+        let limits = DecodeLimits::new(
+            Budget::new(16 << 20, 16 << 20, work_budget),
+            resources.clone(),
+            256,
+            256,
+            1 << 20,
+            16 << 20,
+        );
+        let result = decode_animation(
+            &mut Cursor::new(&encoded),
+            &limits,
+            &CancellationToken::new(),
+        );
+        if succeeds {
+            let animation = result.unwrap();
+            assert_eq!(animation.frames().len(), 1);
+            drop(animation);
+        } else {
+            assert!(matches!(
+                result,
+                Err(Error::BudgetExceeded(ascii_core::BudgetKind::WorkUnits))
+            ));
+        }
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+    }
+
+    // A structurally scanned GIF without any image must also pass the initial
+    // work check before decoder initialization or canvas allocation.
+    let palette_end = 13 + (3_usize << ((encoded[10] & 7) + 1));
+    encoded.truncate(palette_end);
+    encoded.push(0x3b);
+    let resources = DecodeResources::new(1, 16 << 20);
+    let work_budget = 2 * u64::try_from(encoded.len()).unwrap() + 2 * pixels - 1;
+    let limits = DecodeLimits::new(
+        Budget::new(16 << 20, 16 << 20, work_budget),
+        resources.clone(),
+        256,
+        256,
+        1 << 20,
+        16 << 20,
+    );
+    assert!(matches!(
+        decode_animation(&mut Cursor::new(&encoded), &limits, &CancellationToken::new()),
+        Err(Error::BudgetExceeded(ascii_core::BudgetKind::WorkUnits))
+    ));
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+    assert_eq!(resources.active_decodes(), 0);
+}
+
+#[test]
 fn gif_infinite_repeat_and_static_still_gate_are_truthful() {
     let resources = DecodeResources::new(1, 1 << 20);
     let encoded = partial_disposal_gif(Some(gif::Repeat::Infinite));

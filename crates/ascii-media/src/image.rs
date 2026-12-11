@@ -532,6 +532,15 @@ fn decode_gif_snapshot(
         .checked_mul(u64::from(height))
         .ok_or(Error::SizeOverflow)?;
     let canvas_bytes = canvas_pixels.checked_mul(4).ok_or(Error::SizeOverflow)?;
+    // Charge canvas zeroing and background fill before either operation. These
+    // two canvas passes were previously included in the first frame's allowance.
+    let mut work_units = encoded_bytes
+        .checked_mul(2)
+        .and_then(|work| work.checked_add(canvas_pixels.checked_mul(2)?))
+        .ok_or(Error::SizeOverflow)?;
+    if work_units > limits.budget.max_work_units() {
+        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
+    }
     // `decode_animation` already charges the owned encoded snapshot; this is decoder workspace only.
     let workspace_bytes = canvas_bytes
         .checked_mul(3)
@@ -572,7 +581,6 @@ fn decode_gif_snapshot(
     fill_canvas_rect(&mut canvas, width, (0, 0, width, height), background, cancel)?;
     let mut frames = Vec::with_capacity(MAX_ANIMATION_FRAMES);
     let mut pending_disposal: Option<PendingGifDisposal> = None;
-    let mut work_units = encoded_bytes.checked_mul(2).ok_or(Error::SizeOverflow)?;
 
     loop {
         if is_cancelled() {
@@ -615,7 +623,7 @@ fn decode_gif_snapshot(
             .checked_mul(u64::from(rect.3))
             .ok_or(Error::SizeOverflow)?;
         let frame_work = canvas_pixels
-            .checked_mul(6)
+            .checked_mul(if frames.is_empty() { 4 } else { 6 })
             .and_then(|work| work.checked_add(frame_pixels))
             .ok_or(Error::SizeOverflow)?;
         work_units = work_units
