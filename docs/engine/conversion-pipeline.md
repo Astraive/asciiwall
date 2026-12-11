@@ -30,6 +30,14 @@ scratch by the supplied budget, and clears partial candidates on cancellation. I
 the already-sampled patch onto glyph-cell geometry without invoking the sampling pipeline again or
 allocating a second patch.
 
+`ascii_convert::convert_structural` composes that shortlist with candidate-specific RGB
+reconstruction. The normalized objective combines reconstructed-pixel MSE, descriptor distance,
+mean-coverage error, and an optional previous-glyph penalty; ties use glyph index and table position.
+When CNV-005 color fitting is configured, the shared palette fitter resolves each shortlisted glyph's
+own foreground/background pair and scores that exact reconstruction. A single preflight reserves
+aggregate shortlist, per-candidate fit/reconstruction, sampling, normalization, and frame-validation
+work before conversion starts.
+
 `ascii_convert::preflight_sampling` returns the resolved grid, fit transform, and sampling identity
 before conversion, so a caller can include the identity in a prospective cache lookup. It shares
 density conversion's early checks for cancellation, glyph-table identity and count, raster

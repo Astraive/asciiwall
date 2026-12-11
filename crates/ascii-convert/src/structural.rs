@@ -10,8 +10,11 @@ use ascii_core::{Budget, BudgetKind, CancellationToken, Error, MalformedReason};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    color::LinearRgb,
+    color_fit::{ColorFitError, ColorFitStrategy, fit_color_patch},
     font::{GlyphRecord, GlyphTable},
     glyphs::{EdgeOrientation, GradientDescriptor, edge_orientation_from_samples},
+    palette::Palette,
     sampling::{PatchDimensions, SamplingIdentity},
 };
 
@@ -105,6 +108,250 @@ impl ShortlistOptions {
     pub const fn weights(self) -> StructuralWeights {
         self.weights
     }
+}
+
+/// Finite weights for bounded structural candidate reconstruction.
+///
+/// The matcher objective is `pixel_mse * reconstruction + descriptor_distance *
+/// descriptor + tone_error * tone + glyph_change * temporal`. These are practical
+/// default-tunable weights, not universal perceptual constants.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReconstructionWeights {
+    reconstruction: f64,
+    descriptor: f64,
+    tone: f64,
+    temporal: f64,
+}
+
+impl ReconstructionWeights {
+    /// Validates nonnegative finite weights whose sum is one within `1e-9`.
+    pub fn new(
+        reconstruction: f64,
+        descriptor: f64,
+        tone: f64,
+        temporal: f64,
+    ) -> Result<Self, Error> {
+        let sum = reconstruction + descriptor + tone + temporal;
+        if [reconstruction, descriptor, tone, temporal]
+            .into_iter()
+            .any(|weight| !weight.is_finite() || !(0.0..=1.0).contains(&weight))
+            || !sum.is_finite()
+            || (sum - 1.0).abs() > 1.0e-9
+        {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        Ok(Self {
+            reconstruction: reconstruction / sum,
+            descriptor: descriptor / sum,
+            tone: tone / sum,
+            temporal: temporal / sum,
+        })
+    }
+
+    /// Returns the normalized reconstructed-pixel MSE weight.
+    #[must_use]
+    pub const fn reconstruction(self) -> f64 {
+        self.reconstruction
+    }
+
+    /// Returns the normalized structural descriptor-distance weight.
+    #[must_use]
+    pub const fn descriptor(self) -> f64 {
+        self.descriptor
+    }
+
+    /// Returns the normalized mean-coverage error weight.
+    #[must_use]
+    pub const fn tone(self) -> f64 {
+        self.tone
+    }
+
+    /// Returns the normalized temporal glyph-change penalty.
+    #[must_use]
+    pub const fn temporal(self) -> f64 {
+        self.temporal
+    }
+}
+
+/// Inputs shared by one candidate-reranking pass.
+pub(crate) struct ReconstructionInput<'a> {
+    pub(crate) samples: &'a [f32],
+    pub(crate) color_samples: &'a [LinearRgb],
+    pub(crate) dimensions: PatchDimensions,
+    pub(crate) descriptor: &'a StructuralDescriptor<'a>,
+    pub(crate) glyphs: &'a GlyphTable,
+    pub(crate) candidates: &'a [StructuralCandidate],
+    pub(crate) foreground: LinearRgb,
+    pub(crate) background: LinearRgb,
+    pub(crate) foreground_luminance: f64,
+    pub(crate) background_luminance: f64,
+    pub(crate) color_fit: Option<(&'a Palette, ColorFitStrategy)>,
+    pub(crate) previous_glyph: Option<u32>,
+    pub(crate) weights: ReconstructionWeights,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReconstructionResult {
+    pub(crate) candidate: StructuralCandidate,
+    pub(crate) foreground: LinearRgb,
+    pub(crate) background: LinearRgb,
+}
+
+/// Selects the best shortlisted glyph under one fixed reconstruction objective.
+///
+/// `samples` are normalized linear-light luminances for descriptor/tone comparison. `color_samples`
+/// contain the same cell in linear-light RGB and drive normalized per-channel pixel MSE. With a
+/// palette, each glyph is fitted and scored using that glyph's exact resolved foreground/background
+/// pair before the weighted objective is compared.
+pub(crate) fn rerank_candidates(
+    input: ReconstructionInput<'_>,
+    budget: &Budget,
+    cancellation: &CancellationToken,
+) -> Result<ReconstructionResult, ColorFitError> {
+    let ReconstructionInput {
+        samples,
+        color_samples,
+        dimensions,
+        descriptor,
+        glyphs,
+        candidates,
+        foreground,
+        background,
+        foreground_luminance,
+        background_luminance,
+        color_fit,
+        previous_glyph,
+        weights,
+    } = input;
+    let sample_count =
+        usize::try_from(dimensions.sample_count()).map_err(|_| Error::SizeOverflow)?;
+    if samples.len() != sample_count
+        || color_samples.len() != sample_count
+        || descriptor.dimensions != dimensions
+        || candidates.is_empty()
+        || !foreground_luminance.is_finite()
+        || !background_luminance.is_finite()
+        || !(0.0..=1.0).contains(&foreground_luminance)
+        || !(0.0..=1.0).contains(&background_luminance)
+        || foreground_luminance == background_luminance
+    {
+        return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
+    }
+    let work_bound = u64::try_from(sample_count)
+        .map_err(|_| Error::SizeOverflow)?
+        .checked_mul(u64::try_from(candidates.len()).map_err(|_| Error::SizeOverflow)?)
+        .and_then(|work| work.checked_mul(4))
+        .ok_or(Error::SizeOverflow)?;
+    if work_bound > budget.max_work_units() {
+        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits).into());
+    }
+    let mut best: Option<(f64, ReconstructionResult)> = None;
+    for candidate in candidates {
+        if cancellation.is_cancelled() {
+            return Err(Error::Cancelled.into());
+        }
+        let position =
+            usize::try_from(candidate.table_position()).map_err(|_| Error::SizeOverflow)?;
+        let glyph = glyphs
+            .glyphs()
+            .get(position)
+            .ok_or(Error::Malformed(MalformedReason::GlyphIndexOutOfRange))?;
+        if glyph.glyph_index() != candidate.glyph_index() || glyph.mask().len() != sample_count {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
+        }
+        let (pixel_mse, candidate_foreground, candidate_background) =
+            if let Some((palette, strategy)) = color_fit {
+                let fit = fit_color_patch(
+                    color_samples,
+                    glyph.mask(),
+                    palette,
+                    strategy,
+                    budget,
+                    cancellation,
+                )?;
+                (
+                    fit.mean_squared_error(),
+                    fit.foreground().color(),
+                    fit.background().color(),
+                )
+            } else {
+                let mut squared_error = 0.0_f64;
+                for (index, (sample, &mask)) in color_samples.iter().zip(glyph.mask()).enumerate() {
+                    if index.is_multiple_of(CANCELLATION_TILE as usize)
+                        && cancellation.is_cancelled()
+                    {
+                        return Err(Error::Cancelled.into());
+                    }
+                    let coverage = f64::from(mask) / 255.0;
+                    for (source, fg, bg) in [
+                        (sample.red(), foreground.red(), background.red()),
+                        (sample.green(), foreground.green(), background.green()),
+                        (sample.blue(), foreground.blue(), background.blue()),
+                    ] {
+                        let reconstructed = bg + (fg - bg) * coverage;
+                        let error = source - reconstructed;
+                        squared_error += error * error;
+                    }
+                }
+                (
+                    squared_error / (sample_count as f64 * 3.0),
+                    foreground,
+                    background,
+                )
+            };
+        let mut target_coverage = 0.0_f64;
+        for (index, &sample) in samples.iter().enumerate() {
+            if index.is_multiple_of(CANCELLATION_TILE as usize) && cancellation.is_cancelled() {
+                return Err(Error::Cancelled.into());
+            }
+            if !sample.is_finite() || !(0.0..=1.0).contains(&sample) {
+                return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
+            }
+            target_coverage += normalized_coverage(
+                f64::from(sample),
+                foreground_luminance,
+                background_luminance,
+            );
+        }
+        let tone_error =
+            (target_coverage / sample_count as f64 - f64::from(glyph.mean_coverage())).abs();
+        let temporal_penalty = if weights.temporal > 0.0
+            && previous_glyph.is_some_and(|previous| previous != candidate.table_position())
+        {
+            1.0
+        } else {
+            0.0
+        };
+        let score = pixel_mse * weights.reconstruction
+            + candidate.score() * weights.descriptor
+            + tone_error * weights.tone
+            + temporal_penalty * weights.temporal;
+        if !score.is_finite() {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
+        }
+        let result = ReconstructionResult {
+            candidate: *candidate,
+            foreground: candidate_foreground,
+            background: candidate_background,
+        };
+        let replace = best.is_none_or(|(best_score, current)| {
+            score < best_score
+                || (score == best_score
+                    && (candidate.glyph_index(), candidate.table_position())
+                        < (
+                            current.candidate.glyph_index(),
+                            current.candidate.table_position(),
+                        ))
+        });
+        if replace {
+            best = Some((score, result));
+        }
+    }
+    if cancellation.is_cancelled() {
+        return Err(Error::Cancelled.into());
+    }
+    best.map(|(_, result)| result)
+        .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration).into())
 }
 
 /// Coverage, dimensionless gradient variation, and edge orientation for one sampled patch.
@@ -322,6 +569,68 @@ pub struct StructuralScratch {
 }
 
 impl StructuralScratch {
+    pub(crate) fn reserve_candidate_storage(
+        &mut self,
+        max_candidates: usize,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<u64, Error> {
+        let mut is_cancelled = || cancellation.is_cancelled();
+        self.ensure_candidate_capacity(max_candidates, budget, &mut is_cancelled)
+    }
+
+    pub(crate) fn candidate_storage_minimum_bytes(max_candidates: usize) -> Result<u64, Error> {
+        if max_candidates == 0 || max_candidates > MAX_STRUCTURAL_CANDIDATES {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        let candidate_bytes =
+            u64::try_from(size_of::<StructuralCandidate>()).map_err(|_| Error::SizeOverflow)?;
+        let needed_bytes = u64::try_from(max_candidates)
+            .map_err(|_| Error::SizeOverflow)?
+            .checked_mul(candidate_bytes)
+            .ok_or(Error::SizeOverflow)?;
+        let _allocation_layout = isize::try_from(needed_bytes).map_err(|_| Error::SizeOverflow)?;
+        Ok(needed_bytes)
+    }
+
+    fn ensure_candidate_capacity(
+        &mut self,
+        max_candidates: usize,
+        budget: &Budget,
+        is_cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<u64, Error> {
+        if is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let needed_bytes = Self::candidate_storage_minimum_bytes(max_candidates)?;
+        let candidate_bytes =
+            u64::try_from(size_of::<StructuralCandidate>()).map_err(|_| Error::SizeOverflow)?;
+        let current_bytes = u64::try_from(self.candidates.capacity())
+            .map_err(|_| Error::SizeOverflow)?
+            .checked_mul(candidate_bytes)
+            .ok_or(Error::SizeOverflow)?;
+        if current_bytes.max(needed_bytes) > budget.max_raster_bytes() {
+            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+        }
+        if self.candidates.capacity() < max_candidates {
+            self.candidates
+                .try_reserve_exact(max_candidates)
+                .map_err(|_| Error::AllocationFailed)?;
+        }
+        let allocated_bytes = u64::try_from(self.candidates.capacity())
+            .map_err(|_| Error::SizeOverflow)?
+            .checked_mul(candidate_bytes)
+            .ok_or(Error::SizeOverflow)?;
+        if allocated_bytes > budget.max_raster_bytes() {
+            self.candidates = Vec::new();
+            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+        }
+        if is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        Ok(allocated_bytes)
+    }
+
     /// Returns the ranked candidates and semantic identity, or a typed error with no partial list.
     ///
     /// `budget.max_raster_bytes()` bounds retained shortlist scratch bytes and
@@ -410,40 +719,7 @@ impl StructuralScratch {
         if work_bound > budget.max_work_units() {
             return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
         }
-        let needed_bytes = u64::try_from(options.max_candidates)
-            .map_err(|_| Error::SizeOverflow)?
-            .checked_mul(
-                u64::try_from(size_of::<StructuralCandidate>()).map_err(|_| Error::SizeOverflow)?,
-            )
-            .ok_or(Error::SizeOverflow)?;
-        let _allocation_layout = isize::try_from(needed_bytes).map_err(|_| Error::SizeOverflow)?;
-        let current_bytes = u64::try_from(self.candidates.capacity())
-            .map_err(|_| Error::SizeOverflow)?
-            .checked_mul(
-                u64::try_from(size_of::<StructuralCandidate>()).map_err(|_| Error::SizeOverflow)?,
-            )
-            .ok_or(Error::SizeOverflow)?;
-        if current_bytes.max(needed_bytes) > budget.max_raster_bytes() {
-            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
-        }
-        if self.candidates.capacity() < options.max_candidates {
-            self.candidates
-                .try_reserve_exact(options.max_candidates)
-                .map_err(|_| Error::AllocationFailed)?;
-        }
-        let allocated_bytes = u64::try_from(self.candidates.capacity())
-            .map_err(|_| Error::SizeOverflow)?
-            .checked_mul(
-                u64::try_from(size_of::<StructuralCandidate>()).map_err(|_| Error::SizeOverflow)?,
-            )
-            .ok_or(Error::SizeOverflow)?;
-        if allocated_bytes > budget.max_raster_bytes() {
-            self.candidates = Vec::new();
-            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
-        }
-        if is_cancelled() {
-            return Err(Error::Cancelled);
-        }
+        self.ensure_candidate_capacity(options.max_candidates, budget, is_cancelled)?;
 
         let mut work = 0_u64;
         let target_features = common_patch_features(
@@ -936,6 +1212,26 @@ fn shortlist_work_bound(glyph_count: usize, candidate_count: usize) -> Result<u6
                 .checked_mul(levels.checked_mul(2)?)
                 .and_then(|sort_work| work.checked_add(sort_work))
         })
+        .ok_or(Error::SizeOverflow)
+}
+
+/// Aggregates descriptor extraction and shortlist work across every output cell.
+pub(crate) fn shortlist_grid_work_bound(
+    glyph_count: usize,
+    candidate_count: usize,
+    dimensions: PatchDimensions,
+    cell_count: u64,
+) -> Result<u64, Error> {
+    let width = usize::try_from(dimensions.width()).map_err(|_| Error::SizeOverflow)?;
+    let height = usize::try_from(dimensions.height()).map_err(|_| Error::SizeOverflow)?;
+    let descriptor_work = dimensions
+        .sample_count()
+        .checked_mul(FEATURE_WORK_UNITS_PER_SAMPLE)
+        .ok_or(Error::SizeOverflow)?;
+    shortlist_work_bound(glyph_count, candidate_count)?
+        .checked_add(common_feature_work_bound(width, height, width, height)?)
+        .and_then(|work| work.checked_add(descriptor_work))
+        .and_then(|work| work.checked_mul(cell_count))
         .ok_or(Error::SizeOverflow)
 }
 

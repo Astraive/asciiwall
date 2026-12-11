@@ -24,7 +24,7 @@ pub use color_fit::{
 };
 pub use density::{
     ConversionSettings, DensityConversion, DensityConversionError, GridSizing, convert_density,
-    convert_density_detailed, preflight_sampling,
+    convert_density_detailed, convert_structural, preflight_sampling,
 };
 pub use font::{
     GlyphConfig, GlyphPreview, GlyphPreviewStatus, GlyphRecord, GlyphRepertoire,
@@ -45,6 +45,7 @@ pub use sampling::{
     SamplingFilter, SamplingIdentity, SamplingOptions, SamplingPreflight, SamplingRect,
 };
 pub use structural::{
-    MAX_STRUCTURAL_CANDIDATES, ShortlistOptions, StructuralCandidate, StructuralDescriptor,
-    StructuralIdentity, StructuralScratch, StructuralShortlist, StructuralWeights,
+    MAX_STRUCTURAL_CANDIDATES, ReconstructionWeights, ShortlistOptions, StructuralCandidate,
+    StructuralDescriptor, StructuralIdentity, StructuralScratch, StructuralShortlist,
+    StructuralWeights,
 };
