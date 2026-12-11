@@ -729,6 +729,35 @@ fn same_device_cache_reuses_fingerprints_and_rejects_generation_without_replacem
     assert_eq!(third.stats().atlas_textures, 1);
     assert_eq!(cache.resident_bytes(), cache_bytes);
 }
+#[test]
+#[ignore = "requires a real wgpu adapter for queued atlas retirement"]
+fn queued_atlas_work_pins_cache_entry_after_renderer_drop_until_poll() {
+    let (device, queue) = native_device();
+    let (table, budget, token) = fixtures();
+    let cache_bytes = table.glyphs().len() as u64
+        * u64::from(table.cell_width() + 2)
+        * u64::from(table.cell_height() + 2);
+    let cache = Arc::new(AtlasCache::new(device.clone(), queue, cache_bytes));
+    let size = GridSize::new(1, 1);
+    let frame = frame(&table, size, &budget, &token);
+    let target_texture = texture(&device, size);
+    let target = RenderTarget::texture(&target_texture, 1, 1);
+    let mut renderer =
+        Renderer::new_with_cache(cache.clone(), table, budget, token, DeviceStatus::new());
+
+    assert_eq!(
+        renderer.present(&frame, &target),
+        Ok(PresentOutcome::Presented { suboptimal: false })
+    );
+    drop(renderer);
+
+    // No submission or poll occurred after the completion callback was registered.
+    assert_eq!(cache.reclaim_unused(), 0);
+    assert_eq!(cache.resident_bytes(), cache_bytes);
+    let _ = device.poll(wgpu::Maintain::Wait);
+    assert_eq!(cache.reclaim_unused(), cache_bytes);
+    assert_eq!(cache.resident_bytes(), 0);
+}
 
 #[test]
 #[ignore = "requires two real wgpu devices for offscreen atlas isolation and retirement"]
@@ -839,10 +868,10 @@ fn two_device_font_switch_rejects_stale_frames_and_reclaims_retired_atlases() {
     draw(&mut renderer_b, &frame_b, &target_b);
     reject_stale(&mut renderer_b, &frame_a, &frame_b, &target_b);
     assert_eq!(cache_b.resident_bytes(), bytes_a + bytes_b);
-    drop(renderer_b);
     assert_eq!(cache_b.reclaim_unused(), 0);
     drop(control_b);
-    // No further submit or poll on B yet: only the completed control's slot is cache-only.
+    // Queue completion is explicit; B's live renderer still pins only its own generation.
+    let _ = device_b.poll(wgpu::Maintain::Wait);
     assert_eq!(cache_b.reclaim_unused(), bytes_a);
     assert_eq!(cache_b.resident_bytes(), bytes_b);
 
@@ -853,6 +882,7 @@ fn two_device_font_switch_rejects_stale_frames_and_reclaims_retired_atlases() {
         pixels_a[alpha_offset(stride_a)],
         pixels_b[alpha_offset(stride_b)]
     );
+    drop(renderer_b);
     assert_eq!(cache_b.reclaim_unused(), bytes_b);
     assert_eq!(cache_b.resident_bytes(), 0);
 
