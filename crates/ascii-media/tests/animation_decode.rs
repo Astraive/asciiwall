@@ -557,3 +557,40 @@ fn apng_first_previous_disposal_restores_the_initial_canvas() {
     assert_eq!(resources.cpu_bytes_in_use(), 0);
     assert_eq!(resources.active_decodes(), 0);
 }
+
+#[test]
+fn fuzz_corpus_apng_and_gif_seeds_decode_as_animations() {
+    let resources = DecodeResources::new(1, 1 << 20);
+
+    for (encoded, width, height) in [
+        (
+            &include_bytes!("../../../fuzz/corpus/image_decode/repo-apng-1x1")[..],
+            1,
+            1,
+        ),
+        (
+            &include_bytes!("../../../fuzz/corpus/image_decode/repo-gif-1x1")[..],
+            1,
+            1,
+        ),
+    ] {
+        let animation = decode_animation(
+            &mut Cursor::new(encoded),
+            &limits(resources.clone()),
+            &CancellationToken::new(),
+        )
+        .expect("fuzz corpus animation seed must decode through decode_animation");
+        assert_eq!(animation.frames().len(), 1);
+        assert_eq!(
+            (
+                animation.frames()[0].image().width(),
+                animation.frames()[0].image().height()
+            ),
+            (width, height)
+        );
+        assert!(resources.cpu_bytes_in_use() > 0);
+        drop(animation);
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+    }
+}

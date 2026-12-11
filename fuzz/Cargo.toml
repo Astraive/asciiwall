@@ -1,0 +1,23 @@
+[package]
+name = "ascii-media-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+resolver = "2"
+
+[dependencies]
+ascii-core = { path = "../crates/ascii-core" }
+ascii-media = { path = "../crates/ascii-media" }
+libfuzzer-sys = "=0.4.10"
+
+[[bin]]
+name = "image_decode"
+path = "fuzz_targets/image_decode.rs"
+test = false
+doc = false
+bench = false

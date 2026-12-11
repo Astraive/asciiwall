@@ -164,9 +164,27 @@ mutations include a final-byte bit flip and seeded mutations. Free-form mutation
 successful decodes, but failures are restricted to typed malformed, unsupported, or budget errors.
 After every mutation the test checks shared-ledger usage returns to baseline and decodes the original
 fixture again with that ledger. A separate zero-raster-budget case checks a typed budget rejection,
-ledger reclamation, and subsequent valid PNG decode. This is bounded deterministic test coverage,
-not real libFuzzer coverage; real libFuzzer execution and concurrent admission behavior remain
-unverified.
+ledger reclamation, and subsequent valid PNG decode. This is bounded deterministic test coverage.
+
+The isolated `fuzz/` cargo-fuzz workspace seeds `image_decode` with valid small PNG, JPEG, APNG, and
+GIF files while retaining malformed PNG/JPEG/GIF signature and truncated-GIF inputs. Source values
+are the repository-owned `png()`, `jpeg()`, `apng()`, and `gif()` fixtures in
+`ascii-media/tests/media_admission.rs`: PNG RGB `[10,20,30]`; JPEG RGB
+`[255,0,0,0,255,0]`; APNG RGBA `[10,20,30,255]`; and GIF's black/red palette with index `1`.
+The PNG and APNG files are minimal hand-encoded PNG chunks with stored-DEFLATE scanlines matching
+those samples; APNG has one `acTL`/`fcTL` frame, delay 1/10, source blend, and no disposal. The GIF
+is a GIF89a one-pixel image with the fixture's two-color global palette and LZW codes clear/1/end.
+The JPEG seed was emitted from the fixture's two RGB pixels by Windows System.Drawing at quality
+100 (baseline JFIF). These synthetic pixels are repository-authored; no third-party or remote media
+is included. The checked-in files are the canonical bytes; SHA-256 (file name: digest):
+
+* `repo-png-1x1`: `933e837b65f7007d4ed27364ba24037b769d46cdb80e79fdf7e642a36a7f3278`
+* `repo-jpeg-2x1`: `e61856a6e51f8987cab333fd4ccb1576eb314a22abeb50bb5a22fba4ce34041f`
+* `repo-apng-1x1`: `05a878c75d857d40ed5d50fef085c233337f2f531526f179dc0a9dd1b1741ed5`
+* `repo-gif-1x1`: `b3f33710ac622e7e8ba3c414ee4d9329ef9a233d2f705811484924add38ff253`
+`image_decode.rs` and `animation_decode.rs` assert the valid still/animation seeds decode through
+their intended APIs and release ledger reservations. One Windows ASan libFuzzer run completed
+234,046 executions over eight seeds without a crash; concurrent admission remains unverified.
 
 ### Image capability contract (IMG-002)
 

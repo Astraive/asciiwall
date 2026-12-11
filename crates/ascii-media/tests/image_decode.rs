@@ -883,3 +883,35 @@ fn compressed_raster_exceeding_budget_is_rejected() {
     assert_eq!(decode_limits.resources.cpu_bytes_in_use(), 0);
     assert_eq!(decode_limits.resources.active_decodes(), 0);
 }
+
+#[test]
+fn fuzz_corpus_png_and_jpeg_seeds_decode_as_still_images() {
+    let resources = DecodeResources::new(1, 16 << 20);
+    let mut decode_limits = limits();
+    decode_limits.resources = resources.clone();
+
+    for (encoded, width, height) in [
+        (
+            &include_bytes!("../../../fuzz/corpus/image_decode/repo-png-1x1")[..],
+            1,
+            1,
+        ),
+        (
+            &include_bytes!("../../../fuzz/corpus/image_decode/repo-jpeg-2x1")[..],
+            2,
+            1,
+        ),
+    ] {
+        let frame = decode_image(
+            &mut Cursor::new(encoded),
+            &decode_limits,
+            &CancellationToken::new(),
+        )
+        .expect("fuzz corpus still seed must decode through decode_image");
+        assert_eq!((frame.width(), frame.height()), (width, height));
+        assert!(resources.cpu_bytes_in_use() > 0);
+        drop(frame);
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+    }
+}
