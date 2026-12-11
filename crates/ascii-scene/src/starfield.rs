@@ -1,5 +1,8 @@
 use ascii_convert::GlyphTable;
-use ascii_core::{Error, MalformedReason};
+use ascii_core::{
+    AsciiCell, AsciiFrame, Budget, BudgetKind, CancellationToken, Error, FrameMetadata,
+    GlyphTableId, MalformedReason, validate_grid_budget,
+};
 
 use crate::descriptor::{
     GeneratorDescriptor, GeneratorLimits, MotionPolicy, ParameterDefault, ParameterDescriptor,
@@ -57,7 +60,7 @@ const STARFIELD_PARAMETERS: &[ParameterDescriptor] = &[
         minimum: None,
         maximum: None,
         default: ParameterDefault::ColorRgba(0xd8e8_ffff),
-        description: "Portable #RRGGBBAA color metadata for host renderers.",
+        description: "Star foreground in #RRGGBBAA; the background is transparent.",
     },
 ];
 
@@ -143,7 +146,9 @@ impl StarfieldConfig {
     pub fn from_hex_rgba(count: u32, speed: f32, depth: f32, color: &str) -> Result<Self, Error> {
         let digits = color
             .strip_prefix('#')
-            .filter(|digits| digits.len() == 8)
+            .filter(|digits| {
+                digits.len() == 8 && digits.as_bytes().iter().all(u8::is_ascii_hexdigit)
+            })
             .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
         let rgba = u32::from_str_radix(digits, 16)
             .map_err(|_| Error::Malformed(MalformedReason::InvalidConfiguration))?;
@@ -234,7 +239,6 @@ pub struct StarfieldGenerator<'a> {
     glyph_table: &'a GlyphTable,
     particles: Vec<StarParticle>,
     random: RandomStream,
-    effective_count: u32,
     depth_remainder: u64,
 }
 
@@ -251,7 +255,6 @@ impl<'a> StarfieldGenerator<'a> {
             glyph_table,
             particles: Vec::new(),
             random: RandomStream::new(0),
-            effective_count: 0,
             depth_remainder: 0,
         }
     }
@@ -265,7 +268,7 @@ impl<'a> StarfieldGenerator<'a> {
     }
     #[must_use]
     pub const fn effective_count(&self) -> u32 {
-        self.effective_count
+        self.particles.len() as u32
     }
 
     fn glyphs(&self) -> Result<&[ascii_convert::GlyphRecord], Error> {
@@ -274,6 +277,70 @@ impl<'a> StarfieldGenerator<'a> {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
         Ok(glyphs)
+    }
+
+    pub(crate) fn render_ascii_frame(
+        &self,
+        dimensions: SceneDimensions,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id() != GlyphTableId::new(*self.glyph_table.fingerprint()) {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        let grid = validate_grid_budget(dimensions.grid_size(), budget, cancellation)?;
+        let glyph_count = self.glyphs()?.len();
+        // Dimensions and the effective particle cap bound all terms well below u64::MAX.
+        if 2 * grid.work_units() + self.particles.len() as u64 > budget.max_work_units() {
+            return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
+        }
+        let mut cells = Vec::new();
+        cells
+            .try_reserve_exact(grid.cell_count_usize())
+            .map_err(|_| Error::AllocationFailed)?;
+        cells.resize(grid.cell_count_usize(), AsciiCell::new(0, [0; 4], [0; 4]));
+        let foreground = self.config.color_rgba.to_be_bytes();
+        self.for_each_projected_cell(dimensions, glyph_count, |index, glyph| {
+            cells[index] = AsciiCell::new(glyph as u32, foreground, [0; 4]);
+        });
+        AsciiFrame::try_new(
+            dimensions.grid_size(),
+            metadata,
+            cells,
+            glyph_count as u32,
+            budget,
+            cancellation,
+        )
+    }
+
+    fn for_each_projected_cell(
+        &self,
+        dimensions: SceneDimensions,
+        glyph_count: usize,
+        mut write_cell: impl FnMut(usize, usize),
+    ) {
+        let columns = i64::from(dimensions.columns());
+        let rows = i64::from(dimensions.rows());
+        let center_x = columns * Q16 / 2;
+        let center_y = rows * Q16 / 2;
+        let focal_q16 = columns.min(rows) * (Q16 / 2);
+        let depth_range = i64::from(self.config.depth_q16 - MIN_DEPTH_Q16).max(1);
+        let last_glyph = glyph_count as i64 - 1;
+        for particle in &self.particles {
+            let z = i64::from(particle.depth_q16.max(MIN_DEPTH_Q16));
+            let column = (center_x + i64::from(particle.x_q16) * focal_q16 / z).div_euclid(Q16);
+            let row = (center_y - i64::from(particle.y_q16) * focal_q16 / z).div_euclid(Q16);
+            if column < 0 || row < 0 || column >= columns || row >= rows {
+                continue;
+            }
+            let brightness = ((depth_range - i64::from(particle.depth_q16 - MIN_DEPTH_Q16))
+                * last_glyph
+                / depth_range)
+                .clamp(0, last_glyph) as usize;
+            let index = (row * columns + column) as usize;
+            write_cell(index, brightness);
+        }
     }
 
     fn recycle(particle: &mut StarParticle, far_depth_q16: i32) {
@@ -339,8 +406,8 @@ impl SceneGenerator for StarfieldGenerator<'_> {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
         self.glyphs()?;
-        self.effective_count = self.config.effective_count(parameters.max_particles());
-        let count = usize::try_from(self.effective_count).map_err(|_| Error::SizeOverflow)?;
+        let count = usize::try_from(self.config.effective_count(parameters.max_particles()))
+            .map_err(|_| Error::SizeOverflow)?;
         self.particles.clear();
         self.particles
             .try_reserve_exact(count)
@@ -434,30 +501,9 @@ impl SceneGenerator for StarfieldGenerator<'_> {
         if glyphs.is_empty() {
             return;
         }
-        let focal_q16 = i64::from(dimensions.columns().min(dimensions.rows())) * (Q16 / 2);
-        for particle in &self.particles {
-            let z = i64::from(particle.depth_q16.max(MIN_DEPTH_Q16));
-            let x = i64::from(dimensions.columns()) * Q16 / 2
-                + i64::from(particle.x_q16) * focal_q16 / z;
-            let y =
-                i64::from(dimensions.rows()) * Q16 / 2 - i64::from(particle.y_q16) * focal_q16 / z;
-            let column = x.div_euclid(Q16);
-            let row = y.div_euclid(Q16);
-            if column < 0
-                || row < 0
-                || column >= i64::from(dimensions.columns())
-                || row >= i64::from(dimensions.rows())
-            {
-                continue;
-            }
-            let depth_range = i64::from(self.config.depth_q16 - MIN_DEPTH_Q16).max(1);
-            let brightness = ((depth_range - i64::from(particle.depth_q16 - MIN_DEPTH_Q16))
-                * (glyphs.len() as i64 - 1)
-                / depth_range)
-                .clamp(0, glyphs.len() as i64 - 1) as usize;
-            let idx = row as usize * dimensions.columns() as usize + column as usize;
-            output[idx] = glyphs[brightness].character();
-        }
+        self.for_each_projected_cell(dimensions, glyphs.len(), |index, glyph| {
+            output[index] = glyphs[glyph].character();
+        });
     }
 }
 

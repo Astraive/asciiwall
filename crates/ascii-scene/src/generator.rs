@@ -12,6 +12,7 @@ use crate::params::{
 use crate::resource::{GeneratorPreparationPermit, ResourceReservation, SceneResourceBudget};
 use crate::simulation::{AdvanceReport, FixedStepContext, FixedStepSimulation, SimulationLimits};
 use crate::snapshots::{ApprovedSnapshots, MAX_APPROVED_BUTTON_EVENTS, NormalizedButtonEvent};
+use crate::starfield::StarfieldGenerator;
 
 const Q16_ONE: i32 = 1 << 16;
 const INITIAL_MAX_SPEED_Q16: i32 = 4 * Q16_ONE;
@@ -434,6 +435,35 @@ impl SceneRuntime<MatrixRainGenerator<'_>> {
     /// must match the generator's immutable table. The output uses configured sRGBA8 foreground
     /// on trail cells and a transparent background. The caller's `budget` bounds this owned
     /// snapshot independently of the reusable character frame; the simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<StarfieldGenerator<'_>> {
+    /// Returns the artist's requested star count before applying the scene cap.
+    #[must_use]
+    pub const fn requested_count(&self) -> u32 {
+        self.generator.requested_count()
+    }
+
+    /// Returns the prepared particle count after applying the scene cap.
+    #[must_use]
+    pub const fn effective_count(&self) -> u32 {
+        self.generator.effective_count()
+    }
+
+    /// Snapshots the current starfield as a renderer-ready frame without advancing simulation.
+    ///
+    /// The metadata's glyph-table identity must match the immutable table. Projected stars use
+    /// the configured sRGBA8 foreground, with transparent background and unoccupied cells.
+    /// The caller's `budget` bounds the owned frame independently of the reusable character grid.
     pub fn render_ascii_frame(
         &self,
         metadata: FrameMetadata,
