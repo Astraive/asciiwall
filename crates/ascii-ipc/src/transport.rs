@@ -236,6 +236,25 @@ mod tests {
     use crate::{ClientHello, MAX_CONTROL_BYTES, PROTOCOL_VERSION};
 
     #[test]
+    fn occupied_pipe_name_fails_closed_without_adopting_the_existing_instance() {
+        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+        let name = format!("ascii-ipc-occupied-{}", std::process::id());
+        let owner = Principal::current().unwrap();
+        let path = owner.pipe_name(&name);
+        // SAFETY: A disposable test name and null security attributes create an independent
+        // endpoint with the OS default DACL, not an instance made by the application.
+        let existing = owned(unsafe {
+            CreateNamedPipeW(path.as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS, 1, 4096, 4096, 0, null())
+        }).unwrap();
+        assert!(matches!(Pipe::bind(&owner, &name), Err(Error::Io(err))
+            if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)));
+        drop(existing);
+        assert!(Pipe::bind(&owner, &name).is_ok());
+    }
+
+    #[test]
     fn oversized_prefix_is_denied_before_authentication_or_growth() {
         let name = format!("ascii-ipc-length-{}", std::process::id());
         let owner = Principal::current().unwrap();
