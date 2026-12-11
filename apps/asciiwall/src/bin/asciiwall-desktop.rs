@@ -17,8 +17,9 @@ mod desktop {
         AsciiCell, AsciiFrame, Budget, CancellationToken, FrameMetadata, GlyphTableId,
     };
     use ascii_platform::{
-        HostAdapter, HostEvent, HostEventBatch, HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS,
-        SurfaceLease, WindowsHost, WindowsHostConfig,
+        HostAdapter, HostEvent, HostEventBatch, HostHealth, HostStateSnapshot,
+        MAX_WINDOWS_HOST_DISPLAYS, SurfaceLease, SurfaceLeaseError, WindowsHost, WindowsHostConfig,
+        WindowsHostError,
     };
     use ascii_scene::{
         ApprovedSnapshots, ParticleFieldGenerator, SceneDimensions, SceneParameters,
@@ -104,7 +105,6 @@ mod desktop {
             scene.simulation_step_count(),
         )?;
 
-        let mut controls = ControlWindow::new()?;
         let mut host = pollster::block_on(WindowsHost::new(WindowsHostConfig::new(
             Arc::clone(&glyph_table),
             Arc::clone(&initial_frame),
@@ -117,6 +117,7 @@ mod desktop {
                 io::Error::new(io::ErrorKind::NotFound, "Windows reported no displays").into(),
             );
         }
+        let mut controls = ControlWindow::new()?;
         let mut leases = attach_displays(&mut host, &displays)?;
 
         let run_result = animate(
@@ -128,7 +129,7 @@ mod desktop {
             initial_frame,
             &mut leases,
         );
-        let detach_result = detach_all(&mut leases, |lease| host.detach(lease));
+        let detach_result = detach_current_leases(&mut host, &mut leases);
         run_result?;
         detach_result?;
         Ok(())
@@ -333,7 +334,7 @@ mod desktop {
             })
         }
 
-        fn contains(self, lease: SurfaceLease) -> bool {
+        fn contains(&self, lease: SurfaceLease) -> bool {
             self.leases[..self.length].contains(&Some(lease))
         }
     }
@@ -434,25 +435,53 @@ mod desktop {
     }
 
     fn update_host_leases(
-        host: &mut WindowsHost,
+        host: &WindowsHost,
         leases: &mut Vec<SurfaceLease>,
         batch: &HostEventBatch,
-        current_frame: &Arc<AsciiFrame>,
-    ) -> Result<(), Box<dyn Error>> {
+    ) -> Result<bool, Box<dyn Error>> {
         let baseline = if let Some(minimum_revision) = batch.reconciliation_revision() {
             let snapshot = host.reconcile(minimum_revision).map_err(|error| {
                 io::Error::other(format!("host lease reconciliation failed: {error:?}"))
             })?;
             replace_leases_from_snapshot(leases, &snapshot, minimum_revision)?
-        } else {
+        } else if batch.iter().any(|event| {
+            matches!(
+                event,
+                HostEvent::SurfaceAttached(_) | HostEvent::SurfaceRetired { .. }
+            )
+        }) {
             reduce_lease_events(leases, batch)?
+        } else {
+            return Ok(false);
         };
-        for &lease in leases.iter() {
-            if !baseline.contains(lease) {
-                host.present(lease, Arc::clone(current_frame))?;
+        Ok(leases.len() != baseline.length || leases.iter().any(|&lease| !baseline.contains(lease)))
+    }
+
+    fn present_frame(
+        host: &mut WindowsHost,
+        leases: &[SurfaceLease],
+        frame: &Arc<AsciiFrame>,
+    ) -> Result<bool, WindowsHostError> {
+        let mut submitted = false;
+        for &lease in leases {
+            match host.present(lease, Arc::clone(frame)) {
+                Ok(_) => submitted = true,
+                Err(WindowsHostError::SessionUnavailable | WindowsHostError::SecureDesktop) => {
+                    break;
+                }
+                Err(
+                    WindowsHostError::PlacementVerificationFailed
+                    | WindowsHostError::Win32 { .. }
+                    | WindowsHostError::Lease(SurfaceLeaseError::RetiredLease),
+                ) if host.capabilities().health() == HostHealth::Unavailable => {
+                    // The adapter invalidated presentation and owns bounded recovery.
+                    // Leave any other leases alone until the next event batch.
+                    break;
+                }
+                Err(error) => return Err(error),
             }
         }
-        Ok(())
+        Ok(submitted)
     }
 
     fn animate(
@@ -464,21 +493,34 @@ mod desktop {
         mut current_frame: Arc<AsciiFrame>,
         leases: &mut Vec<SurfaceLease>,
     ) -> Result<(), Box<dyn Error>> {
-        let mut last_update = Instant::now();
+        let mut last_update = None;
         while !controls.is_stopped() {
             controls.pump_messages();
-            let events = host.poll();
-            update_host_leases(host, leases, &events, &current_frame)?;
             if controls.is_stopped() {
                 break;
             }
-
+            let events = host.poll();
+            if controls.is_stopped() {
+                break;
+            }
+            let health = host.capabilities().health();
+            if health == HostHealth::Faulted {
+                return Err(io::Error::other(
+                    "the Windows wallpaper host stopped after a device or recovery fault",
+                )
+                .into());
+            }
+            let leases_changed = update_host_leases(host, leases, &events)?;
             let now = Instant::now();
-            if controls.is_paused() {
-                last_update = now;
-            } else {
-                let elapsed = now.saturating_duration_since(last_update);
-                last_update = now;
+            if controls.is_paused()
+                || leases.is_empty()
+                || !matches!(health, HostHealth::Healthy | HostHealth::Degraded)
+            {
+                last_update = None;
+            } else if let Some(previous) = last_update.replace(now)
+                && !leases_changed
+            {
+                let elapsed = now.saturating_duration_since(previous);
                 let report = scene.advance(elapsed, &ApprovedSnapshots::empty())?;
                 if report.output_refreshed()
                     && has_visible_change(scene.frame(), &current_frame, context.glyphs)?
@@ -493,14 +535,28 @@ mod desktop {
                         *next_frame_id,
                         scene.simulation_step_count(),
                     )?;
-                    for &lease in leases.iter() {
-                        host.present(lease, Arc::clone(&next_frame))?;
+                    if present_frame(host, leases, &next_frame)? {
+                        // Recovery attachments start from the last frame accepted by the host.
+                        current_frame = next_frame;
+                    } else {
+                        last_update = None;
                     }
-                    current_frame = next_frame;
                 }
             }
             std::thread::sleep(Duration::from_millis(8));
         }
+        Ok(())
+    }
+
+    fn detach_current_leases(
+        host: &mut WindowsHost,
+        leases: &mut Vec<SurfaceLease>,
+    ) -> Result<(), Box<dyn Error>> {
+        // Present can retire leases after the last poll. Read ownership without pumping
+        // the host again, so stopping cannot trigger a new attachment.
+        let snapshot = host.reconciliation_snapshot();
+        replace_leases_from_snapshot(leases, &snapshot, snapshot.revision())?;
+        detach_all(leases, |lease| host.detach(lease))?;
         Ok(())
     }
 
