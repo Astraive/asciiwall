@@ -9,6 +9,9 @@ use std::{
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+
 use crate::document::MAX_CONFIG_BYTES;
 use fs2::FileExt;
 
@@ -170,7 +173,15 @@ impl FileStore {
     }
 
     fn read_path(&self, path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
-        let file = match File::open(path) {
+        #[cfg(unix)]
+        let opened = {
+            let mut options = OpenOptions::new();
+            options.read(true).custom_flags(libc::O_NOFOLLOW);
+            options.open(path)
+        };
+        #[cfg(not(unix))]
+        let opened = File::open(path);
+        let file = match opened {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(StoreError::io(StoreOperation::Read, error)),
@@ -1890,6 +1901,66 @@ mod tests {
             assert_eq!(
                 fs::metadata(existing).unwrap().permissions().mode() & 0o777,
                 0o600
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_reads_do_not_touch_targets_and_regular_settings_still_open() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let directory = TestDirectory::new();
+        let path = directory.0.join("settings.toml");
+        let backup = directory.0.join("settings.toml.bak");
+        let main_target = directory.0.join("unrelated-main");
+        let backup_target = directory.0.join("unrelated-backup");
+        let main_bytes = b"unrelated main target".to_vec();
+        let backup_bytes = b"unrelated backup target".to_vec();
+        fs::write(&main_target, &main_bytes).unwrap();
+        fs::write(&backup_target, &backup_bytes).unwrap();
+        for target in [&main_target, &backup_target] {
+            fs::set_permissions(target, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        symlink(&main_target, &path).unwrap();
+        symlink(&backup_target, &backup).unwrap();
+
+        let mut store = FileStore::new(&path);
+        assert!(matches!(
+            store.read_main(),
+            Err(StoreError::Io {
+                operation: StoreOperation::Read,
+                kind,
+                ..
+            }) if kind != std::io::ErrorKind::NotFound
+        ));
+        assert!(matches!(
+            store.read_backup(),
+            Err(StoreError::Io {
+                operation: StoreOperation::Read,
+                kind,
+                ..
+            }) if kind != std::io::ErrorKind::NotFound
+        ));
+        for (target, expected) in [(&main_target, &main_bytes), (&backup_target, &backup_bytes)] {
+            assert_eq!(fs::read(target).unwrap(), *expected);
+            assert_eq!(
+                fs::metadata(target).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
+        }
+
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"schema_version = 2\nrevision = 0\nsettings = {}\n").unwrap();
+        let controller =
+            crate::SettingsController::open(&path, std::sync::Arc::new(crate::Registry::default()))
+                .unwrap();
+        assert_eq!(controller.status().unwrap(), crate::ControllerStatus::Ready);
+        for (target, expected) in [(&main_target, &main_bytes), (&backup_target, &backup_bytes)] {
+            assert_eq!(fs::read(target).unwrap(), *expected);
+            assert_eq!(
+                fs::metadata(target).unwrap().permissions().mode() & 0o777,
+                0o644
             );
         }
     }
