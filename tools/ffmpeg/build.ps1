@@ -20,6 +20,7 @@ $sourceUrl = 'https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz'
 $gitUrl = 'https://git.ffmpeg.org/ffmpeg.git'
 $publicKeyUrl = 'https://ffmpeg.org/ffmpeg-devel.asc'
  Import-Module (Join-Path $PSScriptRoot 'GpgStatus.psm1') -Force
+ Import-Module (Join-Path $PSScriptRoot 'DumpbinImports.psm1') -Force
 
 function Invoke-Checked([string] $Exe, [string[]] $Arguments) {
     $output = & $Exe @Arguments 2>&1
@@ -89,9 +90,25 @@ if ($env:VCToolsVersion -ne '14.44.35207') {
  $windowsSdkTools = Join-Path $env:WindowsSdkDir "bin\$windowsSdkVersion\x64"
  $manifestTool = Join-Path $windowsSdkTools 'mt.exe'
  if (-not (Test-Path -LiteralPath $manifestTool -PathType Leaf)) { throw "Missing Windows SDK manifest tool: $manifestTool" }
- $compilerInfo = Invoke-Checked $cl @('/Bv')
- if (($compilerInfo -join "`n") -notmatch '14\.44\.35207') {
-     throw "cl.exe does not report expected MSVC 14.44.35207:`n$($compilerInfo -join "`n")"
+ $compilerFileVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($cl).FileVersion
+ if ($compilerFileVersion -ne '19.44.35228.0') {
+     throw "Expected cl.exe file version 19.44.35228.0, found '$compilerFileVersion'."
+ }
+ $compilerProbeRoot = Join-Path $BuildRoot 'compiler-probe'
+ New-Item -ItemType Directory -Path $compilerProbeRoot | Out-Null
+ $compilerProbeSource = Join-Path $compilerProbeRoot 'version-probe.c'
+ $compilerProbeObject = Join-Path $compilerProbeRoot 'version-probe.obj'
+ [IO.File]::WriteAllText($compilerProbeSource, "int main(void) { return 0; }`r`n", [Text.Encoding]::ASCII)
+ $compilerInfo = Invoke-Checked $cl @('/nologo', '/Bv', '/c', $compilerProbeSource, "/Fo$compilerProbeObject")
+ if (-not (Test-Path -LiteralPath $compilerProbeObject -PathType Leaf)) { throw 'MSVC version probe did not produce its expected object file.' }
+ $reportedCompilerMatch = [regex]::Match(($compilerInfo -join "`n"), '(?m)Microsoft \(R\) C/C\+\+ Optimizing Compiler Version (\d+\.\d+\.\d+(?:\.\d+)?)')
+ if (-not $reportedCompilerMatch.Success) { throw "Could not parse the cl.exe compiler version from the successful probe:`n$($compilerInfo -join "`n")" }
+ $reportedCompilerVersion = [version]$reportedCompilerMatch.Groups[1].Value
+ $expectedCompilerVersion = [version]$compilerFileVersion
+ if ($reportedCompilerVersion.Major -ne $expectedCompilerVersion.Major -or
+     $reportedCompilerVersion.Minor -ne $expectedCompilerVersion.Minor -or
+     $reportedCompilerVersion.Build -ne $expectedCompilerVersion.Build) {
+     throw "cl.exe reported compiler version $reportedCompilerVersion but its binary file version is $compilerFileVersion."
  }
  $toolVersions = [ordered]@{
      clPath = $cl
@@ -99,6 +116,7 @@ if ($env:VCToolsVersion -ne '14.44.35207') {
      libPath = $lib
      dumpbinPath = $dumpbin
      windowsSdkManifestToolPath = $manifestTool
+     clFileVersion = $compilerFileVersion
      git = (Invoke-Checked $git @('--version') | Select-Object -First 1)
      gitPath = $git
      gpg = (Invoke-Checked $gpg @('--version') | Select-Object -First 1)
@@ -254,7 +272,7 @@ foreach ($name in $expectedNames) {
  $nativeDependencyClosure = @()
  foreach ($dll in $dlls) {
      $dumpbinOutput = Invoke-Checked $dumpbin @('/DEPENDENTS', $dll.FullName)
-     $allDependencies = @($dumpbinOutput | Where-Object { $_ -match '^\s+[A-Za-z0-9_.-]+\.dll$' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Sort-Object -Unique)
+     $allDependencies = @(Get-DumpbinDependencies -OutputLines $dumpbinOutput | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique)
      $dllBaseName = [regex]::Replace([IO.Path]::GetFileNameWithoutExtension($dll.Name), '-\d+$', '').ToLowerInvariant()
      $expectedDependencies = switch ($dllBaseName) {
          'avutil' { @() }
@@ -282,7 +300,7 @@ foreach ($name in $expectedNames) {
      source = [ordered]@{ tag = $tag; commit = $commit; tagSignerFingerprint = $signerFingerprint; archiveUrl = $sourceUrl; archiveSha256 = $archiveHash; archiveBytes = (Get-Item -LiteralPath $archive).Length }
      license = 'FFmpeg LGPL-2.1-or-later; GPL/nonfree disabled; preserve upstream COPYING.LGPLv2.1'
      target = 'x86_64-pc-windows-msvc'
-     compiler = [ordered]@{ msvc = '14.44.35207'; windowsSdk = '10.0.26100.0'; windowsSdkManifestToolPath = $manifestTool; clVersionOutput = $compilerInfo; buildTools = $toolVersions }
+     compiler = [ordered]@{ msvcToolsetDirectory = '14.44.35207'; clFileVersion = $compilerFileVersion; windowsSdk = '10.0.26100.0'; windowsSdkManifestToolPath = $manifestTool; clVersionOutput = $compilerInfo; buildTools = $toolVersions }
      configure = [ordered]@{ arguments = $configure; enabledComponents = $profileComponents; configH = (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash.ToLowerInvariant(); configComponentsH = (Get-FileHash -LiteralPath $componentsPath -Algorithm SHA256).Hash.ToLowerInvariant(); windowsSystemDllAllowlist = $windowsSystemDllAllowlist; nativeDependencyClosure = $nativeDependencyClosure }
      profile = [ordered]@{ abiVersions = $nativeVersions; demuxer = @('ivf'); decoders = @('vp8', 'vp9'); explicitParser = @('vp9'); explicitBitstreamFilter = @('vp9_superframe_split'); protocols = @(); threads = @() }
      notes = @('Build input is the independently signed upstream Git tag checkout.', 'IVF is the only enabled demuxer; MOV is unsupported.', 'This manifest does not claim process memory or filesystem/network confinement.')

@@ -9,6 +9,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+ Import-Module (Join-Path $PSScriptRoot 'DumpbinImports.psm1') -Force
 
 $version = '20.1.8'
 $archiveName = 'clang+llvm-20.1.8-x86_64-pc-windows-msvc.tar.xz'
@@ -71,10 +72,8 @@ if ($archiveHash -ne $archiveSha256) { throw "Cached LLVM archive SHA-256 mismat
      $libclangFile = Join-Path $stagingRoot 'bin\libclang.dll'
      $dumpbinOutput = & $dumpbin '/DEPENDENTS' $libclangFile 2>&1
      if ($LASTEXITCODE -ne 0) { throw "Pinned dumpbin could not inspect libclang.dll imports ($LASTEXITCODE)." }
-     $libclangDependencies = @($dumpbinOutput | ForEach-Object {
-         if ("$_" -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $matches[1].ToLowerInvariant() }
-     } | Sort-Object -Unique)
-     $expectedSystemDependencies = @('advapi32.dll', 'kernel32.dll', 'ntdll.dll', 'oleaut32.dll', 'version.dll')
+     $libclangDependencies = @(Get-DumpbinDependencies -OutputLines $dumpbinOutput | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique)
+     $expectedSystemDependencies = @('advapi32.dll', 'kernel32.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll', 'shell32.dll', 'version.dll')
      if (Compare-Object @($expectedSystemDependencies | Sort-Object) $libclangDependencies) {
          throw "Pinned libclang.dll dependency closure differs from the reviewed Windows-system set. Found: $($libclangDependencies -join ', ')"
      }
