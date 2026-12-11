@@ -37,6 +37,23 @@ pub(crate) trait ConfigStore: Send {
 type TargetRaceHook = Box<dyn FnOnce(&Path) + Send>;
 #[cfg(all(test, windows))]
 type TemporaryDaclHook = Box<dyn FnOnce(&File) + Send>;
+#[cfg(all(test, windows))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PersistBoundary {
+    BeforeReplace(PersistStage),
+    AfterReplace(PersistStage),
+}
+#[cfg(all(test, windows))]
+impl PersistBoundary {
+    fn name(self) -> &'static str {
+        match self {
+            Self::BeforeReplace(_) => "before",
+            Self::AfterReplace(_) => "after",
+        }
+    }
+}
+#[cfg(all(test, windows))]
+type PersistPauseHook = Box<dyn FnOnce() + Send>;
 
 pub(crate) struct FileStore {
     path: PathBuf,
@@ -50,6 +67,8 @@ pub(crate) struct FileStore {
     fail_rollback_indeterminate_replace: std::cell::Cell<bool>,
     #[cfg(test)]
     inject_after_absent_check: Option<TargetRaceHook>,
+    #[cfg(all(test, windows))]
+    pause_at: Option<(PersistBoundary, PersistPauseHook)>,
     #[cfg(all(test, windows))]
     inspect_temporary_dacl: Option<TemporaryDaclHook>,
     #[cfg(all(test, not(windows)))]
@@ -70,6 +89,8 @@ impl FileStore {
             fail_rollback_indeterminate_replace: std::cell::Cell::new(false),
             #[cfg(test)]
             inject_after_absent_check: None,
+            #[cfg(all(test, windows))]
+            pause_at: None,
             #[cfg(all(test, windows))]
             inspect_temporary_dacl: None,
             #[cfg(all(test, not(windows)))]
@@ -291,6 +312,8 @@ impl FileStore {
         if let Err(error) = self.fail(replace_stage) {
             return Err(WriteFailure::before_replace(error));
         }
+        #[cfg(all(test, windows))]
+        self.pause(PersistBoundary::BeforeReplace(replace_stage));
 
         let replace_result =
             self.replace_temporary(temporary.path(), target, replace_stage, target_expectation);
@@ -317,6 +340,8 @@ impl FileStore {
                 WriteFailure::before_replace(error)
             });
         }
+        #[cfg(all(test, windows))]
+        self.pause(PersistBoundary::AfterReplace(replace_stage));
         if replace_stage == PersistStage::ArchiveReplace
             && let Err(error) = fs::remove_file(temporary.path())
         {
@@ -512,6 +537,19 @@ impl FileStore {
     #[cfg(all(test, not(windows)))]
     pub(crate) fn inject_no_replace_unsupported(&mut self) {
         self.fail_no_replace_unsupported = true;
+    }
+
+    #[cfg(all(test, windows))]
+    fn pause_at(&mut self, boundary: PersistBoundary, pause: impl FnOnce() + Send + 'static) {
+        self.pause_at = Some((boundary, Box::new(pause)));
+    }
+
+    #[cfg(all(test, windows))]
+    fn pause(&mut self, boundary: PersistBoundary) {
+        if matches!(self.pause_at.as_ref(), Some((expected, _)) if *expected == boundary) {
+            let (_, pause) = self.pause_at.take().expect("matching pause hook exists");
+            pause();
+        }
     }
 
     #[cfg(all(test, windows))]
@@ -1276,16 +1314,22 @@ fn sync_parent(parent: &Path) -> std::io::Result<()> {
 }
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use super::PersistBoundary;
     use super::{
         BackupMode, ConfigStore, FileStore, PersistStage, StoreError, StoreOperation,
         archive_without_replace,
     };
-    #[cfg(windows)]
-    use std::sync::{Arc, Mutex};
     use std::{
         fs,
         path::PathBuf,
         sync::atomic::{AtomicU64, Ordering},
+    };
+    #[cfg(windows)]
+    use std::{
+        process::{Child, ExitStatus},
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
     };
 
     static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -1294,19 +1338,180 @@ mod tests {
 
     impl TestDirectory {
         fn new() -> Self {
-            let sequence = TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "ascii-config-store-{}-{sequence}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
+            for _ in 0..32 {
+                let sequence = TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "ascii-config-store-{}-{sequence}",
+                    std::process::id()
+                ));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => panic!("create isolated test directory: {error}"),
+                }
+            }
+            panic!("could not create a fresh isolated test directory after 32 collisions");
         }
     }
 
     impl Drop for TestDirectory {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    #[cfg(windows)]
+    struct ChildGuard(Child);
+
+    #[cfg(windows)]
+    impl ChildGuard {
+        fn wait_for_ready(&mut self, ready: &std::path::Path) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if ready.exists() {
+                    return;
+                }
+                if let Some(status) = self.0.try_wait().expect("check helper child status") {
+                    panic!("helper child exited before reaching its pause boundary: {status}");
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "helper child did not reach its pause boundary before timeout"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn kill_and_wait(&mut self) -> ExitStatus {
+            self.0
+                .kill()
+                .expect("terminate only the paused helper child");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(status) = self.0.try_wait().expect("check terminated child status") {
+                    return status;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "terminated helper child did not exit before timeout"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn process_kill_at_main_replace_boundaries_reopens_complete_config() {
+        const CHILD_TEST: &str =
+            "store::tests::process_kill_at_main_replace_boundaries_reopens_complete_config";
+        const ROOT_ENV: &str = "ASCII_CONFIG_STORE_KILL_ROOT";
+        const BOUNDARY_ENV: &str = "ASCII_CONFIG_STORE_KILL_BOUNDARY";
+        const OLD_CONFIG: &[u8] =
+            b"schema_version = 2\nrevision = 0\n[settings]\n\"application.enabled\" = false\n";
+        const NEW_CONFIG: &[u8] =
+            b"schema_version = 2\nrevision = 1\n[settings]\n\"application.enabled\" = true\n";
+
+        if let Some(root) = std::env::var_os(ROOT_ENV) {
+            let root = PathBuf::from(root);
+            let boundary = match std::env::var(BOUNDARY_ENV).as_deref() {
+                Ok("before") => PersistBoundary::BeforeReplace(PersistStage::MainReplace),
+                Ok("after") => PersistBoundary::AfterReplace(PersistStage::MainReplace),
+                other => panic!("unknown child boundary {other:?}"),
+            };
+            let ready = root.join(format!("{}.ready", boundary.name()));
+            let mut store = FileStore::new(root.join("settings.toml"));
+            store.pause_at(boundary, move || {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&ready)
+                    .expect("create fresh readiness marker at transaction boundary");
+                loop {
+                    std::thread::park();
+                }
+            });
+            let result = store.commit(
+                Some(OLD_CONFIG),
+                NEW_CONFIG,
+                BackupMode::ReplaceWithPrevious,
+            );
+            panic!("helper transaction unexpectedly completed: {result:?}");
+        }
+
+        let registry = || {
+            let descriptor = crate::SettingDescriptor::new(
+                crate::SettingKey::new("application.enabled").unwrap(),
+                crate::SettingValue::Boolean(false),
+                crate::SettingType::Boolean,
+                crate::SettingScope::A,
+                crate::SettingPhase::V1,
+                None,
+                crate::InvalidationClass::Controller,
+                crate::SemanticValidator::None,
+            )
+            .unwrap();
+            std::sync::Arc::new(crate::Registry::new([descriptor]).unwrap())
+        };
+
+        for (boundary, expected_bytes, expected_revision, expected_value) in [
+            (
+                PersistBoundary::BeforeReplace(PersistStage::MainReplace),
+                OLD_CONFIG,
+                0,
+                false,
+            ),
+            (
+                PersistBoundary::AfterReplace(PersistStage::MainReplace),
+                NEW_CONFIG,
+                1,
+                true,
+            ),
+        ] {
+            let name = boundary.name();
+            let directory = TestDirectory::new();
+            let config_path = directory.0.join("settings.toml");
+            fs::write(&config_path, OLD_CONFIG).expect("write initial valid config");
+            let ready = directory.0.join(format!("{name}.ready"));
+            let executable = std::env::current_exe().expect("locate test executable");
+            let child = std::process::Command::new(executable)
+                .args(["--exact", CHILD_TEST, "--nocapture"])
+                .env(ROOT_ENV, &directory.0)
+                .env(BOUNDARY_ENV, name)
+                .spawn()
+                .expect("spawn controlled helper child");
+            let mut child = ChildGuard(child);
+
+            child.wait_for_ready(&ready);
+            let status = child.kill_and_wait();
+            assert!(
+                !status.success(),
+                "parent must terminate the helper child at {name} boundary"
+            );
+
+            assert_eq!(
+                fs::read(&config_path).expect("read config after child termination"),
+                expected_bytes,
+                "only the old or fully committed bytes may be present at {name} boundary"
+            );
+            let reopened = crate::SettingsController::open(&config_path, registry())
+                .expect("reopen config after child termination");
+            assert_eq!(reopened.status().unwrap(), crate::ControllerStatus::Ready);
+            let snapshot = reopened.snapshot().unwrap();
+            assert_eq!(snapshot.revision(), expected_revision);
+            assert_eq!(
+                snapshot
+                    .overrides()
+                    .get(&crate::SettingKey::new("application.enabled").unwrap()),
+                Some(&crate::SettingValue::Boolean(expected_value))
+            );
         }
     }
 
