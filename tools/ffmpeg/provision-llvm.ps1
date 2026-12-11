@@ -40,11 +40,15 @@ if ($archiveHash -ne $archiveSha256) { throw "Cached LLVM archive SHA-256 mismat
  $cygpath = Join-Path $Msys2Root 'usr\bin\cygpath.exe'
  if (-not (Test-Path -LiteralPath $tar -PathType Leaf)) { throw "Missing isolated MSYS2 tar: $tar" }
  if (-not (Test-Path -LiteralPath $cygpath -PathType Leaf)) { throw "Missing isolated MSYS2 cygpath: $cygpath" }
+ if ($env:VCToolsVersion -ne '14.44.35207' -or -not $env:VCToolsInstallDir) {
+     throw "LLVM import inspection requires the pinned MSVC 14.44.35207 Developer PowerShell environment; found '$($env:VCToolsVersion)'."
+ }
+ $dumpbin = Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\dumpbin.exe'
+ if (-not (Test-Path -LiteralPath $dumpbin -PathType Leaf)) { throw "Missing pinned MSVC import inspector: $dumpbin" }
  # Bindgen needs libclang and its bundled compiler resource headers, not the
  # executable toolchain, so extract only these reviewed members from the pinned tar.
  $patterns = @(
      'clang+llvm-20.1.8-x86_64-pc-windows-msvc/bin/libclang.dll',
-     'clang+llvm-20.1.8-x86_64-pc-windows-msvc/bin/LLVM.dll',
      'clang+llvm-20.1.8-x86_64-pc-windows-msvc/lib/clang/20/include'
  )
  $previousArgConvExcl = $env:MSYS2_ARG_CONV_EXCL
@@ -61,8 +65,23 @@ if ($archiveHash -ne $archiveSha256) { throw "Cached LLVM archive SHA-256 mismat
      $extractArguments = @('-xJf', $archiveUnix, '-C', $stagingUnix, '--strip-components=1', '--no-same-owner', '--no-same-permissions') + $patterns
      & $tar @extractArguments
      if ($LASTEXITCODE -ne 0) { throw "Pinned LLVM resource extraction failed ($LASTEXITCODE); the verified archive was preserved." }
-     foreach ($relativePath in @('bin\libclang.dll', 'bin\LLVM.dll', 'lib\clang\20\include')) {
+     foreach ($relativePath in @('bin\libclang.dll', 'lib\clang\20\include')) {
          if (-not (Test-Path -LiteralPath (Join-Path $stagingRoot $relativePath))) { throw "Missing extracted pinned LLVM resource: $relativePath" }
+     }
+     $libclangFile = Join-Path $stagingRoot 'bin\libclang.dll'
+     $dumpbinOutput = & $dumpbin '/DEPENDENTS' $libclangFile 2>&1
+     if ($LASTEXITCODE -ne 0) { throw "Pinned dumpbin could not inspect libclang.dll imports ($LASTEXITCODE)." }
+     $libclangDependencies = @($dumpbinOutput | ForEach-Object {
+         if ("$_" -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $matches[1].ToLowerInvariant() }
+     } | Sort-Object -Unique)
+     $expectedSystemDependencies = @('advapi32.dll', 'kernel32.dll', 'ntdll.dll', 'oleaut32.dll', 'version.dll')
+     if (Compare-Object @($expectedSystemDependencies | Sort-Object) $libclangDependencies) {
+         throw "Pinned libclang.dll dependency closure differs from the reviewed Windows-system set. Found: $($libclangDependencies -join ', ')"
+     }
+     foreach ($dependency in $libclangDependencies) {
+         if (-not (Test-Path -LiteralPath (Join-Path ([Environment]::SystemDirectory) $dependency) -PathType Leaf)) {
+             throw "libclang.dll imports an unavailable Windows system DLL: $dependency"
+         }
      }
      foreach ($entry in Get-ChildItem -LiteralPath $stagingRoot -Force) {
          Move-Item -LiteralPath $entry.FullName -Destination $rootPath
@@ -72,8 +91,6 @@ if ($archiveHash -ne $archiveSha256) { throw "Cached LLVM archive SHA-256 mismat
      if (Test-Path -LiteralPath $stagingRoot) { Remove-Item -LiteralPath $stagingRoot -Recurse -Force }
  }
  $libclang = Join-Path $rootPath 'bin\libclang.dll'
- $llvmDll = Join-Path $rootPath 'bin\LLVM.dll'
- $resourceInclude = Join-Path $rootPath 'lib\clang\20\include'
 
 $files = @(Get-ChildItem -LiteralPath $rootPath -File -Recurse | Sort-Object FullName)
 $manifest = [ordered]@{
@@ -84,6 +101,8 @@ $manifest = [ordered]@{
     archiveBytes = (Get-Item -LiteralPath $archive).Length
     use = 'libclang for bindgen only; FFmpeg is compiled with the pinned MSVC toolchain.'
     libclangPath = $libclang
+    dependencyInspector = $dumpbin
+    libclangWindowsDependencies = $libclangDependencies
     files = @($files | ForEach-Object {
         [ordered]@{ path = [IO.Path]::GetRelativePath($rootPath, $_.FullName).Replace('\', '/'); bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
     })

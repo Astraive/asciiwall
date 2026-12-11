@@ -19,6 +19,7 @@ $signerFingerprint = 'FCF986EA15E6E293A5644F10B4322F04D67658D8'
 $sourceUrl = 'https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz'
 $gitUrl = 'https://git.ffmpeg.org/ffmpeg.git'
 $publicKeyUrl = 'https://ffmpeg.org/ffmpeg-devel.asc'
+ Import-Module (Join-Path $PSScriptRoot 'GpgStatus.psm1') -Force
 
 function Invoke-Checked([string] $Exe, [string[]] $Arguments) {
     $output = & $Exe @Arguments 2>&1
@@ -28,6 +29,7 @@ function Invoke-Checked([string] $Exe, [string[]] $Arguments) {
     }
     return @($output | ForEach-Object { "$_" })
 }
+
 
 function Get-RequiredCommand([string] $Name) {
     $command = Get-Command $Name -ErrorAction SilentlyContinue
@@ -140,6 +142,7 @@ if ($tagCommit -ne $commit) { throw "Signed FFmpeg tag resolved to unexpected co
  } finally {
      if ($null -eq $previousGnupgHome) { Remove-Item Env:GNUPGHOME -ErrorAction SilentlyContinue } else { $env:GNUPGHOME = $previousGnupgHome }
  }
+ Assert-PinnedSignatureStatus -OutputLines $verification -PinnedFingerprint $signerFingerprint
 Invoke-Checked $git @('-C', $tagSource, 'checkout', '--detach', $commit) | Out-Null
 
  # The release archive and signed tag are authenticated independently. Build only
