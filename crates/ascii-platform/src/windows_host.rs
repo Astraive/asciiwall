@@ -34,9 +34,10 @@ use crate::{
     AdapterVersion, CapabilityAvailability, CapabilityFeature, CapabilityRecord, CapabilityScope,
     CapabilitySet, CapabilitySnapshot, Confidence, FeedEvent, Freshness, HostAdapter, HostEvent,
     HostEventBatch, HostEventQueue, HostHealth, HostIdentity, HostRestrictions, HostStateSnapshot,
-    SessionLockState, SurfaceLease, SurfaceLeaseError, SurfaceLeaseRegistry,
-    SurfaceRetirementReason,
+    SurfaceLease, SurfaceLeaseError, SurfaceLeaseRegistry, SurfaceRetirementReason,
 };
+#[cfg(test)]
+use crate::SessionLockState;
 /// Maximum number of outputs the Windows host will enumerate and own.
 pub const MAX_WINDOWS_HOST_DISPLAYS: usize = native::MAX_NATIVE_DISPLAYS;
 const MAX_RECOVERY_ATTEMPTS: u8 = 5;
