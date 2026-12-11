@@ -121,7 +121,7 @@ pub struct TemporalCandidate {
     pub best_score: f64,
     /// Current-frame score of the retained previous glyph; lower is better.
     pub previous_score: f64,
-    /// Local motion estimate in `[0, 1]`; larger motion suppresses hysteresis.
+    /// Local motion in `[0, 1]`; use `1.0` to disable retention when no estimate is available.
     pub motion: f64,
 }
 
@@ -135,33 +135,42 @@ pub struct TemporalScratch {
 }
 
 impl TemporalScratch {
-    /// Invalidates history and establishes the only generation accepted by subsequent calls.
+    /// Invalidates history and establishes a newer generation as the only one accepted.
     ///
-    /// This synchronous check rejects mismatched generations; it does not provide an asynchronous
-    /// publication barrier. Callers must prevent stale completed work from publishing at the
-    /// application layer.
+    /// Repeated or older invalidations are ignored; use [`Self::reset`] to clear history within
+    /// the current generation. This synchronous check does not prevent stale completed work from
+    /// publishing at the application layer.
     pub fn invalidate(&mut self, generation: u64) {
-        self.history.clear();
-        self.output.clear();
-        self.context = None;
+        if self
+            .active_generation
+            .is_some_and(|active| generation <= active)
+        {
+            return;
+        }
+        self.reset();
         self.active_generation = Some(generation);
     }
 
-    /// Drops prior temporal state without changing the generation barrier.
+    /// Drops prior glyphs and scratch allocations without changing the generation barrier.
     pub fn reset(&mut self) {
-        self.history.clear();
-        self.output.clear();
+        self.history = Vec::new();
+        self.output = Vec::new();
         self.context = None;
     }
 
-    /// Returns stabilized glyph IDs, or an error without publishing partial history.
+    /// Returns stabilized glyph IDs, or an error without publishing a partial frame.
     ///
-    /// Scratch memory is bounded by both `MAX_TEMPORAL_CELLS` and the supplied raster-byte budget.
-    /// Each frame is bounded by its work-unit budget and checks cancellation every 256 cells. For
-    /// each cell, the retention threshold is `maximum_threshold * weight * min(elapsed / 1s, 1) *
-    /// (1 - motion)`. The prior glyph is kept only when its current-frame score improvement does
-    /// not exceed that threshold. Thus time builds a bounded stability margin, while motion always
-    /// reduces it; no threshold depends on a global frame freeze or wall-clock elapsed time.
+    /// Compatible history is preserved on failure. An explicit reset from the active generation
+    /// discards history even if its frame fails. Repeated/backward timestamps, excessive gaps,
+    /// or changed frame identities also prevent reuse, with the next successful frame reseeding
+    /// history.
+    ///
+    /// The raster budget must cover two `u32` glyph IDs per cell, and both buffer capacities
+    /// together must fit that budget. Work is bounded per cell and polls every 256 cells and before
+    /// publication. The retention threshold is `maximum_threshold * weight * min(elapsed / 1s, 1)
+    /// * (1 - motion)`. A previous glyph is kept only with a positive threshold and a strictly
+    /// smaller score improvement. Zero weight, zero threshold, and full motion use the independent
+    /// winner even on a score tie.
     pub fn stabilize<'a>(
         &'a mut self,
         context: TemporalFrameContext,
@@ -183,6 +192,16 @@ impl TemporalScratch {
         budget: &Budget,
         mut is_cancelled: impl FnMut() -> bool,
     ) -> Result<&'a [u32], Error> {
+        if self
+            .active_generation
+            .is_some_and(|generation| generation != context.generation)
+        {
+            return Err(Error::Cancelled);
+        }
+        if context.reset != TemporalReset::None {
+            self.context = None;
+            self.history.clear();
+        }
         if is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -201,138 +220,182 @@ impl TemporalScratch {
         if work > MAX_TEMPORAL_WORK_UNITS || work > budget.max_work_units() {
             return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
         }
-        let per_buffer = work
-            .checked_mul(u64::try_from(size_of::<u32>()).map_err(|_| Error::SizeOverflow)?)
-            .ok_or(Error::SizeOverflow)?;
-        let total_bytes = per_buffer.checked_mul(2).ok_or(Error::SizeOverflow)?;
-        let _allocation_layout = isize::try_from(total_bytes).map_err(|_| Error::SizeOverflow)?;
+        let total_bytes = raster_bytes(count.checked_mul(2).ok_or(Error::SizeOverflow)?)?;
         if total_bytes > budget.max_raster_bytes() {
             return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
         }
-        for (index, candidate) in candidates.iter().enumerate() {
-            if index % CANCELLATION_TILE == 0 && is_cancelled() {
-                return Err(Error::Cancelled);
+
+        let elapsed_ns = self.compatible_elapsed(context, options);
+        let stability = elapsed_ns.map_or(0.0, |elapsed| {
+            options.maximum_threshold
+                * options.weight
+                * (elapsed.min(TEMPORAL_HYSTERESIS_RAMP_NS) as f64
+                    / TEMPORAL_HYSTERESIS_RAMP_NS as f64)
+        });
+        if elapsed_ns.is_none() {
+            self.context = None;
+            self.history.clear();
+            if self.history.capacity() != count {
+                self.history = Vec::new();
             }
-            if !candidate.best_score.is_finite()
-                || !(0.0..=1.0).contains(&candidate.best_score)
-                || !candidate.previous_score.is_finite()
-                || !(0.0..=1.0).contains(&candidate.previous_score)
-                || !candidate.motion.is_finite()
-                || !(0.0..=1.0).contains(&candidate.motion)
-            {
-                return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+            if self.output.capacity() != count && self.history.capacity() == count {
+                core::mem::swap(&mut self.history, &mut self.output);
             }
         }
-        let compatible = self.compatible(context, options);
-        if self
-            .active_generation
-            .is_some_and(|generation| generation != context.generation)
-        {
-            return Err(Error::Cancelled);
-        }
-        if !self.reserve_capacity(count, budget)? {
+        let reuse_output = self.output.capacity() == count;
+        let planned_cells = self
+            .history
+            .capacity()
+            .checked_add(count)
+            .ok_or(Error::SizeOverflow)?;
+        if raster_bytes(planned_cells)? > budget.max_raster_bytes() {
             return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
         }
-        if is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        let prior_context = self.context;
-        let elapsed_ns = if compatible {
-            context.media_time_ns.saturating_sub(
-                prior_context.map_or(context.media_time_ns, |prior| prior.media_time_ns),
-            )
+        // A newly allocated staging buffer stays local until the frame succeeds.
+        let mut staging = Vec::new();
+        let output = if reuse_output {
+            &mut self.output
         } else {
-            0
+            self.output = Vec::new();
+            staging
+                .try_reserve_exact(count)
+                .map_err(|_| Error::AllocationFailed)?;
+            if staging.capacity() > MAX_TEMPORAL_CELLS
+                || raster_bytes(
+                    self.history
+                        .capacity()
+                        .checked_add(staging.capacity())
+                        .ok_or(Error::SizeOverflow)?,
+                )? > budget.max_raster_bytes()
+            {
+                return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+            }
+            &mut staging
         };
-        let use_history = compatible && elapsed_ns > 0;
-        self.output.clear();
         for (index, candidate) in candidates.iter().enumerate() {
             if index % CANCELLATION_TILE == 0 && is_cancelled() {
-                self.output.clear();
+                output.clear();
                 return Err(Error::Cancelled);
             }
-            let threshold = if options.weight == 0.0 || !use_history || candidate.motion == 1.0 {
-                0.0
-            } else {
-                options.maximum_threshold
-                    * options.weight
-                    * (elapsed_ns.min(TEMPORAL_HYSTERESIS_RAMP_NS) as f64
-                        / TEMPORAL_HYSTERESIS_RAMP_NS as f64)
-                    * (1.0 - candidate.motion)
-            };
-            let selected = if options.weight != 0.0
-                && use_history
-                && self.history[index] != candidate.glyph_id
-                && candidate.previous_score - candidate.best_score <= threshold
+            if !valid_unit_value(candidate.best_score)
+                || !valid_unit_value(candidate.previous_score)
+                || !valid_unit_value(candidate.motion)
             {
+                output.clear();
+                return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+            }
+            let threshold = stability * (1.0 - candidate.motion);
+            let improvement = candidate.previous_score - candidate.best_score;
+            let selected = if threshold > 0.0 && improvement < threshold {
                 self.history[index]
             } else {
                 candidate.glyph_id
             };
-            self.output.push(selected);
+            output.push(selected);
         }
         if is_cancelled() {
-            self.output.clear();
+            output.clear();
             return Err(Error::Cancelled);
         }
-        core::mem::swap(&mut self.history, &mut self.output);
+        core::mem::swap(&mut self.history, output);
+        output.clear();
+        if !reuse_output {
+            self.output = staging;
+        }
         self.context = Some(context);
         self.active_generation.get_or_insert(context.generation);
         Ok(&self.history)
     }
 
-    fn compatible(&self, context: TemporalFrameContext, options: TemporalOptions) -> bool {
-        let Some(previous) = self.context else {
-            return false;
-        };
-        let Some(active_generation) = self.active_generation else {
-            return false;
-        };
-        let Some(elapsed) = context.media_time_ns.checked_sub(previous.media_time_ns) else {
-            return false;
-        };
-        context.reset == TemporalReset::None
-            && active_generation == context.generation
-            && previous.generation == context.generation
+    fn compatible_elapsed(
+        &self,
+        context: TemporalFrameContext,
+        options: TemporalOptions,
+    ) -> Option<u64> {
+        let previous = self.context?;
+        let elapsed = context.media_time_ns.checked_sub(previous.media_time_ns)?;
+        (previous.generation == context.generation
             && previous.grid_width == context.grid_width
             && previous.grid_height == context.grid_height
             && previous.source_fingerprint == context.source_fingerprint
             && previous.glyph_fingerprint == context.glyph_fingerprint
             && previous.settings_fingerprint == context.settings_fingerprint
             && elapsed > 0
-            && elapsed <= options.maximum_history_gap_ns
+            && elapsed <= options.maximum_history_gap_ns)
+            .then_some(elapsed)
     }
+}
 
-    fn reserve_capacity(&mut self, count: usize, budget: &Budget) -> Result<bool, Error> {
-        let item_bytes = u64::try_from(size_of::<u32>()).map_err(|_| Error::SizeOverflow)?;
-        let required_bytes = u64::try_from(count)
-            .map_err(|_| Error::SizeOverflow)?
-            .checked_mul(item_bytes)
-            .and_then(|bytes| bytes.checked_mul(2))
-            .ok_or(Error::SizeOverflow)?;
-        let current_bytes = u64::try_from(self.history.capacity())
-            .map_err(|_| Error::SizeOverflow)?
-            .checked_add(u64::try_from(self.output.capacity()).map_err(|_| Error::SizeOverflow)?)
-            .and_then(|capacity| capacity.checked_mul(item_bytes))
-            .ok_or(Error::SizeOverflow)?;
-        if current_bytes.max(required_bytes) > budget.max_raster_bytes() {
-            return Ok(false);
+fn valid_unit_value(value: f64) -> bool {
+    (0.0..=1.0).contains(&value)
+}
+
+fn raster_bytes(cells: usize) -> Result<u64, Error> {
+    let bytes = cells
+        .checked_mul(size_of::<u32>())
+        .ok_or(Error::SizeOverflow)?;
+    let _allocation_layout = isize::try_from(bytes).map_err(|_| Error::SizeOverflow)?;
+    u64::try_from(bytes).map_err(|_| Error::SizeOverflow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_staging_preserves_history_and_releases_its_allocation() {
+        const CELLS: usize = CANCELLATION_TILE + 1;
+        let frame = |time| {
+            TemporalFrameContext::new(
+                1,
+                time,
+                u32::try_from(CELLS).expect("fixture width fits u32"),
+                1,
+                [1; 32],
+                [2; 32],
+                [3; 32],
+            )
+        };
+        let initial = TemporalCandidate {
+            glyph_id: 1,
+            best_score: 0.0,
+            previous_score: 0.0,
+            motion: 0.0,
+        };
+        let next = TemporalCandidate {
+            glyph_id: 2,
+            motion: 1.0,
+            ..initial
+        };
+        let options = TemporalOptions::new(1.0, 0.25, 1_000).expect("valid test options");
+        let budget = Budget::new(1, 8_192, 1_000);
+        let token = CancellationToken::new();
+        // Poll 3 is after the first tile; poll 4 is just before publication.
+        for cancel_at in [3, 4] {
+            let mut state = TemporalScratch::default();
+            state
+                .stabilize(frame(0), &[initial; CELLS], options, &budget, &token)
+                .expect("initial frame fits budget");
+            let baseline = state.history.capacity() + state.output.capacity();
+            let mut polls = 0;
+            assert_eq!(
+                state.stabilize_with_poll(frame(1), &[next; CELLS], options, &budget, || {
+                    polls += 1;
+                    polls == cancel_at
+                }),
+                Err(Error::Cancelled)
+            );
+            assert_eq!(state.history.capacity() + state.output.capacity(), baseline);
+            let retain = TemporalCandidate {
+                motion: 0.0,
+                ..next
+            };
+            assert_eq!(
+                state
+                    .stabilize(frame(1), &[retain; CELLS], options, &budget, &token)
+                    .expect("later work still reads the committed history"),
+                [1; CELLS]
+            );
         }
-        if self.history.capacity() < count {
-            self.history
-                .try_reserve_exact(count - self.history.len())
-                .map_err(|_| Error::AllocationFailed)?;
-        }
-        if self.output.capacity() < count {
-            self.output
-                .try_reserve_exact(count - self.output.len())
-                .map_err(|_| Error::AllocationFailed)?;
-        }
-        let allocated_bytes = u64::try_from(self.history.capacity())
-            .map_err(|_| Error::SizeOverflow)?
-            .checked_add(u64::try_from(self.output.capacity()).map_err(|_| Error::SizeOverflow)?)
-            .and_then(|capacity| capacity.checked_mul(item_bytes))
-            .ok_or(Error::SizeOverflow)?;
-        Ok(allocated_bytes <= budget.max_raster_bytes())
     }
 }
