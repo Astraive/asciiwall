@@ -221,11 +221,30 @@ pub enum InvalidationClass {
     Restart,
 }
 
-/// Cross-field semantic check attached to a descriptor.
+/// Eq-safe values allowed for descriptor-declared unavailable fallbacks.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SettingFallback {
+    Boolean(bool),
+    Text(Arc<str>),
+}
+
+impl SettingFallback {
+    pub(crate) fn as_setting_value(&self) -> SettingValue {
+        match self {
+            Self::Boolean(value) => SettingValue::Boolean(*value),
+            Self::Text(value) => SettingValue::Text(value.clone()),
+        }
+    }
+}
+
+/// Semantic restrictions attached to a descriptor.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SemanticValidator {
     None,
     MustBeTrue,
+    MustBeFalse,
+    /// Required value when an effective constraint marks this setting unavailable.
+    UnavailableFallback(SettingFallback),
     LessThan(SettingKey),
     GreaterThan(SettingKey),
 }

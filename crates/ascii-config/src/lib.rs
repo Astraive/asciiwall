@@ -13,6 +13,7 @@ mod document;
 mod error;
 mod migrate;
 mod model;
+mod privacy;
 mod registry;
 mod resolve;
 mod startup;
@@ -30,9 +31,11 @@ pub use document::{
 };
 pub use error::ConfigError;
 pub use model::{
-    DescriptorError, InvalidationClass, KeyError, SemanticValidator, SettingDescriptor, SettingKey,
-    SettingPhase, SettingScope, SettingType, SettingValue, TypeViolation, ValueError, ValueKind,
+    DescriptorError, InvalidationClass, KeyError, SemanticValidator, SettingDescriptor,
+    SettingFallback, SettingKey, SettingPhase, SettingScope, SettingType, SettingValue,
+    TypeViolation, ValueError, ValueKind,
 };
+pub use privacy::privacy_descriptors;
 pub use registry::{Registry, RegistryError};
 pub use resolve::{
     ConstraintReason, Constraints, EffectiveConstraint, EffectiveSettings, ResolveError,
