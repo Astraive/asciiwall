@@ -136,6 +136,14 @@ impl Pipe {
         &mut self,
         authenticate: impl FnOnce(HANDLE) -> Result<(), Error>,
     ) -> Result<T, Error> {
+        self.receive_limited(crate::MAX_CONTROL_BYTES, authenticate)
+    }
+
+    pub(crate) fn receive_limited<T: DeserializeOwned>(
+        &mut self,
+        limit: usize,
+        authenticate: impl FnOnce(HANDLE) -> Result<(), Error>,
+    ) -> Result<T, Error> {
         let deadline = Instant::now() + IO_TIMEOUT;
         let mut prefix = [0; 4];
         if self.server {
@@ -146,6 +154,9 @@ impl Pipe {
             self.read_exact(deadline, prefix.as_mut_ptr(), prefix.len())?;
         }
         let len = checked_body_len(prefix)?;
+        if len > limit {
+            return Err(Error::MessageTooLarge);
+        }
         authenticate(self.raw())?;
         self.data.resize(len, 0);
         let buffer = self.data.as_mut_ptr();

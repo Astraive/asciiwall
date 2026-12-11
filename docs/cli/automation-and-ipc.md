@@ -14,7 +14,7 @@ A four-byte unsigned little-endian length prefix frames each JSON body. Control 
 
 ```json
 {
-  "protocol_version": 3,
+  "protocol_version": 4,
   "session_id": "opaque-handshake-session",
   "request_id": "cli-42",
   "generation": 0,
@@ -30,7 +30,7 @@ The display ID is illustrative and local, not a portable hardware identity. A pa
 
 Long-running jobs return a job ID and progress events. Ctrl+C requests cancellation, then exits after bounded cleanup. Repeating a request with the same request ID must not duplicate an import/apply operation inside the controller's bounded deduplication window.
 
-In the Windows draft-3 adapter, the request ID is also the job ID. The initiating connection sends `job.cancel` with its current session, a fresh request ID, generation zero, no expected revision, and `{"request_id":"<active-job-id>"}` as the payload. The receipt and original final outcome are separate. A cancellation that lost to publication yields `not_cancellable`; the original final remains authoritative. If that final arrives with the receipt still outstanding, the client returns it and requires a reconnect. Progress is monotonic and may be coalesced, and silence is governed by an absolute job deadline rather than the per-frame I/O timeout. See the [Windows implementation boundary](../architecture/process-model-and-ipc.md#sec-001-windows-implementation-boundary) for limits and remaining launcher/CLI integration.
+In the Windows draft-4 adapter, the request ID is also the job ID. The initiating connection sends `job.cancel` with its current session, a fresh request ID, generation zero, no expected revision, and `{"request_id":"<active-job-id>"}` as the payload. The receipt and original final outcome are separate. A cancellation that lost to publication yields `not_cancellable`; the original final remains authoritative. If that final arrives with the receipt still outstanding, the client returns it and requires a reconnect. Progress is monotonic and may be coalesced, and silence is governed by an absolute job deadline rather than the per-frame I/O timeout. See the [Windows implementation boundary](../architecture/process-model-and-ipc.md#sec-001-windows-implementation-boundary) for limits and remaining launcher/CLI integration. `frame.attach` is a distinct, owned-host-only session, not a CLI operation.
 
 `succeeded_without_result` retains the committed revision without returning an oversized result. `indeterminate` means publication may have taken effect; read authoritative state before deciding what to do, and do not blindly retry under a different request ID.
 

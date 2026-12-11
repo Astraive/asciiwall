@@ -70,6 +70,7 @@ pub struct ControllerPipe {
     pipe: Pipe,
     principal: Principal,
     journal: HashMap<String, JournalEntry>,
+    retiring_frame: Option<crate::section::FrameRetirement>,
 }
 
 impl ControllerPipe {
@@ -78,11 +79,17 @@ impl ControllerPipe {
         validate_namespace(application)?;
         let principal = Principal::current()?;
         let pipe = Pipe::bind(&principal, application)?;
-        Ok(Self { pipe, principal, journal: HashMap::new() })
+        Ok(Self { pipe, principal, journal: HashMap::new(), retiring_frame: None })
     }
 
     /// Waits up to five seconds for a local client, then accepts only an OS-authenticated hello.
     pub fn accept(&mut self) -> Result<ServerConnection<'_>, Error> {
+        if let Some(retiring) = &self.retiring_frame {
+            if !retiring.wait(Duration::ZERO)? {
+                return Err(Error::TimedOut);
+            }
+            self.retiring_frame = None;
+        }
         self.pipe.accept()?;
         let accepted = (|| {
             let mut peer = None;
@@ -135,6 +142,61 @@ pub struct ServerConnection<'a> {
 }
 
 impl ServerConnection<'_> {
+    pub(crate) fn frame_attach_request(&mut self) -> Result<Envelope, Error> {
+        if self.closed || self.remaining != MAX_REQUESTS_PER_CONNECTION {
+            return Err(Error::Disconnected);
+        }
+        self.frame_receive()
+    }
+
+    pub(crate) fn frame_check_link(&self) -> Result<(), Error> {
+        self.peer.ensure_alive()?;
+        self.controller.pipe.readable()?;
+        Ok(())
+    }
+
+    pub(crate) fn retire_frame_host(
+        &mut self,
+        host: crate::OwnedHost,
+        charge: ascii_runtime::MemoryPermit,
+        timeout: Duration,
+    ) -> Result<(), Error> {
+        self.close();
+        self.controller.retiring_frame = Some(crate::section::FrameRetirement::new(host, charge));
+        if self.controller.retiring_frame.as_ref().expect("retirement was installed").wait(timeout)? {
+            self.controller.retiring_frame = None;
+            Ok(())
+        } else {
+            Err(Error::TimedOut)
+        }
+    }
+
+    pub(crate) fn frame_receive<T: serde::de::DeserializeOwned>(&mut self) -> Result<T, Error> {
+        let controller = &mut *self.controller;
+        controller.pipe.receive_limited(crate::section::FRAME_METADATA_BYTES, |pipe| {
+            self.peer.verify_message(pipe, &controller.principal)
+        })
+    }
+
+    pub(crate) fn frame_send<T: serde::Serialize>(&mut self, value: &T) -> Result<(), Error> {
+        self.peer.ensure_alive()?;
+        self.controller.pipe.send(value)
+    }
+
+    pub(crate) fn frame_peer(&self) -> &PeerIdentity { &self.peer }
+
+    pub(crate) fn frame_session(&self) -> &Session { &self.session }
+
+    pub(crate) fn deny_frames(&mut self, id: &str, reason: Rejection) -> Result<(), Error> {
+        reject(&mut self.controller.pipe, id, reason)?;
+        self.controller.pipe.wait_for_client_at_limit();
+        Ok(())
+    }
+
+    pub(crate) fn accept_frames_request(&mut self, id: &str) -> Result<(), Error> {
+        accepted(&mut self.controller.pipe, id, false)
+    }
+
     /// Services one initial envelope and, if it starts a job, its in-flight control traffic.
     pub fn serve_next(&mut self, handler: &impl Handler) -> Result<(), Error> {
         // The last slot can resolve a late cancellation but cannot start more work.
@@ -411,6 +473,10 @@ impl<'a> Client<'a> {
             return Err(Error::InvalidFrame);
         }
         Ok(Self { pipe: Some(pipe), owner, session })
+    }
+
+    pub(crate) fn into_frame_parts(self) -> Result<(Pipe, &'a ControllerProcess, Session), Error> {
+        Ok((self.pipe.ok_or(Error::Disconnected)?, self.owner, self.session))
     }
 
     #[must_use]
