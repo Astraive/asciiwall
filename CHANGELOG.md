@@ -51,6 +51,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - Report observation policy as blocking only when a feed was otherwise available, preserving truthful unknown/denied feed diagnostics ([PKG-003]).
+- Require click-ripple's pointer-buttons and pointer-position feeds to be declared before preflight; unavailable required feeds block activation while optional feeds retain pass-through behavior ([PKG-003]).
+- Reject package manifest assets whose MIME type or path extension falls outside the explicit v1 data, image, video, font, and ASCII-clip allowlist, including executable native/Wasm/script declarations even when inventory hashes and sizes match; this is metadata policy, not byte-content validation (`[SEC-007]`).
 
 - [COR-009] Continue cache eviction past lock-blocked entries sharing an LRU tick; test identity
   changes for every GPU uniform independently.

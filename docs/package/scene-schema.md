@@ -991,7 +991,7 @@ An unsupported client rejects a package that requires an unknown schema version 
 
 ## Behavior without optional feeds
 
-A pointer/click/window node becomes a transparent pass-through when its feed is unavailable, unless the manifest declared that capability required. A package containing such a node must list its corresponding capability as required or optional. `pointer-force` needs pointer-position; `click-ripple` needs pointer-buttons with usable position; `window-avoid` needs window-rectangles.
+A pointer/click/window node becomes a transparent pass-through when its optional feed is unavailable; an unavailable required feed prevents activation. A package containing such a node must list every capability it consumes as required or optional. `pointer-force` needs pointer-position; `click-ripple` needs pointer-buttons and usable pointer-position; `window-avoid` needs window-rectangles.
 
 Safe global policy can override scene behavior even when a capability exists. Reduced motion, lock, resource caps, and user-disabled observation always win. Nodes do not enable their own sensors.
 
