@@ -71,6 +71,17 @@ mod tests {
             .expect("valid package setting resolves")
     }
 
+    fn assert_package_value(registry: &Registry, name: &str, value: SettingValue) {
+        let expected = value.clone();
+        let key = SettingKey::new(name).unwrap();
+        let resolved = package_resolution(registry, name, value);
+        let resolved = resolved.get(&key).unwrap();
+        assert_eq!(resolved.requested(), &expected);
+        assert_eq!(resolved.effective(), &expected);
+        assert_eq!(resolved.source(), Some(SettingSource::Package));
+        assert_eq!(resolved.constraint_reason(), None);
+    }
+
     #[test]
     fn package_requests_resolve_and_capability_denial_preserves_pointer_click_and_window_requests() {
         let descriptors = descriptors();
@@ -128,8 +139,8 @@ mod tests {
             ("interaction.window.strength", SettingValue::Number(0.0), SettingValue::Number(5.0), SettingValue::Number(-0.01), SettingValue::Number(5.01), SettingValue::Integer(1)),
             ("interaction.window.decay-ms", SettingValue::Integer(0), SettingValue::Integer(3000), SettingValue::Integer(-1), SettingValue::Integer(3001), SettingValue::Number(250.0)),
         ] {
-            package_resolution(&registry, name, lower);
-            package_resolution(&registry, name, upper);
+            assert_package_value(&registry, name, lower);
+            assert_package_value(&registry, name, upper);
             let mut layers = SettingLayers::default();
             let key = SettingKey::new(name).unwrap();
             for invalid in [below, above, wrong_type] {
@@ -146,12 +157,26 @@ mod tests {
     #[test]
     fn enum_requests_are_validated_by_registry_resolution() {
         let registry = Registry::new(descriptors()).expect("valid interaction registry");
-        for (name, valid, invalid) in [
-            ("interaction.pointer.mode", "reveal", "hover"),
-            ("interaction.click.mode", "burst", "double-click"),
-            ("interaction.window.mode", "edge-glow", "enumerate"),
+        for (name, values, invalid) in [
+            (
+                "interaction.pointer.mode",
+                &["none", "attract", "repel", "parallax", "reveal"][..],
+                "hover",
+            ),
+            (
+                "interaction.click.mode",
+                &["none", "ripple", "burst", "reveal", "pulse"][..],
+                "double-click",
+            ),
+            (
+                "interaction.window.mode",
+                &["none", "avoid", "wake", "edge-glow"][..],
+                "enumerate",
+            ),
         ] {
-            package_resolution(&registry, name, SettingValue::text(valid));
+            for valid in values {
+                assert_package_value(&registry, name, SettingValue::text(valid));
+            }
             let mut layers = SettingLayers::default();
             layers.set(
                 SettingSource::Package,
