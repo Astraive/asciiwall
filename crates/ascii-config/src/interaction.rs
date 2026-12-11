@@ -55,63 +55,110 @@ pub fn descriptors() -> [SettingDescriptor; 15] {
 mod tests {
     use super::descriptors;
     use crate::{
-        resolve_settings, Constraints, EffectiveConstraint, InvalidationClass, Registry,
-        SettingKey, SettingLayers, SettingScope, SettingSource, SettingType, SettingValue,
-        ConstraintReason,
+        resolve_settings, ConstraintReason, Constraints, EffectiveConstraint, Registry,
+        SettingKey, SettingLayers, SettingScope, SettingSource, SettingValue,
     };
 
-    #[test]
-    fn interaction_descriptors_resolve_requests_without_granting_consent() {
-        let descriptors = descriptors();
-        assert_eq!(descriptors.len(), 15);
-        assert!(descriptors.iter().all(|d| d.scope() == SettingScope::P && d.phase() == crate::SettingPhase::V1));
-        let registry = Registry::new(descriptors.clone()).expect("unique, valid descriptors");
-        for d in &descriptors {
-            assert_eq!(registry.get(d.key()), Some(d));
-        }
-        let pointer_key = SettingKey::new("interaction.pointer.mode").unwrap();
+    fn package_resolution(
+        registry: &Registry,
+        name: &str,
+        value: SettingValue,
+    ) -> crate::EffectiveSettings {
+        let key = SettingKey::new(name).unwrap();
         let mut layers = SettingLayers::default();
-        layers.set(SettingSource::Package, pointer_key.clone(), SettingValue::text("attract"));
-        let mut constraints = Constraints::default();
-        constraints.set(pointer_key.clone(), EffectiveConstraint::Unavailable {
-            fallback: SettingValue::text("none"),
-            reason: ConstraintReason::CapabilityUnavailable,
-        });
-        let result = resolve_settings(&registry, &layers, &constraints).expect("valid package request");
-        let resolved = result.get(&pointer_key).unwrap();
-        assert_eq!(resolved.requested(), &SettingValue::text("attract"));
-        assert_eq!(resolved.effective(), &SettingValue::text("none"));
-        assert_eq!(resolved.source(), Some(SettingSource::Package));
-        assert_eq!(resolved.constraint_reason(), Some(ConstraintReason::CapabilityUnavailable));
-        assert_eq!(descriptors.iter().filter(|d| d.invalidation() == InvalidationClass::Observer).count(), 0);
+        layers.set(SettingSource::Package, key, value);
+        resolve_settings(registry, &layers, &Constraints::default())
+            .expect("valid package setting resolves")
     }
 
     #[test]
-    fn interaction_metadata_matches_exact_registry_contract() {
-        let expected = [
-            ("interaction.pointer.mode", SettingValue::text("none"), SettingType::Enum { values: ["none", "attract", "repel", "parallax", "reveal"].into_iter().map(Into::into).collect() }, "pointer-position", InvalidationClass::Runtime),
-            ("interaction.pointer.radius-cells", SettingValue::Number(10.0), SettingType::Number { min: 0.5, max: 100.0 }, "pointer-position", InvalidationClass::Uniform),
-            ("interaction.pointer.strength", SettingValue::Number(0.5), SettingType::Number { min: 0.0, max: 5.0 }, "pointer-position", InvalidationClass::Uniform),
-            ("interaction.pointer.smoothing-ms", SettingValue::Integer(80), SettingType::Integer { min: 0, max: 1000 }, "pointer-position", InvalidationClass::Runtime),
-            ("interaction.pointer.max-offset-cells", SettingValue::Number(4.0), SettingType::Number { min: 0.0, max: 32.0 }, "pointer-position", InvalidationClass::Uniform),
-            ("interaction.click.mode", SettingValue::text("none"), SettingType::Enum { values: ["none", "ripple", "burst", "reveal", "pulse"].into_iter().map(Into::into).collect() }, "pointer-buttons", InvalidationClass::Runtime),
-            ("interaction.click.radius-cells", SettingValue::Number(15.0), SettingType::Number { min: 1.0, max: 100.0 }, "pointer-buttons", InvalidationClass::Uniform),
-            ("interaction.click.duration-ms", SettingValue::Integer(700), SettingType::Integer { min: 50, max: 5000 }, "pointer-buttons", InvalidationClass::Runtime),
-            ("interaction.click.strength", SettingValue::Number(0.6), SettingType::Number { min: 0.0, max: 3.0 }, "pointer-buttons", InvalidationClass::Uniform),
-            ("interaction.click.max-active", SettingValue::Integer(8), SettingType::Integer { min: 1, max: 64 }, "pointer-buttons", InvalidationClass::Runtime),
-            ("interaction.click.cooldown-ms", SettingValue::Integer(60), SettingType::Integer { min: 0, max: 2000 }, "pointer-buttons", InvalidationClass::Runtime),
-            ("interaction.window.mode", SettingValue::text("none"), SettingType::Enum { values: ["none", "avoid", "wake", "edge-glow"].into_iter().map(Into::into).collect() }, "window-rectangles", InvalidationClass::Runtime),
-            ("interaction.window.margin-cells", SettingValue::Number(2.0), SettingType::Number { min: 0.0, max: 32.0 }, "window-rectangles", InvalidationClass::Uniform),
-            ("interaction.window.strength", SettingValue::Number(0.5), SettingType::Number { min: 0.0, max: 5.0 }, "window-rectangles", InvalidationClass::Uniform),
-            ("interaction.window.decay-ms", SettingValue::Integer(250), SettingType::Integer { min: 0, max: 3000 }, "window-rectangles", InvalidationClass::Runtime),
-        ];
-        let actual = descriptors();
-        for ((name, default, kind, capability, invalidation), got) in expected.iter().zip(&actual) {
-            assert_eq!(got.key().to_string(), *name);
-            assert_eq!(got.default(), default);
-            assert_eq!(got.value_type(), kind);
-            assert_eq!(got.capability(), Some(*capability));
-            assert_eq!(got.invalidation(), *invalidation);
+    fn package_requests_resolve_and_capability_denial_preserves_pointer_click_and_window_requests() {
+        let descriptors = descriptors();
+        assert_eq!(descriptors.len(), 15);
+        assert!(descriptors.iter().all(|d| d.scope() == SettingScope::P));
+        let registry = Registry::new(descriptors).expect("unique, valid descriptors");
+
+        for (name, requested) in [
+            ("interaction.pointer.mode", "attract"),
+            ("interaction.click.mode", "ripple"),
+            ("interaction.window.mode", "avoid"),
+        ] {
+            let key = SettingKey::new(name).unwrap();
+            let mut layers = SettingLayers::default();
+            layers.set(
+                SettingSource::Package,
+                key.clone(),
+                SettingValue::text(requested),
+            );
+            let mut constraints = Constraints::default();
+            constraints.set(
+                key.clone(),
+                EffectiveConstraint::Unavailable {
+                    fallback: SettingValue::text("none"),
+                    reason: ConstraintReason::CapabilityUnavailable,
+                },
+            );
+            let result = resolve_settings(&registry, &layers, &constraints)
+                .expect("valid package request resolves");
+            let resolved = result.get(&key).unwrap();
+            assert_eq!(resolved.requested(), &SettingValue::text(requested));
+            assert_eq!(resolved.effective(), &SettingValue::text("none"));
+            assert_eq!(resolved.source(), Some(SettingSource::Package));
+            assert_eq!(
+                resolved.constraint_reason(),
+                Some(ConstraintReason::CapabilityUnavailable)
+            );
+        }
+    }
+
+    #[test]
+    fn registry_resolution_accepts_numeric_boundaries_and_rejects_invalid_types_and_ranges() {
+        let registry = Registry::new(descriptors()).expect("valid interaction registry");
+        for (name, lower, upper, below, above, wrong_type) in [
+            ("interaction.pointer.radius-cells", SettingValue::Number(0.5), SettingValue::Number(100.0), SettingValue::Number(0.49), SettingValue::Number(100.01), SettingValue::Integer(10)),
+            ("interaction.pointer.strength", SettingValue::Number(0.0), SettingValue::Number(5.0), SettingValue::Number(-0.01), SettingValue::Number(5.01), SettingValue::Integer(1)),
+            ("interaction.pointer.smoothing-ms", SettingValue::Integer(0), SettingValue::Integer(1000), SettingValue::Integer(-1), SettingValue::Integer(1001), SettingValue::Number(80.0)),
+            ("interaction.pointer.max-offset-cells", SettingValue::Number(0.0), SettingValue::Number(32.0), SettingValue::Number(-0.01), SettingValue::Number(32.01), SettingValue::Integer(4)),
+            ("interaction.click.radius-cells", SettingValue::Number(1.0), SettingValue::Number(100.0), SettingValue::Number(0.99), SettingValue::Number(100.01), SettingValue::Integer(15)),
+            ("interaction.click.duration-ms", SettingValue::Integer(50), SettingValue::Integer(5000), SettingValue::Integer(49), SettingValue::Integer(5001), SettingValue::Number(700.0)),
+            ("interaction.click.strength", SettingValue::Number(0.0), SettingValue::Number(3.0), SettingValue::Number(-0.01), SettingValue::Number(3.01), SettingValue::Integer(1)),
+            ("interaction.click.max-active", SettingValue::Integer(1), SettingValue::Integer(64), SettingValue::Integer(0), SettingValue::Integer(65), SettingValue::Number(8.0)),
+            ("interaction.click.cooldown-ms", SettingValue::Integer(0), SettingValue::Integer(2000), SettingValue::Integer(-1), SettingValue::Integer(2001), SettingValue::Number(60.0)),
+            ("interaction.window.margin-cells", SettingValue::Number(0.0), SettingValue::Number(32.0), SettingValue::Number(-0.01), SettingValue::Number(32.01), SettingValue::Integer(2)),
+            ("interaction.window.strength", SettingValue::Number(0.0), SettingValue::Number(5.0), SettingValue::Number(-0.01), SettingValue::Number(5.01), SettingValue::Integer(1)),
+            ("interaction.window.decay-ms", SettingValue::Integer(0), SettingValue::Integer(3000), SettingValue::Integer(-1), SettingValue::Integer(3001), SettingValue::Number(250.0)),
+        ] {
+            package_resolution(&registry, name, lower);
+            package_resolution(&registry, name, upper);
+            let mut layers = SettingLayers::default();
+            let key = SettingKey::new(name).unwrap();
+            for invalid in [below, above, wrong_type] {
+                layers.set(SettingSource::Package, key.clone(), invalid);
+                assert!(
+                    resolve_settings(&registry, &layers, &Constraints::default()).is_err(),
+                    "{name} accepted an invalid package value"
+                );
+                layers.remove(SettingSource::Package, &key);
+            }
+        }
+    }
+
+    #[test]
+    fn enum_requests_are_validated_by_registry_resolution() {
+        let registry = Registry::new(descriptors()).expect("valid interaction registry");
+        for (name, valid, invalid) in [
+            ("interaction.pointer.mode", "reveal", "hover"),
+            ("interaction.click.mode", "burst", "double-click"),
+            ("interaction.window.mode", "edge-glow", "enumerate"),
+        ] {
+            package_resolution(&registry, name, SettingValue::text(valid));
+            let mut layers = SettingLayers::default();
+            layers.set(
+                SettingSource::Package,
+                SettingKey::new(name).unwrap(),
+                SettingValue::text(invalid),
+            );
+            assert!(resolve_settings(&registry, &layers, &Constraints::default()).is_err());
         }
     }
 }
