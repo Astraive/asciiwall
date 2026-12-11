@@ -23,7 +23,7 @@ pub use supervisor::{RestartDecision, RestartPolicy};
 #[cfg(windows)]
 pub use controller::{AuthorizedScope, Client, ControllerPipe, Handler, Progress, ServerConnection};
 #[cfg(windows)]
-pub use peer::ControllerProcess;
+pub use peer::{ControllerProcess, PeerIdentity};
 #[cfg(windows)]
 pub use windows_job::OwnedHost;
 

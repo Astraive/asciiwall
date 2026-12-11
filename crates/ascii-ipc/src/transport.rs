@@ -237,8 +237,6 @@ mod tests {
 
     #[test]
     fn occupied_pipe_name_fails_closed_without_adopting_the_existing_instance() {
-        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
-
         let name = format!("ascii-ipc-occupied-{}", std::process::id());
         let owner = Principal::current().unwrap();
         let path = owner.pipe_name(&name);
@@ -248,8 +246,13 @@ mod tests {
             CreateNamedPipeW(path.as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
                 PIPE_TYPE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS, 1, 4096, 4096, 0, null())
         }).unwrap();
-        assert!(matches!(Pipe::bind(&owner, &name), Err(Error::Io(err))
-            if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)));
+        // Windows can report the single instance as busy before checking the first-instance flag.
+        // Test that bind returns no usable server, not which failing kernel check ran first.
+        match Pipe::bind(&owner, &name) {
+            Err(Error::Io(_)) => {}
+            Err(error) => panic!("occupied pipe did not fail at Win32 I/O: {error}"),
+            Ok(_) => panic!("bind must not adopt or create a server while the pipe is occupied"),
+        }
         drop(existing);
         assert!(Pipe::bind(&owner, &name).is_ok());
     }

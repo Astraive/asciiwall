@@ -158,12 +158,15 @@ mod windows {
     use std::os::windows::io::{AsHandle, FromRawHandle, OwnedHandle};
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::{sync::mpsc, thread};
 
-    use ascii_ipc::{AuthorizedScope, Client, ControllerPipe, ControllerProcess, Handler, Operation, Outcome, OwnedHost, Progress, Rejection};
+    use ascii_ipc::{AuthorizedScope, Client, ControllerPipe, ControllerProcess, Handler, Operation,
+        Outcome, OwnedHost, PeerIdentity, Progress, Rejection};
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject};
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, GetProcessId, OpenProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject};
     use std::os::windows::io::AsRawHandle;
 
     fn process(id: u32) -> OwnedHandle {
@@ -174,23 +177,40 @@ mod windows {
         unsafe { OwnedHandle::from_raw_handle(raw) }
     }
 
-    struct Counter(u32);
+    struct Counter<'a> {
+        executions: u32,
+        revoked: &'a AtomicBool,
+    }
 
-    impl Handler for Counter {
-        fn authorize(&mut self, operation: Operation, _: &Value) -> Result<AuthorizedScope, Rejection> {
-            match operation {
-                Operation::WallpaperStop if self.0 == 0 => Ok(AuthorizedScope { generation: 12, revision: Some(5) }),
-                Operation::WallpaperStop => Err(Rejection::StaleGeneration),
-                _ => Err(Rejection::Unauthorized),
+    impl Handler for Counter<'_> {
+        fn authorize(&mut self, peer: &PeerIdentity, operation: Operation, payload: &Value) -> Result<(), Rejection> {
+            // SAFETY: The borrowed handle pins the actual peer process for this call.
+            let pid = unsafe { GetProcessId(peer.as_handle().as_raw_handle()) };
+            if pid != std::process::id() || operation != Operation::WallpaperStop
+                || self.revoked.load(Ordering::Acquire)
+            {
+                return Err(Rejection::Unauthorized);
             }
+            if payload.get("display_id").and_then(Value::as_str).is_none() {
+                return Err(Rejection::InvalidPayload);
+            }
+            Ok(())
+        }
+
+        fn resolve_scope(&mut self, operation: Operation, _: &Value) -> Result<AuthorizedScope, Rejection> {
+            assert_eq!(operation, Operation::WallpaperStop);
+            if self.executions != 0 {
+                return Err(Rejection::StaleGeneration);
+            }
+            Ok(AuthorizedScope { generation: 12, revision: Some(5) })
         }
 
         fn execute(&mut self, operation: Operation, _: &Envelope, progress: &mut Progress<'_>) -> Outcome {
             assert_eq!(operation, Operation::WallpaperStop);
-            self.0 += 1;
+            self.executions += 1;
             for percent in 0..16 { progress.report(percent).unwrap(); }
             assert!(matches!(progress.report(16), Err(Error::InvalidProgress)));
-            Outcome::Succeeded { revision: Some(6), result: json!(self.0) }
+            Outcome::Succeeded { revision: Some(6), result: json!(self.executions) }
         }
     }
 
@@ -201,9 +221,11 @@ mod windows {
         assert!(ControllerPipe::bind(&namespace).is_err());
         let owner = ControllerProcess::from_handle(process(std::process::id())).unwrap();
         let (disconnected, reconnect) = mpsc::sync_channel(1);
+        let revoked = AtomicBool::new(false);
         thread::scope(|scope| {
+            let revocation_policy = &revoked;
             let server = scope.spawn(move || {
-                let mut handler = Counter(0);
+                let mut handler = Counter { executions: 0, revoked: revocation_policy };
                 {
                     let mut conn = controller.accept().unwrap();
                     for _ in 0..6 { conn.serve_next(&mut handler).unwrap(); }
@@ -212,10 +234,10 @@ mod windows {
                 disconnected.send(()).unwrap();
                 {
                     let mut conn = controller.accept().unwrap();
-                    for _ in 0..3 { conn.serve_next(&mut handler).unwrap(); }
+                    for _ in 0..4 { conn.serve_next(&mut handler).unwrap(); }
                     assert!(conn.serve_next(&mut handler).is_err());
                 }
-                handler.0
+                handler.executions
             });
             let mut client = Client::connect(&namespace, &owner).unwrap();
             let mut request = client.session().request("request-1".into(), 12, Operation::WallpaperStop, Some(5), json!({"display_id":"synthetic"}));
@@ -242,6 +264,9 @@ mod windows {
             let mut client = Client::connect(&namespace, &owner).unwrap();
             assert_ne!(request.session_id, client.session().id());
             request.session_id = client.session().id().into();
+            revoked.store(true, Ordering::Release);
+            assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Err(Rejection::Unauthorized));
+            revoked.store(false, Ordering::Release);
             assert_eq!(client.execute(&request, |_| unreachable!()).unwrap(), Ok(first));
             // The applied Stop retired this assignment. Only the identical authorized request
             // can replay; a changed payload or new ID must not execute via the replay path.
