@@ -1859,3 +1859,100 @@ fn synthetic_motion_and_scene_change_metrics_match_retained_evidence() {
         println!("CNV-006 evidence metrics={metric:?}");
     }
 }
+
+#[test]
+fn moving_sequence_and_cut_compare_with_independent_off_oracle() {
+    // Cell-constant linear samples make the reference box average exactly the byte value / 255.
+    // The seven motion frames revisit earlier positions, then the cut is held for three frames.
+    let shifts = [0_usize, 1, 2, 3, 2, 1, 0];
+    let mut images = Vec::new();
+    for shift in shifts {
+        images.push(
+            (0..36)
+                .flat_map(|y| {
+                    (0..32).map(move |x| (20 + (x / 8 * 24 + shift * 9 + y / 12 * 7) % 200) as u8)
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    let cut: Vec<u8> = (0..36)
+        .flat_map(|y| (0..32).map(move |x| if (x / 8 + y / 12) % 2 == 0 { 35 } else { 220 }))
+        .collect();
+    images.extend([cut.clone(), cut.clone(), cut]);
+
+    let mut hash = Sha256::new();
+    hash.update(b"CNV-006-sequence-v1\0");
+    for image in &images {
+        hash.update(image);
+    }
+    let fixture_hash = format!("{:x}", hash.finalize());
+    let settings_hash = format!(
+        "{:x}",
+        Sha256::digest(b"CNV-006-sequence-settings-v1;gray8=linear;surface=32x36;cell=8x12;box;white-on-black;ordered=bayer8:23;diffusion=floyd-steinberg:ltr;shifts=0,1,2,3,2,1,0;cut=checker35,220x3")
+    );
+    assert_eq!(fixture_hash, "00a2ab47285238b7bf5ed77cf89389a44ff41972716bcc5dad03ad99417f1ba3");
+    assert_eq!(settings_hash, "196620745f151380e8f6c451bbc40f62354b060918d5871d0619f66ad8af1e8c");
+
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    // Independent scalar nearest-coverage oracle for the undithered baseline. It uses the
+    // fixture's constant cell values rather than the production sampler or matcher.
+    let oracle = |image: &[u8]| -> Vec<u32> {
+        (0..12)
+            .map(|index| {
+                let sample = image[(index / 4) * 12 * 32 + (index % 4) * 8];
+                let target = f64::from(f32::from(sample) / 255.0);
+                let (position, _) = table.glyphs().iter().enumerate().min_by(|(_, a), (_, b)| {
+                    let da = (f64::from(a.mean_coverage()) - target).abs();
+                    let db = (f64::from(b.mean_coverage()) - target).abs();
+                    da.total_cmp(&db)
+                        .then_with(|| a.glyph_index().cmp(&b.glyph_index()))
+                        .then_with(|| (a.character() as u32).cmp(&(b.character() as u32)))
+                }).expect("fixture contains glyphs");
+                position as u32
+            })
+            .collect()
+    };
+    let convert = |image: &[u8], mode| {
+        let configured = settings(&table, &cancellation, GridSizing::fixed_pixel_surface(32, 36),
+            LinearRgb::WHITE, LinearRgb::BLACK).with_dither(mode);
+        convert_density_detailed(linear_gray_raster(image, 32, 36, 32), &table, &configured,
+            &budget(), unlimited_raster_resources()).expect("sequence frame converts")
+            .frame().cells().iter().map(|cell| cell.glyph()).collect::<Vec<_>>()
+    };
+    let baseline: Vec<Vec<u32>> = images.iter().map(|image| oracle(image)).collect();
+    let modes = [
+        DitherMode::Off,
+        DitherMode::Ordered { pattern: OrderedPattern::Bayer8, seed: 23 },
+        DitherMode::ErrorDiffusion { kernel: ErrorDiffusionKernel::FloydSteinberg },
+    ];
+    println!("CNV-006 sequence fixture_sha256={fixture_hash} settings_sha256={settings_hash} glyph_table_fingerprint_sha256={:x}", Sha256::digest(table.fingerprint()));
+    for mode in modes {
+        let frames: Vec<Vec<u32>> = images.iter().map(|image| convert(image, mode)).collect();
+        if mode == DitherMode::Off {
+            assert_eq!(frames, baseline, "undithered output must match scalar oracle");
+        }
+        // Changed-glyph rate is a temporal activity proxy, not a perceptual flicker score.
+        let changes = |a: &[u32], b: &[u32]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+        let motion_changes: usize = frames[..7].windows(2).map(|pair| changes(&pair[0], &pair[1])).sum();
+        let baseline_changes: usize = baseline[..7].windows(2).map(|pair| changes(&pair[0], &pair[1])).sum();
+        let reversals: usize = frames[..7].windows(3).map(|three| {
+            three[0].iter().zip(&three[1]).zip(&three[2])
+                .filter(|((a, b), c)| a == c && a != b).count()
+        }).sum();
+        let tone_mae = images.iter().zip(&frames).map(|(image, frame)| {
+            frame.iter().enumerate().map(|(index, glyph)| {
+                let target = f64::from(image[(index / 4) * 12 * 32 + (index % 4) * 8]) / 255.0;
+                (target - f64::from(table.glyphs()[*glyph as usize].mean_coverage())).abs()
+            }).sum::<f64>()
+        }).sum::<f64>() / (images.len() * 12) as f64;
+        let delta_vs_off: usize = frames.iter().zip(&baseline).map(|(a, b)| changes(a, b)).sum();
+        let isolated_cut = convert(&images[7], mode);
+        let cut_mismatches: Vec<usize> = frames[7..].iter().map(|frame| changes(frame, &isolated_cut)).collect();
+        assert_eq!(cut_mismatches, [0, 0, 0], "cut must not inherit prior frames");
+        assert_eq!(frames[0], frames[6], "revisited source must retain its phase");
+        assert_eq!(frames[1], frames[5], "revisited source must retain its phase");
+        assert_eq!(frames[2], frames[4], "revisited source must retain its phase");
+        println!("CNV-006 sequence mode={mode:?} tone_mae={tone_mae} motion_changes={motion_changes}/72 off_motion_changes={baseline_changes}/72 reversal_cells={reversals}/60 delta_vs_off={delta_vs_off}/120 cut_transition_changes={} cut_mismatches={cut_mismatches:?}", changes(&frames[6], &frames[7]));
+    }
+}

@@ -151,6 +151,23 @@ here. Zero carryover reflects frame-independent conversion, not perceptual lag o
 quality guarantee. The small, synthetic comparison is evidence for the tested inputs only; it does
 not claim still-image gains improve video or that dithering improves arbitrary scenes.
 
+An additional sequence regression, `moving_sequence_and_cut_compare_with_independent_off_oracle`,
+generates seven cell-constant moving-gradient frames at shifts `0,1,2,3,2,1,0`, then three
+identical checker-cut frames. It independently computes the undithered nearest-coverage baseline
+from the source cell values and measured glyph coverages, and compares that oracle to actual
+undithered output. For each mode it reports mean tone error, motion changes over 72 cell
+transitions, three-frame glyph reversals over 60 opportunities, differences from the undithered
+baseline, cut-transition changes, and cut-frame mismatches against an isolated conversion.
+Revisited frames and all three cut frames are checked for deterministic output. These activity and
+frame-independence proxies are not perceptual flicker or playback latency measurements.
+
+The generated fixture SHA-256 is
+`00a2ab47285238b7bf5ed77cf89389a44ff41972716bcc5dad03ad99417f1ba3` and settings SHA-256 is
+`196620745f151380e8f6c451bbc40f62354b060918d5871d0619f66ad8af1e8c`; the test also prints a hash
+of the glyph-table fingerprint. Run `cargo test --locked -p ascii-convert --test density_matcher
+moving_sequence_and_cut_compare_with_independent_off_oracle -- --nocapture` to collect metrics;
+this new sequence has not yet been verified in the target environment.
+
 ## Filtering and edges
 
 Area/box sampling is a practical baseline for shrink-heavy conversion. Compare alternatives with thin
