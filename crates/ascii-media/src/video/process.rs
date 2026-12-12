@@ -369,7 +369,6 @@ impl Worker {
         cancel: &CancellationToken,
         ready: &OwnedHandle,
         deny_commit: bool,
-        access_probe: Option<(&Path, u16)>,
     ) -> Result<(Self, OwnedHandle), Error> {
         let exe = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
         let app_container = AppContainer::create()?;
@@ -379,34 +378,64 @@ impl Worker {
         let event = worker.duplicate_into(ready, windows_sys::Win32::System::Threading::EVENT_MODIFY_STATE)?;
         let mut message = [0; 16];
         message[..8].copy_from_slice(&event.to_le_bytes());
-        let probe_value = access_probe.map_or_else(
-            || if deny_commit { memory_limit as u64 } else { 0 },
-            |_| u64::MAX,
-        );
-        message[8..].copy_from_slice(&probe_value.to_le_bytes());
+        message[8..].copy_from_slice(&(if deny_commit { memory_limit as u64 } else { 0 }).to_le_bytes());
         worker.request(&message, cancel)?;
-
-        if let Some((path, port)) = access_probe {
-            if port == 0 {
-                return Err(UNAVAILABLE);
-            }
-            let path: Vec<_> = path.as_os_str().encode_wide().collect();
-            let payload_bytes = path.len().checked_mul(2).ok_or(Error::SizeOverflow)?;
-            let payload_len = payload_bytes.checked_add(6).ok_or(Error::SizeOverflow)?;
-            if path.is_empty() || payload_len > PIPE_BYTES as usize - message.len() {
-                return Err(Error::SizeOverflow);
-            }
-            let mut payload = Vec::new();
-            payload.try_reserve_exact(payload_len).map_err(|_| Error::AllocationFailed)?;
-            payload.extend_from_slice(&port.to_le_bytes());
-            payload.extend_from_slice(&(path.len() as u32).to_le_bytes());
-            for unit in path {
-                payload.extend_from_slice(&unit.to_le_bytes());
-            }
-            worker.request(&payload, cancel)?;
-        }
         let process = duplicate(&worker.process, 0, DUPLICATE_SAME_ACCESS)?;
         Ok((worker, process))
+    }
+
+    #[cfg(all(test, feature = "worker-boundary-probe"))]
+    pub(super) fn launch_access_probe(
+        snapshot: &Snapshot,
+        memory_limit: usize,
+        cancel: &CancellationToken,
+        path: &Path,
+        port: u16,
+    ) -> Result<(Self, OwnedHandle, u8), Error> {
+        const HEADER: usize = 14;
+        if path.as_os_str().len() > PIPE_BYTES as usize {
+            return Err(Error::SizeOverflow);
+        }
+        let wide: Vec<_> = path.as_os_str().encode_wide().collect();
+        let payload_len = wide.len().checked_mul(2).and_then(|n| n.checked_add(HEADER))
+            .ok_or(Error::SizeOverflow)?;
+        if !path.is_absolute() || port == 0 || wide.is_empty()
+            || wide.contains(&0) || payload_len > PIPE_BYTES as usize
+        {
+            return Err(UNAVAILABLE);
+        }
+        let exe = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
+        let dir = exe.parent().ok_or(UNAVAILABLE)?;
+        let worker_exe = dir.join(WORKER_EXE);
+        for name in [WORKER_EXE].into_iter().chain(LIBRARIES) {
+            let file = std::fs::symlink_metadata(dir.join(name)).map_err(|_| UNAVAILABLE)?;
+            if !file.is_file() || file.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(UNAVAILABLE);
+            }
+        }
+        let app_container = AppContainer::create()?;
+        let (pipe, nonce) = worker_pipe(&app_container)?;
+        let command = format!("{WORKER_EXE} {nonce:032x} {} --boundary-probe", std::process::id());
+        let mut environment = worker_environment(None)?;
+        let mut worker = Self::spawn(
+            &worker_exe, pipe, memory_limit, &command, &mut environment, &app_container,
+        )?;
+        worker.bootstrap(snapshot, cancel)?;
+        let mut payload = Vec::new();
+        payload.try_reserve_exact(payload_len).map_err(|_| Error::AllocationFailed)?;
+        payload.extend_from_slice(&[0; 8]);
+        payload.extend_from_slice(&port.to_le_bytes());
+        payload.extend_from_slice(&(wide.len() as u32).to_le_bytes());
+        for unit in wide {
+            payload.extend_from_slice(&unit.to_le_bytes());
+        }
+        // The leading handle slot is reserved and must remain zero; probe mode needs no
+        // controller handle and cannot signal or access the parent through this protocol.
+        worker.request(&payload, cancel)?;
+        let process = duplicate(&worker.process, 0, DUPLICATE_SAME_ACCESS)?;
+        let mut result = [0];
+        worker.read(&mut result, cancel)?;
+        Ok((worker, process, result[0]))
     }
 
     #[cfg(test)]
@@ -828,8 +857,10 @@ fn worker_pipe(app_container: &AppContainer) -> Result<(OwnedHandle, u128), Erro
     let wide = pipe_name(nonce);
     let mut security = app_container.pipe_security()?;
     let attributes = security.attributes();
-    // The host-namespace broker is reachable across the trust boundary; its DACL is restricted
-    // to this logon SID and the exact package SID, and remote pipe clients are rejected.
+    // The host-namespace broker's DACL allows the current logon SID and exact package SID;
+    // these allow ACEs are a union, so a same-logon peer can connect. Bootstrap rejects a
+    // mismatched client PID before sending data, but a peer can still consume this instance
+    // and deny startup. Remote pipe clients are rejected.
     // SAFETY: the pipe name and security descriptor remain live through creation; the handle
     // is non-inheritable and this process keeps the only server-side copy.
     let pipe = own_at(unsafe { CreateNamedPipeW(wide.as_ptr(),
@@ -999,14 +1030,35 @@ mod tests {
         assert_eq!(unsafe { WaitForSingleObject(raw(&process), 0) }, WAIT_OBJECT_0);
     }
     #[test]
-    #[ignore = "Windows native AppContainer pipe ACL probe; run explicitly on a supported Windows host"]
-    fn boundary_contract_worker_pipe_denies_nonpackage_client() {
+    #[ignore = "Windows native AppContainer pipe peer-authentication probe; run on a supported host"]
+    fn boundary_contract_worker_pipe_rejects_same_logon_peer_before_bootstrap_data() {
+        let exe = std::env::current_exe().unwrap();
         let app_container = AppContainer::create().unwrap();
-        let (_pipe, nonce) = worker_pipe(&app_container).unwrap();
-        assert!(
-            connect_to_parent(nonce, std::process::id()).is_err(),
-            "a full-trust process outside the worker AppContainer must not open its private pipe"
-        );
+        let (pipe, nonce) = worker_pipe(&app_container).unwrap();
+        let mut environment = worker_environment(None).unwrap();
+        let mut worker = Worker::spawn(
+            &exe,
+            pipe,
+            CAP,
+            EARLY_EXIT,
+            &mut environment,
+            &app_container,
+        ).unwrap();
+        let client = connect_to_parent(nonce, std::process::id()).unwrap();
+        assert_eq!(bootstrap(&mut worker, &snapshot()), Err(Error::PermissionDenied));
+        let mut available = 1;
+        // SAFETY: the connected client handle is owned by this test and the output slot is valid.
+        assert_ne!(unsafe {
+            windows_sys::Win32::System::Pipes::PeekNamedPipe(
+                client.as_raw_handle(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                &mut available,
+                ptr::null_mut(),
+            )
+        }, 0);
+        assert_eq!(available, 0, "the untrusted peer received bootstrap bytes");
     }
     #[test]
     #[ignore = "requires an AppContainer-readable test executable; run explicitly on a staged Windows host"]

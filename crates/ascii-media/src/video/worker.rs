@@ -5,6 +5,14 @@ use std::{
     ptr,
     slice,
 };
+#[cfg(feature = "worker-boundary-probe")]
+use std::{
+    ffi::OsString,
+    net::{Ipv4Addr, TcpStream},
+    os::windows::ffi::OsStringExt,
+    process::Command,
+    time::Duration,
+};
 
 use ascii_core::{ColorPrimaries, Error, TransferFunction, UnsupportedReason};
 use ffmpeg_sys_next as av;
@@ -38,7 +46,16 @@ const COLOR: Error = Error::Unsupported(UnsupportedReason::ColorDescription);
 /// private connection and duplicates its published, immutable section into this process.
 #[doc(hidden)]
 pub unsafe fn run_worker() -> i32 {
-    let Some((nonce, parent)) = launch_args() else { return startup_failure(WORKER_EXIT_ARGUMENTS) };
+    #[cfg(feature = "worker-boundary-probe")]
+    if is_probe_sentinel() {
+        std::thread::sleep(Duration::from_secs(3));
+        return 0;
+    }
+    let Some((nonce, parent, mode)) = launch_args() else {
+        return startup_failure(WORKER_EXIT_ARGUMENTS);
+    };
+    #[cfg(not(feature = "worker-boundary-probe"))]
+    let _ = mode;
     let pipe = match connect_to_parent_with_status(nonce, parent) {
         Ok(pipe) => pipe,
         Err(PipeConnectFailure::Win32(code)) => {
@@ -63,11 +80,108 @@ pub unsafe fn run_worker() -> i32 {
             return startup_failure(WORKER_EXIT_SNAPSHOT);
         }
     };
-    if let Err(error) = run_session(snapshot, &pipe, &pipe, #[cfg(test)] None) {
+    #[cfg(feature = "worker-boundary-probe")]
+    if mode == LaunchMode::BoundaryProbe {
+        let result = run_boundary_access_probe(&pipe);
+        match result {
+            Ok(mask) => {
+                let _ = (&pipe).write_all(&[mask]);
+                return 0;
+            }
+            Err(error) => {
+                let _ = (&pipe).write_all(&[encode_error(error)]);
+                return startup_failure(WORKER_EXIT_SESSION);
+            }
+        }
+    }
+    let _snapshot = snapshot;
+    if let Err(error) = run_session(_snapshot, &pipe, &pipe, #[cfg(test)] None) {
         let _ = (&pipe).write_all(&[encode_error(error)]);
         return startup_failure(WORKER_EXIT_SESSION);
     }
     0
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LaunchMode {
+    Decoder,
+    #[cfg(feature = "worker-boundary-probe")]
+    BoundaryProbe,
+}
+
+fn launch_args() -> Option<(u128, u32, LaunchMode)> {
+    let mut args = std::env::args_os().skip(1);
+    let nonce = u128::from_str_radix(args.next()?.to_str()?, 16).ok()?;
+    let parent = args.next()?.to_str()?.parse().ok()?;
+    let mode = match args.next() {
+        None => LaunchMode::Decoder,
+        #[cfg(feature = "worker-boundary-probe")]
+        Some(arg) if arg == "--boundary-probe" => LaunchMode::BoundaryProbe,
+        _ => return None,
+    };
+    args.next().is_none().then_some((nonce, parent, mode))
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn is_probe_sentinel() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    args.next().as_deref() == Some(std::ffi::OsStr::new("--worker-test-child-sentinel"))
+        && args.next().is_none()
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn run_boundary_access_probe(mut pipe: impl Read) -> Result<u8, Error> {
+    const HEADER: usize = 14;
+    const MAX_UNITS: usize = (4096 - HEADER) / 2;
+    let mut header = [0u8; HEADER];
+    pipe.read_exact(&mut header).map_err(|_| UNAVAILABLE)?;
+    if header[..8].iter().any(|byte| *byte != 0) {
+        return Err(UNAVAILABLE);
+    }
+    let port = u16::from_le_bytes(header[8..10].try_into().map_err(|_| UNAVAILABLE)?);
+    let units = u32::from_le_bytes(header[10..14].try_into().map_err(|_| UNAVAILABLE)?) as usize;
+    if port == 0 || units == 0 || units > MAX_UNITS {
+        return Err(UNAVAILABLE);
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(units * 2).map_err(|_| Error::AllocationFailed)?;
+    bytes.resize(units * 2, 0);
+    pipe.read_exact(&mut bytes).map_err(|_| UNAVAILABLE)?;
+    let wide: Vec<u16> = bytes.chunks_exact(2)
+        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+        .collect();
+    if wide.contains(&0) { return Err(UNAVAILABLE); }
+    let path = std::path::PathBuf::from(OsString::from_wide(&wide));
+    if !path.is_absolute() { return Err(UNAVAILABLE); }
+
+    let mut denied = 0u8;
+    if matches!(std::fs::File::open(&path), Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied) {
+        denied |= 1;
+    }
+    if matches!(std::fs::OpenOptions::new().write(true).open(&path),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
+    {
+        denied |= 2;
+    }
+    let address = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    if matches!(TcpStream::connect_timeout(&address, Duration::from_millis(500)),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
+    {
+        denied |= 4;
+    }
+    let executable = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
+    match Command::new(executable).arg("--worker-test-child-sentinel").spawn() {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => denied |= 8,
+        Err(_) => {}
+        Ok(mut child) => {
+            // Only this probe executable is spawned. Its sentinel mode is bounded and
+            // immediately killed/reaped if process creation is permitted.
+            if child.kill().is_err() || child.wait().is_err() {
+                return Err(UNAVAILABLE);
+            }
+        }
+    }
+    Ok(denied)
 }
 
 fn startup_failure(stage: u32) -> i32 {

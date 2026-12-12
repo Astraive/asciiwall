@@ -1,13 +1,9 @@
 use std::{
     fs::{self, OpenOptions},
-    io::{Cursor, Read, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
-    os::windows::{
-        ffi::OsStringExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    },
-    path::{Path, PathBuf},
-    process::Command,
+    io::{Cursor, Write},
+    net::{Ipv4Addr, TcpListener},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    path::PathBuf,
     ptr,
     sync::atomic::{AtomicU64, Ordering},
     thread,
@@ -103,28 +99,66 @@ fn open_probe(
     token: &CancellationToken,
     deny_commit: bool,
 ) -> (VideoDecoder, OwnedHandle, OwnedHandle) {
-    open_probe_mode(limits, token, deny_commit, None)
-}
-
-fn open_probe_mode(
-    limits: &VideoDecodeLimits,
-    token: &CancellationToken,
-    deny_commit: bool,
-    access_probe: Option<(&Path, u16)>,
-) -> (VideoDecoder, OwnedHandle, OwnedHandle) {
     // SAFETY: an unnamed manual-reset event created solely for this test.
     let ready = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
     assert!(!ready.is_null());
     let ready = unsafe { OwnedHandle::from_raw_handle(ready) };
     let mut process = None;
     let decoder = VideoDecoder::open_with(&mut fixture(), limits, token, |snapshot, cap, cancel| {
-        let (worker, handle) =
-            Worker::launch_probe(snapshot, cap, cancel, &ready, deny_commit, access_probe)?;
+        let (worker, handle) = Worker::launch_probe(snapshot, cap, cancel, &ready, deny_commit)?;
         process = Some(handle);
         Ok(worker)
     }).unwrap();
     (decoder, ready, process.unwrap())
 }
+#[test]
+#[ignore = "Windows native AppContainer probe; requires the staged worker built with worker-boundary-probe"]
+#[cfg(feature = "worker-boundary-probe")]
+fn boundary_contract_appcontainer_denies_user_file_loopback_and_child_process() {
+    let sentinel = SentinelFile::create();
+    let before = fs::read(&sentinel.0).unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let token = CancellationToken::new();
+    let limits = limits();
+    let mut probe_worker = None;
+    let mut process = None;
+    let mut observed = None;
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+    let opened = thread::scope(|scope| {
+        let watchdog_token = token.clone();
+        scope.spawn(move || {
+            if finished_rx.recv_timeout(Duration::from_millis(u64::from(TIMEOUT_MS))).is_err() {
+                watchdog_token.cancel();
+            }
+        });
+        let opened = VideoDecoder::open_with(&mut fixture(), &limits, &token, |snapshot, cap, cancel| {
+            let (worker, process_handle, denied) =
+                Worker::launch_access_probe(snapshot, cap, cancel, &sentinel.0, port)?;
+            probe_worker = Some(worker);
+            process = Some(process_handle);
+            observed = Some(denied);
+            Err(UNAVAILABLE)
+        });
+        let _ = finished_tx.send(());
+        opened
+    });
+    assert_eq!(opened.err(), Some(UNAVAILABLE), "probe must not open a decoder");
+    assert_eq!(
+        observed,
+        Some(0x0f),
+        "worker must observe actual access denials for file read/write, loopback, and child creation"
+    );
+    drop(probe_worker);
+    assert_reaped(&process.unwrap(), &limits);
+    assert_eq!(fs::read(&sentinel.0).unwrap(), before);
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "the worker connected to a controller-owned loopback sentinel"
+    );
+}
+
 
 fn wait(handle: &OwnedHandle, milliseconds: u32) -> u32 {
     // SAFETY: the owned event or process stays open for the duration of the wait.
@@ -191,60 +225,14 @@ fn private_job_commit_denial() -> Error {
     error
 }
 
-#[test]
-#[ignore = "Windows native AppContainer probe; requires an AppContainer-readable test binary and FFmpeg runtime"]
-fn boundary_contract_appcontainer_denies_user_file_loopback_and_child_process() {
-    let sentinel = SentinelFile::create();
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let token = CancellationToken::new();
-    let limits = limits();
-    let (mut decoder, ready, process) =
-        open_probe_mode(&limits, &token, false, Some((&sentinel.0, port)));
-
-    let result = decoder.next_frame(&token).err();
-    assert_eq!(wait(&ready, 0), WAIT_OBJECT_0, "worker did not complete each denial attempt");
-    assert_eq!(
-        result,
-        Some(Error::PermissionDenied),
-        "the AppContainer must deny reading and writing a user sentinel, loopback access, and child creation"
-    );
-    drop(decoder);
-    assert_reaped(&process, &limits);
-    assert_eq!(fs::read(&sentinel.0).unwrap(), ACCESS_SENTINEL_BYTES);
-    assert!(
-        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
-        "the worker connected to a controller-owned loopback sentinel"
-    );
-}
 
 pub(super) struct CodecProbe {
     ready: OwnedHandle,
     cap: usize,
-    access: Option<AccessProbe>,
-}
-
-struct AccessProbe {
-    path: PathBuf,
-    port: u16,
 }
 
 impl CodecProbe {
     pub(super) fn enter(&self) -> Result<(), Error> {
-        if let Some(access) = &self.access {
-            let read_denied = file_read_is_denied(&access.path);
-            let write_denied = file_write_is_denied(&access.path);
-            let network_denied = loopback_is_denied(access.port);
-            let child_denied = child_process_is_denied();
-            let denied = read_denied && write_denied && network_denied && child_denied;
-            // SAFETY: this event was duplicated only from this test's own parent.
-            if unsafe { SetEvent(self.ready.as_raw_handle()) } == 0 {
-                return Err(UNAVAILABLE);
-            }
-            return Err(if denied { Error::PermissionDenied } else { UNAVAILABLE });
-        }
-
         // This is called synchronously by FFmpeg while its first frame allocation is in flight.
         if self.cap == 0 {
             // SAFETY: only the test-owned event is signaled. Waiting on our own process
@@ -277,59 +265,6 @@ impl CodecProbe {
         Err(UNAVAILABLE)
     }
 }
-
-fn file_read_is_denied(path: &Path) -> bool {
-    match std::fs::File::open(path) {
-        Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
-        Ok(mut file) => {
-            let mut byte = [0];
-            matches!(
-                file.read_exact(&mut byte),
-                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
-            )
-        }
-    }
-}
-
-fn file_write_is_denied(path: &Path) -> bool {
-    match OpenOptions::new().write(true).open(path) {
-        Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
-        Ok(mut file) => {
-            matches!(
-                file.write_all(b"x"),
-                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
-            )
-        }
-    }
-}
-
-fn loopback_is_denied(port: u16) -> bool {
-    let address = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    matches!(
-        TcpStream::connect_timeout(&address, Duration::from_millis(500)),
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
-    )
-}
-
-fn child_process_is_denied() -> bool {
-    let Ok(executable) = std::env::current_exe() else {
-        return false;
-    };
-    match Command::new(executable)
-        .args(["--ignored", "--exact", "video::tests::nested_process_sentinel_child"])
-        .spawn()
-    {
-        Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
-        Ok(mut child) => {
-            // Only our own test sentinel can be created. Always terminate/reap it here if
-            // the policy unexpectedly permits process creation.
-            let _ = child.kill();
-            let _ = child.wait();
-            false
-        }
-    }
-}
-
 #[test]
 #[ignore = "launched by the test-owned capped worker process"]
 fn codec_probe_child() {
@@ -342,30 +277,11 @@ fn codec_probe_child() {
     // SAFETY: the probe launcher supplies its immutable read-only snapshot and private job.
     let snapshot = unsafe { receive_snapshot(&pipe) }.unwrap();
     let (ready, cap) = receive_probe(&pipe).unwrap();
-    let access = if cap == usize::MAX {
-        const MAX_PATH_UNITS: usize = (4096 - 16 - 6) / 2;
-        let mut header = [0; 6];
-        (&pipe).read_exact(&mut header).unwrap();
-        let port = u16::from_le_bytes(header[..2].try_into().unwrap());
-        let units = u32::from_le_bytes(header[2..].try_into().unwrap()) as usize;
-        assert!(port != 0 && units != 0 && units <= MAX_PATH_UNITS);
-        let mut bytes = vec![0; units * 2];
-        (&pipe).read_exact(&mut bytes).unwrap();
-        let wide: Vec<_> = bytes.chunks_exact(2)
-            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
-            .collect();
-        let path = PathBuf::from(std::ffi::OsString::from_wide(&wide));
-        assert!(path.is_absolute());
-        Some(AccessProbe { path, port })
-    } else {
-        None
-    };
-    let probe = CodecProbe { ready, cap, access };
+    let probe = CodecProbe { ready, cap };
     if let Err(error) = run_session(snapshot, &pipe, &pipe, Some(probe)) {
         (&pipe).write_all(&[encode_error(error)]).unwrap();
     }
 }
 
-#[test]
-#[ignore = "only started by the AppContainer child-process denial probe"]
-fn nested_process_sentinel_child() {}
+
+
