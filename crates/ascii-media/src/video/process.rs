@@ -1683,6 +1683,14 @@ mod tests {
         )
         .unwrap();
         let client = connect_to_parent(nonce, std::process::id()).unwrap();
+        // The first same-logon client occupies the sole instance even though bootstrap
+        // will reject its PID. A second client cannot reach the worker's server.
+        assert!(matches!(
+            connect_to_parent_with_status(nonce, std::process::id()),
+            Err(PipeConnectFailure::Win32(
+                windows_sys::Win32::Foundation::ERROR_PIPE_BUSY
+            ))
+        ));
         assert_eq!(
             bootstrap(&mut worker, &snapshot()),
             Err(Error::PermissionDenied)
