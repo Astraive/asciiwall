@@ -369,6 +369,48 @@ fn reserved_animation_frame_flags_are_malformed() {
 }
 
 #[test]
+fn animated_webp_frame_geometry_must_fit_canvas_and_match_bitstream() {
+    let fixture = animated_lossy_alpha_fixture(0);
+    // ANMF starts after the RIFF, VP8X, and ANIM headers and payloads.
+    let frame = 12 + 18 + 14 + 8;
+    for (offset, value) in [
+        (0, 1), // x = 2; frame extends beyond the 3-pixel canvas.
+        (3, 1), // y = 2; frame extends beyond the 2-pixel canvas.
+        (6, 1), // Advertise width 2 while the VP8 header says 3.
+        (9, 0), // Advertise height 1 while the VP8 header says 2.
+        (2, 0xff), // Large x coordinate must not wrap into the canvas.
+        (8, 0xff), // Large frame width must not wrap.
+    ] {
+        let mut invalid = fixture.clone();
+        invalid[frame + offset] = value;
+        assert!(matches!(
+            decode(&invalid),
+            Err(Error::Malformed(MalformedReason::InvalidEncodedData))
+        ));
+    }
+}
+
+#[test]
+fn extended_webp_reserved_header_bits_are_malformed() {
+    let fixture = animated_lossy_alpha_fixture(0);
+    for (offset, value) in [(0, 0x80), (0, 0x40), (0, 0x01), (1, 1), (2, 1), (3, 1)] {
+        let mut invalid = fixture.clone();
+        invalid[20 + offset] |= value;
+        assert!(matches!(
+            decode(&invalid),
+            Err(Error::Malformed(MalformedReason::InvalidEncodedData))
+        ));
+    }
+    let lossy = bytes_from_hex(WEBP_LOSSY_RGB_HEX);
+    let canvas = *b"\0\0\0\0\x02\0\0\x01\0\0";
+    for (offset, value) in [(0, 0x80), (0, 0x40), (0, 0x01), (1, 1), (2, 1), (3, 1)] {
+        let mut invalid = canvas;
+        invalid[offset] |= value;
+        assert_malformed_webp_chunks(&[(b"VP8X", &invalid), (b"VP8 ", &lossy[20..])]);
+    }
+}
+
+#[test]
 fn reports_only_variants_implemented_by_this_build() {
     let capabilities = image_capabilities();
 

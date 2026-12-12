@@ -2140,7 +2140,12 @@ fn inspect_webp_container_with_poller(
         }
         match &header[..4] {
             b"VP8X" => {
-                if !first_chunk || saw_vp8x || data.len() != 10 {
+                if !first_chunk
+                    || saw_vp8x
+                    || data.len() != 10
+                    || data[0] & 0xc1 != 0
+                    || data[1..4] != [0; 3]
+                {
                     return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
                 }
                 saw_vp8x = true;
@@ -2157,7 +2162,13 @@ fn inspect_webp_container_with_poller(
                 saw_anim = true;
             }
             b"ANMF" => {
-                if !saw_anim || !valid_webp_frame_data(data, poll_cancel)? || data[15] & 0xfc != 0 {
+                let Some(canvas) = canvas else {
+                    return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+                };
+                if !saw_anim
+                    || !valid_webp_frame_data(data, canvas, poll_cancel)?
+                    || data[15] & 0xfc != 0
+                {
                     return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
                 }
                 saw_frame = true;
@@ -2202,9 +2213,18 @@ fn inspect_webp_container_with_poller(
 
 fn valid_webp_frame_data(
     data: &[u8],
+    canvas: (u32, u32),
     poll_cancel: &mut impl FnMut() -> Result<(), Error>,
 ) -> Result<bool, Error> {
     if data.len() < 24 {
+        return Ok(false);
+    }
+    let u24 = |bytes: &[u8]| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]);
+    let x = u24(&data[0..3]) * 2;
+    let y = u24(&data[3..6]) * 2;
+    let width = u24(&data[6..9]) + 1;
+    let height = u24(&data[9..12]) + 1;
+    if x + width > canvas.0 || y + height > canvas.1 {
         return Ok(false);
     }
     let chunks = &data[16..];
@@ -2235,7 +2255,10 @@ fn valid_webp_frame_data(
         match &header[..4] {
             b"ALPH" if !saw_alpha && chunk_data.len() >= 2 => saw_alpha = true,
             fourcc @ (b"VP8 " | b"VP8L") => {
-                if (saw_alpha && fourcc == b"VP8L") || !valid_webp_image_header(fourcc, chunk_data) {
+                if (saw_alpha && fourcc == b"VP8L")
+                    || !valid_webp_image_header(fourcc, chunk_data)
+                    || webp_image_dimensions(fourcc, chunk_data) != (width, height)
+                {
                     return Ok(false);
                 }
                 saw_image = true;
@@ -2376,7 +2399,7 @@ mod tests {
 
         let cancel = CancellationToken::new();
         let mut polls = 0;
-        let result = valid_webp_frame_data(&frame, &mut || {
+        let result = valid_webp_frame_data(&frame, (1, 1), &mut || {
             polls += 1;
             if polls == 2 {
                 cancel.cancel();
@@ -2386,7 +2409,7 @@ mod tests {
         assert!(matches!(result, Err(Error::Cancelled)));
         assert_eq!(polls, 2);
         assert!(matches!(
-            valid_webp_frame_data(&frame, &mut || Ok(())),
+            valid_webp_frame_data(&frame, (1, 1), &mut || Ok(())),
             Ok(true)
         ));
     }
