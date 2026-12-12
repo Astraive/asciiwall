@@ -44,6 +44,7 @@ FFmpeg build and LLVM provisioning require PowerShell 7 or later (`pwsh`), not W
 
  ```powershell
  pwsh -File tools/ffmpeg/provision-llvm.ps1 -Root D:\ffmpeg-tools\llvm-20.1.8 -Msys2Root D:\ffmpeg-tools\msys64
+ if ($LASTEXITCODE -ne 0) { throw 'Pinned LLVM provisioning failed; do not reuse an unverified root.' }
  $env:LIBCLANG_PATH = 'D:\ffmpeg-tools\llvm-20.1.8\bin'
  $env:CLANG_PATH = 'D:\ffmpeg-tools\llvm-20.1.8\bin\clang.exe'
  if (-not (Test-Path -LiteralPath $env:CLANG_PATH -PathType Leaf) -or
@@ -51,7 +52,7 @@ FFmpeg build and LLVM provisioning require PowerShell 7 or later (`pwsh`), not W
      -not (Test-Path -LiteralPath 'D:\ffmpeg-tools\llvm-20.1.8\lib\clang\20\include' -PathType Container)) {
      throw 'Pinned LLVM driver, library, or resource headers are missing.'
  }
- foreach ($name in @('CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'OBJC_INCLUDE_PATH')) {
+ foreach ($name in @('CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'OBJC_INCLUDE_PATH', 'EXTERNAL_INCLUDE', 'CCC_OVERRIDE_OPTIONS')) {
      Remove-Item "Env:$name" -ErrorAction SilentlyContinue
  }
  if ($env:VCToolsVersion -ne '14.44.35207' -or $env:WindowsSDKVersion.TrimEnd('\') -ne '10.0.26100.0') {
@@ -64,7 +65,7 @@ FFmpeg build and LLVM provisioning require PowerShell 7 or later (`pwsh`), not W
      if (-not (Test-Path -LiteralPath $directory -PathType Container)) { throw "Missing MSVC/SDK include directory: $directory" }
  }
  $env:INCLUDE = $includeDirs -join ';'
- $bindgenArgs = '--target=x86_64-pc-windows-msvc -resource-dir=D:/ffmpeg-tools/llvm-20.1.8/lib/clang/20'
+ $bindgenArgs = '--no-default-config --target=x86_64-pc-windows-msvc -resource-dir=D:/ffmpeg-tools/llvm-20.1.8/lib/clang/20'
  Set-Item 'Env:BINDGEN_EXTRA_CLANG_ARGS_x86_64-pc-windows-msvc' $bindgenArgs
  Set-Item 'Env:BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc' $bindgenArgs
  pwsh -File tools/ffmpeg/build.ps1 -BuildRoot D:\ffmpeg-build\9.1 -InstallRoot D:\ffmpeg-stage\9.1 -Msys2Root D:\ffmpeg-tools\msys64
