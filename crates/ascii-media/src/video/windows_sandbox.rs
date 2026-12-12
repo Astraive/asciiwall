@@ -13,11 +13,11 @@ use windows_sys::Win32::{
     },
     Security::Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName},
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "worker-diagnostics"))]
 use windows_sys::Win32::Foundation::GetLastError;
 
 use super::process::UNAVAILABLE;
-#[cfg(test)]
+#[cfg(any(test, feature = "worker-diagnostics"))]
 use super::process::diagnostic;
 
 // The worker has no declared AppContainer capabilities: in particular it receives no
@@ -57,17 +57,17 @@ impl AppContainer {
             // SAFETY: the static, NUL-terminated profile name is valid and the output is writable.
             let derive = unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
             if derive < 0 {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "worker-diagnostics"))]
                 diagnostic("profile.derive_sid", "hresult", derive as u32);
                 return Err(UNAVAILABLE);
             }
         } else if result < 0 {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "worker-diagnostics"))]
             diagnostic("profile.create", "hresult", result as u32);
             return Err(UNAVAILABLE);
         }
         if sid.is_null() {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "worker-diagnostics"))]
             diagnostic("profile.null_sid", "result", 0);
             return Err(UNAVAILABLE);
         }
@@ -107,7 +107,7 @@ impl PipeSecurity {
         // SID only; never reuse the controller's broader default DACL for this endpoint.
         let sid_length = unsafe { GetLengthSid(app_container_sid) };
         if sid_length == 0 {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "worker-diagnostics"))]
             diagnostic("pipe.sid_length", "result", 0);
             return Err(UNAVAILABLE);
         }
@@ -128,7 +128,7 @@ impl PipeSecurity {
 
         // SAFETY: `acl` is aligned, zeroed, and large enough for the single package-SID ACE.
         if unsafe { InitializeAcl(acl_ptr, acl_bytes as u32, ACL_REVISION) } == 0 {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "worker-diagnostics"))]
             diagnostic("pipe.initialize_acl", "win32", unsafe { GetLastError() });
             return Err(UNAVAILABLE);
         }
@@ -141,7 +141,7 @@ impl PipeSecurity {
             )
         } == 0
         {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "worker-diagnostics"))]
             diagnostic("pipe.add_package_ace", "win32", unsafe { GetLastError() });
             return Err(UNAVAILABLE);
         }
@@ -156,7 +156,7 @@ impl PipeSecurity {
             )
         } == 0
         {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "worker-diagnostics"))]
             diagnostic("pipe.initialize_security_descriptor", "win32", unsafe { GetLastError() });
             return Err(UNAVAILABLE);
         }
@@ -169,7 +169,7 @@ impl PipeSecurity {
             )
         } == 0
         {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "worker-diagnostics"))]
             diagnostic("pipe.set_security_descriptor_dacl", "win32", unsafe { GetLastError() });
             return Err(UNAVAILABLE);
         }

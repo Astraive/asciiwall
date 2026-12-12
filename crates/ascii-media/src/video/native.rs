@@ -146,7 +146,7 @@ fn expect_ok(worker: &mut Worker, cancel: &CancellationToken) -> Result<(), Erro
 }
 
 fn worker_error(worker: &Worker, code: u8) -> Error {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "worker-diagnostics"))]
     super::process::diagnostic("worker.protocol_error", "response", u32::from(code));
     let error = decode_error(code);
     if matches!(error, Error::AllocationFailed | Error::TemporarilyUnavailable)
