@@ -836,6 +836,102 @@ mod validation_tests {
     }
 
     #[test]
+    fn cross_thread_cancellation_during_cell_decode_releases_storage() {
+        use std::sync::mpsc;
+
+        let bytes = wide_clip();
+        let mut limits = ClipReadLimits::default();
+        let (ready_tx, ready_rx) = mpsc::sync_channel(0);
+        let (resume_tx, resume_rx) = mpsc::sync_channel(0);
+        let (ready, reserved_during_decode, result) = std::thread::scope(|scope| {
+            let worker_bytes = &bytes;
+            let worker_limits = &limits;
+            let worker = scope.spawn(move || {
+                let mut decode_checks = 0;
+                parse_ascii_clip_with_poll(worker_bytes, worker_limits, &mut |phase| {
+                    if phase == ParsePhase::Decode {
+                        decode_checks += 1;
+                        if decode_checks == 4 {
+                            let _ = ready_tx.send(());
+                            let _ = resume_rx.recv();
+                        }
+                    }
+                    if worker_limits.cancellation.is_cancelled() {
+                        Err(ClipReadError::Cancelled)
+                    } else {
+                        Ok(())
+                    }
+                })
+            });
+            let ready = ready_rx.recv().is_ok();
+            let reserved = limits.resources.cpu_bytes_in_use();
+            limits.cancellation.cancel();
+            let _ = resume_tx.send(());
+            (ready, reserved, worker.join())
+        });
+        let result = result.unwrap();
+        assert!(ready);
+        assert!(reserved_during_decode > 0);
+        assert_eq!(result, Err(ClipReadError::Cancelled));
+        assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
+        limits.cancellation = Arc::new(CancellationToken::new());
+        let clip = parse_ascii_clip_with_limits(&bytes, &limits).unwrap();
+        assert_eq!(clip.frames()[0].cells().len(), 512);
+        drop(clip);
+        assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
+    }
+
+    #[test]
+    fn seeded_payload_overlap_matches_pairwise_oracle() {
+        let limits = ClipReadLimits::default();
+        let template = wide_clip();
+        let index_offset = HEADER_LEN + 3;
+        let mut seed = 0x7d52_90f4_3b61_c8a1u64;
+        let checksum = crc32(&[0; CELL_LEN], &mut |_| Ok(())).unwrap();
+
+        for case in 0..300usize {
+            let count = case % 33;
+            let payload_base = index_offset + count * FRAME_INDEX_ENTRY_LEN;
+            let mut bytes = vec![0; payload_base + 1024 + CELL_LEN];
+            bytes[..index_offset].copy_from_slice(&template[..index_offset]);
+            bytes[16..20].copy_from_slice(&1u32.to_le_bytes());
+            bytes[36..44].copy_from_slice(&(count as u64).to_le_bytes());
+            let mut starts = Vec::with_capacity(count);
+            for index in 0..count {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let start = ((seed >> 32) as usize) % 1024;
+                starts.push(start);
+                let entry = index_offset + index * FRAME_INDEX_ENTRY_LEN;
+                bytes[entry..entry + 8].copy_from_slice(&(index as i64).to_le_bytes());
+                bytes[entry + 8..entry + 16].copy_from_slice(&1u64.to_le_bytes());
+                bytes[entry + 16..entry + 24].copy_from_slice(&((payload_base + start) as u64).to_le_bytes());
+                bytes[entry + 24..entry + 28].copy_from_slice(&(CELL_LEN as u32).to_le_bytes());
+                bytes[entry + 28..entry + 32].copy_from_slice(&(CELL_LEN as u32).to_le_bytes());
+                bytes[entry + 36..entry + 40].copy_from_slice(&checksum.to_le_bytes());
+            }
+            let overlap = starts.iter().enumerate().any(|(i, &first)| {
+                starts[i + 1..].iter().any(|&second| {
+                    first < second + CELL_LEN && second < first + CELL_LEN
+                })
+            });
+            let result = parse_ascii_clip_with_limits(&bytes, &limits);
+            if overlap {
+                assert!(matches!(result, Err(ClipReadError::OverlappingSections {
+                    first: "frame payload", second: "another frame payload"
+                })), "case {case}");
+            } else {
+                let clip = result.expect("pairwise-disjoint frames must parse");
+                assert_eq!(clip.frames().len(), count, "case {case}");
+                drop(clip);
+            }
+            assert_eq!(limits.resources.cpu_bytes_in_use(), 0, "case {case}");
+        }
+        let clip = parse_ascii_clip_with_limits(&template, &limits).unwrap();
+        drop(clip);
+        assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
+    }
+
+    #[test]
     fn range_sort_checks_cancellation_and_sorts_without_extra_storage() {
         let mut ranges = [(8, 9), (1, 2), (5, 6), (3, 4), (0, 1)];
         let mut visits = 0;
