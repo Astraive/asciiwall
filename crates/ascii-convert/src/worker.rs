@@ -312,6 +312,8 @@ pub(crate) struct JobExecution<'a> {
     worker_count: usize,
     _worker_reservation: Option<WorkerReservation>,
     _byte_reservation: Option<ByteReservation>,
+    #[cfg(test)]
+    range_check_hook: Option<tests::RangeCheckHook>,
 }
 
 impl<'a> JobExecution<'a> {
@@ -339,6 +341,8 @@ impl<'a> JobExecution<'a> {
             worker_count,
             _worker_reservation: worker_reservation,
             _byte_reservation: None,
+            #[cfg(test)]
+            range_check_hook: tests::range_check_hook(),
         })
     }
 
@@ -372,7 +376,9 @@ impl<'a> JobExecution<'a> {
         cancellation: &CancellationToken,
     ) -> Result<(), Error> {
         #[cfg(test)]
-        tests::on_range_check();
+        if let Some(hook) = &self.range_check_hook {
+            hook(range);
+        }
         if range.generation_id != self.generation_id {
             return Err(Error::Cancelled);
         }
@@ -404,24 +410,24 @@ impl<'a> JobExecution<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConversionResources, GenerationController, JobExecution};
+    use super::{ConversionResources, GenerationController, JobExecution, WorkerRange};
     use ascii_core::{BudgetKind, CancellationToken, Error};
     use core::num::NonZeroUsize;
     use std::cell::RefCell;
+    use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    pub(super) type RangeCheckHook = Arc<dyn Fn(WorkerRange) + Send + Sync>;
+
     thread_local! {
-        static RANGE_CHECK_HOOK: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+        static RANGE_CHECK_HOOK: RefCell<Option<RangeCheckHook>> = const { RefCell::new(None) };
     }
 
-    pub(super) fn on_range_check() {
-        RANGE_CHECK_HOOK.with(|hook| {
-            if let Some(hook) = hook.borrow_mut().as_mut() {
-                hook();
-            }
-        });
+    pub(super) fn range_check_hook() -> Option<RangeCheckHook> {
+        RANGE_CHECK_HOOK.with(|hook| hook.borrow().clone())
     }
 
     #[allow(dead_code)]
@@ -434,6 +440,15 @@ mod tests {
 
     #[test]
     fn overlapping_generations_cancel_and_publish_with_bounded_reservations() {
+        assert_overlapping_generations(1);
+    }
+
+    #[test]
+    fn overlapping_multiworker_generations_cancel_and_publish_with_bounded_reservations() {
+        assert_overlapping_generations(2);
+    }
+
+    fn assert_overlapping_generations(workers: usize) {
         use crate::{
             ConversionSettings, DensityConversionError, GlyphConfig, GlyphRepertoire, GlyphTable,
             GridSizing, LinearRgb, NormalizedRasterResources, build_glyph_table,
@@ -443,7 +458,6 @@ mod tests {
             AlphaMode, Budget, ColorDescription, FrameMetadata, GlyphTableId, PixelFormat,
             RasterFrameView, RasterOrientation,
         };
-        use std::sync::Mutex;
 
         const TIMEOUT: Duration = Duration::from_secs(10);
         const WIDTH: u32 = 16;
@@ -453,24 +467,33 @@ mod tests {
         #[allow(clippy::too_many_arguments)]
         fn run(
             id: u64,
+            workers: usize,
             generations: &GenerationController,
             resources: &ConversionResources,
             raster_resources: &NormalizedRasterResources,
             table: &GlyphTable,
             pixels: &[u8],
             published: &Mutex<Vec<u64>>,
-            started: mpsc::Sender<()>,
+            started: mpsc::Sender<usize>,
             resume: mpsc::Receiver<()>,
         ) -> Result<(), DensityConversionError> {
-            let mut checks = 0;
+            let checks = Mutex::new(HashMap::<usize, usize>::new());
+            let resume = Mutex::new(resume);
             RANGE_CHECK_HOOK.with(|hook| {
-                *hook.borrow_mut() = Some(Box::new(move || {
-                    checks += 1;
-                    // With one worker and no color fitting, the second check follows the
-                    // first completed tile, so the conversion is holding real work and leases.
-                    if checks == 2 {
-                        started.send(()).expect("coordinator is listening");
+                *hook.borrow_mut() = Some(Arc::new(move |range: WorkerRange| {
+                    let mut checks = checks.lock().unwrap();
+                    let count = checks.entry(range.first_row).or_default();
+                    *count += 1;
+                    let completed_first_tile = *count == 2;
+                    drop(checks);
+                    // Without color fitting, each range's second check follows its first tile.
+                    if completed_first_tile {
+                        started
+                            .send(range.first_row)
+                            .expect("coordinator is listening");
                         resume
+                            .lock()
+                            .unwrap()
                             .recv_timeout(TIMEOUT)
                             .expect("coordinator resumes work");
                     }
@@ -485,7 +508,7 @@ mod tests {
                 LinearRgb::BLACK,
             )
             .unwrap()
-            .with_worker_pool(resources, NonZeroUsize::new(1).unwrap())
+            .with_worker_pool(resources, NonZeroUsize::new(workers).unwrap())
             .with_generation_controller(generations);
             let raster = RasterFrameView::new(
                 WIDTH,
@@ -519,7 +542,8 @@ mod tests {
         let pixels: Vec<u8> = (0..(WIDTH * HEIGHT))
             .map(|index| ((index * 37 + index / 3) % 256) as u8)
             .collect();
-        let resources = ConversionResources::new(64_000_000, NonZeroUsize::new(2).unwrap());
+        let resources =
+            ConversionResources::new(64_000_000, NonZeroUsize::new(2 * workers).unwrap());
         let raster_resources = NormalizedRasterResources::new(64_000_000);
         let generations = GenerationController::new(41);
         let published = Mutex::new(Vec::new());
@@ -540,6 +564,7 @@ mod tests {
             scope.spawn(move || {
                 let result = run(
                     41,
+                    workers,
                     generations,
                     resources,
                     raster_resources,
@@ -551,19 +576,28 @@ mod tests {
                 );
                 a_done_tx.send(result).unwrap();
             });
-            a_started_rx
-                .recv_timeout(TIMEOUT)
-                .expect("A finishes a tile");
+            let mut a_ranges = Vec::new();
+            for _ in 0..workers {
+                a_ranges.push(
+                    a_started_rx
+                        .recv_timeout(TIMEOUT)
+                        .expect("A finishes a tile"),
+                );
+            }
+            a_ranges.sort_unstable();
+            a_ranges.dedup();
+            assert_eq!(a_ranges.len(), workers);
             let a_bytes = resources.active_bytes();
             let a_raster_bytes = raster_resources.retained_bytes_in_use();
             assert!(a_bytes > 0);
             assert!(a_raster_bytes > 0);
-            assert_eq!(resources.active_workers(), 1);
+            assert_eq!(resources.active_workers(), workers);
 
             assert_eq!(generations.advance(), Ok(42));
             scope.spawn(move || {
                 let result = run(
                     42,
+                    workers,
                     generations,
                     resources,
                     raster_resources,
@@ -575,22 +609,32 @@ mod tests {
                 );
                 b_done_tx.send(result).unwrap();
             });
-            b_started_rx
-                .recv_timeout(TIMEOUT)
-                .expect("B finishes a tile while A is held");
-            assert_eq!(resources.active_workers(), 2);
+            let mut b_ranges = Vec::new();
+            for _ in 0..workers {
+                b_ranges.push(
+                    b_started_rx
+                        .recv_timeout(TIMEOUT)
+                        .expect("B finishes a tile while A is held"),
+                );
+            }
+            b_ranges.sort_unstable();
+            b_ranges.dedup();
+            assert_eq!(b_ranges, a_ranges);
+            assert_eq!(resources.active_workers(), 2 * workers);
             assert_eq!(resources.active_bytes(), 2 * a_bytes);
             assert_eq!(
                 raster_resources.retained_bytes_in_use(),
                 2 * a_raster_bytes
             );
 
-            a_resume_tx.send(()).unwrap();
+            for _ in 0..workers {
+                a_resume_tx.send(()).unwrap();
+            }
             assert!(matches!(
                 a_done_rx.recv_timeout(TIMEOUT).expect("A cancels"),
                 Err(DensityConversionError::Core(Error::Cancelled))
             ));
-            assert_eq!(resources.active_workers(), 1);
+            assert_eq!(resources.active_workers(), workers);
             assert_eq!(resources.active_bytes(), a_bytes);
             assert_eq!(raster_resources.retained_bytes_in_use(), a_raster_bytes);
             assert!(!generations.publish_if_current(41, || {
@@ -598,7 +642,9 @@ mod tests {
             }));
             assert!(published.lock().unwrap().is_empty());
 
-            b_resume_tx.send(()).unwrap();
+            for _ in 0..workers {
+                b_resume_tx.send(()).unwrap();
+            }
             assert!(b_done_rx.recv_timeout(TIMEOUT).expect("B finishes").is_ok());
             assert_eq!(*published.lock().unwrap(), vec![42]);
             assert_eq!(resources.active_workers(), 0);
