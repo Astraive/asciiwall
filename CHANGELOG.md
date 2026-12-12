@@ -48,6 +48,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- [COR-003] Preserve a security or forced assignment stop and its detach acknowledgement when later stop requests arrive.
+- [COR-003] Cancel pending assignment preparation on session lock, display power-off, or host loss before hidden attachment, and retain blockers across stop and restart.
 - [COR-009] Continue cache eviction past lock-blocked entries sharing an LRU tick; test identity
   changes for every GPU uniform independently.
 - [COR-009] Reject symlink output destinations and retain dangling recovery paths; roll back

@@ -14,6 +14,21 @@ unloaded -> validating -> preparing -> attaching -> running
 ```
 
 Transitions are serialized by the controller. Heavy work occurs asynchronously and reports a generation-tagged result. A stale preparation cannot replace a newer requested wallpaper. Activation is transactional: validate, prepare a safe first frame, attach a hidden/ready surface, then switch. Keep the old assignment active until the new one can be shown.
+`ascii-runtime::AssignmentController` owns the portable, serialized lifecycle. `request` validates before returning a `PreparationJob`; callers execute the job on their chosen worker and submit its generation-tagged completion. A newer validated request, a stop, or a hard blocker invalidates pending preparation. Invalid input leaves pending valid work current. Stale completions never call hidden attachment; successful stale output is dropped to release its owned preparation resources.
+
+Activation is validate, prepare a safe first frame, attach it hidden/ready, then atomically switch. The previous active resource and identity remain owned until the host switch succeeds. Validation, preparation, attachment, and switch failures preserve that prior assignment. The `AssignmentHost::switch` contract requires an error result to leave the previous assignment visible; native Apply orchestration remains outside this portable module.
+
+Snapshots expose state, generation, active assignment identity, independent fixed-size blockers, and bounded `ReasonCode` values only. They retain no paths, window titles, input history, or arbitrary host error text. Blockers independently map policy pause, resource throttling, and session/display/host suspension.
+Session lock, display off, and host unavailability reject new preparation before host validation, suspend any active assignment without replacing it, and leave an empty controller unloaded when canceling its first preparation. Clearing a hard blocker never revives a canceled job.
+
+`SwitchTransition::UserRequested` permits a host's configured user wallpaper-switch behavior; immediate startup/recovery replacement and `StopKind::Security`/`Forced` are separate paths. Stop invalidates in-flight work before detach acknowledgement and releases the active resource on completion. No native detach or animation is implemented here.
+
+While `Stopping`, `request` rejects new assignments without advancing the generation or changing the stop reason/token, so the authorized detach acknowledgement remains valid.
+An in-flight user stop can be superseded by a security or forced stop. Once a security or forced stop is active, later stop requests return its unchanged token instead of replacing its reason or invalidating its detach acknowledgement. An acknowledgement for the superseded user stop does not detach.
+Blocker updates continue during stop and detach without changing the stop reason or token. Resetting to `Unloaded` retains the blockers and reports the strongest remaining reason, so detaching and restarting cannot bypass an environmental blocker.
+
+The Windows desktop runner and standalone conversion CLI do not yet consume these snapshots. The WPH-002 Apply owner must drive the controller with native lifecycle facts and feed the desktop status view from the same snapshot that the CLI queries through authenticated per-session IPC (SEC-001). The CLI must report an unavailable owner explicitly rather than construct a fresh controller and report its initial state.
+
 
 ## Pause reasons are a set, not one boolean
 
