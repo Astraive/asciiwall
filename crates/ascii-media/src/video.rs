@@ -42,7 +42,7 @@ pub use worker::run_worker as __run_worker;
 use ascii_core::{BudgetKind, CancellationToken, Error, MalformedReason, RasterOrientation};
 
 use crate::{DecodeLimits, DecodedFrame, ReadSeek, resources::DecodePermit};
-use input::IvpInput;
+use input::{IvpInput, Record};
 use native::{Native, ReadResult};
 
 /// Video codec selected by the restricted IVF stream header.
@@ -144,24 +144,118 @@ pub struct VideoDecoder {
     state: Result<Session, Error>,
 }
 
-struct Session {
-    native: Native,
+struct Session<N: VideoIo = Native> {
+    native: N,
     limits: VideoDecodeLimits,
     work_left: u64,
     packets_left: u32,
     frames_left: u32,
+    pending_record: Option<Record>,
+    backpressure: BackpressureState,
     packet_offset: usize,
     phase: Phase,
     seek_target: Option<i64>,
     _permit: DecodePermit,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Default)]
+struct BackpressureState {
+    needs_output: bool,
+}
+
+impl BackpressureState {
+    fn on_send(&mut self, accepted: bool) {
+        self.needs_output = !accepted;
+    }
+
+    fn on_receive(&mut self, produced_frame: bool) -> Result<(), Error> {
+        if produced_frame {
+            self.needs_output = false;
+            Ok(())
+        } else if self.needs_output {
+            Err(INVALID_DATA)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn reset(&mut self) {
+        self.needs_output = false;
+    }
+}
+
+trait VideoIo {
+    fn record(&self, start: usize) -> Result<Option<Record>, Error>;
+    fn receive(&mut self, cancel: &CancellationToken) -> Result<ReadResult, Error>;
+    fn send(&mut self, record: Record, cancel: &CancellationToken) -> Result<bool, Error>;
+    fn end_input(&mut self, cancel: &CancellationToken) -> Result<bool, Error>;
+    fn rewind(&mut self, cancel: &CancellationToken) -> Result<(), Error>;
+    fn copy_frame(
+        &mut self,
+        metadata: VideoFrameMetadata,
+        limits: &DecodeLimits,
+        work_left: &mut u64,
+        cancel: &CancellationToken,
+    ) -> Result<DecodedFrame, Error>;
+}
+
+impl VideoIo for Native {
+    fn record(&self, start: usize) -> Result<Option<Record>, Error> {
+        Native::record(self, start)
+    }
+
+    fn receive(&mut self, cancel: &CancellationToken) -> Result<ReadResult, Error> {
+        Native::receive(self, cancel)
+    }
+
+    fn send(&mut self, record: Record, cancel: &CancellationToken) -> Result<bool, Error> {
+        Native::send(self, record, cancel)
+    }
+
+    fn end_input(&mut self, cancel: &CancellationToken) -> Result<bool, Error> {
+        Native::end_input(self, cancel)
+    }
+
+    fn rewind(&mut self, cancel: &CancellationToken) -> Result<(), Error> {
+        Native::rewind(self, cancel)
+    }
+
+    fn copy_frame(
+        &mut self,
+        metadata: VideoFrameMetadata,
+        limits: &DecodeLimits,
+        work_left: &mut u64,
+        cancel: &CancellationToken,
+    ) -> Result<DecodedFrame, Error> {
+        Native::copy_frame(self, metadata, limits, work_left, cancel)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
     Reading,
+    EndPendingPacket,
     EndInput,
     Draining,
     Eof,
+}
+
+impl Phase {
+    fn request_drain(&mut self, has_pending_packet: bool) {
+        if *self == Self::Reading {
+            *self = if has_pending_packet {
+                Self::EndPendingPacket
+            } else {
+                Self::EndInput
+            };
+        }
+    }
+
+    fn packet_accepted(&mut self) {
+        if *self == Self::EndPendingPacket {
+            *self = Self::EndInput;
+        }
+    }
 }
 
 impl VideoDecoder {
@@ -205,6 +299,8 @@ impl VideoDecoder {
                 work_left,
                 packets_left: limits.max_packets,
                 frames_left: limits.max_frames,
+                pending_record: None,
+                backpressure: BackpressureState::default(),
                 packet_offset: input::FILE_HEADER,
                 phase: Phase::Reading,
                 seek_target: None,
@@ -227,16 +323,10 @@ impl VideoDecoder {
         self.run(cancel, |session| session.next(cancel))
     }
 
-    /// Stops feeding packets and returns a buffered displayable frame, if any.
+    /// Stops reading new packets and completes any send already rejected for backpressure.
     /// Repeat until `Ok(None)`. Demuxing stays stopped until [`Self::seek`] or [`Self::reset`].
     pub fn drain(&mut self, cancel: &CancellationToken) -> Result<Option<DecodedFrame>, Error> {
-        self.run(cancel, |session| {
-            if session.phase == Phase::Reading {
-                session.phase = Phase::EndInput;
-            }
-            session.seek_target = None;
-            session.next(cancel)
-        })
+        self.run(cancel, |session| session.drain(cancel))
     }
 
     /// Rewinds and flushes codec state. The next frame read decodes forward to the first
@@ -267,14 +357,22 @@ impl VideoDecoder {
     }
 }
 
-impl Session {
+impl<N: VideoIo> Session<N> {
     fn rewind(&mut self, target: Option<i64>, cancel: &CancellationToken) -> Result<(), Error> {
         charge(&mut self.work_left, 1)?;
         self.native.rewind(cancel)?;
+        self.pending_record = None;
         self.packet_offset = input::FILE_HEADER;
         self.phase = Phase::Reading;
+        self.backpressure.reset();
         self.seek_target = target;
         Ok(())
+    }
+
+    fn drain(&mut self, cancel: &CancellationToken) -> Result<Option<DecodedFrame>, Error> {
+        self.phase.request_drain(self.pending_record.is_some());
+        self.seek_target = None;
+        self.next(cancel)
     }
 
     fn next(&mut self, cancel: &CancellationToken) -> Result<Option<DecodedFrame>, Error> {
@@ -285,6 +383,7 @@ impl Session {
             }
             match self.native.receive(cancel)? {
                 ReadResult::Frame(metadata) => {
+                    self.backpressure.on_receive(true)?;
                     self.frames_left = self.frames_left.checked_sub(1).ok_or(WORK_LIMIT)?;
                     if self.seek_target.is_some_and(|target| metadata.pts.is_none_or(|pts| pts < target)) {
                         // The next receive releases this frame before obtaining another one.
@@ -294,28 +393,51 @@ impl Session {
                     return self.native.copy_frame(metadata, &self.limits.decode, &mut self.work_left, cancel).map(Some);
                 }
                 ReadResult::Eof if self.phase == Phase::Draining => {
+                    self.backpressure.on_receive(false)?;
                     self.phase = Phase::Eof;
                     return Ok(None);
                 }
-                ReadResult::NeedInput => {}
-                ReadResult::Eof => return Err(INVALID_DATA),
-            }
-            if self.phase == Phase::Reading {
-                if let Some(record) = self.native.record(self.packet_offset)? {
-                    self.packets_left = self.packets_left.checked_sub(1).ok_or(WORK_LIMIT)?;
-                    charge(&mut self.work_left, record.work)?;
-                    self.native.send(record, cancel)?;
-                    self.packet_offset = record.end;
-                    continue;
+                ReadResult::NeedInput => self.backpressure.on_receive(false)?,
+                ReadResult::Eof => {
+                    self.backpressure.on_receive(false)?;
+                    return Err(INVALID_DATA);
                 }
-                self.phase = Phase::EndInput;
+            }
+            if self.phase == Phase::Reading || self.phase == Phase::EndPendingPacket {
+                if self.phase == Phase::EndPendingPacket && self.pending_record.is_none() {
+                    return Err(INVALID_DATA);
+                }
+                let record = match self.pending_record {
+                    Some(record) => record,
+                    None => {
+                        let Some(record) = self.native.record(self.packet_offset)? else {
+                            self.phase = Phase::EndInput;
+                            continue;
+                        };
+                        self.packets_left = self.packets_left.checked_sub(1).ok_or(WORK_LIMIT)?;
+                        charge(&mut self.work_left, record.work)?;
+                        self.pending_record = Some(record);
+                        record
+                    }
+                };
+                let accepted = self.native.send(record, cancel)?;
+                self.backpressure.on_send(accepted);
+                if accepted {
+                    self.packet_offset = record.end;
+                    self.pending_record = None;
+                    self.phase.packet_accepted();
+                }
+                continue;
             }
             if self.phase != Phase::EndInput {
                 // Once a null packet is accepted, receive cannot request another packet.
                 return Err(INVALID_DATA);
             }
-            self.native.end_input(cancel)?;
-            self.phase = Phase::Draining;
+            let accepted = self.native.end_input(cancel)?;
+            self.backpressure.on_send(accepted);
+            if accepted {
+                self.phase = Phase::Draining;
+            }
         }
     }
 }
