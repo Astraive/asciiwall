@@ -84,8 +84,8 @@ pub unsafe fn run_worker() -> i32 {
     if mode == LaunchMode::BoundaryProbe {
         let result = run_boundary_access_probe(&pipe);
         match result {
-            Ok(mask) => {
-                let _ = (&pipe).write_all(&[mask]);
+            Ok(result) => {
+                let _ = (&pipe).write_all(&result);
                 return 0;
             }
             Err(error) => {
@@ -130,7 +130,7 @@ fn is_probe_sentinel() -> bool {
 }
 
 #[cfg(feature = "worker-boundary-probe")]
-fn run_boundary_access_probe(mut pipe: impl Read) -> Result<u8, Error> {
+fn run_boundary_access_probe(mut pipe: impl Read) -> Result<[u8; 24], Error> {
     const HEADER: usize = 14;
     const MAX_UNITS: usize = (4096 - HEADER) / 2;
     let mut header = [0u8; HEADER];
@@ -154,34 +154,57 @@ fn run_boundary_access_probe(mut pipe: impl Read) -> Result<u8, Error> {
     let path = std::path::PathBuf::from(OsString::from_wide(&wide));
     if !path.is_absolute() { return Err(UNAVAILABLE); }
 
-    let mut denied = 0u8;
-    if matches!(std::fs::File::open(&path), Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied) {
-        denied |= 1;
+    let mut reply = [0u8; 24];
+    let mut denied = 0u32;
+    match std::fs::File::open(&path) {
+        Ok(file) => drop(file),
+        Err(error) => {
+            if record_probe_status(&mut reply, 0, Some(&error)) { denied |= 1; }
+        }
     }
-    if matches!(std::fs::OpenOptions::new().write(true).open(&path),
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
-    {
-        denied |= 2;
+    match std::fs::OpenOptions::new().write(true).open(&path) {
+        Ok(file) => drop(file),
+        Err(error) => {
+            if record_probe_status(&mut reply, 1, Some(&error)) { denied |= 2; }
+        }
     }
     let address = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    if matches!(TcpStream::connect_timeout(&address, Duration::from_millis(500)),
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
-    {
-        denied |= 4;
+    match TcpStream::connect_timeout(&address, Duration::from_millis(500)) {
+        Ok(stream) => drop(stream),
+        Err(error) => {
+            if record_probe_status(&mut reply, 2, Some(&error)) { denied |= 4; }
+        }
     }
     let executable = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
     match Command::new(executable).arg("--worker-test-child-sentinel").spawn() {
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => denied |= 8,
-        Err(_) => {}
+        Err(error) => {
+            if record_probe_status(&mut reply, 3, Some(&error)) { denied |= 8; }
+        }
         Ok(mut child) => {
+            record_probe_status(&mut reply, 3, None);
             // Only this probe executable is spawned. Its sentinel mode is bounded and
             // immediately killed/reaped if process creation is permitted.
-            if child.kill().is_err() || child.wait().is_err() {
-                return Err(UNAVAILABLE);
-            }
+            child.kill().map_err(|_| UNAVAILABLE)?;
+            child.wait().map_err(|_| UNAVAILABLE)?;
         }
     }
-    Ok(denied)
+    reply[..4].copy_from_slice(&denied.to_le_bytes());
+    Ok(reply)
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn record_probe_status(reply: &mut [u8; 24], index: usize, error: Option<&std::io::Error>) -> bool {
+    let offset = 4 + index * 5;
+    let (kind, code) = match error {
+        None => (0, 0),
+        Some(error) => (
+            if error.kind() == std::io::ErrorKind::PermissionDenied { 1 } else { 2 },
+            error.raw_os_error().map_or(u32::MAX, |code| code as u32),
+        ),
+    };
+    reply[offset] = kind;
+    reply[offset + 1..offset + 5].copy_from_slice(&code.to_le_bytes());
+    kind == 1
 }
 
 fn startup_failure(stage: u32) -> i32 {

@@ -433,9 +433,35 @@ impl Worker {
         // controller handle and cannot signal or access the parent through this protocol.
         worker.request(&payload, cancel)?;
         let process = duplicate(&worker.process, 0, DUPLICATE_SAME_ACCESS)?;
-        let mut result = [0];
-        worker.read(&mut result, cancel)?;
-        Ok((worker, process, result[0]))
+        let mut response = [0u8; 24];
+        worker.read(&mut response, cancel)?;
+        let denied = u32::from_le_bytes(response[..4].try_into().map_err(|_| UNAVAILABLE)?);
+        if denied & !0x0f != 0 {
+            return Err(UNAVAILABLE);
+        }
+        for (index, (stage, platform)) in [
+            ("boundary_probe.file_read_open", "win32"),
+            ("boundary_probe.file_write_open", "win32"),
+            ("boundary_probe.loopback_connect", "wsa"),
+            ("boundary_probe.child_spawn", "win32"),
+        ].into_iter().enumerate() {
+            let offset = 4 + index * 5;
+            let status = response[offset];
+            let code = u32::from_le_bytes(
+                response[offset + 1..offset + 5].try_into().map_err(|_| UNAVAILABLE)?,
+            );
+            let expected_denied = denied & (1 << index) != 0;
+            let kind = match (status, platform) {
+                (0, _) if code == 0 && !expected_denied => "result",
+                (1, "wsa") if expected_denied => "wsa_permission_denied",
+                (1, _) if expected_denied => "win32_permission_denied",
+                (2, "wsa") if !expected_denied => "wsa_error",
+                (2, _) if !expected_denied => "win32_error",
+                _ => return Err(UNAVAILABLE),
+            };
+            diagnostic(stage, kind, code);
+        }
+        Ok((worker, process, denied as u8))
     }
 
     #[cfg(test)]
