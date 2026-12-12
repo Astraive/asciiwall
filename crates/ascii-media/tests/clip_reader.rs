@@ -256,6 +256,26 @@ fn accepts_adjacent_frame_payloads_and_rejects_cross_frame_aliasing() {
 }
 
 #[test]
+fn duplicate_and_decreasing_timestamps_are_rejected_without_retained_storage() {
+    let limits = ClipReadLimits::default();
+    for timestamp in [-10i64, -11] {
+        let mut clip = two_frame_clip();
+        let second_index = INDEX_OFFSET + INDEX_LEN;
+        clip[second_index..second_index + 8].copy_from_slice(&timestamp.to_le_bytes());
+        assert_eq!(
+            parse_ascii_clip_with_limits(&clip, &limits),
+            Err(ClipReadError::InvalidFrame {
+                index: 1,
+                reason: ClipFrameError::NonIncreasingTimestamp,
+            })
+        );
+        assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
+    }
+    drop(parse_ascii_clip_with_limits(&two_frame_clip(), &limits).unwrap());
+    assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
+}
+
+#[test]
 fn rejects_late_invalid_glyph_after_valid_frame_with_valid_checksum() {
     let mut clip = two_frame_clip();
     let second_index = INDEX_OFFSET + INDEX_LEN;
