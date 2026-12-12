@@ -6,6 +6,8 @@
 
 use std::collections::BTreeSet;
 
+use unicode_general_category::{GeneralCategory, get_general_category};
+
 use crate::{
     InvalidationClass, SemanticValidator, SettingDescriptor, SettingKey, SettingPhase, SettingScope,
     SettingType, SettingValue,
@@ -74,7 +76,11 @@ pub(crate) fn valid_font_identifier(face: &str) -> bool {
     let mut count = 0;
     for character in face.chars() {
         count += 1;
-        if count > 80 || character.is_control() || matches!(character, '/' | '\\' | ':') {
+        if count > 80
+            || character.is_control()
+            || matches!(character, '/' | '\\' | ':')
+            || (!character.is_ascii() && get_general_category(character) == GeneralCategory::Format)
+        {
             return false;
         }
     }
@@ -365,7 +371,7 @@ mod tests {
 
         let registry = Registry::new(grid_font_descriptors().unwrap()).unwrap();
         let key = SettingKey::new("font.face").unwrap();
-        for invalid in ["", "C:\\fonts\\face.ttf", "../face", "face\nname"] {
+        for invalid in ["", "C:\\fonts\\face.ttf", "../face", "face\nname", "builtin-\u{202e}evil", "a\u{200b}b"] {
             let mut layers = SettingLayers::default();
             layers.set(SettingSource::Package, key.clone(), SettingValue::Text(invalid.into()));
             assert!(matches!(
@@ -430,6 +436,9 @@ mod tests {
         assert_eq!(validate_font_face("package-font", [], true), Ok(()));
         assert_eq!(validate_font_face("C:\\windows\\font.ttf", ["builtin-mono"], false), Err(FontFaceError::InvalidIdentifier));
         assert_eq!(validate_font_face("\n", ["\n"], false), Err(FontFaceError::InvalidIdentifier));
+        assert_eq!(validate_font_face("face\u{202e}evil", ["face\u{202e}evil"], false), Err(FontFaceError::InvalidIdentifier));
+        assert_eq!(validate_font_face("café", ["café"], false), Ok(()));
+        assert_eq!(validate_font_face("cafe\u{0301}", ["cafe\u{0301}"], false), Ok(()));
         assert_eq!(validate_font_face("unknown", ["builtin-mono"], false), Err(FontFaceError::UnapprovedFont));
     }
 }
