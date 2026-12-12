@@ -121,6 +121,7 @@ dependencies = [
  "ascii-core",
  "ascii-media",
  "ascii-platform",
+ "ascii-render",
  "ascii-runtime",
  "ascii-scene",
  "pollster 0.4.0",

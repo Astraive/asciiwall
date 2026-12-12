@@ -20,11 +20,21 @@ If Explorer's process handle signals exit during the initial probe, discovery, o
 
 The host re-enumerates the full physical-pixel topology instead of trusting display-change message dimensions. [S58](../research/source-register.md#s58) It discards stale shell references, retries with capped exponential backoff, and opens the recovery circuit after five failed attempts. Canonical [WPH-001 health](../architecture/capabilities-and-fallbacks.md#implemented-contract-boundary-wph-001) retires active leases on non-presentable transitions. Recovery creates new leases; an application can explicitly retry or stop by dropping the host. This adapter does not mutate or restore static wallpaper settings.
 
+If Explorer changes wallpaper placement during presentation, the desktop app waits for the host's recovery instead of exiting. A failed display enumeration invalidates the topology; the host never attaches to the old snapshot. Topology refresh and Explorer attachment share the five-attempt recovery budget, and a blocked session does not spend an attempt. After exhaustion, **Retry wallpaper** starts a fresh bounded cycle from an unlocked, connected session. It does not reset a fatal adapter fault or re-enable pointer observation. The control window supports Tab and Shift+Tab to move among controls and Space to activate the focused button.
+
+A device loss or GPU out-of-memory while presenting, including the hidden or revealed attachment frame, closes recovery for that host and hides its owned surfaces. A shell retry cannot repair that device.
+
 If no outputs are desired after a shell loss, a successful topology refresh and fresh session check return an unavailable host to degraded health, unless the recovery circuit is open or the device is lost. This permits a new attach attempt; it does not assert that the Explorer hierarchy is valid, which attach checks independently.
 
 ## Pointer and window feeds
 
-A passive raw-input registration is a candidate for background mouse button observation. Do not use flags that suppress normal legacy delivery or capture the device. Raw relative movement is not a global cursor location; obtain and transform desktop coordinates separately. [S07](../research/source-register.md#s07) [S08](../research/source-register.md#s08)
+A consent-gated `WindowsObserver` offers passive Raw Input mouse-button state and separately sampled absolute cursor coordinates. It never captures or suppresses input, logs coordinates, or retains host positions after normalization. The desktop app starts with observation disabled; the user must explicitly enable it in the visible control window. Revocation, lock, stale/unavailable feeds, or topology changes clear the pointer effect. Motion is normalized independently of button state, and the cyan halo does not require a click.
+
+The cyan halo is drawn only on the lease for the routed monitor. On a monitor crossing, the app submits a clean frame to the previous output before submitting the halo to the new output. If the previous output cannot accept that frame, the new halo waits. Explorer recovery and new displays always start with the pointer-neutral shared particle scene, not another output's overlay.
+
+If the input desktop becomes secure or unavailable, or if the observer worker faults, the desktop app clears its opt-in control and displays the reason. Restarting observation requires a new explicit user action. Ordinary absent or stale position samples clear the halo without silently changing the consent setting.
+
+The observer has no wallpaper-surface control. Its bounded message-thread queues publish fresh observations through the platform feed contract; window metadata and desktop-click classification require separate explicit grants and are not enabled by the desktop app. Native Windows observer behavior and input preservation still require interactive-session acceptance.
 
 Use an out-of-context WinEvent hook plus an initial snapshot to maintain window metadata. Callbacks enqueue bounded events and return immediately; they never perform conversion or GPU work. The observer needs a functioning message loop. [S04](../research/source-register.md#s04)
 
