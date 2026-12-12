@@ -358,6 +358,22 @@ fn validate_semantics(
                     });
                 }
             }
+            SemanticValidator::CustomGlyphRepertoire => {
+                if !matches!(value, SettingValue::Text(text) if crate::grid_font::valid_custom_glyphs(text)) {
+                    return Err(ResolveError::SemanticViolation {
+                        key: descriptor.key.clone(),
+                        related: None,
+                    });
+                }
+            }
+            SemanticValidator::FontIdentifier => {
+                if !matches!(value, SettingValue::Text(text) if crate::grid_font::valid_font_identifier(text)) {
+                    return Err(ResolveError::SemanticViolation {
+                        key: descriptor.key.clone(),
+                        related: None,
+                    });
+                }
+            }
             SemanticValidator::LessThan(other) | SemanticValidator::GreaterThan(other) => {
                 let Some(other_value) = values.get(other) else {
                     return Err(ResolveError::SemanticViolation {
