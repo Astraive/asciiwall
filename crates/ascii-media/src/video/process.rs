@@ -828,8 +828,8 @@ fn worker_pipe(app_container: &AppContainer) -> Result<(OwnedHandle, u128), Erro
     let wide = pipe_name(nonce);
     let mut security = app_container.pipe_security()?;
     let attributes = security.attributes();
-    // `LOCAL\` is required for AppContainer named-pipe access. Its DACL grants only this
-    // package SID, and PIPE_REJECT_REMOTE_CLIENTS prevents remote pipe clients.
+    // The host-namespace broker is reachable across the trust boundary; its DACL is restricted
+    // to this logon SID and the exact package SID, and remote pipe clients are rejected.
     // SAFETY: the pipe name and security descriptor remain live through creation; the handle
     // is non-inheritable and this process keeps the only server-side copy.
     let pipe = own_at(unsafe { CreateNamedPipeW(wide.as_ptr(),
