@@ -660,6 +660,17 @@ impl WindowsHost {
         lease: SurfaceLease,
         frame: Arc<AsciiFrame>,
     ) -> Result<ascii_render::PresentOutcome, WindowsHostError> {
+        self.present_with_overlay(lease, frame, None)
+    }
+
+    /// Presents an optional lease-local overlay, retaining only the shared base as the recovery
+    /// frame. New or recreated surfaces must not inherit another output's transient content.
+    pub fn present_with_overlay(
+        &mut self,
+        lease: SurfaceLease,
+        base: Arc<AsciiFrame>,
+        overlay: Option<&AsciiFrame>,
+    ) -> Result<ascii_render::PresentOutcome, WindowsHostError> {
         self.ensure_owner_thread()?;
         self.check_session(SessionCheck::Present)?;
         if self.cancellation.is_cancelled() {
@@ -701,7 +712,7 @@ impl WindowsHost {
                 .as_ref()
                 .expect("active surface was verified above");
             let target = render_target(&active.hosted, None);
-            self.renderer.present(&frame, &target)
+            self.renderer.present(overlay.unwrap_or(&base), &target)
         };
         let outcome = match result {
             Ok(outcome) => outcome,
@@ -712,7 +723,7 @@ impl WindowsHost {
                 return Err(WindowsHostError::Renderer(error));
             }
         };
-        self.current_frame = frame;
+        self.current_frame = base;
         match outcome {
             ascii_render::PresentOutcome::Recoverable(
                 ascii_render::RecoverableReason::SurfaceLost

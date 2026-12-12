@@ -15,20 +15,21 @@ mod desktop {
     use ascii_convert::{GlyphConfig, GlyphRepertoire, GlyphTable, build_glyph_table};
     use ascii_core::{
         AsciiCell, AsciiFrame, Budget, CancellationToken, FrameMetadata, Generation, GlyphTableId,
+        MonitorId,
         coordinates::{DisplayRoutingMode, OutputRotation, TopologySnapshot},
     };
     use ascii_platform::{
         CapabilityFeature, CapabilityScope, Confidence, FeedEvent, HostAdapter, HostEvent,
-        HostEventBatch, HostHealth, HostStateSnapshot, MAX_POINTER_TRANSITIONS,
-        MAX_WINDOWS_HOST_DISPLAYS, ObservationReason, PointerInputSource, PointerInteraction,
-        PointerStep, ProbeStatus, SurfaceLease, SurfaceLeaseError, WindowsDisplayError, WindowsHost,
-        WindowsHostConfig, WindowsHostError, WindowsObserver, WindowsObserverConsent,
-        WindowsOutputBounds, WindowsOutputDescriptor, build_windows_topology,
+        HostEventBatch, HostHealth, HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS, ObservationReason,
+        PointerInputSource, PointerInteraction, PointerLocation, ProbeStatus, SurfaceLease,
+        SurfaceLeaseError, WindowsDisplayError, WindowsHost, WindowsHostConfig, WindowsHostError,
+        WindowsObserver, WindowsObserverConsent, WindowsOutputBounds, WindowsOutputDescriptor,
+        build_windows_topology,
     };
+    use ascii_render::{PresentOutcome, RecoverableReason, SkippedReason};
     use ascii_scene::{
-        ApprovedSnapshots, NormalizedButtonEvent, NormalizedPoint, ParticleFieldGenerator,
-        SceneDimensions, SceneParameters, SceneResourceBudget, SceneRuntime, SnapshotCandidates,
-        SnapshotCapabilities,
+        ApprovedSnapshots, ParticleFieldGenerator, SceneDimensions, SceneParameters,
+        SceneResourceBudget, SceneRuntime,
     };
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -196,39 +197,6 @@ mod desktop {
         })
     }
 
-    fn fill_pointer_button_events(
-        step: &PointerStep,
-        events: &mut [NormalizedButtonEvent; MAX_POINTER_TRANSITIONS],
-    ) -> usize {
-        let mut count = 0;
-        for event in step.transitions[..step.transition_count].iter().flatten() {
-            let pressed = match event.kind {
-                ascii_platform::PointerEventKind::ButtonPressed => true,
-                ascii_platform::PointerEventKind::ButtonReleased => false,
-                _ => continue,
-            };
-            let Some(button) = event.button else {
-                continue;
-            };
-            events[count] = NormalizedButtonEvent::new(button as u8, pressed);
-            count += 1;
-        }
-        count
-    }
-
-    fn approved_pointer_snapshots<'a>(
-        step: &PointerStep,
-        buttons: &'a [NormalizedButtonEvent],
-    ) -> ApprovedSnapshots<'a> {
-        let point = step
-            .position
-            .map(|position| NormalizedPoint::new(position.x_q16(), position.y_q16()));
-        ApprovedSnapshots::filter(
-            SnapshotCapabilities::new(point.is_some(), !buttons.is_empty(), false, false),
-            SnapshotCandidates::new(point, Some(buttons), None, None),
-        )
-    }
-
     fn default_font_path() -> PathBuf {
         let windows_directory = std::env::var_os("WINDIR")
             .map(PathBuf::from)
@@ -323,8 +291,14 @@ mod desktop {
         row: usize,
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct OutputHalo {
+        monitor: MonitorId,
+        cell: CursorHalo,
+    }
+
     impl CursorHalo {
-        fn at(point: NormalizedPoint, dimensions: SceneDimensions) -> Self {
+        fn at(point: PointerLocation, dimensions: SceneDimensions) -> Self {
             Self {
                 column: ((u32::from(point.x_q16()) * dimensions.columns()) >> 16) as usize,
                 row: ((u32::from(point.y_q16()) * dimensions.rows()) >> 16) as usize,
@@ -428,15 +402,33 @@ mod desktop {
         Ok(Arc::new(frame))
     }
 
+    fn build_next_frame(
+        scene: &SceneRuntime<ParticleFieldGenerator<'static>>,
+        halo: Option<CursorHalo>,
+        context: &FrameContext<'_>,
+        next_frame_id: &mut u64,
+    ) -> Result<Arc<AsciiFrame>, Box<dyn Error>> {
+        *next_frame_id = next_frame_id
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("frame identifier exhausted"))?;
+        build_ascii_frame(
+            scene.frame(),
+            scene.dimensions(),
+            halo,
+            context,
+            *next_frame_id,
+            scene.simulation_step_count(),
+        )
+    }
+
     fn has_visible_change(
         characters: &[char],
         dimensions: SceneDimensions,
-        halo: Option<CursorHalo>,
         previous: &AsciiFrame,
         glyphs: SceneGlyphs,
     ) -> io::Result<bool> {
         for (next, previous) in
-            styled_cells(characters, dimensions.columns() as usize, glyphs, halo)
+            styled_cells(characters, dimensions.columns() as usize, glyphs, None)
                 .zip(previous.cells())
         {
             if next? != *previous {
@@ -737,35 +729,130 @@ mod desktop {
         Ok(leases.len() != baseline.length || leases.iter().any(|&lease| !baseline.contains(lease)))
     }
 
+    type SubmittedFrames = [Option<SubmittedFrame>; MAX_WINDOWS_HOST_DISPLAYS];
+
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    struct SubmittedFrame {
+        lease: SurfaceLease,
+        id: u64,
+        overlay: bool,
+    }
+
+    enum LeaseSubmission {
+        Current,
+        Deferred,
+        Interrupted,
+    }
+
     fn present_frame(
         host: &mut WindowsHost,
         leases: &[SurfaceLease],
-        frame: &Arc<AsciiFrame>,
+        base: &Arc<AsciiFrame>,
+        overlay: Option<(MonitorId, &AsciiFrame)>,
+        submitted: &mut SubmittedFrames,
     ) -> Result<bool, WindowsHostError> {
-        present_leases(leases, |lease| {
-            host.present(lease, Arc::clone(frame))
-                .map(|_| ())
-                .map_err(|error| (error, host.capabilities().health()))
-        })
+        present_leases(
+            leases,
+            base.frame_id(),
+            overlay.map(|(monitor, frame)| (monitor, frame.frame_id())),
+            submitted,
+            |lease, use_overlay| {
+                let frame = if use_overlay {
+                    overlay.map(|(_, frame)| frame)
+                } else {
+                    None
+                };
+                match host.present_with_overlay(lease, Arc::clone(base), frame) {
+                    Ok(
+                        PresentOutcome::Presented { suboptimal: false }
+                        | PresentOutcome::Skipped(SkippedReason::Unchanged),
+                    ) => Ok(LeaseSubmission::Current),
+                    Ok(
+                        PresentOutcome::Recoverable(RecoverableReason::SurfaceTimeout)
+                        | PresentOutcome::Skipped(SkippedReason::ZeroSized),
+                    ) => Ok(LeaseSubmission::Deferred),
+                    Ok(PresentOutcome::Recoverable(RecoverableReason::DeviceLost)) => {
+                        Err((WindowsHostError::DeviceLost, host.capabilities().health()))
+                    }
+                    Ok(
+                        PresentOutcome::Presented { suboptimal: true }
+                        | PresentOutcome::Recoverable(
+                            RecoverableReason::SurfaceLost | RecoverableReason::SurfaceOutdated,
+                        ),
+                    ) => Ok(LeaseSubmission::Interrupted),
+                    Err(error) => Err((error, host.capabilities().health())),
+                }
+            },
+        )
     }
 
     fn present_leases(
         leases: &[SurfaceLease],
-        mut present: impl FnMut(SurfaceLease) -> Result<(), (WindowsHostError, HostHealth)>,
+        base: u64,
+        overlay: Option<(MonitorId, u64)>,
+        submitted: &mut SubmittedFrames,
+        mut present: impl FnMut(
+            SurfaceLease,
+            bool,
+        ) -> Result<LeaseSubmission, (WindowsHostError, HostHealth)>,
     ) -> Result<bool, WindowsHostError> {
-        let mut submitted = false;
-        for &lease in leases {
-            match present(lease) {
-                Ok(()) => submitted = true,
+        for slot in submitted.iter_mut() {
+            if slot.is_some_and(|frame| !leases.contains(&frame.lease)) {
+                *slot = None;
+            }
+        }
+        let overlay_lease = overlay.and_then(|(monitor, frame)| {
+            leases
+                .iter()
+                .find(|lease| lease.display().id() == monitor)
+                .map(|&lease| (lease, frame))
+        });
+        let mut complete = true;
+        let mut clearing_previous_overlay = false;
+        let base_leases = leases
+            .iter()
+            .filter(|&&lease| !overlay_lease.is_some_and(|(target, _)| target == lease))
+            .map(|&lease| (lease, base, false));
+        let overlay_leases = overlay_lease.map(|(lease, frame)| (lease, frame, true));
+        for (lease, frame, use_overlay) in base_leases.chain(overlay_leases) {
+            // Do not draw on a new output until the previous output has lost its overlay.
+            if use_overlay && clearing_previous_overlay {
+                return Ok(false);
+            }
+            let cached = submitted
+                .iter()
+                .position(|slot| slot.is_some_and(|frame| frame.lease == lease));
+            let previous = cached.and_then(|index| submitted[index]);
+            let next = SubmittedFrame {
+                lease,
+                id: frame,
+                overlay: use_overlay,
+            };
+            if previous == Some(next) {
+                continue;
+            }
+            match present(lease, use_overlay) {
+                Ok(LeaseSubmission::Current) => {
+                    let index = cached
+                        .or_else(|| submitted.iter().position(Option::is_none))
+                        .ok_or(WindowsHostError::CapacityExhausted)?;
+                    submitted[index] = Some(next);
+                }
+                Ok(LeaseSubmission::Deferred) => {
+                    complete = false;
+                    clearing_previous_overlay |=
+                        !use_overlay && previous.is_some_and(|frame| frame.overlay);
+                }
+                Ok(LeaseSubmission::Interrupted) => return Ok(false),
                 Err((error, health)) if interrupted_at_health(&error, health) => {
                     // The adapter invalidated presentation and owns bounded recovery.
                     // Leave any other leases alone until the next event batch.
-                    break;
+                    return Ok(false);
                 }
                 Err((error, _)) => return Err(error),
             }
         }
-        Ok(submitted)
+        Ok(complete)
     }
 
     fn host_interrupted(host: &WindowsHost, error: &WindowsHostError) -> bool {
@@ -970,8 +1057,17 @@ mod desktop {
         frames: &mut DesktopFrameState<'_>,
         pointer_runtime: &mut PointerRuntime,
     ) -> Result<(), Box<dyn Error>> {
-        let DesktopFrameState { context, next_frame_id, current_frame, leases } = frames;
-        let PointerRuntime { interaction: pointer, observer, topology } = pointer_runtime;
+        let DesktopFrameState {
+            context,
+            next_frame_id,
+            current_frame,
+            leases,
+        } = frames;
+        let PointerRuntime {
+            interaction: pointer,
+            observer,
+            topology,
+        } = pointer_runtime;
         let mut last_update = None;
         let mut covered_topology = None;
         let mut last_topology_check = None;
@@ -979,7 +1075,9 @@ mod desktop {
         let mut pointer_revision = None;
         let mut last_pointer_topology_check = None;
         let mut last_paused = controls.is_paused();
-        let mut presented_halo = None;
+        let mut overlay: Option<(OutputHalo, Arc<AsciiFrame>)> = None;
+        let mut submitted = [None; MAX_WINDOWS_HOST_DISPLAYS];
+        let mut presentation_pending = false;
         while !controls.is_stopped() {
             controls.pump_messages();
             if controls.is_stopped() {
@@ -1123,13 +1221,18 @@ mod desktop {
                     pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
                 }
                 let step = pointer.pending_step();
-                let mut button_events =
-                    [NormalizedButtonEvent::new(0, false); MAX_POINTER_TRANSITIONS];
-                let button_count = fill_pointer_button_events(&step, &mut button_events);
-                let snapshots = approved_pointer_snapshots(&step, &button_events[..button_count]);
-                let halo = snapshots.pointer_position()
-                    .map(|point| CursorHalo::at(point, scene.dimensions()));
-                let report = scene.advance(elapsed, &snapshots)?;
+                let halo = step.output.zip(step.position).and_then(|(monitor, position)| {
+                    leases
+                        .iter()
+                        .any(|lease| lease.display().id() == monitor)
+                        .then(|| OutputHalo {
+                            monitor,
+                            cell: CursorHalo::at(position, scene.dimensions()),
+                        })
+                });
+                // The simulation is shared. Applying routed pointer forces to it would move
+                // particles on every monitor; only the lease-local overlay reacts here.
+                let report = scene.advance(elapsed, &ApprovedSnapshots::empty())?;
                 if report.simulation_steps() > 0 {
                     pointer.consume_step();
                 }
@@ -1137,22 +1240,38 @@ mod desktop {
             } else {
                 (false, None)
             };
-            if wallpaper_available && (refreshed || halo != presented_halo)
-                && has_visible_change(scene.frame(), scene.dimensions(), halo, current_frame, context.glyphs)?
-            {
-                *next_frame_id = next_frame_id
-                    .checked_add(1)
-                    .ok_or_else(|| io::Error::other("frame identifier exhausted"))?;
-                let next_frame = build_ascii_frame(
-                    scene.frame(), scene.dimensions(), halo, context, *next_frame_id,
-                    scene.simulation_step_count(),
-                )?;
-                if present_frame(host, leases, &next_frame)? {
-                    *current_frame = next_frame;
-                    presented_halo = halo;
-                } else {
-                    last_update = None;
+            if wallpaper_available {
+                let base_changed = refreshed
+                    && has_visible_change(
+                        scene.frame(),
+                        scene.dimensions(),
+                        current_frame,
+                        context.glyphs,
+                    )?;
+                let halo_changed = halo != overlay.as_ref().map(|(halo, _)| *halo);
+                if base_changed {
+                    *current_frame = build_next_frame(scene, None, context, next_frame_id)?;
                 }
+                if base_changed || halo_changed {
+                    overlay = halo
+                        .map(|halo| {
+                            build_next_frame(scene, Some(halo.cell), context, next_frame_id)
+                                .map(|frame| (halo, frame))
+                        })
+                        .transpose()?;
+                }
+                if base_changed || halo_changed || leases_changed || presentation_pending {
+                    presentation_pending = !present_frame(
+                        host,
+                        leases,
+                        current_frame,
+                        overlay.as_ref().map(|(halo, frame)| (halo.monitor, frame.as_ref())),
+                        &mut submitted,
+                    )?;
+                }
+            } else {
+                overlay = None;
+                presentation_pending = true;
             }
             std::thread::sleep(Duration::from_millis(8));
         }
@@ -1809,7 +1928,7 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::{
-            Coverage, CursorHalo, DISPLAY_COVERAGE_CHECK_INTERVAL,
+            Coverage, CursorHalo, DISPLAY_COVERAGE_CHECK_INTERVAL, LeaseSubmission,
             MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS, NewOutputAttachRetry, ObserverNoticeState,
             ParticleFieldGenerator, PlaybackState, PlaybackStatus, SCENE_COLUMNS, SCENE_ROWS,
             SceneDimensions, SceneGlyphs, SceneParameters, SceneResourceBudget, SceneRuntime,
@@ -2134,24 +2253,32 @@ mod desktop {
                 registry.attach(fixture_display(2)).unwrap(),
                 registry.attach(fixture_display(3)).unwrap(),
             ];
-            let mut calls = Vec::new();
-            let submitted = present_leases(&leases, |lease| {
-                calls.push(lease);
-                if lease == leases[0] {
-                    Ok(())
-                } else {
-                    Err((
-                        WindowsHostError::Lease(SurfaceLeaseError::HostNotPresentable),
-                        HostHealth::Unavailable,
-                    ))
-                }
-            })
-            .unwrap();
-            assert!(submitted);
-            assert_eq!(calls, leases[..2]);
+            for interruption in [
+                WindowsHostError::Lease(SurfaceLeaseError::HostNotPresentable),
+                WindowsHostError::PlacementVerificationFailed,
+            ] {
+                let mut submitted = [None; MAX_WINDOWS_HOST_DISPLAYS];
+                let mut calls = Vec::new();
+                let complete = present_leases(&leases, 1, None, &mut submitted, |lease, _| {
+                    calls.push(lease);
+                    if lease == leases[0] {
+                        Ok(LeaseSubmission::Current)
+                    } else {
+                        Err((interruption.clone(), HostHealth::Unavailable))
+                    }
+                })
+                .unwrap();
+                assert!(!complete);
+                assert_eq!(calls, leases[..2]);
+                assert!(submitted[0].is_some_and(|frame| {
+                    frame.lease == leases[0] && frame.id == 1 && !frame.overlay
+                }));
+                assert!(submitted[1..].iter().all(Option::is_none));
+            }
 
             let mut calls = 0;
-            let result = present_leases(&leases, |_| {
+            let mut submitted = [None; MAX_WINDOWS_HOST_DISPLAYS];
+            let result = present_leases(&leases, 1, None, &mut submitted, |_, _| {
                 calls += 1;
                 Err((
                     WindowsHostError::Lease(SurfaceLeaseError::HostNotPresentable),
@@ -2164,7 +2291,7 @@ mod desktop {
             ));
             assert_eq!(calls, 1);
 
-            let result = present_leases(&leases, |_| {
+            let result = present_leases(&leases, 1, None, &mut submitted, |_, _| {
                 Err((
                     WindowsHostError::Lease(SurfaceLeaseError::StaleGeneration),
                     HostHealth::Unavailable,
@@ -2174,6 +2301,93 @@ mod desktop {
                 result,
                 Err(WindowsHostError::Lease(SurfaceLeaseError::StaleGeneration))
             ));
+
+            let result = present_leases(&leases, 1, None, &mut submitted, |_, _| {
+                Err((
+                    WindowsHostError::PlacementVerificationFailed,
+                    HostHealth::Healthy,
+                ))
+            });
+            assert!(matches!(
+                result,
+                Err(WindowsHostError::PlacementVerificationFailed)
+            ));
+        }
+
+        #[test]
+        fn monitor_overlay_is_cleared_before_moving_and_replacements_need_fresh_frames() {
+            let mut registry = SurfaceLeaseRegistry::<MAX_WINDOWS_HOST_DISPLAYS>::new(
+                fixture_host(),
+                HostRestrictions::empty(),
+            )
+            .unwrap();
+            registry.update_host_health(HostHealth::Healthy).unwrap();
+            let first = registry.attach(fixture_display(1)).unwrap();
+            let second = registry.attach(fixture_display(2)).unwrap();
+            let mut submitted = [None; MAX_WINDOWS_HOST_DISPLAYS];
+            let mut calls = Vec::new();
+            assert!(present_leases(
+                &[first, second],
+                1,
+                Some((first.display().id(), 2)),
+                &mut submitted,
+                |lease, overlay| {
+                    calls.push((lease, overlay));
+                    Ok(LeaseSubmission::Current)
+                },
+            )
+            .unwrap());
+            assert_eq!(calls, [(second, false), (first, true)]);
+
+            calls.clear();
+            assert!(!present_leases(
+                &[second, first],
+                1,
+                Some((second.display().id(), 3)),
+                &mut submitted,
+                |lease, overlay| {
+                    calls.push((lease, overlay));
+                    Ok(LeaseSubmission::Deferred)
+                },
+            )
+            .unwrap());
+            assert_eq!(calls, [(first, false)]);
+
+            calls.clear();
+            assert!(present_leases(
+                &[second, first],
+                1,
+                Some((second.display().id(), 3)),
+                &mut submitted,
+                |lease, overlay| {
+                    calls.push((lease, overlay));
+                    Ok(LeaseSubmission::Current)
+                },
+            )
+            .unwrap());
+            assert_eq!(calls, [(first, false), (second, true)]);
+
+            calls.clear();
+            assert!(
+                present_leases(&[first, second], 1, None, &mut submitted, |lease, overlay| {
+                    calls.push((lease, overlay));
+                    Ok(LeaseSubmission::Current)
+                })
+                .unwrap()
+            );
+            assert_eq!(calls, [(second, false)]);
+
+            registry.retire(second).unwrap();
+            let replacement = registry.attach(second.display()).unwrap();
+            calls.clear();
+            assert!(
+                present_leases(&[first, replacement], 1, None, &mut submitted, |lease, overlay| {
+                    calls.push((lease, overlay));
+                    Ok(LeaseSubmission::Current)
+                })
+                .unwrap()
+            );
+            assert_eq!(calls, [(replacement, false)]);
         }
 
         #[test]
