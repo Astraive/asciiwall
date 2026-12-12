@@ -16,7 +16,7 @@ use super::windows_sandbox::AppContainer;
 use ascii_core::{CancellationToken, Error};
 #[cfg(test)]
 use windows_sys::Win32::Foundation::DUPLICATE_SAME_ACCESS;
-#[cfg(test)]
+#[cfg(any(test, feature = "worker-diagnostics"))]
 use windows_sys::Win32::System::Threading::GetExitCodeProcess;
 use windows_sys::Win32::{
     Foundation::{
@@ -68,7 +68,7 @@ use super::{RASTER_LIMIT, check_cancel};
 
 pub(super) const UNAVAILABLE: Error = Error::TemporarilyUnavailable;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "worker-diagnostics"))]
 pub(super) fn diagnostic(stage: &'static str, kind: &'static str, code: u32) {
     eprintln!("[ascii-media-sec005] stage={stage} {kind}=0x{code:08X}");
 }
@@ -94,14 +94,14 @@ fn worker_environment(probe_entry: Option<&[u16]>) -> Result<Vec<u16>, Error> {
         )
     };
     if local_app_data_length == 0 {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "worker-diagnostics"))]
         diagnostic("process.local_app_data_environment", "win32", unsafe {
             GetLastError()
         });
         return Err(UNAVAILABLE);
     }
     if local_app_data_length >= local_app_data.len() as u32 {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "worker-diagnostics"))]
         diagnostic(
             "process.local_app_data_environment",
             "required_length",
@@ -118,14 +118,14 @@ fn worker_environment(probe_entry: Option<&[u16]>) -> Result<Vec<u16>, Error> {
         )
     };
     if windows_directory_length == 0 {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "worker-diagnostics"))]
         diagnostic("process.get_windows_directory", "win32", unsafe {
             GetLastError()
         });
         return Err(UNAVAILABLE);
     }
     if windows_directory_length >= windows_directory.len() as u32 {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "worker-diagnostics"))]
         diagnostic(
             "process.get_windows_directory",
             "required_length",
@@ -484,7 +484,7 @@ impl Worker {
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             ) == 0
             {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "worker-diagnostics"))]
                 diagnostic("process.set_job_limits", "win32", GetLastError());
                 return Err(UNAVAILABLE);
             }
@@ -495,7 +495,7 @@ impl Worker {
                 size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
             ) == 0
             {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "worker-diagnostics"))]
                 diagnostic("process.associate_completion_port", "win32", GetLastError());
                 return Err(UNAVAILABLE);
             }
@@ -537,7 +537,7 @@ impl Worker {
                 &mut process,
             ) == 0
             {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "worker-diagnostics"))]
                 diagnostic("process.create_restricted_worker", "win32", GetLastError());
                 return Err(UNAVAILABLE);
             }
@@ -564,12 +564,12 @@ impl Worker {
         // SAFETY: the connected server and retained process handle stay valid throughout.
         unsafe {
             if GetNamedPipeClientProcessId(pipe, &mut client) == 0 {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "worker-diagnostics"))]
                 diagnostic("bootstrap.client_pid_query", "win32", GetLastError());
                 return Err(UNAVAILABLE);
             }
             if client == 0 || client != GetProcessId(raw(&self.process)) {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "worker-diagnostics"))]
                 diagnostic("bootstrap.client_pid_mismatch", "result", 0);
                 return Err(Error::PermissionDenied);
             }
@@ -599,7 +599,7 @@ impl Worker {
             )
         };
         if duplicated == 0 {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "worker-diagnostics"))]
             diagnostic("bootstrap.duplicate_snapshot", "win32", unsafe {
                 GetLastError()
             });
@@ -629,7 +629,7 @@ impl Worker {
                 }
             })?;
             if sent == 0 {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "worker-diagnostics"))]
                 diagnostic("pipe.write_zero_bytes", "result", 0);
                 return Err(self.failure());
             }
@@ -659,7 +659,7 @@ impl Worker {
                 }
             })?;
             if received == 0 {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "worker-diagnostics"))]
                 diagnostic("pipe.read_zero_bytes", "result", 0);
                 return Err(self.failure());
             }
@@ -683,7 +683,7 @@ impl Worker {
             let mut overlapped: OVERLAPPED = zeroed();
             overlapped.hEvent = raw(&self.io_event);
             if ResetEvent(overlapped.hEvent) == 0 {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "worker-diagnostics"))]
                 diagnostic("pipe.reset_event", "win32", GetLastError());
                 return Err(UNAVAILABLE);
             }
@@ -694,7 +694,7 @@ impl Worker {
                     return Ok(0);
                 }
                 if status != ERROR_IO_PENDING {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "worker-diagnostics"))]
                     diagnostic(
                         if connecting {
                             "bootstrap.connect_start"
@@ -709,7 +709,7 @@ impl Worker {
             }
             loop {
                 let wait = WaitForSingleObject(overlapped.hEvent, 5);
-                #[cfg(test)]
+                #[cfg(any(test, feature = "worker-diagnostics"))]
                 let wait_error = if wait != WAIT_OBJECT_0 && wait != WAIT_TIMEOUT {
                     Some(GetLastError())
                 } else {
@@ -723,7 +723,7 @@ impl Worker {
                 } else {
                     WAIT_TIMEOUT
                 };
-                #[cfg(test)]
+                #[cfg(any(test, feature = "worker-diagnostics"))]
                 let process_wait_error = if connecting
                     && process_wait != WAIT_OBJECT_0
                     && process_wait != WAIT_TIMEOUT
@@ -733,7 +733,7 @@ impl Worker {
                     None
                 };
                 if wait != WAIT_TIMEOUT || cancel.is_cancelled() || process_wait != WAIT_TIMEOUT {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "worker-diagnostics"))]
                     {
                         if let Some(code) = wait_error {
                             diagnostic("pipe.overlapped_wait", "win32", code);
@@ -763,7 +763,7 @@ impl Worker {
             }
             let mut count = 0;
             if GetOverlappedResult(pipe, &overlapped, &mut count, 0) == 0 {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "worker-diagnostics"))]
                 diagnostic("pipe.complete_io", "win32", GetLastError());
                 return Err(self.failure());
             }
@@ -786,7 +786,7 @@ impl Worker {
     }
 
     pub(super) fn failure(&self) -> Error {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "worker-diagnostics"))]
         if unsafe { WaitForSingleObject(raw(&self.process), 0) } == WAIT_OBJECT_0 {
             let mut exit_code = 0;
             if unsafe { GetExitCodeProcess(raw(&self.process), &mut exit_code) } != 0 {
@@ -806,7 +806,7 @@ impl Worker {
                 GetQueuedCompletionStatus(raw(&self.events), &mut code, &mut key, &mut data, 0)
             } == 0
             {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "worker-diagnostics"))]
                 diagnostic("worker.failure_completion_port", "win32", unsafe {
                     GetLastError()
                 });
@@ -816,7 +816,7 @@ impl Worker {
                 code,
                 JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT | JOB_OBJECT_MSG_JOB_MEMORY_LIMIT
             ) {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "worker-diagnostics"))]
                 diagnostic("worker.job_memory_limit", "job_message", code);
                 return RASTER_LIMIT;
             }
@@ -842,7 +842,7 @@ impl Attributes {
         // SAFETY: a null list queries the exact storage required by the opaque OS structure.
         unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut bytes) };
         if bytes == 0 {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "worker-diagnostics"))]
             diagnostic("process.attribute_list_size", "win32", unsafe {
                 GetLastError()
             });
@@ -859,7 +859,7 @@ impl Attributes {
             InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), count, 0, &mut bytes)
         } == 0
         {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "worker-diagnostics"))]
             diagnostic("process.initialize_attribute_list", "win32", unsafe {
                 GetLastError()
             });
@@ -879,7 +879,7 @@ impl Attributes {
         attribute: usize,
         value: &mut T,
     ) -> Result<(), Error> {
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "worker-diagnostics")))]
         let _ = stage;
         // SAFETY: the list is initialized; `value` supplies the exact fixed-size attribute.
         if unsafe {
@@ -894,7 +894,7 @@ impl Attributes {
             )
         } == 0
         {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "worker-diagnostics"))]
             diagnostic(stage, "win32", unsafe { GetLastError() });
             return Err(UNAVAILABLE);
         }
@@ -921,7 +921,7 @@ fn worker_pipe(app_container: &AppContainer) -> Result<(OwnedHandle, u128), Erro
         )
     };
     if random_status < 0 {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "worker-diagnostics"))]
         diagnostic("pipe.random_nonce", "ntstatus", random_status as u32);
         return Err(UNAVAILABLE);
     }
@@ -980,14 +980,14 @@ pub(super) fn connect_to_parent(nonce: u128, expected_parent: u32) -> Result<Fil
     // SAFETY: pipe is the worker's live, non-inheritable client handle.
     let server_pid_result = unsafe { GetNamedPipeServerProcessId(raw(&pipe), &mut actual_parent) };
     if server_pid_result == 0 {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "worker-diagnostics"))]
         diagnostic("bootstrap.server_pid_query", "win32", unsafe {
             GetLastError()
         });
         return Err(UNAVAILABLE);
     }
     if actual_parent == 0 || actual_parent != expected_parent {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "worker-diagnostics"))]
         diagnostic("bootstrap.server_pid_mismatch", "result", 0);
         return Err(Error::PermissionDenied);
     }
@@ -1028,10 +1028,10 @@ fn own(handle: HANDLE) -> Result<OwnedHandle, Error> {
 }
 
 fn own_at(handle: HANDLE, stage: &'static str) -> Result<OwnedHandle, Error> {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "worker-diagnostics")))]
     let _ = stage;
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "worker-diagnostics"))]
         diagnostic(stage, "win32", unsafe { GetLastError() });
         return Err(UNAVAILABLE);
     }

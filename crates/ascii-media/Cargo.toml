@@ -8,6 +8,8 @@ license = "MIT"
 [features]
 # Requires the repository's restricted native worker package, not a system FFmpeg.
 video-ffmpeg = ["dep:ffmpeg-sys-next", "dep:libc", "dep:windows-sys"]
+# Opt-in fixed-stage and numeric native launch diagnostics; does not relax worker policy.
+worker-diagnostics = ["video-ffmpeg"]
 
 [[bin]]
 name = "ascii-media-video-worker"
