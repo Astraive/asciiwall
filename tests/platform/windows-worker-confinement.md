@@ -113,7 +113,7 @@ cargo test --no-run --locked -p ascii-media --features video-ffmpeg --test video
 & $testExe boundary_contract_production_feature_concurrent_worker_launches --exact --nocapture
 ```
 
-The concurrent case holds four successful decoder owners at a bounded rendezvous and checks the shared ledger before releasing them to decode; an open failure or rendezvous timeout releases the other owners instead of waiting on an after-open barrier.
+The concurrent case uses bounded, failure-safe rendezvous both before launch and after open. It holds four successful decoder owners and checks the shared ledger before releasing them to decode; a missing worker, open failure, or rendezvous timeout releases the other owners instead of stranding them at a barrier.
 
 At `deefc317d56f`, the no-diagnostics production integration suite failed four concurrent worker opens with `TemporarilyUnavailable`; a single production decode passed when rerun separately. A diagnostics-parent parallel run reported `profile.create` HRESULT `0x8000FFFF` and `process.create_restricted_worker` Win32 `2`. The launcher now serializes profile setup through restricted process creation within one controller process, with a finite 10-second gate wait; a timed-out or failed wait returns unavailable, while a cancellation observed before or after the wait returns cancelled. Cancellation cannot interrupt the gate wait or synchronous process creation. An abandoned or poisoned gate fails closed. The gate is released before bootstrap and decoding, does not serialize independent controller processes, and is not evidence of a general concurrency guarantee. Re-run both production-only regressions and the full integration suite on the named tuple.
 ### Failure diagnostics

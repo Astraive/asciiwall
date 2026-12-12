@@ -196,15 +196,18 @@ fn boundary_contract_production_feature_worker_initializes_and_decodes() {
 #[test]
 fn boundary_contract_production_feature_concurrent_worker_launches() {
     const WORKERS: usize = 4;
-    let barrier = std::sync::Barrier::new(WORKERS);
     let resources = DecodeResources::new(WORKERS as u32, WORKERS as u64 * WORKER_BYTES * 2);
     std::thread::scope(|scope| {
+        let (prepared_tx, prepared_rx) = mpsc::sync_channel(WORKERS);
         let (opened_tx, opened_rx) = mpsc::sync_channel(WORKERS);
+        let mut starts = Vec::new();
         let mut releases = Vec::new();
         let workers: Vec<_> = (0..WORKERS).map(|_| {
-            let barrier = &barrier;
             let resources = resources.clone();
             let opened_tx = opened_tx.clone();
+            let prepared_tx = prepared_tx.clone();
+            let (start_tx, start_rx) = mpsc::sync_channel(1);
+            starts.push(start_tx);
             let (release_tx, release_rx) = mpsc::sync_channel(1);
             releases.push(release_tx);
             scope.spawn(move || -> Result<(), String> {
@@ -212,7 +215,12 @@ fn boundary_contract_production_feature_concurrent_worker_launches() {
                 let mut limits = limits(WORKER_BYTES * 2);
                 limits.decode.resources = resources;
                 let input = fixture(VideoCodec::Vp8);
-                barrier.wait();
+                prepared_tx.send(()).map_err(|_| "start observer disconnected".to_owned())?;
+                drop(prepared_tx);
+                match start_rx.recv_timeout(Duration::from_secs(20)) {
+                    Ok(true) => {}
+                    _ => return Err("worker start rendezvous failed".to_owned()),
+                }
                 let mut decoder = match open(input, &limits, &token) {
                     Ok(decoder) => decoder,
                     Err(error) => {
@@ -235,21 +243,37 @@ fn boundary_contract_production_feature_concurrent_worker_launches() {
             })
         }).collect();
         drop(opened_tx);
+        drop(prepared_tx);
+
+        // All workers must be ready before any may open. A missing or panicked worker
+        // cannot strand the others indefinitely at a barrier.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut failure = None;
+        for _ in 0..WORKERS {
+            if let Err(error) = prepared_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                failure = Some(format!("worker start rendezvous failed: {error}"));
+                break;
+            }
+        }
+        for start in starts {
+            let _ = start.send(failure.is_none());
+        }
 
         // Each success keeps its decoder alive until released. Do not panic while workers
         // are waiting: a failed open, disconnection, or deadline releases every waiter.
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        let mut failure = None;
-        for _ in 0..WORKERS {
-            match opened_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    failure = Some(format!("concurrent open failed: {error:?}"));
-                    break;
-                }
-                Err(error) => {
-                    failure = Some(format!("timed out waiting for all worker opens: {error}"));
-                    break;
+        if failure.is_none() {
+            for _ in 0..WORKERS {
+                match opened_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        failure = Some(format!("concurrent open failed: {error:?}"));
+                        break;
+                    }
+                    Err(error) => {
+                        failure = Some(format!("timed out waiting for all worker opens: {error}"));
+                        break;
+                    }
                 }
             }
         }
