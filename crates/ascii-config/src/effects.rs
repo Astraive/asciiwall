@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::{
-    Constraints, ConstraintReason, DescriptorError, EffectiveConstraint, InvalidationClass,
+    ConstraintReason, Constraints, DescriptorError, EffectiveConstraint, InvalidationClass,
     SemanticValidator, SettingDescriptor, SettingKey, SettingPhase, SettingScope, SettingType,
     SettingValue,
 };
@@ -11,27 +11,125 @@ use crate::{
 /// Returns CFG-007's 17 exact portable visual descriptors.
 pub fn descriptors() -> Result<Vec<SettingDescriptor>, DescriptorError> {
     let mut descriptors = Vec::with_capacity(17);
-    add_boolean(&mut descriptors, "effects.glitch.enabled", false, InvalidationClass::Runtime)?;
-    add_number(&mut descriptors, "effects.glitch.strength", 0.1, 0.0, 1.0, InvalidationClass::Uniform)?;
-    add_integer(&mut descriptors, "effects.glitch.interval-ms", 3000, 100, 60_000, InvalidationClass::Runtime)?;
-    add_boolean(&mut descriptors, "effects.scanlines.enabled", false, InvalidationClass::Uniform)?;
-    add_number(&mut descriptors, "effects.scanlines.strength", 0.1, 0.0, 0.5, InvalidationClass::Uniform)?;
-    add_boolean(&mut descriptors, "effects.bloom.enabled", false, InvalidationClass::Runtime)?;
-    add_number(&mut descriptors, "effects.bloom.strength", 0.2, 0.0, 2.0, InvalidationClass::Uniform)?;
-    add_boolean(&mut descriptors, "effects.trails.enabled", false, InvalidationClass::Runtime)?;
-    add_number(&mut descriptors, "effects.trails.decay", 0.8, 0.0, 0.99, InvalidationClass::Uniform)?;
-    add_number(&mut descriptors, "effects.vignette", 0.0, 0.0, 1.0, InvalidationClass::Uniform)?;
-    add_number(&mut descriptors, "effects.noise", 0.0, 0.0, 0.5, InvalidationClass::Uniform)?;
+    add_boolean(
+        &mut descriptors,
+        "effects.glitch.enabled",
+        false,
+        InvalidationClass::Runtime,
+    )?;
+    add_number(
+        &mut descriptors,
+        "effects.glitch.strength",
+        0.1,
+        0.0,
+        1.0,
+        InvalidationClass::Uniform,
+    )?;
+    add_integer(
+        &mut descriptors,
+        "effects.glitch.interval-ms",
+        3000,
+        100,
+        60_000,
+        InvalidationClass::Runtime,
+    )?;
+    add_boolean(
+        &mut descriptors,
+        "effects.scanlines.enabled",
+        false,
+        InvalidationClass::Uniform,
+    )?;
+    add_number(
+        &mut descriptors,
+        "effects.scanlines.strength",
+        0.1,
+        0.0,
+        0.5,
+        InvalidationClass::Uniform,
+    )?;
+    add_boolean(
+        &mut descriptors,
+        "effects.bloom.enabled",
+        false,
+        InvalidationClass::Runtime,
+    )?;
+    add_number(
+        &mut descriptors,
+        "effects.bloom.strength",
+        0.2,
+        0.0,
+        2.0,
+        InvalidationClass::Uniform,
+    )?;
+    add_boolean(
+        &mut descriptors,
+        "effects.trails.enabled",
+        false,
+        InvalidationClass::Runtime,
+    )?;
+    add_number(
+        &mut descriptors,
+        "effects.trails.decay",
+        0.8,
+        0.0,
+        0.99,
+        InvalidationClass::Uniform,
+    )?;
+    add_number(
+        &mut descriptors,
+        "effects.vignette",
+        0.0,
+        0.0,
+        1.0,
+        InvalidationClass::Uniform,
+    )?;
+    add_number(
+        &mut descriptors,
+        "effects.noise",
+        0.0,
+        0.0,
+        0.5,
+        InvalidationClass::Uniform,
+    )?;
     add_enum(&mut descriptors, "transition.in", "fade", &TRANSITIONS)?;
     add_enum(&mut descriptors, "transition.out", "fade", &TRANSITIONS)?;
-    add_integer(&mut descriptors, "transition.duration-ms", 350, 0, 5000, InvalidationClass::Runtime)?;
-    add_enum(&mut descriptors, "transition.easing", "ease-in-out", &["linear", "ease-in", "ease-out", "ease-in-out"])?;
-    add_enum(&mut descriptors, "transition.direction", "left-to-right", &["left-to-right", "right-to-left", "top-to-bottom", "bottom-to-top"])?;
-    add_boolean(&mut descriptors, "transition.on-resume", false, InvalidationClass::Runtime)?;
+    add_integer(
+        &mut descriptors,
+        "transition.duration-ms",
+        350,
+        0,
+        5000,
+        InvalidationClass::Runtime,
+    )?;
+    add_enum(
+        &mut descriptors,
+        "transition.easing",
+        "ease-in-out",
+        &["linear", "ease-in", "ease-out", "ease-in-out"],
+    )?;
+    add_enum(
+        &mut descriptors,
+        "transition.direction",
+        "left-to-right",
+        &[
+            "left-to-right",
+            "right-to-left",
+            "top-to-bottom",
+            "bottom-to-top",
+        ],
+    )?;
+    add_boolean(
+        &mut descriptors,
+        "transition.on-resume",
+        false,
+        InvalidationClass::Runtime,
+    )?;
     Ok(descriptors)
 }
 
-const TRANSITIONS: [&str; 7] = ["none", "fade", "dissolve", "scanline", "cascade", "radial", "glitch"];
+const TRANSITIONS: [&str; 7] = [
+    "none", "fade", "dissolve", "scanline", "cascade", "radial", "glitch",
+];
 
 /// Builds resolver constraints for known presentation and accessibility policy.
 ///
@@ -46,15 +144,40 @@ pub fn policy_constraints(
 ) -> Constraints {
     let mut constraints = Constraints::default();
     if !bloom_supported {
-        unavailable(&mut constraints, "effects.bloom.enabled", SettingValue::Boolean(false), ConstraintReason::CapabilityUnavailable);
+        unavailable(
+            &mut constraints,
+            "effects.bloom.enabled",
+            SettingValue::Boolean(false),
+            ConstraintReason::CapabilityUnavailable,
+        );
     }
     if reduced_motion {
         for key in ["transition.in", "transition.out"] {
-            unavailable(&mut constraints, key, SettingValue::text("none"), ConstraintReason::AccessibilityPolicy);
+            unavailable(
+                &mut constraints,
+                key,
+                SettingValue::text("none"),
+                ConstraintReason::AccessibilityPolicy,
+            );
         }
-        unavailable(&mut constraints, "transition.duration-ms", SettingValue::Integer(0), ConstraintReason::AccessibilityPolicy);
-        unavailable(&mut constraints, "effects.glitch.enabled", SettingValue::Boolean(false), ConstraintReason::AccessibilityPolicy);
-        unavailable(&mut constraints, "transition.on-resume", SettingValue::Boolean(false), ConstraintReason::AccessibilityPolicy);
+        unavailable(
+            &mut constraints,
+            "transition.duration-ms",
+            SettingValue::Integer(0),
+            ConstraintReason::AccessibilityPolicy,
+        );
+        unavailable(
+            &mut constraints,
+            "effects.glitch.enabled",
+            SettingValue::Boolean(false),
+            ConstraintReason::AccessibilityPolicy,
+        );
+        unavailable(
+            &mut constraints,
+            "transition.on-resume",
+            SettingValue::Boolean(false),
+            ConstraintReason::AccessibilityPolicy,
+        );
     } else if disable_flashes {
         unavailable(
             &mut constraints,
@@ -200,8 +323,14 @@ mod tests {
             assert!(descriptor.capability().is_none(), "{key}");
         }
         assert_eq!(
-            registry.get_str("effects.trails.decay").unwrap().value_type(),
-            &SettingType::Number { min: 0.0, max: 0.99 }
+            registry
+                .get_str("effects.trails.decay")
+                .unwrap()
+                .value_type(),
+            &SettingType::Number {
+                min: 0.0,
+                max: 0.99
+            }
         );
         assert_eq!(
             registry.get_str("transition.in").unwrap().value_type(),
@@ -215,19 +344,55 @@ mod tests {
     fn accessibility_and_capability_constraints_preserve_requests() {
         let registry = Registry::new(descriptors().unwrap()).unwrap();
         let cases = [
-            ("effects.bloom.enabled", SettingValue::Boolean(true), SettingValue::Boolean(false), ConstraintReason::CapabilityUnavailable),
-            ("effects.glitch.enabled", SettingValue::Boolean(true), SettingValue::Boolean(false), ConstraintReason::AccessibilityPolicy),
-            ("transition.in", SettingValue::text("cascade"), SettingValue::text("none"), ConstraintReason::AccessibilityPolicy),
-            ("transition.out", SettingValue::text("radial"), SettingValue::text("none"), ConstraintReason::AccessibilityPolicy),
-            ("transition.duration-ms", SettingValue::Integer(700), SettingValue::Integer(0), ConstraintReason::AccessibilityPolicy),
-            ("transition.on-resume", SettingValue::Boolean(true), SettingValue::Boolean(false), ConstraintReason::AccessibilityPolicy),
+            (
+                "effects.bloom.enabled",
+                SettingValue::Boolean(true),
+                SettingValue::Boolean(false),
+                ConstraintReason::CapabilityUnavailable,
+            ),
+            (
+                "effects.glitch.enabled",
+                SettingValue::Boolean(true),
+                SettingValue::Boolean(false),
+                ConstraintReason::AccessibilityPolicy,
+            ),
+            (
+                "transition.in",
+                SettingValue::text("cascade"),
+                SettingValue::text("none"),
+                ConstraintReason::AccessibilityPolicy,
+            ),
+            (
+                "transition.out",
+                SettingValue::text("radial"),
+                SettingValue::text("none"),
+                ConstraintReason::AccessibilityPolicy,
+            ),
+            (
+                "transition.duration-ms",
+                SettingValue::Integer(700),
+                SettingValue::Integer(0),
+                ConstraintReason::AccessibilityPolicy,
+            ),
+            (
+                "transition.on-resume",
+                SettingValue::Boolean(true),
+                SettingValue::Boolean(false),
+                ConstraintReason::AccessibilityPolicy,
+            ),
         ];
         let mut layers = SettingLayers::default();
         for (key, requested, _, _) in &cases {
-            layers.set(SettingSource::Package, SettingKey::new(key).unwrap(), requested.clone());
+            layers.set(
+                SettingSource::Package,
+                SettingKey::new(key).unwrap(),
+                requested.clone(),
+            );
         }
-        let constrained = resolve_settings(&registry, &layers, &policy_constraints(false, true, false)).unwrap();
-        let unrestricted = resolve_settings(&registry, &layers, &policy_constraints(true, false, false)).unwrap();
+        let constrained =
+            resolve_settings(&registry, &layers, &policy_constraints(false, true, false)).unwrap();
+        let unrestricted =
+            resolve_settings(&registry, &layers, &policy_constraints(true, false, false)).unwrap();
         for (key, requested, effective, reason) in cases {
             let actual = constrained.get_str(key).unwrap();
             assert_eq!(actual.requested(), &requested, "{key}");
@@ -252,7 +417,10 @@ mod tests {
         ] {
             let mut layers = SettingLayers::default();
             layers.set(SettingSource::Package, SettingKey::new(key).unwrap(), value);
-            assert!(resolve_settings(&registry, &layers, &Constraints::default()).is_err(), "{key}");
+            assert!(
+                resolve_settings(&registry, &layers, &Constraints::default()).is_err(),
+                "{key}"
+            );
         }
     }
 
@@ -260,14 +428,62 @@ mod tests {
     fn numeric_endpoints_resolve_and_adjacent_out_of_range_values_reject() {
         let registry = Registry::new(descriptors().unwrap()).unwrap();
         let cases = [
-            ("effects.glitch.strength", SettingValue::Number(0.0), SettingValue::Number(1.0), SettingValue::Number(-f64::EPSILON), SettingValue::Number(1.0 + f64::EPSILON)),
-            ("effects.glitch.interval-ms", SettingValue::Integer(100), SettingValue::Integer(60_000), SettingValue::Integer(99), SettingValue::Integer(60_001)),
-            ("effects.scanlines.strength", SettingValue::Number(0.0), SettingValue::Number(0.5), SettingValue::Number(-f64::EPSILON), SettingValue::Number(0.5 + f64::EPSILON)),
-            ("effects.bloom.strength", SettingValue::Number(0.0), SettingValue::Number(2.0), SettingValue::Number(-f64::EPSILON), SettingValue::Number(f64::from_bits(2.0_f64.to_bits() + 1))),
-            ("effects.trails.decay", SettingValue::Number(0.0), SettingValue::Number(0.99), SettingValue::Number(-f64::EPSILON), SettingValue::Number(0.99 + f64::EPSILON)),
-            ("effects.vignette", SettingValue::Number(0.0), SettingValue::Number(1.0), SettingValue::Number(-f64::EPSILON), SettingValue::Number(1.0 + f64::EPSILON)),
-            ("effects.noise", SettingValue::Number(0.0), SettingValue::Number(0.5), SettingValue::Number(-f64::EPSILON), SettingValue::Number(0.5 + f64::EPSILON)),
-            ("transition.duration-ms", SettingValue::Integer(0), SettingValue::Integer(5000), SettingValue::Integer(-1), SettingValue::Integer(5001)),
+            (
+                "effects.glitch.strength",
+                SettingValue::Number(0.0),
+                SettingValue::Number(1.0),
+                SettingValue::Number(-f64::EPSILON),
+                SettingValue::Number(1.0 + f64::EPSILON),
+            ),
+            (
+                "effects.glitch.interval-ms",
+                SettingValue::Integer(100),
+                SettingValue::Integer(60_000),
+                SettingValue::Integer(99),
+                SettingValue::Integer(60_001),
+            ),
+            (
+                "effects.scanlines.strength",
+                SettingValue::Number(0.0),
+                SettingValue::Number(0.5),
+                SettingValue::Number(-f64::EPSILON),
+                SettingValue::Number(0.5 + f64::EPSILON),
+            ),
+            (
+                "effects.bloom.strength",
+                SettingValue::Number(0.0),
+                SettingValue::Number(2.0),
+                SettingValue::Number(-f64::EPSILON),
+                SettingValue::Number(f64::from_bits(2.0_f64.to_bits() + 1)),
+            ),
+            (
+                "effects.trails.decay",
+                SettingValue::Number(0.0),
+                SettingValue::Number(0.99),
+                SettingValue::Number(-f64::EPSILON),
+                SettingValue::Number(0.99 + f64::EPSILON),
+            ),
+            (
+                "effects.vignette",
+                SettingValue::Number(0.0),
+                SettingValue::Number(1.0),
+                SettingValue::Number(-f64::EPSILON),
+                SettingValue::Number(1.0 + f64::EPSILON),
+            ),
+            (
+                "effects.noise",
+                SettingValue::Number(0.0),
+                SettingValue::Number(0.5),
+                SettingValue::Number(-f64::EPSILON),
+                SettingValue::Number(0.5 + f64::EPSILON),
+            ),
+            (
+                "transition.duration-ms",
+                SettingValue::Integer(0),
+                SettingValue::Integer(5000),
+                SettingValue::Integer(-1),
+                SettingValue::Integer(5001),
+            ),
         ];
         for (key, minimum, maximum, below, above) in cases {
             assert_candidate(&registry, key, minimum, true);
@@ -281,17 +497,39 @@ mod tests {
     fn every_transition_enum_alternative_resolves() {
         let registry = Registry::new(descriptors().unwrap()).unwrap();
         for key in ["transition.in", "transition.out"] {
-            for value in ["none", "fade", "dissolve", "scanline", "cascade", "radial", "glitch"] {
+            for value in [
+                "none", "fade", "dissolve", "scanline", "cascade", "radial", "glitch",
+            ] {
                 assert_candidate(&registry, key, SettingValue::text(value), true);
             }
         }
         for value in ["linear", "ease-in", "ease-out", "ease-in-out"] {
-            assert_candidate(&registry, "transition.easing", SettingValue::text(value), true);
+            assert_candidate(
+                &registry,
+                "transition.easing",
+                SettingValue::text(value),
+                true,
+            );
         }
-        for value in ["left-to-right", "right-to-left", "top-to-bottom", "bottom-to-top"] {
-            assert_candidate(&registry, "transition.direction", SettingValue::text(value), true);
+        for value in [
+            "left-to-right",
+            "right-to-left",
+            "top-to-bottom",
+            "bottom-to-top",
+        ] {
+            assert_candidate(
+                &registry,
+                "transition.direction",
+                SettingValue::text(value),
+                true,
+            );
         }
-        for key in ["transition.in", "transition.out", "transition.easing", "transition.direction"] {
+        for key in [
+            "transition.in",
+            "transition.out",
+            "transition.easing",
+            "transition.direction",
+        ] {
             assert_candidate(&registry, key, SettingValue::text("invalid"), false);
         }
     }
@@ -305,22 +543,25 @@ mod tests {
             SettingKey::new("effects.glitch.enabled").unwrap(),
             SettingValue::Boolean(true),
         );
-        let settings = resolve_settings(
-            &registry,
-            &layers,
-            &policy_constraints(true, false, true),
-        )
-        .unwrap();
+        let settings =
+            resolve_settings(&registry, &layers, &policy_constraints(true, false, true)).unwrap();
         let glitch = settings.get_str("effects.glitch.enabled").unwrap();
         assert_eq!(glitch.requested(), &SettingValue::Boolean(true));
         assert_eq!(glitch.effective(), &SettingValue::Boolean(false));
         assert_eq!(glitch.source(), Some(SettingSource::Package));
-        assert_eq!(glitch.constraint_reason(), Some(ConstraintReason::AccessibilityPolicy));
+        assert_eq!(
+            glitch.constraint_reason(),
+            Some(ConstraintReason::AccessibilityPolicy)
+        );
     }
 
     fn assert_candidate(registry: &Registry, key: &str, value: SettingValue, valid: bool) {
         let mut layers = SettingLayers::default();
-        layers.set(SettingSource::Package, SettingKey::new(key).unwrap(), value.clone());
+        layers.set(
+            SettingSource::Package,
+            SettingKey::new(key).unwrap(),
+            value.clone(),
+        );
         let result = resolve_settings(registry, &layers, &Constraints::default());
         if valid {
             let settings = result.unwrap();
@@ -339,8 +580,19 @@ mod tests {
         let registry = Registry::new(descriptors().unwrap()).unwrap();
         let key = SettingKey::new("transition.duration-ms").unwrap();
         let mut package = SettingLayers::default();
-        package.set(SettingSource::Package, key.clone(), SettingValue::Integer(0));
-        assert_eq!(resolve_settings(&registry, &package, &Constraints::default()).unwrap().get(&key).unwrap().effective(), &SettingValue::Integer(0));
+        package.set(
+            SettingSource::Package,
+            key.clone(),
+            SettingValue::Integer(0),
+        );
+        assert_eq!(
+            resolve_settings(&registry, &package, &Constraints::default())
+                .unwrap()
+                .get(&key)
+                .unwrap()
+                .effective(),
+            &SettingValue::Integer(0)
+        );
         let mut application = SettingLayers::default();
         application.set(SettingSource::Application, key, SettingValue::Integer(0));
         assert!(resolve_settings(&registry, &application, &Constraints::default()).is_err());
