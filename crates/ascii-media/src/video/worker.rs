@@ -1,3 +1,5 @@
+#[cfg(feature = "worker-boundary-probe")]
+use super::process::{page_bytes, receive_probe};
 use std::{
     cell::Cell,
     ffi::{CStr, c_char, c_int, c_void},
@@ -5,13 +7,24 @@ use std::{
     ptr, slice,
 };
 #[cfg(feature = "worker-boundary-probe")]
-use std::{ffi::OsString, os::windows::ffi::OsStringExt, process::Command, time::Duration};
+use std::{
+    ffi::OsString,
+    os::windows::ffi::OsStringExt,
+    os::windows::io::{AsRawHandle, OwnedHandle},
+    process::Command,
+    time::Duration,
+};
 #[cfg(feature = "worker-boundary-probe")]
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, FD_SET, FIONBIO, IN_ADDR, IN_ADDR_0, INVALID_SOCKET, IPPROTO_TCP, SO_ERROR,
     SOCK_STREAM, SOCKADDR_IN, SOL_SOCKET, TIMEVAL, WSACleanup, WSADATA, WSAEACCES, WSAEALREADY,
     WSAECONNREFUSED, WSAEINPROGRESS, WSAETIMEDOUT, WSAEWOULDBLOCK, WSAGetLastError, WSAStartup,
     closesocket, connect, getsockopt, ioctlsocket, select, socket,
+};
+#[cfg(feature = "worker-boundary-probe")]
+use windows_sys::Win32::System::{
+    Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree},
+    Threading::{GetCurrentProcess, SetEvent, WaitForSingleObject},
 };
 
 use ascii_core::{ColorPrimaries, Error, TransferFunction, UnsupportedReason};
@@ -54,11 +67,24 @@ pub unsafe fn run_worker() -> i32 {
         std::thread::sleep(Duration::from_secs(3));
         return 0;
     }
+    #[cfg(feature = "worker-boundary-probe")]
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsString::from("--worker-test-early-exit")])
+    {
+        return 0;
+    }
     let Some((nonce, parent, mode)) = launch_args() else {
         return startup_failure(WORKER_EXIT_ARGUMENTS);
     };
     #[cfg(not(feature = "worker-boundary-probe"))]
     let _ = mode;
+    #[cfg(feature = "worker-boundary-probe")]
+    if mode == LaunchMode::StallConnect {
+        // Only this test-owned worker is blocked; the parent's startup timer terminates it.
+        unsafe { WaitForSingleObject(GetCurrentProcess(), u32::MAX) };
+        return startup_failure(WORKER_EXIT_SESSION);
+    }
     let pipe = match connect_to_parent_with_status(nonce, parent) {
         Ok(pipe) => pipe,
         Err(PipeConnectFailure::Win32(code)) => {
@@ -99,13 +125,31 @@ pub unsafe fn run_worker() -> i32 {
             }
         }
     }
-    let _snapshot = snapshot;
+    #[cfg(feature = "worker-boundary-probe")]
+    let probe = if matches!(mode, LaunchMode::LifecycleProbe | LaunchMode::StallInit) {
+        let (ready, cap) = match receive_probe(&pipe) {
+            Ok(value) => value,
+            Err(_) => return startup_failure(WORKER_EXIT_SESSION),
+        };
+        if mode == LaunchMode::StallInit {
+            // Prove the worker mapped its snapshot and reached the pre-INIT stall.
+            unsafe {
+                if SetEvent(ready.as_raw_handle()) != 0 {
+                    WaitForSingleObject(GetCurrentProcess(), u32::MAX);
+                }
+            }
+            return startup_failure(WORKER_EXIT_SESSION);
+        }
+        Some(CodecProbe { ready, cap })
+    } else {
+        None
+    };
     if let Err(error) = run_session(
-        _snapshot,
+        snapshot,
         &pipe,
         &pipe,
-        #[cfg(test)]
-        None,
+        #[cfg(feature = "worker-boundary-probe")]
+        probe,
     ) {
         let _ = (&pipe).write_all(&[encode_error(error)]);
         return startup_failure(WORKER_EXIT_SESSION);
@@ -118,6 +162,12 @@ enum LaunchMode {
     Decoder,
     #[cfg(feature = "worker-boundary-probe")]
     BoundaryProbe,
+    #[cfg(feature = "worker-boundary-probe")]
+    LifecycleProbe,
+    #[cfg(feature = "worker-boundary-probe")]
+    StallConnect,
+    #[cfg(feature = "worker-boundary-probe")]
+    StallInit,
 }
 
 fn launch_args() -> Option<(u128, u32, LaunchMode)> {
@@ -128,6 +178,12 @@ fn launch_args() -> Option<(u128, u32, LaunchMode)> {
         None => LaunchMode::Decoder,
         #[cfg(feature = "worker-boundary-probe")]
         Some(arg) if arg == "--boundary-probe" => LaunchMode::BoundaryProbe,
+        #[cfg(feature = "worker-boundary-probe")]
+        Some(arg) if arg == "--lifecycle-probe" => LaunchMode::LifecycleProbe,
+        #[cfg(feature = "worker-boundary-probe")]
+        Some(arg) if arg == "--lifecycle-stall-connect" => LaunchMode::StallConnect,
+        #[cfg(feature = "worker-boundary-probe")]
+        Some(arg) if arg == "--lifecycle-stall-init" => LaunchMode::StallInit,
         _ => return None,
     };
     args.next().is_none().then_some((nonce, parent, mode))
@@ -414,12 +470,64 @@ fn startup_failure(stage: u32) -> i32 {
         1
     }
 }
+#[cfg(feature = "worker-boundary-probe")]
+pub(super) struct CodecProbe {
+    ready: OwnedHandle,
+    cap: usize,
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+impl CodecProbe {
+    pub(super) fn enter(&self) -> Result<(), Error> {
+        // This is called synchronously by FFmpeg while its first frame allocation is in flight.
+        if self.cap == usize::MAX {
+            let mut count = 0u64;
+            if unsafe { SetEvent(self.ready.as_raw_handle()) } != 0 {
+                loop {
+                    count = count.wrapping_add(1);
+                    std::hint::black_box(count);
+                }
+            }
+            return Err(UNAVAILABLE);
+        }
+        if self.cap == 0 {
+            // SAFETY: only the test-owned event is signaled. Waiting on our own process
+            // holds this callback until the parent terminates and reaps the private job.
+            unsafe {
+                if SetEvent(self.ready.as_raw_handle()) != 0 {
+                    WaitForSingleObject(GetCurrentProcess(), u32::MAX);
+                }
+            }
+            return Err(UNAVAILABLE);
+        }
+
+        let page = page_bytes(1)? as usize;
+        // SAFETY: reserve private address space owned only by this helper. The cap is
+        // larger than one page and page-aligned; we never dereference the reservation.
+        unsafe {
+            let base = VirtualAlloc(ptr::null(), self.cap, MEM_RESERVE, PAGE_READWRITE);
+            if base.is_null() {
+                return Err(UNAVAILABLE);
+            }
+            // The child has already committed private memory. Committing the whole cap
+            // must fail, while committing just one page at the same address must work.
+            let denied = VirtualAlloc(base, self.cap, MEM_COMMIT, PAGE_READWRITE).is_null();
+            let can_commit =
+                denied && !VirtualAlloc(base, page, MEM_COMMIT, PAGE_READWRITE).is_null();
+            let released = VirtualFree(base, 0, MEM_RELEASE) != 0;
+            if can_commit && released && SetEvent(self.ready.as_raw_handle()) != 0 {
+                return Err(Error::AllocationFailed);
+            }
+        }
+        Err(UNAVAILABLE)
+    }
+}
 
 pub(super) fn run_session(
     snapshot: Snapshot,
     mut input: impl Read,
     mut output: impl Write,
-    #[cfg(test)] probe: Option<super::tests::CodecProbe>,
+    #[cfg(feature = "worker-boundary-probe")] probe: Option<CodecProbe>,
 ) -> Result<(), Error> {
     let bytes = snapshot.bytes();
     let mut init = [0; INIT_LEN];
@@ -437,7 +545,7 @@ pub(super) fn run_session(
         metadata,
         max_width,
         max_height,
-        #[cfg(test)]
+        #[cfg(feature = "worker-boundary-probe")]
         probe,
     };
     let mut decoder = Decoder::open(&io)?;
@@ -506,8 +614,8 @@ struct Io {
     metadata: VideoStreamMetadata,
     max_width: u32,
     max_height: u32,
-    #[cfg(test)]
-    probe: Option<super::tests::CodecProbe>,
+    #[cfg(feature = "worker-boundary-probe")]
+    probe: Option<CodecProbe>,
 }
 
 impl Io {
@@ -933,7 +1041,7 @@ unsafe extern "C" fn get_buffer(
         io.fail(error);
         return BAD_DATA;
     }
-    #[cfg(test)]
+    #[cfg(feature = "worker-boundary-probe")]
     if let Some(probe) = &io.probe {
         if let Err(error) = probe.enter() {
             io.fail(error);

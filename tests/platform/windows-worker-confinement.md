@@ -63,7 +63,7 @@ cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe
 
 No test claims that the DACL denies same-logon clients; it verifies that an accepted but wrong-PID connection receives no bootstrap bytes.
 
-The following existing launch tests are also ignored because the spawned test harness must be AppContainer-readable; run them on the same staged host when checking bootstrap and lifecycle behavior:
+The following ignored launch tests use the staged GUI worker; the inheritance test also creates a suspended, test-owned console process as an inheritance control:
 
 ```powershell
 cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
@@ -79,17 +79,23 @@ Run the self-owned lifecycle scenarios separately on the same staged host:
 cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
   video::tests::boundary_contract_startup_deadline_reaps_worker_and_releases_lease -- --ignored --exact --nocapture
 cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
+  video::tests::boundary_contract_startup_deadline_covers_initialization_ack -- --ignored --exact --nocapture
+cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
   video::tests::boundary_contract_wall_clock_deadline_reaps_worker_and_releases_lease -- --ignored --exact --nocapture
 cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
   video::tests::boundary_contract_cpu_time_limit_reaps_worker_and_releases_lease -- --ignored --exact --nocapture
+cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
+  video::tests::boundary_contract_cancelled_native_codec_reaps_worker -- --ignored --exact --nocapture
+cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
+  video::tests::boundary_contract_private_job_commit_denial_reaps_worker -- --ignored --exact --nocapture
 ```
 
-The startup probe stalls its own child before connecting; the idle-lifetime probe waits for termination without calling the decoder; the CPU probe burns only the test-owned worker's user CPU. Each requires process exit and released reservations. A CPU-limit completion packet is best effort: an unavailable error is accepted if no packet was delivered, not treated as positive packet evidence. These tests use shorter private test limits, not weaker production policies. Their executable is the console test harness; its previously observed `STATUS_DLL_INIT_FAILED` is a setup failure, not a lifecycle pass.
+The startup probes stall their own GUI worker before connecting or after snapshot mapping but before the initialization acknowledgement; the latter signals a test-owned event to prove it reached that point. The idle-lifetime probe waits for termination without calling the decoder; the CPU probe burns only the test-owned worker's user CPU and checks its recorded user time. Each requires process exit and released reservations. A CPU-limit completion packet is best effort: an unavailable error is accepted if no packet was delivered, not treated as positive packet evidence. These tests use shorter private test limits, not weaker production policies. At commit `49b531b6a4`, the three older lifecycle scenarios failed before bootstrap because their console-subsystem child exited with `STATUS_DLL_INIT_FAILED`; those outcomes are not lifecycle evidence. The GUI-worker replacement requires a fresh native run.
 
-The production 10-second startup and 60-second lifetime timers request Job Object termination on Windows timer-queue callbacks, which can run late and exclude sleep; they are not kernel-enforced wall-clock deadlines. The 20-second per-process user-CPU limit is a kernel job limit, not a total CPU-instructions or kernel-time budget. Process creation and caller-owned synchronous input operations cannot be preempted. Reservations remain held until the owner observes failure or is dropped and reaps the worker.
+The production 10-second startup timer remains active until the controller validates the decoder initialization acknowledgement. It and the 60-second lifetime timer request Job Object termination on Windows timer-queue callbacks, which can run late and exclude sleep; they are not kernel-enforced wall-clock deadlines. The 20-second per-process user-CPU limit is a kernel job limit, not a total CPU-instructions or kernel-time budget. Process creation and caller-owned synchronous input operations cannot be preempted. Reservations remain held until the owner observes failure or is dropped and reaps the worker.
 
 
-The production-library integration path is separate from unit-test `cfg(test)` instrumentation. Run it with the opt-in feature to capture the same bounded launch/bootstrap/exit diagnostics from the dependency library:
+The production-library integration path exercises the ordinary decoder mode, not a lifecycle probe mode. Run it with the opt-in feature to capture bounded launch/bootstrap/exit diagnostics from the dependency library:
 
 ```powershell
 cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --test video_decode --target $target `
@@ -98,7 +104,7 @@ cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe
 ```
 ### Failure diagnostics
 
-`bootstrap.child_exit exit_code=0xC0000142` is `STATUS_DLL_INIT_FAILED`: the child failed during DLL initialization before the pipe handshake, so no confinement-denial assertion ran. This was observed with the console-subsystem library-test child; it does not identify a module or prove a missing ACL. The restricted-access denial scenario now uses the separate GUI-subsystem worker executable, with its probe mode gated behind `worker-boundary-probe`; no successful native denial result is claimed here. Other test-harness startup cases still require explicit host execution. Enable `worker-diagnostics` first; if a child still reports this status, use a loader trace in the disposable staged runtime. Do not broaden ACLs or change desktop/session policy based on this status alone.
+`bootstrap.child_exit exit_code=0xC0000142` is `STATUS_DLL_INIT_FAILED`: the child failed during DLL initialization before the pipe handshake, so no confinement-denial or lifecycle assertion ran. This was observed with the console-subsystem library-test child; it does not identify a module or prove a missing ACL. The restricted-access and lifecycle probes now use the separate GUI-subsystem worker executable, with their modes gated behind `worker-boundary-probe`. Enable `worker-diagnostics` first; if a child still reports this status, use a loader trace in the disposable staged runtime. Do not broaden ACLs or change desktop/session policy based on this failure.
 
 With the feature enabled in both worker and parent, fixed exit prefixes distinguish argument parsing (`0xE1xxxxxx`), private-pipe `CreateFileW` (`0xE2xxxxxx`, low 24 bits are the exact Win32 error), snapshot receive/map (`0xE3xxxxxx`), session startup/runtime (`0xE4xxxxxx`), peer PID mismatch (`0xE5xxxxxx`), unexpected handle validation (`0xE6xxxxxx`), and server-PID query (`0xE7xxxxxx`, low 24 bits are the Win32 error). Parent diagnostics translate these into fixed stages; raw PIDs and pipe names are never returned. Other exits remain unclassified.
 

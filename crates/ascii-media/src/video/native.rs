@@ -50,6 +50,7 @@ impl Native {
         init[8..12].copy_from_slice(&limits.decode.max_height.to_le_bytes());
         worker.request(&init, cancel)?;
         expect_ok(&mut worker, cancel)?;
+        worker.finish_startup()?;
         Ok(Self {
             worker,
             input,

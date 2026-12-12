@@ -22,7 +22,8 @@
 //! not a sandbox proof, installer policy, or platform support claim. The job does not bound
 //! physical memory residency of DLL code, and pagefile-backed bytes may reach disk. A Windows
 //! job enforces a 20-second per-process user CPU limit; one-shot timer-queue callbacks request
-//! job termination after 10 seconds of startup or 60 seconds of worker lifetime. Timer callbacks
+//! job termination after 10 seconds of startup through the initialization acknowledgement, or
+//! 60 seconds of worker lifetime. Timer callbacks
 //! are subject to scheduling delays and exclude system sleep; they are not hard kernel wall-clock
 //! guarantees. Synchronous process creation and caller `ReadSeek` operations cannot be preempted;
 //! snapshot reads are size-bounded and polled for cancellation before and after each call.

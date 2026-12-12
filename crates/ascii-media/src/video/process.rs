@@ -247,8 +247,8 @@ const WORKER_EXE: &str = "ascii-media-video-worker.exe";
 const LIBRARIES: [&str; 3] = ["avutil-61.dll", "avcodec-63.dll", "avformat-63.dll"];
 
 // AppContainer profile resolution requires LOCALAPPDATA as well as SystemRoot. Keep only
-// those host-required values (plus the test-only marker); never inherit the controller env.
-fn worker_environment(probe_entry: Option<&[u16]>) -> Result<Vec<u16>, Error> {
+// those host-required values; never inherit the controller environment.
+fn worker_environment() -> Result<Vec<u16>, Error> {
     const LOCAL_APP_DATA_NAME: [u16; 13] = [76, 79, 67, 65, 76, 65, 80, 80, 68, 65, 84, 65, 0];
 
     let mut local_app_data = [0u16; 260];
@@ -300,10 +300,6 @@ fn worker_environment(probe_entry: Option<&[u16]>) -> Result<Vec<u16>, Error> {
         return Err(UNAVAILABLE);
     }
 
-    let extra_length = probe_entry
-        .map(|entry| entry.len().checked_add(1).ok_or(Error::SizeOverflow))
-        .transpose()?
-        .unwrap_or(0);
     let capacity = "LOCALAPPDATA="
         .encode_utf16()
         .count()
@@ -311,17 +307,12 @@ fn worker_environment(probe_entry: Option<&[u16]>) -> Result<Vec<u16>, Error> {
         .and_then(|size| size.checked_add(1))
         .and_then(|size| size.checked_add("SystemRoot=".encode_utf16().count()))
         .and_then(|size| size.checked_add(windows_directory_length as usize))
-        .and_then(|size| size.checked_add(extra_length))
         .and_then(|size| size.checked_add(2))
         .ok_or(Error::SizeOverflow)?;
     let mut environment = Vec::new();
     environment
         .try_reserve_exact(capacity)
         .map_err(|_| Error::AllocationFailed)?;
-    if let Some(entry) = probe_entry {
-        environment.extend_from_slice(entry);
-        environment.push(0);
-    }
     environment.extend("LOCALAPPDATA=".encode_utf16());
     environment.extend_from_slice(&local_app_data[..local_app_data_length as usize]);
     environment.push(0);
@@ -455,7 +446,7 @@ pub(super) unsafe fn receive_snapshot(mut pipe: &File) -> Result<Snapshot, Error
     Snapshot::map(duplicate_local(handle, FILE_MAP_READ, 0)?, len)
 }
 
-#[cfg(test)]
+#[cfg(feature = "worker-boundary-probe")]
 pub(super) fn receive_probe(mut pipe: &File) -> Result<(OwnedHandle, usize), Error> {
     let mut message = [0; 16];
     pipe.read_exact(&mut message).map_err(|_| UNAVAILABLE)?;
@@ -506,6 +497,7 @@ pub(super) enum CodecProbeMode {
     DenyMemory,
     BurnCpu,
     StallStartup,
+    StallInit,
 }
 
 impl Worker {
@@ -526,7 +518,7 @@ impl Worker {
         let app_container = AppContainer::create()?;
         let (pipe, nonce) = worker_pipe(&app_container)?;
         let command = format!("{WORKER_EXE} {nonce:032x} {}", std::process::id());
-        let mut environment = worker_environment(None)?;
+        let mut environment = worker_environment()?;
         let mut worker = Self::spawn(
             &worker,
             pipe,
@@ -540,7 +532,7 @@ impl Worker {
         Ok(worker)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "worker-boundary-probe"))]
     pub(super) fn launch_probe(
         snapshot: &Snapshot,
         memory_limit: usize,
@@ -551,10 +543,18 @@ impl Worker {
         observed_process: &mut Option<OwnedHandle>,
     ) -> Result<(Self, OwnedHandle), Error> {
         let exe = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
+        let dir = exe.parent().ok_or(UNAVAILABLE)?;
+        let worker_exe = dir.join(WORKER_EXE);
+        for name in [WORKER_EXE].into_iter().chain(LIBRARIES) {
+            let file = std::fs::symlink_metadata(dir.join(name)).map_err(|_| UNAVAILABLE)?;
+            if !file.is_file() || file.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(UNAVAILABLE);
+            }
+        }
         let app_container = AppContainer::create()?;
         let (pipe, nonce) = worker_pipe(&app_container)?;
         let mut worker = Self::spawn_probe(
-            &exe,
+            &worker_exe,
             pipe,
             nonce,
             memory_limit,
@@ -573,7 +573,9 @@ impl Worker {
         let cap = match mode {
             CodecProbeMode::DenyMemory => memory_limit as u64,
             CodecProbeMode::BurnCpu => u64::MAX,
-            CodecProbeMode::StallCodec | CodecProbeMode::StallStartup => 0,
+            CodecProbeMode::StallCodec
+            | CodecProbeMode::StallStartup
+            | CodecProbeMode::StallInit => 0,
         };
         message[8..].copy_from_slice(&cap.to_le_bytes());
         worker.request(&message, cancel)?;
@@ -622,7 +624,7 @@ impl Worker {
             "{WORKER_EXE} {nonce:032x} {} --boundary-probe",
             std::process::id()
         );
-        let mut environment = worker_environment(None)?;
+        let mut environment = worker_environment()?;
         let mut worker = Self::spawn(
             &worker_exe,
             pipe,
@@ -681,10 +683,11 @@ impl Worker {
             let kind = probe_status_name(status, platform).ok_or(UNAVAILABLE)?;
             diagnostic(stage, kind, code);
         }
+        worker.finish_startup()?;
         Ok((worker, process, denied as u8))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "worker-boundary-probe"))]
     fn spawn_probe(
         executable: &Path,
         pipe: OwnedHandle,
@@ -694,19 +697,20 @@ impl Worker {
         mode: CodecProbeMode,
         runtime_limits: WorkerRuntimeLimits,
     ) -> Result<Self, Error> {
-        let stall_startup = u8::from(matches!(mode, CodecProbeMode::StallStartup));
-        let probe_entry: Vec<_> = format!(
-            "ASCII_MEDIA_CODEC_PROBE={nonce:032x} {} {stall_startup}",
-            std::process::id()
-        )
-        .encode_utf16()
-        .collect();
-        let mut environment = worker_environment(Some(&probe_entry))?;
+        let mode = match mode {
+            CodecProbeMode::StallStartup => "--lifecycle-stall-connect",
+            CodecProbeMode::StallInit => "--lifecycle-stall-init",
+            CodecProbeMode::StallCodec | CodecProbeMode::DenyMemory | CodecProbeMode::BurnCpu => {
+                "--lifecycle-probe"
+            }
+        };
+        let command = format!("{WORKER_EXE} {nonce:032x} {} {mode}", std::process::id());
+        let mut environment = worker_environment()?;
         Self::spawn(
             executable,
             pipe,
             memory_limit,
-            "ascii-media-unit-test --ignored --exact video::tests::codec_probe_child",
+            &command,
             &mut environment,
             app_container,
             runtime_limits,
@@ -911,6 +915,10 @@ impl Worker {
         message[..8].copy_from_slice(&handle.to_le_bytes());
         message[8..].copy_from_slice(&snapshot.view.len.to_le_bytes());
         self.request(&message, cancel)?;
+        Ok(())
+    }
+
+    pub(super) fn finish_startup(&mut self) -> Result<(), Error> {
         if let Some(error) = self.deadline_error() {
             return Err(error);
         }
@@ -1519,8 +1527,7 @@ mod tests {
     use super::*;
 
     const CAP: usize = 32 * 1024 * 1024;
-    const EARLY_EXIT: &str =
-        "ascii-media-unit-test --ignored --exact video::process::tests::exits_before_bootstrap";
+    const EARLY_EXIT: &str = "ascii-media-video-worker.exe --worker-test-early-exit";
 
     fn bootstrap(worker: &mut Worker, snapshot: &Snapshot) -> Result<(), Error> {
         let token = CancellationToken::new();
@@ -1547,13 +1554,15 @@ mod tests {
 
     #[test]
     #[ignore = "requires an AppContainer-readable test executable; run explicitly on a staged Windows host"]
+    #[cfg(feature = "worker-boundary-probe")]
     fn boundary_contract_worker_bootstrap_never_inherits_through_concurrent_launch() {
         let exe = std::env::current_exe().unwrap();
+        let worker_exe = exe.parent().unwrap().join(WORKER_EXE);
         let snapshot = snapshot();
         let app_container = AppContainer::create().unwrap();
         let (pipe, nonce) = worker_pipe(&app_container).unwrap();
         let mut worker = Worker::spawn_probe(
-            &exe,
+            &worker_exe,
             pipe,
             nonce,
             CAP,
@@ -1582,18 +1591,19 @@ mod tests {
     }
     #[test]
     #[ignore = "Windows native AppContainer pipe peer-authentication probe; run on a supported host"]
+    #[cfg(feature = "worker-boundary-probe")]
     fn boundary_contract_worker_pipe_rejects_same_logon_peer_before_bootstrap_data() {
         let exe = std::env::current_exe().unwrap();
+        let worker_exe = exe.parent().unwrap().join(WORKER_EXE);
         let app_container = AppContainer::create().unwrap();
         let (pipe, nonce) = worker_pipe(&app_container).unwrap();
-        let mut environment = worker_environment(None).unwrap();
-        let mut worker = Worker::spawn(
-            &exe,
+        let mut worker = Worker::spawn_probe(
+            &worker_exe,
             pipe,
+            nonce,
             CAP,
-            EARLY_EXIT,
-            &mut environment,
             &app_container,
+            CodecProbeMode::StallStartup,
             WorkerRuntimeLimits::default(),
         )
         .unwrap();
@@ -1621,13 +1631,15 @@ mod tests {
     }
     #[test]
     #[ignore = "requires an AppContainer-readable test executable; run explicitly on a staged Windows host"]
+    #[cfg(feature = "worker-boundary-probe")]
     fn boundary_contract_worker_bootstrap_reports_early_exit() {
         let exe = std::env::current_exe().unwrap();
+        let worker_exe = exe.parent().unwrap().join(WORKER_EXE);
         let app_container = AppContainer::create().unwrap();
         let (pipe, _) = worker_pipe(&app_container).unwrap();
-        let mut environment = worker_environment(None).unwrap();
+        let mut environment = worker_environment().unwrap();
         let mut worker = Worker::spawn(
-            &exe,
+            &worker_exe,
             pipe,
             CAP,
             EARLY_EXIT,
@@ -1644,12 +1656,6 @@ mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "launched by the headless early-exit test"]
-    fn exits_before_bootstrap() {
-        std::process::exit(0);
-    }
-
     struct BroadInheritanceChild {
         process: OwnedHandle,
         sentinel: OwnedHandle,
@@ -1658,7 +1664,7 @@ mod tests {
     impl BroadInheritanceChild {
         fn spawn(exe: &Path) -> Self {
             let exe: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
-            let mut environment = worker_environment(None).unwrap();
+            let mut environment = worker_environment().unwrap();
             // SAFETY: all buffers are local. The separate process is the exact test executable
             // and is never resumed. The kernel applies handle inheritance when creating it.
             unsafe {

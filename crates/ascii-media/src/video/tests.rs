@@ -14,24 +14,14 @@ use ascii_core::{Budget, BudgetKind, CancellationToken, Error};
 
 use windows_sys::Win32::{
     Foundation::{FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT},
-    System::{
-        Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree},
-        Threading::{
-            CreateEventW, GetCurrentProcess, GetProcessTimes, SetEvent, WaitForSingleObject,
-        },
-    },
+    System::Threading::{CreateEventW, GetProcessTimes, WaitForSingleObject},
 };
 
 use crate::{DecodeLimits, DecodeResources};
 
 use super::{
     RASTER_LIMIT, VideoDecodeLimits, VideoDecoder,
-    native::encode_error,
-    process::{
-        CodecProbeMode, UNAVAILABLE, Worker, WorkerRuntimeLimits, connect_to_parent, page_bytes,
-        receive_probe, receive_snapshot,
-    },
-    worker::run_session,
+    process::{CodecProbeMode, UNAVAILABLE, Worker, WorkerRuntimeLimits},
 };
 
 const WORKER_BYTES: u64 = 32 * 1024 * 1024;
@@ -104,6 +94,7 @@ fn limits() -> VideoDecodeLimits {
     }
 }
 
+#[cfg(feature = "worker-boundary-probe")]
 fn open_probe(
     limits: &VideoDecodeLimits,
     token: &CancellationToken,
@@ -120,21 +111,25 @@ fn open_probe(
         mode,
         WorkerRuntimeLimits::default(),
         &mut None,
+        &mut None,
     )
     .unwrap()
 }
 
+#[cfg(feature = "worker-boundary-probe")]
 fn open_probe_with_policy(
     limits: &VideoDecodeLimits,
     token: &CancellationToken,
     mode: CodecProbeMode,
     runtime_limits: WorkerRuntimeLimits,
     observed_process: &mut Option<OwnedHandle>,
+    observed_ready: &mut Option<OwnedHandle>,
 ) -> Result<(VideoDecoder, OwnedHandle, OwnedHandle), Error> {
     // SAFETY: an unnamed manual-reset event created solely for this test.
     let ready = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
     assert!(!ready.is_null());
     let ready = unsafe { OwnedHandle::from_raw_handle(ready) };
+    *observed_ready = Some(ready.try_clone().map_err(|_| UNAVAILABLE)?);
     let mut process = None;
     let decoder =
         VideoDecoder::open_with(&mut fixture(), limits, token, |snapshot, cap, cancel| {
@@ -246,6 +241,7 @@ fn assert_reaped(process: &OwnedHandle, limits: &VideoDecodeLimits) {
 
 #[test]
 #[ignore = "requires an AppContainer-readable test binary and staged Windows FFmpeg worker runtime; run explicitly"]
+#[cfg(feature = "worker-boundary-probe")]
 fn boundary_contract_cancelled_native_codec_reaps_worker() {
     let token = CancellationToken::new();
     let limits = limits();
@@ -271,6 +267,7 @@ fn boundary_contract_cancelled_native_codec_reaps_worker() {
 
 #[test]
 #[ignore = "requires a staged Windows AppContainer worker; exercises startup deadline teardown"]
+#[cfg(feature = "worker-boundary-probe")]
 fn boundary_contract_startup_deadline_reaps_worker_and_releases_lease() {
     let token = CancellationToken::new();
     let limits = limits();
@@ -285,6 +282,7 @@ fn boundary_contract_startup_deadline_reaps_worker_and_releases_lease() {
             cpu: Duration::from_secs(4),
         },
         &mut process,
+        &mut None,
     );
     assert!(matches!(
         result,
@@ -302,7 +300,39 @@ fn boundary_contract_startup_deadline_reaps_worker_and_releases_lease() {
 }
 
 #[test]
+#[ignore = "requires a staged GUI AppContainer worker; exercises the startup deadline after snapshot mapping"]
+#[cfg(feature = "worker-boundary-probe")]
+fn boundary_contract_startup_deadline_covers_initialization_ack() {
+    let token = CancellationToken::new();
+    let limits = limits();
+    let (mut process, mut ready) = (None, None);
+    let result = open_probe_with_policy(
+        &limits,
+        &token,
+        CodecProbeMode::StallInit,
+        WorkerRuntimeLimits {
+            startup: Duration::from_secs(2),
+            wall_clock: Duration::from_secs(10),
+            cpu: Duration::from_secs(5),
+        },
+        &mut process,
+        &mut ready,
+    );
+    assert!(matches!(
+        result,
+        Err(Error::BudgetExceeded(BudgetKind::WorkerStartupTime))
+    ));
+    assert_eq!(
+        wait(ready.as_ref().expect("missing test event"), 0),
+        WAIT_OBJECT_0,
+        "worker did not connect, map the snapshot, and enter the pre-ACK stall"
+    );
+    assert_reaped(process.as_ref().expect("worker was not spawned"), &limits);
+}
+
+#[test]
 #[ignore = "requires a staged Windows AppContainer worker; exercises wall-clock deadline teardown"]
+#[cfg(feature = "worker-boundary-probe")]
 fn boundary_contract_wall_clock_deadline_reaps_worker_and_releases_lease() {
     let token = CancellationToken::new();
     let limits = limits();
@@ -315,6 +345,7 @@ fn boundary_contract_wall_clock_deadline_reaps_worker_and_releases_lease() {
             wall_clock: Duration::from_secs(2),
             cpu: Duration::from_secs(5),
         },
+        &mut None,
         &mut None,
     )
     .unwrap();
@@ -334,6 +365,7 @@ fn boundary_contract_wall_clock_deadline_reaps_worker_and_releases_lease() {
 
 #[test]
 #[ignore = "requires a staged Windows AppContainer worker; exercises kernel CPU-time limit teardown"]
+#[cfg(feature = "worker-boundary-probe")]
 fn boundary_contract_cpu_time_limit_reaps_worker_and_releases_lease() {
     let token = CancellationToken::new();
     let limits = limits();
@@ -346,6 +378,7 @@ fn boundary_contract_cpu_time_limit_reaps_worker_and_releases_lease() {
             wall_clock: Duration::from_secs(10),
             cpu: Duration::from_secs(1),
         },
+        &mut None,
         &mut None,
     )
     .unwrap();
@@ -385,6 +418,7 @@ fn boundary_contract_cpu_time_limit_reaps_worker_and_releases_lease() {
 
 #[test]
 #[ignore = "requires an AppContainer-readable test binary and staged Windows FFmpeg worker runtime; run explicitly"]
+#[cfg(feature = "worker-boundary-probe")]
 fn boundary_contract_private_job_commit_denial_reaps_worker() {
     let result = private_job_commit_denial();
     eprintln!("Private job commit denial reported as {result:?}");
@@ -392,6 +426,7 @@ fn boundary_contract_private_job_commit_denial_reaps_worker() {
 
 #[test]
 #[ignore = "hard-limit completion packets are best-effort; run for positive Windows host evidence"]
+#[cfg(feature = "worker-boundary-probe")]
 fn observe_private_job_limit_packet() {
     assert_eq!(
         private_job_commit_denial(),
@@ -400,6 +435,7 @@ fn observe_private_job_limit_packet() {
     );
 }
 
+#[cfg(feature = "worker-boundary-probe")]
 fn private_job_commit_denial() -> Error {
     let token = CancellationToken::new();
     let limits = limits();
@@ -423,78 +459,4 @@ fn private_job_commit_denial() -> Error {
     drop(decoder);
     assert_reaped(&process, &limits);
     error
-}
-
-pub(super) struct CodecProbe {
-    ready: OwnedHandle,
-    cap: usize,
-}
-
-impl CodecProbe {
-    pub(super) fn enter(&self) -> Result<(), Error> {
-        // This is called synchronously by FFmpeg while its first frame allocation is in flight.
-        if self.cap == usize::MAX {
-            let mut count = 0u64;
-            if unsafe { SetEvent(self.ready.as_raw_handle()) } != 0 {
-                loop {
-                    count = count.wrapping_add(1);
-                    std::hint::black_box(count);
-                }
-            }
-            return Err(UNAVAILABLE);
-        }
-        if self.cap == 0 {
-            // SAFETY: only the test-owned event is signaled. Waiting on our own process
-            // holds this callback until the parent terminates and reaps the private job.
-            unsafe {
-                if SetEvent(self.ready.as_raw_handle()) != 0 {
-                    WaitForSingleObject(GetCurrentProcess(), u32::MAX);
-                }
-            }
-            return Err(UNAVAILABLE);
-        }
-
-        let page = page_bytes(1)? as usize;
-        // SAFETY: reserve private address space owned only by this helper. The cap is
-        // larger than one page and page-aligned; we never dereference the reservation.
-        unsafe {
-            let base = VirtualAlloc(ptr::null(), self.cap, MEM_RESERVE, PAGE_READWRITE);
-            if base.is_null() {
-                return Err(UNAVAILABLE);
-            }
-            // The child has already committed private memory. Committing the whole cap
-            // must fail, while committing just one page at the same address must work.
-            let denied = VirtualAlloc(base, self.cap, MEM_COMMIT, PAGE_READWRITE).is_null();
-            let can_commit =
-                denied && !VirtualAlloc(base, page, MEM_COMMIT, PAGE_READWRITE).is_null();
-            let released = VirtualFree(base, 0, MEM_RELEASE) != 0;
-            if can_commit && released && SetEvent(self.ready.as_raw_handle()) != 0 {
-                return Err(Error::AllocationFailed);
-            }
-        }
-        Err(UNAVAILABLE)
-    }
-}
-#[test]
-#[ignore = "launched by the test-owned capped worker process"]
-fn codec_probe_child() {
-    let args = std::env::var("ASCII_MEDIA_CODEC_PROBE").unwrap();
-    let mut args = args.split_ascii_whitespace();
-    let nonce = u128::from_str_radix(args.next().unwrap(), 16).unwrap();
-    let parent = args.next().unwrap().parse().unwrap();
-    let stall_startup = args.next().unwrap() == "1";
-    assert!(args.next().is_none());
-    if stall_startup {
-        // Only the test-owned worker itself is stalled; its parent's startup deadline reaps it.
-        unsafe { WaitForSingleObject(GetCurrentProcess(), u32::MAX) };
-        return;
-    }
-    let pipe = connect_to_parent(nonce, parent).unwrap();
-    // SAFETY: the probe launcher supplies its immutable read-only snapshot and private job.
-    let snapshot = unsafe { receive_snapshot(&pipe) }.unwrap();
-    let (ready, cap) = receive_probe(&pipe).unwrap();
-    let probe = CodecProbe { ready, cap };
-    if let Err(error) = run_session(snapshot, &pipe, &pipe, Some(probe)) {
-        (&pipe).write_all(&[encode_error(error)]).unwrap();
-    }
 }
