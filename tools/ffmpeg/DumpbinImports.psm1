@@ -2,28 +2,38 @@ function Get-DumpbinDependencies {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
         [string[]] $OutputLines
     )
 
-    $headers = @()
+    $headers = [System.Collections.Generic.List[int]]::new()
+    $seenSections = @{}
     for ($index = 0; $index -lt $OutputLines.Count; $index++) {
-        if ($OutputLines[$index] -match '^\s*Image has the following dependencies:\s*$') { $headers += $index }
+        if ($OutputLines[$index] -match '^\s*Image has the following (delay load )?dependencies:\s*$') {
+            $section = if ($matches[1]) { 'delay' } else { 'normal' }
+            if ($seenSections.ContainsKey($section)) { throw "Duplicate dumpbin $section dependency section." }
+            $seenSections[$section] = $true
+            $headers.Add($index)
+        }
     }
-    if ($headers.Count -ne 1) { throw "Expected exactly one dumpbin dependency section, found $($headers.Count)." }
+    if ($headers.Count -eq 0) { throw 'Missing dumpbin dependency section.' }
 
     $dependencies = [System.Collections.Generic.List[string]]::new()
-    for ($index = $headers[0] + 1; $index -lt $OutputLines.Count; $index++) {
-        $line = $OutputLines[$index]
-        if ([string]::IsNullOrWhiteSpace($line)) {
-            if ($dependencies.Count -gt 0) { break }
-            continue
+    foreach ($header in $headers) {
+        $sectionCount = 0
+        for ($index = $header + 1; $index -lt $OutputLines.Count; $index++) {
+            $line = $OutputLines[$index]
+            if ($line -match '^\s*Image has the following (delay load )?dependencies:\s*$' -or
+                $line -match '^\s{0,2}Summary\s*$') { break }
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            if ($line -notmatch '^\s+(.+?)\s*$') { throw "Malformed dumpbin dependency entry: '$line'" }
+            $dependency = $matches[1].Trim()
+            if ([string]::IsNullOrWhiteSpace($dependency)) { throw 'Empty dumpbin dependency entry.' }
+            $dependencies.Add($dependency)
+            $sectionCount++
         }
-        if ($line -notmatch '^\s+(.+?)\s*$') { throw "Malformed dumpbin dependency entry: '$line'" }
-        $dependency = $matches[1].Trim()
-        if ([string]::IsNullOrWhiteSpace($dependency)) { throw 'Empty dumpbin dependency entry.' }
-        $dependencies.Add($dependency)
+        if ($sectionCount -eq 0) { throw 'Dumpbin dependency section is empty.' }
     }
-    if ($dependencies.Count -eq 0) { throw 'Dumpbin dependency section is empty.' }
     return @($dependencies)
 }
 
