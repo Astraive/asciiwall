@@ -59,5 +59,9 @@ cargo test --locked -p ascii-media --features video-ffmpeg --lib --target $targe
   video::process::tests::boundary_contract_worker_bootstrap_reports_early_exit `
   -- --ignored --exact --nocapture
 ```
+### Failure diagnostics
+
+Test builds emit safe stage-only records such as `[ascii-media-sec005] stage=process.create_restricted_worker win32=0x00000005`. `profile.*` reports HRESULT/profile setup, `pipe.*` reports ACL/endpoint/I/O failures, `process.*` reports job/attribute/process creation, `bootstrap.*` reports connection, peer checks, and child exit status, and `worker.*` reports protocol/job failures. These records contain no paths, PIDs, pipe nonces, handles, sentinel contents, ports, or decoded media. The child is deliberately launched without inherited standard handles, so inspect parent-side `bootstrap.child_exit`, `bootstrap.connect_start`, or `pipe.complete_io` records if its test harness exits before connecting.
+
 
 Do not run the native probe against a non-self-owned file or non-loopback endpoint. Keep the PR draft until the exact Windows tuple, ACL staging, and all denial results are recorded. The current code has no autonomous startup/CPU/wall-clock deadline, no installer ACL policy, and no integration with SEC-001's draft session/lease contract; successful probe output alone would not close those blockers or establish a general sandbox claim.
