@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added `ascii-media` PNG/JPEG decoding with content sniffing, strict PNG/JPEG validation, normalized owned RGB/RGBA frames, EXIF orientation, explicit color-capability errors, cancellation, and operation/shared-resource preflight budgets (`[IMG-001]`).
 - Added a build-accurate `ascii-media::image_capabilities()` report for PNG/JPEG; APNG and all WebP pixel-decoding variants are disabled (`[IMG-002]`).
 - Added bounded WebP RIFF chunk/padding validation and animated-input classification without decoding pixels; disabled the previous WebP codec because its lossless allocation path exceeded the proven scratch envelope (`[IMG-002]`).
+- Documented the IMG-002 still-WebP blocker: no authenticated, confined media-worker boundary exists in this branch, and the prior `image-webp` 0.2.4 VP8L Huffman-group allocation is not bounded by canvas size; WebP pixel-decode flags remain disabled pending full worker and codec proofs.
 - Consolidated APNG support into the single `png.animated` capability flag to prevent contradictory reports (`[IMG-002]`).
 - Added allocation-free source-profile/range provenance to `ColorDescription`/`DecodedFrame`; unsupported profiles and ranges remain typed capability errors without ICC/HDR conversion (`[IMG-002]`).
 - Kept generic `ColorDescription::srgb()` provenance unspecified and made malformed EXIF Orientation/ExifIFD metadata fail with typed encoded-data errors instead of silent fallback (`[IMG-002]`).

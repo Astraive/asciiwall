@@ -153,6 +153,32 @@ produce `Unsupported(AnimatedImage)`. WebP classification checks RIFF extents, c
 padding, alpha placement, and fixed VP8/VP8L headers. Extended still images must have matching
 VP8X canvas and image-header dimensions; this does not validate compressed pixels.
 
+There is no media-worker executable, authenticated job protocol, process supervisor, or Windows
+confinement setup in this branch. `ascii-media` is a library decoder: its shared
+`DecodeResources` ledger bounds active decode slots and accounted input/scratch/output bytes only
+among callers that share that in-process ledger. It cannot bound allocations made by a hostile
+codec outside the ledger, reclaim a decoder stuck in native/codec work, or enforce an aggregate
+per-process limit across independent callers. A Windows Job Object would add process and resource
+limits, but alone would not restrict inherited handles, filesystem access, or network access.
+
+The concrete blocker to still-WebP support is that the available `image-webp` 0.2.4 lossless
+decoder has an upstream VP8L Huffman-group allocation path whose size is not proven by the
+declared canvas dimensions. That violates the byte-accounting contract; placing it in a worker
+with a Job Object could contain total memory but does not establish the required authenticated
+input-only/no-secondary-I/O boundary or an acceptable decoder scratch envelope. The crate also
+does not provide the missing still-codec worker, process lifecycle, IPC authentication, or safe
+Windows launch/confinement implementation. Therefore all still WebP flags remain false; this
+branch does not claim that a worker sandbox or complete still VP8/VP8L/alpha support exists.
+
+To unblock enablement, an implementation must add and test the worker/supervisor boundary:
+one-use authenticated jobs carrying bounded encoded snapshots rather than paths/URLs; explicit
+handle inheritance and denial of unrelated filesystem/network access; aggregate memory and CPU
+limits; cancellation that terminates and reaps the child; and bounded, auditable decoder
+allocations for VP8, VP8L, and alpha. It must also prove malformed-input failure releases the job
+and returns no partial frame, and verify color/orientation semantics. Until then the existing
+`image_capabilities.rs` lossy RGB/RGBA, lossless RGB/RGBA, animated, and malformed WebP fixtures
+are rejection/classification tests only—not decode-support evidence.
+
 `Cargo.lock` has no WebP pixel codec. The previously pinned `image-webp` 0.2.4 derives the VP8L
 Huffman group count from the maximum untrusted 16-bit meta-code rather than the number of
 canvas tiles: one tile can select a count of 65,536 groups. Compressed lossy alpha also invokes
