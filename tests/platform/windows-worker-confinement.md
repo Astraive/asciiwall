@@ -9,6 +9,8 @@ This is a native, ignored test recipe, not evidence that Windows confinement has
 - The `ascii-media-video-worker.exe` and the `ascii-media` library unit-test executable built for the same target with `--features video-ffmpeg`.
 - The test executable's directory must be included in `RuntimeDirectories`. The staging script adds a non-inheriting `Traverse` ACE for `ALL APPLICATION PACKAGES` on each runtime directory and non-inheriting `ReadAndExecute` ACEs only on the named worker, three pinned DLLs, and optional test executable. These runtime binaries are readable by all AppContainer packages (the ACL is not profile-specific); no user-media path is granted, and PATH is unchanged.
 
+The Unicode environment block is explicit and minimal: it contains only the process's Windows directory as `SystemRoot`; the test-only worker probe adds its single nonce/PID marker. Parent variables (including `PATH`) are not inherited. If the Windows directory cannot be queried within the fixed buffer, launch fails closed.
+
 Follow the build setup in the VID-001 recipe. In addition to its worker and `video_decode` test artifacts, compile the library unit-test executable with:
 
 ```powershell
