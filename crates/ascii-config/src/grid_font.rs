@@ -45,6 +45,11 @@ pub fn grid_font_descriptors() -> Result<Vec<SettingDescriptor>, GridFontDescrip
 
     for (key, default, value_type, invalidation) in definitions {
         let key = SettingKey::new(key).map_err(|_| GridFontDescriptorError::InvalidKey)?;
+        let semantic_validator = if key.as_str() == "charset.custom" {
+            SemanticValidator::CustomGlyphRepertoire
+        } else {
+            SemanticValidator::None
+        };
         let descriptor = SettingDescriptor::new(
             key,
             default,
@@ -53,7 +58,7 @@ pub fn grid_font_descriptors() -> Result<Vec<SettingDescriptor>, GridFontDescrip
             SettingPhase::V1,
             None,
             invalidation,
-            SemanticValidator::None,
+            semantic_validator,
         )
         .map_err(|_| GridFontDescriptorError::InvalidDescriptor)?;
         descriptors.push(descriptor);
@@ -64,6 +69,21 @@ pub fn grid_font_descriptors() -> Result<Vec<SettingDescriptor>, GridFontDescrip
 fn strings(values: &[&str]) -> Vec<std::sync::Arc<str>> {
     values.iter().map(|value| std::sync::Arc::from(*value)).collect()
 }
+pub(crate) fn valid_custom_glyphs(input: &str) -> bool {
+    let mut count = 0;
+    for glyph in input.chars() {
+        count += 1;
+        if count > 4096 || !supported_glyph(glyph) {
+            return false;
+        }
+    }
+    count != 0
+}
+
+fn supported_glyph(glyph: char) -> bool {
+    matches!(glyph as u32, 0x20..=0x7e | 0x2580..=0x259f | 0x2800..=0x28ff)
+}
+
 
 /// Removes duplicate supported scalars while preserving their first occurrence.
 ///
@@ -76,7 +96,7 @@ pub fn normalize_custom_glyphs(input: &str) -> Result<String, GlyphRepertoireErr
     let mut seen = BTreeSet::new();
     let mut glyphs = String::new();
     for glyph in input.chars() {
-        if !matches!(glyph as u32, 0x20..=0x7e | 0x2580..=0x259f | 0x2800..=0x28ff) {
+        if !supported_glyph(glyph) {
             return Err(GlyphRepertoireError::UnsupportedCharacter);
         }
         if seen.insert(glyph) {
@@ -290,6 +310,41 @@ mod tests {
             resolved.get_str("grid.rows").unwrap().effective(),
             &SettingValue::Integer(0)
         );
+    }
+
+    #[test]
+    fn resolution_rejects_invalid_requested_and_effective_custom_glyphs() {
+        use crate::{
+            ConstraintReason, Constraints, EffectiveConstraint, Registry, ResolveError,
+            SettingLayers, SettingSource, resolve_settings,
+        };
+
+        let registry = Registry::new(grid_font_descriptors().unwrap()).unwrap();
+        let key = SettingKey::new("charset.custom").unwrap();
+        for invalid in ["", "\n", "A\u{0301}"] {
+            let mut layers = SettingLayers::default();
+            layers.set(SettingSource::Package, key.clone(), SettingValue::Text(invalid.into()));
+            assert!(matches!(
+                resolve_settings(&registry, &layers, &Constraints::default()),
+                Err(ResolveError::SemanticViolation { key: rejected, .. }) if rejected == key
+            ));
+        }
+
+        let mut layers = SettingLayers::default();
+        layers.set(SettingSource::Package, key.clone(), SettingValue::Text("##..".into()));
+        let resolved = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+        assert_eq!(resolved.get(&key).unwrap().requested(), &SettingValue::Text("##..".into()));
+        assert_eq!(normalize_custom_glyphs("##..").unwrap(), "#.");
+
+        let mut constraints = Constraints::default();
+        constraints.set(key.clone(), EffectiveConstraint::Unavailable {
+            fallback: SettingValue::Text("\n".into()),
+            reason: ConstraintReason::SafetyPolicy,
+        });
+        assert!(matches!(
+            resolve_settings(&registry, &layers, &constraints),
+            Err(ResolveError::SemanticViolation { key: rejected, .. }) if rejected == key
+        ));
     }
 
     #[test]

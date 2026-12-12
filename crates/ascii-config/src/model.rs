@@ -226,6 +226,8 @@ pub enum InvalidationClass {
 pub enum SemanticValidator {
     None,
     MustBeTrue,
+    /// Reject empty or unsupported custom glyph repertoires.
+    CustomGlyphRepertoire,
     LessThan(SettingKey),
     GreaterThan(SettingKey),
 }
