@@ -503,6 +503,30 @@ fn invalid_custom_glyph_batch_preserves_snapshot_and_disk() {
 }
 
 #[test]
+fn invalid_font_path_batch_preserves_existing_configuration() {
+    let directory = TestDirectory::new();
+    let path = directory.config();
+    let registry = Arc::new(Registry::new(ascii_config::grid_font_descriptors().unwrap()).unwrap());
+    let controller = SettingsController::open(&path, registry).unwrap();
+    let before = controller.apply_batch(0, &[(
+        key("grid.columns"), SettingChange::Set(SettingValue::Integer(256)),
+    )]).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let changes = [
+        (key("grid.columns"), SettingChange::Set(SettingValue::Integer(300))),
+        (key("font.face"), SettingChange::Set(SettingValue::text("C:\\fonts\\bad.ttf"))),
+    ];
+
+    assert!(matches!(
+        controller.apply_batch(before.revision(), &changes),
+        Err(ConfigError::Resolution(ResolveError::SemanticViolation { key: rejected, .. }))
+            if rejected == key("font.face")
+    ));
+    assert_eq!(controller.snapshot().unwrap().as_ref(), before.as_ref());
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
 fn concurrent_same_revision_writes_commit_exactly_once() {
     let directory = TestDirectory::new();
     let controller = Arc::new(SettingsController::open(directory.config(), registry()).unwrap());
