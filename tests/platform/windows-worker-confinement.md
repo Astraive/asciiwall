@@ -1,6 +1,6 @@
 # Windows restricted media-worker evidence
 
-This is a native, ignored test recipe, not evidence that Windows confinement has passed. The worker launch requests an AppContainer with zero capabilities, a private package-SID named-pipe ACL, child-process denial, and the existing bounded Job Object. No unrestricted fallback is permitted. Read [SEC-002's restriction decision](../../security/untrusted-media-and-packages.md#platform-restriction-plan) and the VID-001 Windows FFmpeg build recipe in [dependency selection](../../tech-stack/dependency-selection-and-version-policy.md#vid-001-windows-ffmpeg-source-build) first.
+This is a native, ignored test recipe, not evidence that Windows confinement has passed. The worker launch requests an AppContainer with zero capabilities, a private package-SID named-pipe ACL, child-process denial, and the existing bounded Job Object. No unrestricted fallback is permitted. Read [SEC-002's restriction decision](../../docs/security/untrusted-media-and-packages.md#platform-restriction-plan) and the VID-001 Windows FFmpeg build recipe in [dependency selection](../../docs/tech-stack/dependency-selection-and-version-policy.md#vid-001-windows-ffmpeg-source-build) first.
 
 ## Prerequisites
 
