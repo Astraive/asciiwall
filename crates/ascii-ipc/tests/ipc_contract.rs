@@ -483,6 +483,7 @@ mod windows {
         };
         let replays_cancel = mode == CancellationMode::BlockUntilCancelled;
 
+        let signal = CancellationToken::new();
         thread::scope(|scope| {
             let handler = &job;
             let server = scope.spawn(move || {
@@ -493,7 +494,6 @@ mod windows {
                 }
             });
             let mut client = Client::connect(&rendezvous).unwrap();
-            let signal = CancellationToken::new();
             let signal_ref = &signal;
             let trigger = scope.spawn(move || {
                 wait_started.recv_timeout(Duration::from_secs(5)).unwrap();
