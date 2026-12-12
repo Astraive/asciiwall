@@ -551,6 +551,7 @@ fn privacy_capability_denial_preserves_requests_and_never_grants_consent() {
     ] {
         let value = resolved.get_str(name).unwrap();
         assert_eq!(value.requested(), &SettingValue::Boolean(true), "{name}");
+        assert_eq!(value.source(), Some(SettingSource::Application), "{name}");
         assert_eq!(value.effective(), &SettingValue::Boolean(false), "{name}");
         assert_eq!(
             value.constraint_reason(),
@@ -561,6 +562,7 @@ fn privacy_capability_denial_preserves_requests_and_never_grants_consent() {
     let scope = resolved.get_str("privacy.interaction-scope").unwrap();
     assert_eq!(scope.requested(), &SettingValue::text("global-observed"));
     assert_eq!(scope.effective(), &SettingValue::text("desktop-only"));
+    assert_eq!(scope.source(), Some(SettingSource::Application));
     assert_eq!(
         scope.constraint_reason(),
         Some(ConstraintReason::CapabilityUnavailable)
@@ -568,6 +570,8 @@ fn privacy_capability_denial_preserves_requests_and_never_grants_consent() {
     let network = resolved.get_str("privacy.network-enabled").unwrap();
     assert_eq!(network.requested(), &SettingValue::Boolean(true));
     assert_eq!(network.effective(), &SettingValue::Boolean(true));
+    assert_eq!(network.source(), Some(SettingSource::Application));
+    assert_eq!(network.constraint_reason(), None);
 
     let allowed = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
     assert_eq!(
@@ -737,6 +741,95 @@ fn network_policy_persists_resets_and_reports_stale_revision() {
             .requested(),
         &SettingValue::Boolean(false)
     );
+}
+
+#[test]
+fn synthetic_privacy_migrations_preserve_absence_defaults_and_explicit_choices() {
+    // These are invented pre-release v1 documents, not deployed user data.
+    let cases = [
+        ("privacy.pointer-observation", "false", "true"),
+        ("privacy.button-observation", "false", "true"),
+        ("privacy.window-observation", "false", "true"),
+        ("privacy.interaction-scope", "\"desktop-only\"", "\"global-observed\""),
+        ("privacy.observe-right-click", "false", "true"),
+        ("privacy.observe-middle-click", "false", "true"),
+        ("privacy.observe-wheel", "false", "true"),
+        ("privacy.network-enabled", "false", "true"),
+        ("privacy.diagnostics-detail", "\"redacted\"", "\"explicit-full\""),
+        // The reserved policy has no valid non-default choice in v1.
+        ("privacy.crash-upload", "false", "false"),
+    ];
+    for (name, default_literal, choice_literal) in cases {
+        for literal in [None, Some(default_literal), Some(choice_literal)] {
+            let directory = TestDirectory::new();
+            let path = directory.config();
+            let entry = literal.map_or_else(String::new, |value| format!("\"{name}\" = {value}\n"));
+            let old = format!(
+                "# Synthetic pre-release fixture; not historical user data.\nschema_version = 1\nrevision = 4\n[settings]\n{entry}"
+            );
+            fs::write(&path, old.as_bytes()).unwrap();
+            let controller = SettingsController::open(&path, registry()).unwrap();
+            assert_eq!(controller.status().unwrap(), ControllerStatus::Ready, "{name}");
+            let migrated = controller.snapshot().unwrap();
+            let descriptor = privacy_descriptors().into_iter().find(|d| d.key() == &key(name)).unwrap();
+            let expected = match literal {
+                None => descriptor.default().clone(),
+                Some(value) if value == default_literal => descriptor.default().clone(),
+                Some("\"global-observed\"") => SettingValue::text("global-observed"),
+                Some("\"explicit-full\"") => SettingValue::text("explicit-full"),
+                Some("true") => SettingValue::Boolean(true),
+                _ => unreachable!(),
+            };
+            assert_eq!(migrated.revision(), 5, "{name}");
+            assert_eq!(migrated.overrides().get(&key(name)), literal.map(|_| &expected), "{name}");
+            let resolved = migrated.effective().get_str(name).unwrap();
+            assert_eq!(resolved.requested(), &expected, "{name}");
+            assert_eq!(resolved.effective(), &expected, "{name}");
+            assert_eq!(resolved.source(), literal.map(|_| SettingSource::Application), "{name}");
+            assert_eq!(resolved.constraint_reason(), None, "{name}");
+            assert_eq!(fs::read(path.with_file_name("settings.toml.bak")).unwrap(), old.as_bytes());
+
+            let reopened = SettingsController::open(&path, registry()).unwrap();
+            assert_eq!(reopened.snapshot().unwrap().as_ref(), migrated.as_ref(), "{name}");
+            let before = fs::read(&path).unwrap();
+            assert!(matches!(
+                reopened.apply_batch(4, &[(key(name), SettingChange::Reset)]),
+                Err(ConfigError::Conflict { expected: 4, current: 5 })
+            ), "{name}");
+            assert_eq!(fs::read(&path).unwrap(), before, "{name}");
+            assert_eq!(reopened.snapshot().unwrap().as_ref(), migrated.as_ref(), "{name}");
+            let reset = reopened.apply_batch(5, &[(key(name), SettingChange::Reset)]).unwrap();
+            assert!(!reset.overrides().contains_key(&key(name)), "{name}");
+            let value = reset.effective().get_str(name).unwrap();
+            assert_eq!(value.requested(), descriptor.default(), "{name}");
+            assert_eq!(value.source(), None, "{name}");
+            let after_reopen = SettingsController::open(&path, registry()).unwrap().snapshot().unwrap();
+            assert_eq!(after_reopen.as_ref(), reset.as_ref(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn portable_privacy_grant_attempts_are_rejected_before_value_semantics() {
+    let registry = Registry::new(privacy_descriptors()).unwrap();
+    for descriptor in privacy_descriptors() {
+        let name = descriptor.key().as_str();
+        let attempted = match name {
+            "privacy.interaction-scope" => SettingValue::text("global-observed"),
+            "privacy.diagnostics-detail" => SettingValue::text("explicit-full"),
+            _ => SettingValue::Boolean(true),
+        };
+        for source in [SettingSource::Package, SettingSource::Preset] {
+            let mut layers = SettingLayers::default();
+            layers.set(SettingSource::Application, descriptor.key().clone(), descriptor.default().clone());
+            layers.set(source, descriptor.key().clone(), attempted.clone());
+            assert!(matches!(
+                resolve_settings(&registry, &layers, &Constraints::default()),
+                Err(ResolveError::UnauthorizedSource { key: denied, source: denied_source, scope: SettingScope::A })
+                    if denied == *descriptor.key() && denied_source == source
+            ), "{name} from {source:?}");
+        }
+    }
 }
 
 #[test]
