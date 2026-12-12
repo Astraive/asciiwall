@@ -28,6 +28,7 @@ use windows_sys::Win32::{
         SECURITY_SQOS_PRESENT, WriteFile,
     },
     System::{
+        Environment::GetEnvironmentVariableW,
         IO::{CancelIoEx, CreateIoCompletionPort, GetOverlappedResult, GetQueuedCompletionStatus, OVERLAPPED},
         JobObjects::{
             CreateJobObjectW, JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -76,36 +77,59 @@ pub(super) const MIN_WORKER_BYTES: u64 = 8 * 1024 * 1024;
 const WORKER_EXE: &str = "ascii-media-video-worker.exe";
 const LIBRARIES: [&str; 3] = ["avutil-61.dll", "avcodec-63.dll", "avformat-63.dll"];
 
-// Keep the worker's custom environment minimal but include SystemRoot, which Windows needs
-// for process startup. The test-only probe entry sorts before SystemRoot; no parent env leaks.
+// AppContainer profile resolution requires LOCALAPPDATA as well as SystemRoot. Keep only
+// those host-required values (plus the test-only marker); never inherit the controller env.
 fn worker_environment(probe_entry: Option<&[u16]>) -> Result<Vec<u16>, Error> {
+    const LOCAL_APP_DATA_NAME: [u16; 13] = [76, 79, 67, 65, 76, 65, 80, 80, 68, 65, 84, 65, 0];
+
+    let mut local_app_data = [0u16; 260];
+    let local_app_data_length = unsafe {
+        GetEnvironmentVariableW(
+            LOCAL_APP_DATA_NAME.as_ptr(),
+            local_app_data.as_mut_ptr(),
+            local_app_data.len() as u32,
+        )
+    };
+    if local_app_data_length == 0 {
+        #[cfg(test)]
+        diagnostic("process.local_app_data_environment", "win32", unsafe { GetLastError() });
+        return Err(UNAVAILABLE);
+    }
+    if local_app_data_length >= local_app_data.len() as u32 {
+        #[cfg(test)]
+        diagnostic("process.local_app_data_environment", "required_length", local_app_data_length);
+        return Err(UNAVAILABLE);
+    }
+
     let mut windows_directory = [0u16; 260];
-    let length = unsafe {
+    let windows_directory_length = unsafe {
         GetWindowsDirectoryW(
             windows_directory.as_mut_ptr(),
             windows_directory.len() as u32,
         )
     };
-    if length == 0 {
+    if windows_directory_length == 0 {
         #[cfg(test)]
         diagnostic("process.get_windows_directory", "win32", unsafe { GetLastError() });
         return Err(UNAVAILABLE);
     }
-    if length >= windows_directory.len() as u32 {
+    if windows_directory_length >= windows_directory.len() as u32 {
         #[cfg(test)]
-        diagnostic("process.get_windows_directory", "required_length", length);
+        diagnostic("process.get_windows_directory", "required_length", windows_directory_length);
         return Err(UNAVAILABLE);
     }
 
-    let root_length = length as usize;
     let extra_length = probe_entry
         .map(|entry| entry.len().checked_add(1).ok_or(Error::SizeOverflow))
         .transpose()?
         .unwrap_or(0);
-    let capacity = "SystemRoot="
+    let capacity = "LOCALAPPDATA="
         .encode_utf16()
         .count()
-        .checked_add(root_length)
+        .checked_add(local_app_data_length as usize)
+        .and_then(|size| size.checked_add(1))
+        .and_then(|size| size.checked_add("SystemRoot=".encode_utf16().count()))
+        .and_then(|size| size.checked_add(windows_directory_length as usize))
         .and_then(|size| size.checked_add(extra_length))
         .and_then(|size| size.checked_add(2))
         .ok_or(Error::SizeOverflow)?;
@@ -115,8 +139,11 @@ fn worker_environment(probe_entry: Option<&[u16]>) -> Result<Vec<u16>, Error> {
         environment.extend_from_slice(entry);
         environment.push(0);
     }
+    environment.extend("LOCALAPPDATA=".encode_utf16());
+    environment.extend_from_slice(&local_app_data[..local_app_data_length as usize]);
+    environment.push(0);
     environment.extend("SystemRoot=".encode_utf16());
-    environment.extend_from_slice(&windows_directory[..root_length]);
+    environment.extend_from_slice(&windows_directory[..windows_directory_length as usize]);
     environment.extend_from_slice(&[0, 0]);
     Ok(environment)
 }

@@ -26,7 +26,7 @@ zune-jpeg = { version = "=0.5.5", default-features = false, features = ["std"] }
 ffmpeg-sys-next = { version = "=9.1.1", default-features = false, features = ["avformat"], optional = true }
 libc = { version = "=0.2.191", default-features = false, optional = true }
 windows-sys = { version = "=0.61.2", default-features = false, optional = true, features = [
-    "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_IO",
+    "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Environment", "Win32_System_IO",
     "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Pipes",
     "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading",
 ] }
