@@ -44,7 +44,7 @@ use windows_sys::Win32::{
             ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
             PIPE_REJECT_REMOTE_CLIENTS,
         },
-        SystemInformation::{GetSystemInfo, SYSTEM_INFO},
+        SystemInformation::{GetSystemInfo, GetWindowsDirectoryW, SYSTEM_INFO},
         SystemServices::{JOB_OBJECT_MSG_JOB_MEMORY_LIMIT, JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT},
         Threading::{
             CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW,
@@ -75,6 +75,51 @@ pub(super) const CONTROL_BYTES: u64 = PIPE_BYTES as u64 * 3;
 pub(super) const MIN_WORKER_BYTES: u64 = 8 * 1024 * 1024;
 const WORKER_EXE: &str = "ascii-media-video-worker.exe";
 const LIBRARIES: [&str; 3] = ["avutil-61.dll", "avcodec-63.dll", "avformat-63.dll"];
+
+// Keep the worker's custom environment minimal but include SystemRoot, which Windows needs
+// for process startup. The test-only probe entry sorts before SystemRoot; no parent env leaks.
+fn worker_environment(probe_entry: Option<&[u16]>) -> Result<Vec<u16>, Error> {
+    let mut windows_directory = [0u16; 260];
+    let length = unsafe {
+        GetWindowsDirectoryW(
+            windows_directory.as_mut_ptr(),
+            windows_directory.len() as u32,
+        )
+    };
+    if length == 0 {
+        #[cfg(test)]
+        diagnostic("process.get_windows_directory", "win32", unsafe { GetLastError() });
+        return Err(UNAVAILABLE);
+    }
+    if length >= windows_directory.len() as u32 {
+        #[cfg(test)]
+        diagnostic("process.get_windows_directory", "required_length", length);
+        return Err(UNAVAILABLE);
+    }
+
+    let root_length = length as usize;
+    let extra_length = probe_entry
+        .map(|entry| entry.len().checked_add(1).ok_or(Error::SizeOverflow))
+        .transpose()?
+        .unwrap_or(0);
+    let capacity = "SystemRoot="
+        .encode_utf16()
+        .count()
+        .checked_add(root_length)
+        .and_then(|size| size.checked_add(extra_length))
+        .and_then(|size| size.checked_add(2))
+        .ok_or(Error::SizeOverflow)?;
+    let mut environment = Vec::new();
+    environment.try_reserve_exact(capacity).map_err(|_| Error::AllocationFailed)?;
+    if let Some(entry) = probe_entry {
+        environment.extend_from_slice(entry);
+        environment.push(0);
+    }
+    environment.extend("SystemRoot=".encode_utf16());
+    environment.extend_from_slice(&windows_directory[..root_length]);
+    environment.extend_from_slice(&[0, 0]);
+    Ok(environment)
+}
 
 pub(super) fn page_bytes(bytes: u64) -> Result<u64, Error> {
     // SAFETY: GetSystemInfo initializes this writable fixed-size structure.
@@ -227,12 +272,13 @@ impl Worker {
         let app_container = AppContainer::create()?;
         let (pipe, nonce) = worker_pipe(&app_container)?;
         let command = format!("{WORKER_EXE} {nonce:032x} {}", std::process::id());
+        let mut environment = worker_environment(None)?;
         let mut worker = Self::spawn(
             &worker,
             pipe,
             memory_limit,
             &command,
-            &mut [0u16; 2],
+            &mut environment,
             &app_container,
         )?;
         worker.bootstrap(snapshot, cancel)?;
@@ -295,8 +341,13 @@ impl Worker {
         memory_limit: usize,
         app_container: &AppContainer,
     ) -> Result<Self, Error> {
-        let mut environment: Vec<_> = format!("ASCII_MEDIA_CODEC_PROBE={nonce:032x} {}\0\0", std::process::id())
-            .encode_utf16().collect();
+        let probe_entry: Vec<_> = format!(
+            "ASCII_MEDIA_CODEC_PROBE={nonce:032x} {}",
+            std::process::id()
+        )
+        .encode_utf16()
+        .collect();
+        let mut environment = worker_environment(Some(&probe_entry))?;
         Self::spawn(
             executable,
             pipe,
@@ -848,12 +899,13 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let app_container = AppContainer::create().unwrap();
         let (pipe, _) = worker_pipe(&app_container).unwrap();
+        let mut environment = worker_environment(None).unwrap();
         let mut worker = Worker::spawn(
             &exe,
             pipe,
             CAP,
             EARLY_EXIT,
-            &mut [0; 2],
+            &mut environment,
             &app_container,
         ).unwrap();
         assert_eq!(bootstrap(&mut worker, &snapshot()), Err(UNAVAILABLE));
@@ -876,7 +928,7 @@ mod tests {
     impl BroadInheritanceChild {
         fn spawn(exe: &Path) -> Self {
             let exe: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
-            let mut environment = [0u16; 2];
+            let mut environment = worker_environment(None).unwrap();
             // SAFETY: all buffers are local. The separate process is the exact test executable
             // and is never resumed. The kernel applies handle inheritance when creating it.
             unsafe {
