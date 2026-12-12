@@ -111,11 +111,11 @@ $head = git rev-parse --verify HEAD
 if ($LASTEXITCODE -ne 0) { throw 'git rev-parse failed' }
 $head | Out-File (Join-Path $out 'noise-environment.txt')
 Get-ChildItem Env: | Where-Object { $_.Name -match '^(CARGO|RUST)' } |
-    Sort-Object Name | Format-List Name, Value |
+    Select-Object -ExpandProperty Name | Sort-Object |
     Out-File (Join-Path $out 'cargo-environment-before.txt')
 $env:CARGO_TARGET_DIR = Join-Path $out 'target'
 $env:CARGO_BUILD_BUILD_DIR = Join-Path $out 'build'
-"CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR`nCARGO_BUILD_BUILD_DIR=$env:CARGO_BUILD_BUILD_DIR" |
+'Cargo target and build directories were set under this evidence directory.' |
     Out-File (Join-Path $out 'cargo-environment-effective.txt')
 rustc +1.100.0 -Vv *>> (Join-Path $out 'noise-environment.txt')
 if ($LASTEXITCODE -ne 0) { throw 'rustc failed' }
@@ -139,7 +139,7 @@ if ($endHead -ne $head) { throw 'HEAD changed during measurement' }
 }
 ```
 
-The runs share the fresh external target and build directories; original directory overrides are recorded and restored even on failure. The captured Cargo/Rust environment may contain credentials or other sensitive values: keep it private and redact secrets before sharing, while retaining relevant build configuration.
+The runs share the fresh external target and build directories; original directory overrides are restored even on failure. Only Cargo/Rust environment variable names are captured, never their values, so the evidence cannot establish the exact effective values of other overrides or fully reproduce the build environment. Record a separately reviewed, secret-free description of relevant configuration if needed. Review all output for sensitive information before sharing.
 
 The timing output includes one `timing_sample,preset,columns,rows,fps,frame,elapsed_ns` record per advance in original frame order and summaries using sorted index `floor((n-1)*p/100)`. Each case uses exactly 60 simulated seconds, not a real-time 60-second run, at a fixed 60 Hz simulation rate. Timing excludes initial setup and measures `advance`, not native presentation; static terrain measures its no-op advances, not initial rendering. The reported requested state is the runtime's logical resource estimate, not a measured allocation peak. The separate Windows run records `working_set_sample,preset,columns,rows,fps,simulated_second,bytes` at setup and each simulated second; its maximum is a sampled process-wide working set, not a scene-only allocation or true physical high-water mark. Samples and test-harness allocations affect that process measurement, and sequential cases may retain earlier allocations. Neither run establishes native visual or performance support. Results remain unmeasured for v2 until captured and reviewed.
 
