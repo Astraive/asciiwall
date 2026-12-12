@@ -1,8 +1,8 @@
 //! Portable transactional assignment lifecycle primitives.
 //!
 //! This module owns state and resource transitions, not native presentation APIs. Hosts implement
-//! [`AssignmentHost`] so validation and hidden attachment happen before the atomic switch. The host
-//! contract requires `switch` to leave `previous` presented when it returns an error.
+//! [`AssignmentHost`] and report whether a failed switch preserved, invalidated, or left the
+//! previous presentation indeterminate.
 
 use ascii_core::{AssignmentId, Generation};
 
@@ -17,6 +17,8 @@ pub enum AssignmentState {
     Paused,
     Throttled,
     Suspended,
+    /// The host must resolve an uncertain replacement before another Apply can begin.
+    Reconciling,
     Stopping,
     Detached,
     Failed,
@@ -40,6 +42,8 @@ pub enum ReasonCode {
     HostUnavailable,
     ExportContention,
     StopInProgress,
+    /// A prior switch has not yet been reconciled.
+    ReconciliationRequired,
     UserStop,
     SecurityStop,
     ForcedStop,
@@ -164,6 +168,12 @@ pub struct AssignmentSnapshot {
     pub state: AssignmentState,
     pub generation: Generation,
     pub active_assignment: Option<AssignmentId>,
+    /// Generation of the confirmed active resource, distinct from an in-flight request.
+    pub active_generation: Option<Generation>,
+    /// Candidate whose native outcome is unresolved; it has not been committed.
+    pub pending_assignment: Option<AssignmentId>,
+    /// Generation associated with the unresolved candidate.
+    pub pending_generation: Option<Generation>,
     pub blockers: Blockers,
     pub reason: Option<ReasonCode>,
 }
@@ -222,10 +232,45 @@ impl<P> PreparationCompletion<P> {
     }
 }
 
-/// Portable host boundary for validation, preparation, hidden attachment, and the atomic switch.
+/// Failed attachment or switch, classified by its effect on the previous presentation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SwitchFailure {
+    /// The candidate was discarded without invalidating the previous active resource.
+    NotSwitched(ReasonCode),
+    /// Neither the previous resource nor the candidate remains active.
+    PreviousInvalidated(ReasonCode),
+    /// Native effects cannot yet be established; the host retains any candidate resources.
+    Indeterminate(ReasonCode),
+}
+
+/// Authoritative host result for an earlier indeterminate attachment or switch.
+pub enum SwitchResolution<A> {
+    /// The previous resource remains the active presentation; the candidate was discarded.
+    Previous,
+    /// The candidate became active and its resource is transferred to the controller.
+    Candidate(A),
+    /// Neither previous nor candidate remains active.
+    Neither,
+    /// The host still cannot determine the result and retains the candidate.
+    Indeterminate,
+}
+
+/// Result of attempting to reconcile the current indeterminate operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReconciliationOutcome {
+    NoPending,
+    StillIndeterminate,
+    Previous,
+    Candidate,
+    Neither,
+}
+
+/// Portable host boundary for validation, preparation, hidden attachment, and switching.
 ///
-/// `switch` must not change the visible previous assignment unless it returns `Ok`. Implementors
-/// must keep all native/thread-affine operations inside their own host boundary.
+/// The same host instance must handle attachment, switch, reconciliation, and stop. It serializes
+/// native actions and retains at most one indeterminate candidate until reconciliation or
+/// acknowledged stop. It must not report a previous resource as valid after its lease or host is
+/// invalidated. Native handles remain inside the host boundary.
 pub trait AssignmentHost {
     type Input;
     type Prepared;
@@ -239,16 +284,23 @@ pub trait AssignmentHost {
     fn prepare(&mut self, input: Self::Input) -> Result<Self::Prepared, ReasonCode>;
 
     /// Attaches a prepared safe-first-frame surface in a hidden/ready state.
-    fn attach_hidden(&mut self, prepared: Self::Prepared) -> Result<Self::Attached, ReasonCode>;
+    /// Failure must classify any concurrent loss of the previous presentation.
+    fn attach_hidden(&mut self, prepared: Self::Prepared) -> Result<Self::Attached, SwitchFailure>;
 
-    /// Atomically makes `attached` active, honoring user-transition versus immediate policy.
-    /// On error, the previous active assignment stays visible.
+    /// Makes `attached` active or reports the native effect of failure.
     fn switch(
         &mut self,
         previous: Option<&Self::Active>,
         attached: Self::Attached,
         transition: SwitchTransition,
-    ) -> Result<Self::Active, ReasonCode>;
+    ) -> Result<Self::Active, SwitchFailure>;
+
+    /// Observes the single outstanding indeterminate operation without revealing or creating
+    /// a surface. `Previous` requires a previous resource whose lease remains valid.
+    fn reconcile_switch(
+        &mut self,
+        previous: Option<&Self::Active>,
+    ) -> SwitchResolution<Self::Active>;
 }
 
 /// Result of submitting a completion to the serialized controller.
@@ -256,6 +308,10 @@ pub trait AssignmentHost {
 pub enum CompletionOutcome {
     Committed,
     Failed(ReasonCode),
+    /// The previous resource was invalidated and neither assignment is active.
+    PreviousInvalidated(ReasonCode),
+    /// Neither assignment can be claimed active until the host resolves the operation.
+    Indeterminate(ReasonCode),
     /// Successful stale output was discarded and its owned resources released.
     Stale,
 }
@@ -288,7 +344,10 @@ pub struct AssignmentController<A> {
     generation: Generation,
     state: AssignmentState,
     active_assignment: Option<AssignmentId>,
+    active_generation: Option<Generation>,
     active: Option<A>,
+    pending_assignment: Option<AssignmentId>,
+    pending_generation: Option<Generation>,
     blockers: Blockers,
     reason: Option<ReasonCode>,
 }
@@ -307,6 +366,9 @@ impl<A> AssignmentController<A> {
             generation: Generation::INITIAL,
             state: AssignmentState::Unloaded,
             active_assignment: None,
+            active_generation: None,
+            pending_assignment: None,
+            pending_generation: None,
             active: None,
             blockers: Blockers(0),
             reason: None,
@@ -319,16 +381,31 @@ impl<A> AssignmentController<A> {
         AssignmentSnapshot {
             state: self.state,
             generation: self.generation,
-            active_assignment: self.active_assignment,
+            active_assignment: if self.pending_assignment.is_some() {
+                None
+            } else {
+                self.active_assignment
+            },
+            active_generation: if self.pending_assignment.is_some() {
+                None
+            } else {
+                self.active_generation
+            },
+            pending_assignment: self.pending_assignment,
+            pending_generation: self.pending_generation,
             blockers: self.blockers,
             reason: self.reason,
         }
     }
 
-    /// Returns a reference to the currently owned host resource, if any.
+    /// Returns the current resource only while its native ownership is not indeterminate.
     #[must_use]
     pub fn active_resource(&self) -> Option<&A> {
-        self.active.as_ref()
+        if self.pending_assignment.is_some() {
+            None
+        } else {
+            self.active.as_ref()
+        }
     }
 
     /// Rejects requests while stopping or hard-blocked without calling the host.
@@ -344,6 +421,9 @@ impl<A> AssignmentController<A> {
     {
         if self.state == AssignmentState::Stopping {
             return Err(ReasonCode::StopInProgress);
+        }
+        if self.pending_assignment.is_some() {
+            return Err(ReasonCode::ReconciliationRequired);
         }
         if let Some(reason) = hard_blocker_reason(self.blockers) {
             return Err(reason);
@@ -372,8 +452,7 @@ impl<A> AssignmentController<A> {
         Ok(PreparationJob { generation, input })
     }
 
-    /// Completes preparation, attaches hidden-ready, then atomically commits if still current.
-    /// Any precommit failure preserves the prior active resource and assignment identity.
+    /// Completes current preparation and delegates native outcome classification to the host.
     pub fn complete_preparation<H>(
         &mut self,
         completion: PreparationCompletion<H::Prepared>,
@@ -396,26 +475,107 @@ impl<A> AssignmentController<A> {
         self.state = AssignmentState::Attaching;
         let attached = match host.attach_hidden(prepared) {
             Ok(attached) => attached,
-            Err(reason) => {
-                self.state = AssignmentState::Failed;
-                self.reason = Some(reason);
-                return CompletionOutcome::Failed(reason);
-            }
+            Err(failure) => return self.switch_failed(completion.assignment, failure),
         };
         match host.switch(self.active.as_ref(), attached, completion.transition) {
             Ok(active) => {
                 self.active = Some(active);
                 self.active_assignment = Some(completion.assignment);
+                self.active_generation = Some(completion.generation);
                 self.state = state_for(self.blockers);
                 self.reason = reason_for(self.blockers);
                 CompletionOutcome::Committed
             }
-            Err(reason) => {
+            Err(failure) => self.switch_failed(completion.assignment, failure),
+        }
+    }
+
+    fn switch_failed(
+        &mut self,
+        candidate: AssignmentId,
+        failure: SwitchFailure,
+    ) -> CompletionOutcome {
+        match failure {
+            SwitchFailure::NotSwitched(reason) => {
                 self.state = AssignmentState::Failed;
                 self.reason = Some(reason);
                 CompletionOutcome::Failed(reason)
             }
+            SwitchFailure::PreviousInvalidated(reason) => {
+                self.active = None;
+                self.active_assignment = None;
+                self.active_generation = None;
+                self.state = AssignmentState::Failed;
+                self.reason = Some(reason);
+                CompletionOutcome::PreviousInvalidated(reason)
+            }
+            SwitchFailure::Indeterminate(reason) => {
+                self.pending_assignment = Some(candidate);
+                self.pending_generation = Some(self.generation);
+                self.state = AssignmentState::Reconciling;
+                self.reason = Some(reason);
+                CompletionOutcome::Indeterminate(reason)
+            }
         }
+    }
+
+    /// Reconciles the outstanding native operation. Unknown outcomes remain blocked. During a
+    /// stop, resolution does not replace the stop token or reason; the caller still detaches.
+    pub fn reconcile_switch<H>(&mut self, host: &mut H) -> ReconciliationOutcome
+    where
+        H: AssignmentHost<Active = A>,
+    {
+        let Some(candidate) = self.pending_assignment else {
+            return ReconciliationOutcome::NoPending;
+        };
+        let outcome = match host.reconcile_switch(self.active.as_ref()) {
+            SwitchResolution::Indeterminate => return ReconciliationOutcome::StillIndeterminate,
+            SwitchResolution::Previous if self.active.is_some() => ReconciliationOutcome::Previous,
+            SwitchResolution::Previous | SwitchResolution::Neither => {
+                self.active = None;
+                self.active_assignment = None;
+                self.active_generation = None;
+                ReconciliationOutcome::Neither
+            }
+            SwitchResolution::Candidate(active) => {
+                self.active = Some(active);
+                self.active_assignment = Some(candidate);
+                self.active_generation = self.pending_generation;
+                ReconciliationOutcome::Candidate
+            }
+        };
+        self.pending_assignment = None;
+        self.pending_generation = None;
+        if self.state != AssignmentState::Stopping {
+            self.state = if self.active.is_some() {
+                state_for(self.blockers)
+            } else {
+                AssignmentState::Failed
+            };
+            self.reason = if self.active.is_some() {
+                reason_for(self.blockers)
+            } else {
+                Some(ReasonCode::HostUnavailable)
+            };
+        }
+        outcome
+    }
+
+    /// Applies a host retirement for the exact active assignment generation. Late retirement
+    /// events cannot retire a newer resource. This cannot resolve an indeterminate candidate.
+    pub fn invalidate_active(&mut self, generation: Generation) -> bool {
+        if self.active_generation != Some(generation) {
+            return false;
+        }
+        self.active = None;
+        self.active_assignment = None;
+        self.active_generation = None;
+        if self.pending_assignment.is_none() && self.state != AssignmentState::Stopping {
+            self.generation = self.generation.checked_next().unwrap_or(self.generation);
+            self.state = AssignmentState::Failed;
+            self.reason = Some(ReasonCode::HostUnavailable);
+        }
+        true
     }
 
     /// Tracks blockers even during stop and detach without changing the stop reason.
@@ -479,13 +639,17 @@ impl<A> AssignmentController<A> {
         }
     }
 
-    /// Completes detach only for the current stop token; owned active resources are then released.
+    /// Completes detach only for the current token. The caller must first ensure the host has
+    /// stopped and released any indeterminate candidate as well as the previous resource.
     pub fn complete_stop(&mut self, token: StopToken) -> bool {
         if self.current_stop() != Some(token) {
             return false;
         }
         self.active = None;
         self.active_assignment = None;
+        self.active_generation = None;
+        self.pending_assignment = None;
+        self.pending_generation = None;
         self.state = AssignmentState::Detached;
         true
     }
