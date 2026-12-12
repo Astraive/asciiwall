@@ -158,6 +158,7 @@ mod windows {
     use std::os::windows::io::{AsHandle, FromRawHandle, OwnedHandle};
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
     use std::{sync::mpsc, thread};
 
@@ -498,8 +499,8 @@ mod windows {
             let trigger = scope.spawn(move || {
                 wait_started.recv_timeout(Duration::from_secs(5)).unwrap();
                 signal_ref.cancel();
+                wait_cancel.recv_timeout(Duration::from_secs(5)).unwrap();
                 if mode != CancellationMode::BlockUntilCancelled {
-                    wait_cancel.recv_timeout(Duration::from_secs(5)).unwrap();
                     release.send(()).unwrap();
                 }
             });
@@ -696,8 +697,67 @@ mod windows {
         assert!(matches!(denied, Err(Error::UnauthorizedPeer)));
     }
 
-    fn host_test_args(test: &str) -> Vec<OsString> {
-        ["--ignored", "--exact", test, "--nocapture"].into_iter().map(OsString::from).collect()
+    fn fixture_report_path(label: &str) -> PathBuf {
+        let label: String = label.chars().map(|character| {
+            if character.is_ascii_alphanumeric() { character } else { '-' }
+        }).collect();
+        let path = std::env::temp_dir().join(format!("ascii-ipc-child-{}-{label}.log", std::process::id()));
+        remove_fixture_report(&path);
+        path
+    }
+
+    fn remove_fixture_report(path: &PathBuf) {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("cannot remove fixture diagnostic {}: {error}", path.display()),
+        }
+    }
+
+    fn host_test_args(test: &str, report: &PathBuf) -> Vec<OsString> {
+        [
+            OsString::from("--ignored"),
+            OsString::from("--exact"),
+            OsString::from(test),
+            OsString::from("--nocapture"),
+            OsString::from("--skip"),
+            OsString::from(format!("ipc-child-report={}", report.display())),
+            // spawn_host appends the inherited bootstrap as this final --skip value.
+            OsString::from("--skip"),
+        ].into_iter().collect()
+    }
+
+    fn child_report_path() -> PathBuf {
+        std::env::args()
+            .find_map(|argument| argument.strip_prefix("ipc-child-report=").map(PathBuf::from))
+            .expect("fixture diagnostic path argument")
+    }
+
+    fn with_fixture_diagnostics(run: impl FnOnce()) {
+        let report = child_report_path();
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+            let detail = payload.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|message| (*message).to_owned()))
+                .unwrap_or_else(|| "fixture panicked with a non-string payload".to_owned());
+            std::fs::write(&report, detail).expect("write fixture diagnostic");
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    fn assert_host_succeeded(host: &OwnedHost, report: &PathBuf) {
+        assert!(host.wait(Duration::from_secs(10)).unwrap(), "owned fixture timed out");
+        let process = process(host.process_id());
+        let mut exit_code = u32::MAX;
+        // SAFETY: The owned process handle is live and the exit-code output is writable.
+        assert_ne!(unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut exit_code) }, 0);
+        if exit_code != 0 {
+            let detail = std::fs::read_to_string(report)
+                .unwrap_or_else(|error| format!("no child panic detail was recorded: {error}"));
+            remove_fixture_report(report);
+            panic!("owned fixture {} exited with code {exit_code}: {detail}", host.process_id());
+        }
+        remove_fixture_report(report);
     }
 
     fn inherited_rendezvous() -> ControllerRendezvous {
@@ -706,15 +766,6 @@ mod windows {
             .expect("owned-host bootstrap argument");
         // SAFETY: ControllerPipe::spawn_host appended this one live, allow-listed inherited handle.
         unsafe { ControllerRendezvous::from_inherited_argument(&argument).unwrap() }
-    }
-
-    fn assert_host_succeeded(host: &OwnedHost) {
-        assert!(host.wait(Duration::from_secs(10)).unwrap(), "owned fixture timed out");
-        let process = process(host.process_id());
-        let mut exit_code = u32::MAX;
-        // SAFETY: The owned process handle is live and the exit-code output is writable.
-        assert_ne!(unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut exit_code) }, 0);
-        assert_eq!(exit_code, 0, "owned fixture failed");
     }
 
     struct ChildCancellation {
@@ -762,11 +813,12 @@ mod windows {
     #[test]
     fn owned_headless_child_cancels_and_replays_its_blocked_job_once() {
         let namespace = format!("ascii-ipc-child-cancel-{}", std::process::id());
+        let report = fixture_report_path("cancel");
         let mut controller = ControllerPipe::bind(&namespace).unwrap();
         let child = controller.spawn_host(
             AssignmentId::new([0xC1; 16]).unwrap(),
             &std::env::current_exe().unwrap(),
-            &host_test_args("windows::cancel_client_fixture"),
+            &host_test_args("windows::cancel_client_fixture", &report),
         ).unwrap();
         let handler = ChildCancellation {
             child_pid: child.process_id(),
@@ -780,7 +832,7 @@ mod windows {
                 connection.serve_next(server_handler).unwrap();
                 connection.serve_next(server_handler).unwrap();
             });
-            assert_host_succeeded(&child);
+            assert_host_succeeded(&child, &report);
             server.join().unwrap();
         });
         assert_eq!(handler.executions.load(Ordering::Acquire), 1);
@@ -790,26 +842,28 @@ mod windows {
     #[test]
     #[ignore = "private headless cancellation client fixture"]
     fn cancel_client_fixture() {
-        let rendezvous = inherited_rendezvous();
-        let mut client = Client::connect(&rendezvous).unwrap();
-        let signal = CancellationToken::new();
-        let request = client.session().request(
-            "child-job".into(), 0, Operation::PackageImport, Some(1), Value::Null,
-        );
-        assert_eq!(
-            client.execute_cancellable(&request, "child-cancel", &signal, |percent| {
-                assert_eq!(percent, 0);
-                signal.cancel();
-            }).unwrap(),
-            Ok(Outcome::Failed { reason: Failure::Cancelled }),
-        );
-        let replay = client.session().request(
-            "child-cancel".into(), 0, Operation::JobCancel, None, json!({"request_id":"child-job"}),
-        );
-        assert_eq!(
-            client.execute(&replay, |_| {}).unwrap(),
-            Ok(Outcome::Succeeded { revision: None, result: Value::Null }),
-        );
+        with_fixture_diagnostics(|| {
+            let rendezvous = inherited_rendezvous();
+            let mut client = Client::connect(&rendezvous).unwrap();
+            let signal = CancellationToken::new();
+            let request = client.session().request(
+                "child-job".into(), 0, Operation::PackageImport, Some(1), Value::Null,
+            );
+            assert_eq!(
+                client.execute_cancellable(&request, "child-cancel", &signal, |percent| {
+                    assert_eq!(percent, 0);
+                    signal.cancel();
+                }).unwrap(),
+                Ok(Outcome::Failed { reason: Failure::Cancelled }),
+            );
+            let replay = client.session().request(
+                "child-cancel".into(), 0, Operation::JobCancel, None, json!({"request_id":"child-job"}),
+            );
+            assert_eq!(
+                client.execute(&replay, |_| {}).unwrap(),
+                Ok(Outcome::Succeeded { revision: None, result: Value::Null }),
+            );
+        });
     }
 
     struct ParentOnlyPeer {
@@ -839,11 +893,12 @@ mod windows {
     #[test]
     fn authenticated_same_logon_child_is_denied_unauthorized_cancel_control() {
         let namespace = format!("ascii-ipc-child-denied-{}", std::process::id());
+        let report = fixture_report_path("unauthorized");
         let mut controller = ControllerPipe::bind(&namespace).unwrap();
         let child = controller.spawn_host(
             AssignmentId::new([0xC2; 16]).unwrap(),
             &std::env::current_exe().unwrap(),
-            &host_test_args("windows::unauthorized_cancel_fixture"),
+            &host_test_args("windows::unauthorized_cancel_fixture", &report),
         ).unwrap();
         let handler = ParentOnlyPeer { parent_pid: std::process::id() };
         thread::scope(|scope| {
@@ -852,7 +907,7 @@ mod windows {
                 let mut connection = controller.accept().unwrap();
                 connection.serve_next(server_handler).unwrap();
             });
-            assert_host_succeeded(&child);
+            assert_host_succeeded(&child, &report);
             server.join().unwrap();
         });
     }
@@ -860,13 +915,15 @@ mod windows {
     #[test]
     #[ignore = "private headless unauthorized-peer fixture"]
     fn unauthorized_cancel_fixture() {
-        let rendezvous = inherited_rendezvous();
-        let mut client = Client::connect(&rendezvous).unwrap();
-        let request = client.session().request(
-            "child-forbidden-cancel".into(), 0, Operation::JobCancel, None,
-            json!({"request_id":"unowned-job"}),
-        );
-        assert_eq!(client.execute(&request, |_| {}).unwrap(), Err(Rejection::Unauthorized));
+        with_fixture_diagnostics(|| {
+            let rendezvous = inherited_rendezvous();
+            let mut client = Client::connect(&rendezvous).unwrap();
+            let request = client.session().request(
+                "child-forbidden-cancel".into(), 0, Operation::JobCancel, None,
+                json!({"request_id":"unowned-job"}),
+            );
+            assert_eq!(client.execute(&request, |_| {}).unwrap(), Err(Rejection::Unauthorized));
+        });
     }
 
     #[test]
