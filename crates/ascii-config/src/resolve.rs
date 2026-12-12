@@ -71,8 +71,8 @@ pub enum ConstraintReason {
     SafetyPolicy,
 }
 
-/// A constraint can cap a numeric request or substitute an explicitly
-/// validated fallback without rewriting the requested value.
+/// A constraint can cap a numeric request, substitute a fallback, or replace
+/// one specific request without changing the requested value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EffectiveConstraint {
     AtMost {
@@ -80,6 +80,11 @@ pub enum EffectiveConstraint {
         reason: ConstraintReason,
     },
     Unavailable {
+        fallback: SettingValue,
+        reason: ConstraintReason,
+    },
+    DisallowValue {
+        value: SettingValue,
         fallback: SettingValue,
         reason: ConstraintReason,
     },
@@ -228,12 +233,20 @@ pub fn resolve_settings(
         let Some(descriptor) = registry.get(key) else {
             return Err(ResolveError::UnknownKey(key.clone()));
         };
-        let candidate = match constraint {
-            EffectiveConstraint::AtMost { value, .. } => value,
-            EffectiveConstraint::Unavailable { fallback, .. } => fallback,
+        let (candidate, additional_candidate) = match constraint {
+            EffectiveConstraint::AtMost { value, .. } => (value, None),
+            EffectiveConstraint::Unavailable { fallback, .. } => (fallback, None),
+            EffectiveConstraint::DisallowValue {
+                value, fallback, ..
+            } => (value, Some(fallback)),
         };
-        validate_value(descriptor, candidate)
-            .map_err(|_| ResolveError::InvalidConstraint(key.clone()))?;
+        for candidate in [Some(candidate), additional_candidate]
+            .into_iter()
+            .flatten()
+        {
+            validate_value(descriptor, candidate)
+                .map_err(|_| ResolveError::InvalidConstraint(key.clone()))?;
+        }
     }
 
     let mut resolved = BTreeMap::new();
@@ -249,6 +262,11 @@ pub fn resolve_settings(
             Some(EffectiveConstraint::Unavailable { fallback, reason }) => {
                 (fallback.clone(), Some(*reason))
             }
+            Some(EffectiveConstraint::DisallowValue {
+                value,
+                fallback,
+                reason,
+            }) if &requested == value => (fallback.clone(), Some(*reason)),
             _ => (requested.clone(), None),
         };
         resolved.insert(
