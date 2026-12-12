@@ -144,8 +144,8 @@ pub struct VideoDecoder {
     state: Result<Session, Error>,
 }
 
-struct Session {
-    native: Native,
+struct Session<N: VideoIo = Native> {
+    native: N,
     limits: VideoDecodeLimits,
     work_left: u64,
     packets_left: u32,
@@ -181,6 +181,53 @@ impl BackpressureState {
 
     fn reset(&mut self) {
         self.needs_output = false;
+    }
+}
+
+trait VideoIo {
+    fn record(&self, start: usize) -> Result<Option<Record>, Error>;
+    fn receive(&mut self, cancel: &CancellationToken) -> Result<ReadResult, Error>;
+    fn send(&mut self, record: Record, cancel: &CancellationToken) -> Result<bool, Error>;
+    fn end_input(&mut self, cancel: &CancellationToken) -> Result<bool, Error>;
+    fn rewind(&mut self, cancel: &CancellationToken) -> Result<(), Error>;
+    fn copy_frame(
+        &mut self,
+        metadata: VideoFrameMetadata,
+        limits: &DecodeLimits,
+        work_left: &mut u64,
+        cancel: &CancellationToken,
+    ) -> Result<DecodedFrame, Error>;
+}
+
+impl VideoIo for Native {
+    fn record(&self, start: usize) -> Result<Option<Record>, Error> {
+        Native::record(self, start)
+    }
+
+    fn receive(&mut self, cancel: &CancellationToken) -> Result<ReadResult, Error> {
+        Native::receive(self, cancel)
+    }
+
+    fn send(&mut self, record: Record, cancel: &CancellationToken) -> Result<bool, Error> {
+        Native::send(self, record, cancel)
+    }
+
+    fn end_input(&mut self, cancel: &CancellationToken) -> Result<bool, Error> {
+        Native::end_input(self, cancel)
+    }
+
+    fn rewind(&mut self, cancel: &CancellationToken) -> Result<(), Error> {
+        Native::rewind(self, cancel)
+    }
+
+    fn copy_frame(
+        &mut self,
+        metadata: VideoFrameMetadata,
+        limits: &DecodeLimits,
+        work_left: &mut u64,
+        cancel: &CancellationToken,
+    ) -> Result<DecodedFrame, Error> {
+        Native::copy_frame(self, metadata, limits, work_left, cancel)
     }
 }
 
@@ -279,11 +326,7 @@ impl VideoDecoder {
     /// Stops reading new packets and completes any send already rejected for backpressure.
     /// Repeat until `Ok(None)`. Demuxing stays stopped until [`Self::seek`] or [`Self::reset`].
     pub fn drain(&mut self, cancel: &CancellationToken) -> Result<Option<DecodedFrame>, Error> {
-        self.run(cancel, |session| {
-            session.phase.request_drain(session.pending_record.is_some());
-            session.seek_target = None;
-            session.next(cancel)
-        })
+        self.run(cancel, |session| session.drain(cancel))
     }
 
     /// Rewinds and flushes codec state. The next frame read decodes forward to the first
@@ -314,7 +357,7 @@ impl VideoDecoder {
     }
 }
 
-impl Session {
+impl<N: VideoIo> Session<N> {
     fn rewind(&mut self, target: Option<i64>, cancel: &CancellationToken) -> Result<(), Error> {
         charge(&mut self.work_left, 1)?;
         self.native.rewind(cancel)?;
@@ -324,6 +367,12 @@ impl Session {
         self.backpressure.reset();
         self.seek_target = target;
         Ok(())
+    }
+
+    fn drain(&mut self, cancel: &CancellationToken) -> Result<Option<DecodedFrame>, Error> {
+        self.phase.request_drain(self.pending_record.is_some());
+        self.seek_target = None;
+        self.next(cancel)
     }
 
     fn next(&mut self, cancel: &CancellationToken) -> Result<Option<DecodedFrame>, Error> {

@@ -673,4 +673,72 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn boundary_contract_native_send_eagain_retains_packet_until_output_is_received() {
+        // Reuses the repository-authored rights-cleared 18×10 VP8 keyframe packet.
+        const PACKETS: usize = 64;
+        let hex = b"b002009d012a12000a003e6d2c9145a422a19804004006c4b480003d900000fefb9cc000";
+        let packet = hex
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect::<Vec<_>>();
+        let mut bytes = Vec::from(b"DKIF\0\0\x20\0VP80".as_slice());
+        bytes.extend_from_slice(&18u16.to_le_bytes());
+        bytes.extend_from_slice(&10u16.to_le_bytes());
+        bytes.extend_from_slice(&30u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&(PACKETS as u32).to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        let mut records = Vec::with_capacity(PACKETS);
+        let mut offset = FILE_HEADER;
+        for pts in 0..PACKETS {
+            bytes.extend_from_slice(&(packet.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&(pts as u64).to_le_bytes());
+            bytes.extend_from_slice(&packet);
+            let end = offset + 12 + packet.len();
+            records.push(Record {
+                start: offset,
+                end,
+                size: packet.len(),
+                pts: pts as i64,
+                work: packet.len() as u64,
+            });
+            offset = end;
+        }
+        let metadata = header_metadata(&bytes[..FILE_HEADER], 18, 10).unwrap();
+        let mut builder = super::super::process::SnapshotBuilder::new(bytes.len()).unwrap();
+        builder.bytes().copy_from_slice(&bytes);
+        let io = Io {
+            snapshot: builder.publish().unwrap(),
+            pos: std::cell::Cell::new(0),
+            fault: std::cell::Cell::new(None),
+            metadata,
+            max_width: 18,
+            max_height: 10,
+            probe: None,
+        };
+        let mut decoder = Decoder::open(&io).unwrap();
+        let pending = records
+            .into_iter()
+            .find(|record| !decoder.send(*record).unwrap())
+            .expect("the bounded input sequence must reach native send-side EAGAIN");
+
+        let mut received_pts = Vec::new();
+        loop {
+            match decoder.receive().unwrap() {
+                Received::Frame(metadata) => received_pts.push(metadata.pts),
+                Received::NeedInput => break,
+                Received::Eof => panic!("decoder reached EOF before input drain"),
+            }
+        }
+        assert!(
+            !received_pts.is_empty(),
+            "send-side EAGAIN must be resolved by receiving output"
+        );
+        assert!(
+            decoder.send(pending).unwrap(),
+            "the identical retained packet is accepted after receive progress"
+        );
+    }
 }

@@ -1,10 +1,13 @@
 use std::{
+    collections::VecDeque,
     io::{Cursor, Write},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr, thread,
 };
 
-use ascii_core::{Budget, CancellationToken, Error};
+use ascii_core::{
+    AlphaMode, Budget, CancellationToken, Error, PixelChannels, RasterOrientation,
+};
 use windows_sys::Win32::{
     Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
@@ -13,10 +16,12 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::{DecodeLimits, DecodeResources};
+use crate::{DecodeLimits, DecodeResources, DecodedFrame, decoded_frame::DecodedFrameData};
 
 use super::{
-    BackpressureState, INVALID_DATA, Phase, RASTER_LIMIT, VideoDecodeLimits, VideoDecoder,
+    BackpressureState, INVALID_DATA, Phase, RASTER_LIMIT, Session, VideoDecodeLimits,
+    VideoDecoder, VideoFrameMetadata, VideoIo, VideoSourceColor, VideoColorMatrix,
+    VideoColorRange, VideoTimeBase, input::{FILE_HEADER, Record}, native::ReadResult,
     native::encode_error,
     process::{UNAVAILABLE, Worker, connect_to_parent, page_bytes, receive_probe, receive_snapshot},
     worker::run_session,
@@ -95,6 +100,243 @@ fn limits() -> VideoDecodeLimits {
         max_packets: 20,
         max_frames: 20,
     }
+}
+
+fn scripted_frame(pts: i64) -> VideoFrameMetadata {
+    VideoFrameMetadata {
+        pts: Some(pts),
+        duration: Some(1),
+        time_base: VideoTimeBase { numerator: 1, denominator: 30 },
+        source_color: VideoSourceColor {
+            matrix: VideoColorMatrix::Unspecified,
+            range: VideoColorRange::Unspecified,
+            primaries: None,
+            transfer: None,
+        },
+        source_orientation: RasterOrientation::TopDown,
+    }
+}
+
+// Injects bounded transport outcomes into Session; this is state-machine coverage, not codec evidence.
+struct ScriptedIo {
+    receives: VecDeque<ReadResult>,
+    sends: VecDeque<bool>,
+    eof_sends: VecDeque<bool>,
+    sent_offsets: Vec<usize>,
+    eof_send_count: usize,
+    rewinds: usize,
+    cancel_on_send: bool,
+}
+
+impl ScriptedIo {
+    fn drain_interleaving() -> Self {
+        Self {
+            receives: VecDeque::from([
+                ReadResult::NeedInput,
+                ReadResult::Frame(scripted_frame(10)),
+                ReadResult::NeedInput,
+                ReadResult::Frame(scripted_frame(20)),
+                ReadResult::NeedInput,
+                ReadResult::Eof,
+            ]),
+            sends: VecDeque::from([false, true]),
+            eof_sends: VecDeque::from([true]),
+            sent_offsets: Vec::new(),
+            eof_send_count: 0,
+            rewinds: 0,
+            cancel_on_send: false,
+        }
+    }
+
+    fn reset_interleaving() -> Self {
+        Self {
+            receives: VecDeque::from([
+                ReadResult::NeedInput,
+                ReadResult::Frame(scripted_frame(10)),
+            ]),
+            sends: VecDeque::from([false]),
+            eof_sends: VecDeque::new(),
+            sent_offsets: Vec::new(),
+            eof_send_count: 0,
+            rewinds: 0,
+            cancel_on_send: false,
+        }
+    }
+
+    fn cancel_on_send() -> Self {
+        Self {
+            receives: VecDeque::from([ReadResult::NeedInput]),
+            sends: VecDeque::from([false]),
+            eof_sends: VecDeque::new(),
+            sent_offsets: Vec::new(),
+            eof_send_count: 0,
+            rewinds: 0,
+            cancel_on_send: true,
+        }
+    }
+}
+
+impl VideoIo for ScriptedIo {
+    fn record(&self, start: usize) -> Result<Option<Record>, Error> {
+        Ok((start == FILE_HEADER).then_some(Record {
+            start,
+            end: FILE_HEADER + 13,
+            size: 1,
+            pts: 10,
+            work: 1,
+        }))
+    }
+
+    fn receive(&mut self, _: &CancellationToken) -> Result<ReadResult, Error> {
+        self.receives.pop_front().ok_or(UNAVAILABLE)
+    }
+
+    fn send(&mut self, record: Record, cancel: &CancellationToken) -> Result<bool, Error> {
+        self.sent_offsets.push(record.start);
+        if self.cancel_on_send {
+            self.cancel_on_send = false;
+            cancel.cancel();
+        }
+        self.sends.pop_front().ok_or(UNAVAILABLE)
+    }
+
+    fn end_input(&mut self, _: &CancellationToken) -> Result<bool, Error> {
+        self.eof_send_count += 1;
+        self.eof_sends.pop_front().ok_or(UNAVAILABLE)
+    }
+
+    fn rewind(&mut self, _: &CancellationToken) -> Result<(), Error> {
+        self.rewinds += 1;
+        self.receives = VecDeque::from([
+            ReadResult::NeedInput,
+            ReadResult::Frame(scripted_frame(30)),
+        ]);
+        self.sends = VecDeque::from([true]);
+        self.eof_sends = VecDeque::from([true]);
+        Ok(())
+    }
+
+    fn copy_frame(
+        &mut self,
+        metadata: VideoFrameMetadata,
+        limits: &DecodeLimits,
+        _: &mut u64,
+        cancel: &CancellationToken,
+    ) -> Result<DecodedFrame, Error> {
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(18 * 10 * 3).map_err(|_| Error::AllocationFailed)?;
+        pixels.resize(18 * 10 * 3, 0);
+        let permit = limits.resources.try_reserve_memory(pixels.capacity() as u64)?;
+        DecodedFrame::new(
+            DecodedFrameData {
+                width: 18,
+                height: 10,
+                row_stride: 18 * 3,
+                channels: PixelChannels::Rgb,
+                alpha: AlphaMode::Opaque,
+                pixels,
+                memory_permit: permit,
+            },
+            &limits.budget,
+            cancel,
+        )
+        .map(|frame| frame.with_video_metadata(metadata))
+    }
+}
+
+fn scripted_session(native: ScriptedIo) -> Session<ScriptedIo> {
+    scripted_session_with_limits(native, limits())
+}
+
+fn scripted_session_with_limits(
+    native: ScriptedIo,
+    limits: VideoDecodeLimits,
+) -> Session<ScriptedIo> {
+    let work_left = limits.decode.budget.max_work_units();
+    let permit = limits.decode.resources.try_acquire_decode().unwrap();
+    Session {
+        native,
+        limits: limits.clone(),
+        work_left,
+        packets_left: limits.max_packets,
+        frames_left: limits.max_frames,
+        pending_record: None,
+        backpressure: BackpressureState::default(),
+        packet_offset: FILE_HEADER,
+        phase: Phase::Reading,
+        seek_target: None,
+        _permit: permit,
+    }
+}
+
+#[test]
+fn session_drain_after_send_eagain_retries_pending_packet_before_eof() {
+    let cancel = CancellationToken::new();
+    let mut session = scripted_session(ScriptedIo::drain_interleaving());
+
+    let first = session.next(&cancel).unwrap().unwrap();
+    assert_eq!(first.video_metadata().unwrap().pts, Some(10));
+    assert!(session.pending_record.is_some());
+    assert_eq!(session.packet_offset, FILE_HEADER);
+    drop(first);
+
+    let second = session.drain(&cancel).unwrap().unwrap();
+    assert_eq!(second.video_metadata().unwrap().pts, Some(20));
+    assert_eq!(session.phase, Phase::EndInput);
+    assert!(session.pending_record.is_none());
+    assert_eq!(session.packet_offset, FILE_HEADER + 13);
+    assert_eq!(session.packets_left, 19);
+    assert_eq!(
+        session.native.sent_offsets.as_slice(),
+        &[FILE_HEADER, FILE_HEADER],
+    );
+    drop(second);
+
+    assert!(session.drain(&cancel).unwrap().is_none());
+    assert_eq!(session.phase, Phase::Eof);
+    assert_eq!(session.native.eof_send_count, 1);
+}
+
+#[test]
+fn session_reset_releases_pending_packet_and_resumes_valid_decode() {
+    let cancel = CancellationToken::new();
+    let mut session = scripted_session(ScriptedIo::reset_interleaving());
+
+    let before_reset = session.next(&cancel).unwrap().unwrap();
+    assert!(session.pending_record.is_some());
+    assert_eq!(session.phase, Phase::Reading);
+    drop(before_reset);
+
+    session.rewind(None, &cancel).unwrap();
+    assert!(session.pending_record.is_none());
+    assert_eq!(session.phase, Phase::Reading);
+    assert_eq!(session.packet_offset, FILE_HEADER);
+
+    let after_reset = session.next(&cancel).unwrap().unwrap();
+    assert_eq!(after_reset.video_metadata().unwrap().pts, Some(30));
+    assert!(session.pending_record.is_none());
+    assert_eq!(session.packet_offset, FILE_HEADER + 13);
+    assert_eq!(session.native.rewinds, 1);
+    assert_eq!(
+        session.native.sent_offsets.as_slice(),
+        &[FILE_HEADER, FILE_HEADER],
+    );
+}
+
+#[test]
+fn session_cancellation_releases_pending_decode_ownership() {
+    let limits = limits();
+    let resources = limits.decode.resources.clone();
+    let mut session =
+        scripted_session_with_limits(ScriptedIo::cancel_on_send(), limits);
+    let cancel = CancellationToken::new();
+
+    assert!(matches!(session.next(&cancel), Err(Error::Cancelled)));
+    assert!(session.pending_record.is_some());
+
+    drop(session);
+    assert_eq!(resources.active_decodes(), 0);
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
 }
 
 fn open_probe(
