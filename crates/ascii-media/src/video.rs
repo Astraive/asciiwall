@@ -50,7 +50,7 @@ pub use worker::run_worker as __run_worker;
 
 use ascii_core::{BudgetKind, CancellationToken, Error, MalformedReason, RasterOrientation};
 
-use crate::{DecodeLimits, DecodedFrame, ReadSeek, resources::DecodePermit};
+use crate::{DecodeLimits, DecodedFrame, ReadSeek};
 use input::IvpInput;
 use native::{Native, ReadResult};
 
@@ -144,6 +144,7 @@ pub struct VideoDecodeLimits {
 /// No path or URL is ever accepted or opened. The caller is responsible for selecting an
 /// approved, readable, seekable source, such as an already opened local file or a bounded
 /// package asset reader. This decoder never takes an OS desktop or GPU handle.
+/// The decoder can move to another thread; decoding still requires exclusive access.
 ///
 /// A runtime error or cancellation makes the decoder terminal and releases its active job
 /// and temporary storage. Previously returned frames remain valid. A normal EOF is stable

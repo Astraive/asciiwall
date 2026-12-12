@@ -5,11 +5,7 @@ use ascii_core::{
 
 use std::sync::Arc;
 
-use crate::{
-    DecodeLimits, DecodedFrame,
-    decoded_frame::DecodedFrameData,
-    resources::{DecodePermit, MemoryPermit},
-};
+use crate::{DecodeLimits, DecodedFrame, decoded_frame::DecodedFrameData, resources::DecodePermit};
 
 use super::{
     INVALID_DATA, RASTER_LIMIT, VideoColorMatrix, VideoColorRange, VideoDecodeLimits,

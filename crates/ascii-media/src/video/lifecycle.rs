@@ -31,75 +31,73 @@ pub(super) struct Leases {
     pub(super) _decode: DecodePermit,
 }
 
-struct ReapContext {
-    registering: Arc<Mutex<()>>,
+struct ReapResources {
     process: Option<OwnedHandle>,
     _leases: Option<Leases>,
 }
 
+type ReapSlot = Mutex<Option<ReapResources>>;
+
 pub(super) struct Reaper {
-    context: *mut ReapContext,
+    resources: Option<ReapResources>,
+    slot: Arc<ReapSlot>,
     wait: PTP_WAIT,
 }
 
 impl Reaper {
     pub(super) fn new(leases: Option<Leases>) -> Result<Self, Error> {
-        let context = Box::into_raw(Box::new(ReapContext {
-            registering: Arc::new(Mutex::new(())), process: None, _leases: leases,
-        }));
-        // Reserve the wait before creating any child; arming it is infallible for a live handle.
-        let wait = unsafe { CreateThreadpoolWait(Some(reaped), context.cast(), ptr::null()) };
+        let cookie = Arc::into_raw(Arc::<ReapSlot>::new(Mutex::new(None)));
+        // Create the wait before launching a child. The unarmed wait only stores the
+        // cookie; the Arc can move between threads without relocating its allocation.
+        let wait = unsafe { CreateThreadpoolWait(Some(reaped), cookie.cast_mut().cast(), ptr::null()) };
+        let slot = unsafe { Arc::from_raw(cookie) };
         if wait == 0 {
-            unsafe { drop(Box::from_raw(context)) };
             return Err(UNAVAILABLE);
         }
-        Ok(Self { context, wait })
+        Ok(Self {
+            resources: Some(ReapResources { process: None, _leases: leases }),
+            slot,
+            wait,
+        })
     }
 
     pub(super) fn retain_process(&mut self, process: OwnedHandle) {
-        // SAFETY: the wait is unarmed while the reaper is owned.
-        unsafe { (*self.context).process = Some(process) };
+        self.resources.as_mut().expect("reaper is not yet armed").process = Some(process);
     }
 
     pub(super) fn process(&self) -> &OwnedHandle {
-        // SAFETY: the wait does not run until Drop transfers the allocation.
-        unsafe { &(*self.context).process }.as_ref().expect("worker process was retained")
+        self.resources.as_ref().and_then(|resources| resources.process.as_ref())
+            .expect("worker process was retained")
     }
 }
 
 impl Drop for Reaper {
     fn drop(&mut self) {
-        // SAFETY: until we arm the wait, this reaper owns the allocation.
-        let context = unsafe { &*self.context };
-        if let Some(process) = &context.process {
+        if let Some(process) = self.resources.as_ref().and_then(|resources| resources.process.as_ref()) {
             let handle = raw(process);
             if unsafe { WaitForSingleObject(handle, 0) } != WAIT_OBJECT_0 {
-                // The waiter and its process handle now belong exclusively to the one-shot
-                // callback. Leases cannot be released while the process is still live.
-                let registering = Arc::clone(&context.registering);
-                let _guard = registering.lock().unwrap_or_else(|e| e.into_inner());
+                // Publish both the retained handle and leases under the same lock. The
+                // wait takes one strong reference and cannot consume the handoff before
+                // registration returns, even if the process has already become signaled.
+                let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+                *slot = self.resources.take();
+                let _ = Arc::into_raw(Arc::clone(&self.slot));
                 unsafe { SetThreadpoolWait(self.wait, handle, ptr::null()) };
                 return;
             }
         }
-        // Never armed; no callback can still point to the context we are about to drop.
-        unsafe {
-            CloseThreadpoolWait(self.wait);
-            drop(Box::from_raw(self.context));
-        }
+        // The wait was never armed. Closing it leaves Rust as the only owner.
+        unsafe { CloseThreadpoolWait(self.wait) };
     }
 }
 
 unsafe extern "system" fn reaped(_: isize, context: *mut c_void, wait: PTP_WAIT, _: u32) {
-    // SAFETY: the wait has no timeout, is armed once, and owns this allocation.
-    unsafe {
-        let context = context.cast::<ReapContext>();
-        // The process could already be signaled when the owner registers the wait. Do not
-        // close the wait object or free the context until that API call has returned.
-        drop((*context).registering.lock().unwrap_or_else(|e| e.into_inner()));
-        CloseThreadpoolWait(wait);
-        drop(Box::from_raw(context));
-    }
+    // SAFETY: the one-shot, untimed wait was given exactly one strong reference before
+    // arming. It can only fire when the retained process has become signaled.
+    let slot = unsafe { Arc::from_raw(context.cast::<ReapSlot>()) };
+    let resources = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+    unsafe { CloseThreadpoolWait(wait) };
+    drop(resources);
 }
 
 struct TimerGate {

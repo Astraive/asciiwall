@@ -13,8 +13,9 @@ use windows_sys::Win32::{
         Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory},
         Memory::{
             CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEM_COMMIT, MEM_PRIVATE, MEM_RELEASE,
-            MEM_RESERVE, MEM_TOP_DOWN, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
-            VirtualAlloc, VirtualAllocEx, VirtualFree, VirtualProtectEx, VirtualQuery,
+            MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+            VIRTUAL_ALLOCATION_TYPE, VirtualAlloc, VirtualAllocEx, VirtualFree, VirtualProtectEx,
+            VirtualQuery,
         },
         Threading::{CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, SetEvent, WaitForSingleObject},
     },
@@ -29,6 +30,8 @@ const LENGTH_BYTES: usize = 4;
 // The x64 process ABI uses 64-bit handle values. This page contains no media or parent handles.
 pub(super) const BOOTSTRAP_BYTES: usize = 8 * 8;
 pub(super) const CANDIDATES: usize = 8;
+// VirtualAlloc's documented winnt.h flag is missing from the pinned windows-sys bindings.
+const MEM_TOP_DOWN: VIRTUAL_ALLOCATION_TYPE = 0x0010_0000;
 const SYNCHRONIZE: u32 = 0x0010_0000;
 const WORKER_WAIT_MS: u32 = Duration::from_secs(60).as_millis() as u32;
 

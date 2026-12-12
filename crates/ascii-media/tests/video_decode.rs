@@ -24,6 +24,12 @@ use ascii_media::{
 };
 use sha2::{Digest, Sha256};
 
+// This is a compile-time requirement on the public API, not a native runtime test.
+const _: fn() = {
+    fn assert_send<T: Send>() {}
+    assert_send::<VideoDecoder>
+};
+
 // Repository-authored, synthetic 18×10 monochrome solids (0, 128, 255); no third-party media.
 // VP8: Pillow 12.2.0/libwebp 1.6.0, Image.new("RGB", (18,10), (tone,)*3),
 // save(format="WEBP",lossless=False,quality=80,method=6,exact=True), take VP8 RIFF chunk.

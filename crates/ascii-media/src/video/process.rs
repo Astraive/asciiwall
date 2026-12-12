@@ -288,6 +288,11 @@ pub(super) struct View {
     len: usize,
 }
 
+// SAFETY: the view belongs to the process address space, not to the mapping thread.
+// Moving the sole owner also moves the unmapping obligation; existing borrows prevent
+// moving it out from under local access. This does not permit sharing a View by reference.
+unsafe impl Send for View {}
+
 impl View {
     pub(super) fn new(mapping: HANDLE, len: usize, access: u32) -> Result<Self, Error> {
         if len == 0 || len > isize::MAX as usize {
