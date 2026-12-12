@@ -40,7 +40,7 @@ The reviewed FFmpeg component profile is dynamic LGPL-only x64: `libavutil`, `li
 
 Use `tools/ffmpeg/stage-worker.ps1` to place the worker executable and the three matching FFmpeg DLLs beside one another in the application-owned package directory. This avoids `PATH`-based lookup and global installation. Keep the worker package's FFmpeg provenance and `COPYING.LGPLv2.1` notice. The runtime job-object memory cap is not filesystem/network confinement; restricted local handles and custom AVIO remain mandatory. It is not an aggregate native-allocation accounting claim.
 
-FFmpeg build and LLVM provisioning require PowerShell 7 or later (`pwsh`), not Windows PowerShell 5.1. Run the following commands from a Visual Studio Developer PowerShell with the stated MSVC/SDK selected. Use an isolated local MSYS2 installation and paths without spaces.
+FFmpeg build and LLVM provisioning require PowerShell 7 or later (`pwsh`), not Windows PowerShell 5.1. Run the following commands from the repository root in a Visual Studio Developer PowerShell with the stated MSVC/SDK selected. Use an isolated local MSYS2 installation and paths without spaces. Cargo reports the worker and test executable paths; the recipe does not assume a target directory layout.
 
  ```powershell
  pwsh -File tools/ffmpeg/provision-llvm.ps1 -Root D:\ffmpeg-tools\llvm-20.1.8 -Msys2Root D:\ffmpeg-tools\msys64
@@ -73,15 +73,46 @@ FFmpeg build and LLVM provisioning require PowerShell 7 or later (`pwsh`), not W
  $env:FFMPEG_DIR = 'D:\ffmpeg-stage\9.1'
  $env:CARGO_TARGET_DIR = 'D:\ffmpeg-target'
  $target = 'x86_64-pc-windows-msvc'
- cargo build --locked -p ascii-media --features video-ffmpeg --bin ascii-media-video-worker --target $target
+ $mediaManifest = (Resolve-Path -LiteralPath 'crates/ascii-media/Cargo.toml' -ErrorAction Stop).ProviderPath
+ function Get-MediaCargoExecutable([string[]] $Messages, [string] $Name, [string] $Kind) {
+     $executables = @(foreach ($line in $Messages) {
+         # Other tools can write non-JSON lines to Cargo's stdout.
+         if (-not $line.StartsWith('{', [StringComparison]::Ordinal)) { continue }
+         try {
+             $message = ConvertFrom-Json -InputObject $line -ErrorAction Stop
+         } catch {
+             throw 'Could not parse Cargo JSON artifact metadata.'
+         }
+         if ($message.reason -ceq 'compiler-artifact' -and
+             [string]::Equals($message.manifest_path, $mediaManifest, [StringComparison]::OrdinalIgnoreCase) -and
+             $message.target.name -ceq $Name -and $message.target.kind -ccontains $Kind -and
+             $message.profile.test -eq ($Kind -ceq 'test') -and $message.executable) {
+             $message.executable
+         }
+     })
+     if ($executables.Count -ne 1) {
+         throw "Expected exactly one Cargo executable for $Name; got $($executables.Count)."
+     }
+     $executable = $executables[0]
+     if ($executable -isnot [string] -or -not [IO.Path]::IsPathFullyQualified($executable) -or
+         -not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+         throw "Cargo did not report an existing absolute executable path for $Name."
+     }
+     return $executable
+ }
+
+ $workerMessages = @(cargo build --locked -p ascii-media --features video-ffmpeg --bin ascii-media-video-worker --target $target --message-format=json)
  if ($LASTEXITCODE -ne 0) { throw 'Video worker build failed.' }
- cargo test --no-run --locked -p ascii-media --features video-ffmpeg --test video_decode --target $target
+ $workerExe = Get-MediaCargoExecutable -Messages $workerMessages -Name 'ascii-media-video-worker' -Kind 'bin'
+ $testMessages = @(cargo test --no-run --locked -p ascii-media --features video-ffmpeg --test video_decode --target $target --message-format=json)
  if ($LASTEXITCODE -ne 0) { throw 'Video test compilation failed.' }
- pwsh -File tools/ffmpeg/stage-test-runtime.ps1 -InstallRoot D:\ffmpeg-stage\9.1 -WorkerExe "$env:CARGO_TARGET_DIR\$target\debug\ascii-media-video-worker.exe" -RuntimeDirectories "$env:CARGO_TARGET_DIR\$target\debug\deps"
+ $testExe = Get-MediaCargoExecutable -Messages $testMessages -Name 'video_decode' -Kind 'test'
+ $runtimeDirectory = Split-Path -LiteralPath $testExe
+ pwsh -File tools/ffmpeg/stage-test-runtime.ps1 -InstallRoot $env:FFMPEG_DIR -WorkerExe $workerExe -RuntimeDirectories $runtimeDirectory
  if ($LASTEXITCODE -ne 0) { throw 'Video test runtime staging failed.' }
  cargo test --locked -p ascii-media --features video-ffmpeg --test video_decode --target $target
  if ($LASTEXITCODE -ne 0) { throw 'Video decoder tests failed.' }
- pwsh -File tools/ffmpeg/stage-worker.ps1 -WorkerExe "$env:CARGO_TARGET_DIR\$target\debug\ascii-media-video-worker.exe" -InstallRoot D:\ffmpeg-stage\9.1 -OutputDirectory D:\ffmpeg-package\video-worker
+ pwsh -File tools/ffmpeg/stage-worker.ps1 -WorkerExe $workerExe -InstallRoot $env:FFMPEG_DIR -OutputDirectory D:\ffmpeg-package\video-worker
  if ($LASTEXITCODE -ne 0) { throw 'Video worker staging failed.' }
  ```
 
