@@ -73,6 +73,21 @@ cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe
   video::process::tests::boundary_contract_worker_bootstrap_reports_early_exit `
   -- --ignored --exact --nocapture
 ```
+Run the self-owned lifecycle scenarios separately on the same staged host:
+
+```powershell
+cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
+  video::tests::boundary_contract_startup_deadline_reaps_worker_and_releases_lease -- --ignored --exact --nocapture
+cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
+  video::tests::boundary_contract_wall_clock_deadline_reaps_worker_and_releases_lease -- --ignored --exact --nocapture
+cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
+  video::tests::boundary_contract_cpu_time_limit_reaps_worker_and_releases_lease -- --ignored --exact --nocapture
+```
+
+The startup probe stalls its own child before connecting; the idle-lifetime probe waits for termination without calling the decoder; the CPU probe burns only the test-owned worker's user CPU. Each requires process exit and released reservations. A CPU-limit completion packet is best effort: an unavailable error is accepted if no packet was delivered, not treated as positive packet evidence. These tests use shorter private test limits, not weaker production policies. Their executable is the console test harness; its previously observed `STATUS_DLL_INIT_FAILED` is a setup failure, not a lifecycle pass.
+
+The production 10-second startup and 60-second lifetime timers request Job Object termination on Windows timer-queue callbacks, which can run late and exclude sleep; they are not kernel-enforced wall-clock deadlines. The 20-second per-process user-CPU limit is a kernel job limit, not a total CPU-instructions or kernel-time budget. Process creation and caller-owned synchronous input operations cannot be preempted. Reservations remain held until the owner observes failure or is dropped and reaps the worker.
+
 
 The production-library integration path is separate from unit-test `cfg(test)` instrumentation. Run it with the opt-in feature to capture the same bounded launch/bootstrap/exit diagnostics from the dependency library:
 
@@ -92,4 +107,4 @@ The gated access probe returns a bounded numeric status record to the parent, wh
 Status tags preserve native result categories for non-success results: `wsa_timed_out`, `wsa_would_block`, and `wsa_connect_pending_timeout` are diagnostic failures, never network-denial evidence or a pass. The probe uses a nonblocking WinSock connect and accepts only an explicit `WSAEACCES` (`wsa_permission_denied`, raw code 10013) as network-denial evidence. A pending connect that does not resolve within 500 ms is reported separately and does not set the denial bit; the strict `0x0f` assertion therefore fails rather than treating timeout as proof. Before launching the restricted worker, the test positively verifies that its own loopback listener is reachable from the test process, and all probes target only that listener. This control distinguishes an absent/unreachable endpoint from an AppContainer denial, but does not itself prove a Windows policy denial. Microsoft documents that packaged-app loopback is blocked by default and requires explicit loopback exemptions/capabilities ([IPC loopback guidance](https://learn.microsoft.com/en-us/windows/apps/develop/communication/interprocess-communication#loopback)); WFP can silently drop packets, so timeout remains inconclusive ([Windows Firewall/WFP troubleshooting](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/troubleshooting-uwp-firewall)). Child creation also recognizes exact Win32 error 367 (`ERROR_CHILD_PROCESS_BLOCKED`, “The process creation has been blocked.”) as OS-enforced child denial even when Rust classifies the I/O error as `Other`; this value is defined in Microsoft's [Win32 SDK `winerror.h`](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/shared/winerror.h) and [system error codes](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-). No other child-spawn error is accepted as denial.
 
 
-Do not run the native probe against a non-self-owned file or non-loopback endpoint. Keep the PR draft until the exact Windows tuple, ACL staging, and all denial results are recorded. The current code has no autonomous startup/CPU/wall-clock deadline, no installer ACL policy, and no integration with SEC-001's draft session/lease contract; successful probe output alone would not close those blockers or establish a general sandbox claim.
+Do not run the native probe against a non-self-owned file or non-loopback endpoint. Keep the PR draft until the exact Windows tuple, ACL staging, and all denial results are recorded. Startup/lifetime timer callbacks and the job user-CPU limit require native evidence; installer ACL policy and integration with SEC-001's draft session/lease contract are still missing. Successful probe output alone would not close those blockers or establish a general sandbox claim.

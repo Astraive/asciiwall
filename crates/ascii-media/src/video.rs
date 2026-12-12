@@ -20,10 +20,14 @@
 //! one-process Job Object before it runs. The input is supplied through an immutable snapshot
 //! handle; no media path or URL is passed to the worker. This is an unverified OS restriction,
 //! not a sandbox proof, installer policy, or platform support claim. The job does not bound
-//! physical memory residency of DLL code, and pagefile-backed bytes may reach disk. Caller
-//! `ReadSeek` operations are synchronous and cannot be preempted; they are size-bounded and
-//! polled for cancellation before and after each call. Work units meter admitted bytes, packets,
-//! and coded pixels, not CPU instructions or elapsed time.
+//! physical memory residency of DLL code, and pagefile-backed bytes may reach disk. A Windows
+//! job enforces a 20-second per-process user CPU limit; one-shot timer-queue callbacks request
+//! job termination after 10 seconds of startup or 60 seconds of worker lifetime. Timer callbacks
+//! are subject to scheduling delays and exclude system sleep; they are not hard kernel wall-clock
+//! guarantees. Synchronous process creation and caller `ReadSeek` operations cannot be preempted;
+//! snapshot reads are size-bounded and polled for cancellation before and after each call.
+//! Resource leases remain held until the owner observes failure or is dropped and reaps the worker.
+//! Work units meter admitted bytes, packets, and coded pixels, not CPU instructions.
 //! Only unspecified, BT.601-family, and BT.709 matrix descriptions are admitted; source
 //! range is preserved as metadata and normalized to full-range RGB. Untagged primaries
 //! and transfer are assumed sRGB, unspecified matrix/range assume limited-range BT.601;

@@ -63,6 +63,12 @@ pub enum BudgetKind {
     WorkUnits,
     /// The shared number of active decoding jobs has reached its limit.
     DecodeConcurrency,
+    /// User-mode processor time assigned to one restricted worker process.
+    WorkerCpuTime,
+    /// Total elapsed lifetime assigned to one restricted worker process.
+    WorkerWallClockTime,
+    /// Time allowed for the restricted worker to connect and finish bootstrap.
+    WorkerStartupTime,
 }
 
 /// A typed validation or operation failure.

@@ -10,6 +10,7 @@ use std::{
     path::Path,
     ptr::{self, NonNull},
     slice,
+    time::{Duration, Instant},
 };
 
 use super::windows_sandbox::AppContainer;
@@ -39,9 +40,10 @@ use windows_sys::Win32::{
             CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
             JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_JOB_MEMORY,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
-            JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectAssociateCompletionPortInformation, JobObjectExtendedLimitInformation,
-            QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+            JOB_OBJECT_LIMIT_PROCESS_TIME, JOBOBJECT_ASSOCIATE_COMPLETION_PORT,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectAssociateCompletionPortInformation,
+            JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+            TerminateJobObject,
         },
         Memory::{
             CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS,
@@ -52,14 +54,19 @@ use windows_sys::Win32::{
             GetNamedPipeServerProcessId, PIPE_REJECT_REMOTE_CLIENTS,
         },
         SystemInformation::{GetSystemInfo, GetWindowsDirectoryW, SYSTEM_INFO},
-        SystemServices::{JOB_OBJECT_MSG_JOB_MEMORY_LIMIT, JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT},
+        SystemServices::{
+            JOB_OBJECT_MSG_END_OF_PROCESS_TIME, JOB_OBJECT_MSG_JOB_MEMORY_LIMIT,
+            JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT,
+        },
         Threading::{
-            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW,
-            DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
-            GetProcessId, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateEventW,
+            CreateProcessW, CreateTimerQueueTimer, DeleteProcThreadAttributeList,
+            DeleteTimerQueueTimer, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetProcessId,
+            InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
             PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_JOB_LIST,
             PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResetEvent,
-            STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+            ResumeThread, STARTUPINFOEXW, UpdateProcThreadAttribute, WT_EXECUTEONLYONCE,
+            WaitForSingleObject,
         },
     },
 };
@@ -67,6 +74,116 @@ use windows_sys::Win32::{
 use super::{RASTER_LIMIT, check_cancel};
 
 pub(super) const UNAVAILABLE: Error = Error::TemporarilyUnavailable;
+const WORKER_STARTUP_LIMIT: Duration = Duration::from_secs(10);
+const WORKER_WALL_CLOCK_LIMIT: Duration = Duration::from_secs(60);
+const WORKER_CPU_LIMIT: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Copy)]
+pub(super) struct WorkerRuntimeLimits {
+    pub(super) startup: Duration,
+    pub(super) wall_clock: Duration,
+    pub(super) cpu: Duration,
+}
+
+impl Default for WorkerRuntimeLimits {
+    fn default() -> Self {
+        Self {
+            startup: WORKER_STARTUP_LIMIT,
+            wall_clock: WORKER_WALL_CLOCK_LIMIT,
+            cpu: WORKER_CPU_LIMIT,
+        }
+    }
+}
+
+impl WorkerRuntimeLimits {
+    fn cpu_limit_100ns(self) -> Result<i64, Error> {
+        let ticks = self.cpu.as_nanos() / 100;
+        if self.startup.is_zero()
+            || self.wall_clock.is_zero()
+            || ticks == 0
+            || ticks > i64::MAX as u128
+        {
+            return Err(UNAVAILABLE);
+        }
+        Ok(ticks as i64)
+    }
+}
+struct TimerContext {
+    job: OwnedHandle,
+    process: OwnedHandle,
+}
+
+struct WallClockTimer {
+    timer: usize,
+    context: Option<Box<TimerContext>>,
+}
+
+impl WallClockTimer {
+    fn new(job: &OwnedHandle, process: &OwnedHandle, duration: Duration) -> Result<Self, Error> {
+        let due = duration.as_nanos().div_ceil(1_000_000).max(1);
+        let due_ms = u32::try_from(due).map_err(|_| UNAVAILABLE)?;
+        let context = Box::new(TimerContext {
+            job: duplicate(
+                job,
+                0,
+                windows_sys::Win32::Foundation::DUPLICATE_SAME_ACCESS,
+            )?,
+            process: duplicate(
+                process,
+                0,
+                windows_sys::Win32::Foundation::DUPLICATE_SAME_ACCESS,
+            )?,
+        });
+        let mut timer = ptr::null_mut();
+        // SAFETY: the context and both handles outlive any outstanding callback.
+        if unsafe {
+            CreateTimerQueueTimer(
+                &mut timer,
+                ptr::null_mut(),
+                Some(expire_worker_job),
+                (&*context as *const TimerContext).cast_mut().cast(),
+                due_ms,
+                0,
+                WT_EXECUTEONLYONCE,
+            )
+        } == 0
+        {
+            return Err(UNAVAILABLE);
+        }
+        Ok(Self {
+            timer: timer as usize,
+            context: Some(context),
+        })
+    }
+}
+
+unsafe extern "system" fn expire_worker_job(parameter: *mut core::ffi::c_void, _fired: bool) {
+    // SAFETY: timer deletion retains the context until all callbacks complete.
+    let context = unsafe { &*parameter.cast::<TimerContext>() };
+    if unsafe { TerminateJobObject(raw(&context.job), 2) } == 0 {
+        unsafe {
+            windows_sys::Win32::System::Threading::TerminateProcess(raw(&context.process), 2)
+        };
+    }
+}
+
+impl Drop for WallClockTimer {
+    fn drop(&mut self) {
+        if self.timer != 0 {
+            // A failed deletion leaves the callback potentially live; retain its context
+            // rather than releasing memory or handles that may still be in use.
+            let deleted = unsafe {
+                DeleteTimerQueueTimer(ptr::null_mut(), self.timer as HANDLE, INVALID_HANDLE_VALUE)
+            };
+            if deleted == 0 {
+                if let Some(context) = self.context.take() {
+                    std::mem::forget(context);
+                }
+            }
+            self.timer = 0;
+        }
+    }
+}
 
 #[cfg(any(test, feature = "worker-diagnostics"))]
 pub(super) fn diagnostic(stage: &'static str, kind: &'static str, code: u32) {
@@ -305,7 +422,8 @@ pub(super) unsafe fn receive_snapshot(mut pipe: &File) -> Result<Snapshot, Error
     let required = JOB_OBJECT_LIMIT_PROCESS_MEMORY
         | JOB_OBJECT_LIMIT_JOB_MEMORY
         | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        | JOB_OBJECT_LIMIT_PROCESS_TIME;
     // SAFETY: a null job handle queries the caller's associated job, not an arbitrary job.
     if unsafe {
         QueryInformationJobObject(
@@ -318,6 +436,7 @@ pub(super) unsafe fn receive_snapshot(mut pipe: &File) -> Result<Snapshot, Error
     } == 0
         || limits.BasicLimitInformation.LimitFlags & required != required
         || limits.BasicLimitInformation.ActiveProcessLimit != 1
+        || limits.BasicLimitInformation.PerProcessUserTimeLimit <= 0
         || limits.ProcessMemoryLimit == 0
         || limits.JobMemoryLimit == 0
     {
@@ -374,6 +493,19 @@ pub(super) struct Worker {
     events: OwnedHandle,
     pipe: OwnedHandle,
     io_event: OwnedHandle,
+    startup_deadline: Instant,
+    wall_clock_deadline: Instant,
+    startup_timer: Option<WallClockTimer>,
+    wall_timer: Option<WallClockTimer>,
+    bootstrapped: bool,
+}
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(super) enum CodecProbeMode {
+    StallCodec,
+    DenyMemory,
+    BurnCpu,
+    StallStartup,
 }
 
 impl Worker {
@@ -402,6 +534,7 @@ impl Worker {
             &command,
             &mut environment,
             &app_container,
+            WorkerRuntimeLimits::default(),
         )?;
         worker.bootstrap(snapshot, cancel)?;
         Ok(worker)
@@ -413,12 +546,23 @@ impl Worker {
         memory_limit: usize,
         cancel: &CancellationToken,
         ready: &OwnedHandle,
-        deny_commit: bool,
+        mode: CodecProbeMode,
+        runtime_limits: WorkerRuntimeLimits,
+        observed_process: &mut Option<OwnedHandle>,
     ) -> Result<(Self, OwnedHandle), Error> {
         let exe = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
         let app_container = AppContainer::create()?;
         let (pipe, nonce) = worker_pipe(&app_container)?;
-        let mut worker = Self::spawn_probe(&exe, pipe, nonce, memory_limit, &app_container)?;
+        let mut worker = Self::spawn_probe(
+            &exe,
+            pipe,
+            nonce,
+            memory_limit,
+            &app_container,
+            mode,
+            runtime_limits,
+        )?;
+        *observed_process = Some(duplicate(&worker.process, 0, DUPLICATE_SAME_ACCESS)?);
         worker.bootstrap(snapshot, cancel)?;
         let event = worker.duplicate_into(
             ready,
@@ -426,8 +570,12 @@ impl Worker {
         )?;
         let mut message = [0; 16];
         message[..8].copy_from_slice(&event.to_le_bytes());
-        message[8..]
-            .copy_from_slice(&(if deny_commit { memory_limit as u64 } else { 0 }).to_le_bytes());
+        let cap = match mode {
+            CodecProbeMode::DenyMemory => memory_limit as u64,
+            CodecProbeMode::BurnCpu => u64::MAX,
+            CodecProbeMode::StallCodec | CodecProbeMode::StallStartup => 0,
+        };
+        message[8..].copy_from_slice(&cap.to_le_bytes());
         worker.request(&message, cancel)?;
         let process = duplicate(&worker.process, 0, DUPLICATE_SAME_ACCESS)?;
         Ok((worker, process))
@@ -482,6 +630,7 @@ impl Worker {
             &command,
             &mut environment,
             &app_container,
+            WorkerRuntimeLimits::default(),
         )?;
         worker.bootstrap(snapshot, cancel)?;
         let mut payload = Vec::new();
@@ -509,15 +658,21 @@ impl Worker {
             ("boundary_probe.file_write_open", "win32"),
             ("boundary_probe.loopback_connect", "wsa"),
             ("boundary_probe.child_spawn", "win32"),
-        ].into_iter().enumerate() {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let offset = 4 + index * 5;
             let status = response[offset];
             let code = u32::from_le_bytes(
-                response[offset + 1..offset + 5].try_into().map_err(|_| UNAVAILABLE)?,
+                response[offset + 1..offset + 5]
+                    .try_into()
+                    .map_err(|_| UNAVAILABLE)?,
             );
             let expected_denied = denied & (1 << index) != 0;
             let os_denial = status == 1 || status == 20;
-            if os_denial != expected_denied || (status == 0 && code != 0)
+            if os_denial != expected_denied
+                || (status == 0 && code != 0)
                 || (status == 1 && platform == "wsa" && code != 10013)
                 || (status == 20 && (platform != "win32" || code != 367))
             {
@@ -536,9 +691,12 @@ impl Worker {
         nonce: u128,
         memory_limit: usize,
         app_container: &AppContainer,
+        mode: CodecProbeMode,
+        runtime_limits: WorkerRuntimeLimits,
     ) -> Result<Self, Error> {
+        let stall_startup = u8::from(matches!(mode, CodecProbeMode::StallStartup));
         let probe_entry: Vec<_> = format!(
-            "ASCII_MEDIA_CODEC_PROBE={nonce:032x} {}",
+            "ASCII_MEDIA_CODEC_PROBE={nonce:032x} {} {stall_startup}",
             std::process::id()
         )
         .encode_utf16()
@@ -551,6 +709,7 @@ impl Worker {
             "ascii-media-unit-test --ignored --exact video::tests::codec_probe_child",
             &mut environment,
             app_container,
+            runtime_limits,
         )
     }
 
@@ -561,7 +720,16 @@ impl Worker {
         command: &str,
         environment: &mut [u16],
         app_container: &AppContainer,
+        runtime_limits: WorkerRuntimeLimits,
     ) -> Result<Self, Error> {
+        let cpu_limit_100ns = runtime_limits.cpu_limit_100ns()?;
+        let spawn_started = Instant::now();
+        let startup_deadline = spawn_started
+            .checked_add(runtime_limits.startup)
+            .ok_or(UNAVAILABLE)?;
+        let wall_clock_deadline = spawn_started
+            .checked_add(runtime_limits.wall_clock)
+            .ok_or(UNAVAILABLE)?;
         let dir = executable.parent().ok_or(UNAVAILABLE)?;
         let exe: Vec<_> = executable.as_os_str().encode_wide().chain([0]).collect();
         let cwd: Vec<_> = dir.as_os_str().encode_wide().chain([0]).collect();
@@ -588,8 +756,10 @@ impl Worker {
                 | JOB_OBJECT_LIMIT_JOB_MEMORY
                 | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
                 | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+                | JOB_OBJECT_LIMIT_PROCESS_TIME
                 | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
             limits.BasicLimitInformation.ActiveProcessLimit = 1;
+            limits.BasicLimitInformation.PerProcessUserTimeLimit = cpu_limit_100ns;
             limits.ProcessMemoryLimit = memory_limit;
             limits.JobMemoryLimit = memory_limit;
             let events_info = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
@@ -649,7 +819,10 @@ impl Worker {
                 ptr::null(),
                 ptr::null(),
                 0,
-                CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                CREATE_NO_WINDOW
+                    | CREATE_SUSPENDED
+                    | EXTENDED_STARTUPINFO_PRESENT
+                    | CREATE_UNICODE_ENVIRONMENT,
                 environment.as_mut_ptr().cast(),
                 cwd.as_ptr(),
                 &startup.StartupInfo,
@@ -660,15 +833,53 @@ impl Worker {
                 diagnostic("process.create_restricted_worker", "win32", GetLastError());
                 return Err(UNAVAILABLE);
             }
-            // Success guarantees a process and primary thread handle owned by the caller.
+            // No untrusted code runs until both timers are armed.
             let process_handle = OwnedHandle::from_raw_handle(process.hProcess);
-            drop(OwnedHandle::from_raw_handle(process.hThread));
+            let thread_handle = OwnedHandle::from_raw_handle(process.hThread);
+            let setup = (|| {
+                let now = Instant::now();
+                if now >= startup_deadline || now >= wall_clock_deadline {
+                    return Err(UNAVAILABLE);
+                }
+                let wall_timer = WallClockTimer::new(
+                    &job,
+                    &process_handle,
+                    wall_clock_deadline.saturating_duration_since(now),
+                )?;
+                let startup_timer = WallClockTimer::new(
+                    &job,
+                    &process_handle,
+                    startup_deadline.saturating_duration_since(Instant::now()),
+                )?;
+                if ResumeThread(raw(&thread_handle)) == u32::MAX {
+                    return Err(UNAVAILABLE);
+                }
+                Ok((wall_timer, startup_timer))
+            })();
+            let (wall_timer, startup_timer) = match setup {
+                Ok(timers) => timers,
+                Err(error) => {
+                    if TerminateJobObject(raw(&job), 1) == 0 {
+                        windows_sys::Win32::System::Threading::TerminateProcess(
+                            raw(&process_handle),
+                            1,
+                        );
+                    }
+                    WaitForSingleObject(raw(&process_handle), u32::MAX);
+                    return Err(error);
+                }
+            };
             Ok(Self {
                 job: Some(job),
                 process: process_handle,
                 events,
                 pipe,
                 io_event,
+                startup_deadline,
+                wall_clock_deadline,
+                wall_timer: Some(wall_timer),
+                startup_timer: Some(startup_timer),
+                bootstrapped: false,
             })
         }
     }
@@ -699,7 +910,16 @@ impl Worker {
         let mut message = [0; 16];
         message[..8].copy_from_slice(&handle.to_le_bytes());
         message[8..].copy_from_slice(&snapshot.view.len.to_le_bytes());
-        self.request(&message, cancel)
+        self.request(&message, cancel)?;
+        if let Some(error) = self.deadline_error() {
+            return Err(error);
+        }
+        self.startup_timer.take();
+        if let Some(error) = self.deadline_error() {
+            return Err(error);
+        }
+        self.bootstrapped = true;
+        Ok(())
     }
 
     fn duplicate_into(&self, source: &OwnedHandle, access: u32) -> Result<usize, Error> {
@@ -787,6 +1007,20 @@ impl Worker {
         check_cancel(cancel)
     }
 
+    fn deadline_error(&self) -> Option<Error> {
+        let now = Instant::now();
+        if !self.bootstrapped && now >= self.startup_deadline {
+            Some(Error::BudgetExceeded(
+                ascii_core::BudgetKind::WorkerStartupTime,
+            ))
+        } else if now >= self.wall_clock_deadline {
+            Some(Error::BudgetExceeded(
+                ascii_core::BudgetKind::WorkerWallClockTime,
+            ))
+        } else {
+            None
+        }
+    }
     // One operation at a time owns the event and its borrowed I/O buffer.
     fn transfer(
         &mut self,
@@ -795,6 +1029,10 @@ impl Worker {
         start: impl FnOnce(*mut OVERLAPPED) -> i32,
     ) -> Result<usize, Error> {
         check_cancel(cancel)?;
+        if let Some(error) = self.deadline_error() {
+            self.terminate();
+            return Err(error);
+        }
         // SAFETY: the OVERLAPPED, event and the caller's slice stay live and immobile until
         // completion, including on the cancellation and wait-error paths below.
         unsafe {
@@ -809,6 +1047,10 @@ impl Worker {
             if start(&mut overlapped) == 0 {
                 let status = GetLastError();
                 if connecting && status == ERROR_PIPE_CONNECTED {
+                    if let Some(error) = self.deadline_error() {
+                        self.terminate();
+                        return Err(error);
+                    }
                     check_cancel(cancel)?;
                     return Ok(0);
                 }
@@ -828,15 +1070,16 @@ impl Worker {
             }
             loop {
                 let wait = WaitForSingleObject(overlapped.hEvent, 5);
+                let deadline_error = self.deadline_error();
+                if wait == WAIT_OBJECT_0 && deadline_error.is_none() {
+                    break;
+                }
                 #[cfg(any(test, feature = "worker-diagnostics"))]
                 let wait_error = if wait != WAIT_OBJECT_0 && wait != WAIT_TIMEOUT {
                     Some(GetLastError())
                 } else {
                     None
                 };
-                if wait == WAIT_OBJECT_0 {
-                    break;
-                }
                 let process_wait = if connecting {
                     WaitForSingleObject(raw(&self.process), 0)
                 } else {
@@ -851,7 +1094,11 @@ impl Worker {
                 } else {
                     None
                 };
-                if wait != WAIT_TIMEOUT || cancel.is_cancelled() || process_wait != WAIT_TIMEOUT {
+                if deadline_error.is_some()
+                    || wait != WAIT_TIMEOUT
+                    || cancel.is_cancelled()
+                    || process_wait != WAIT_TIMEOUT
+                {
                     #[cfg(any(test, feature = "worker-diagnostics"))]
                     {
                         if let Some(code) = wait_error {
@@ -877,6 +1124,9 @@ impl Worker {
                     // connection that has not yet acquired a peer.
                     GetOverlappedResult(pipe, &overlapped, &mut discarded, 1);
                     check_cancel(cancel)?;
+                    if let Some(error) = deadline_error {
+                        return Err(error);
+                    }
                     return Err(self.failure());
                 }
             }
@@ -887,11 +1137,18 @@ impl Worker {
                 return Err(self.failure());
             }
             check_cancel(cancel)?;
+            if let Some(error) = self.deadline_error() {
+                self.terminate();
+                return Err(error);
+            }
             Ok(count as usize)
         }
     }
 
     fn terminate(&mut self) {
+        // Stop/join the one-shot timer callback before closing the job handle it references.
+        self.startup_timer.take();
+        self.wall_timer.take();
         if let Some(job) = self.job.take() {
             // SAFETY: both handles were obtained on atomic job launch. No child or other
             // owner holds a copy of the job handle. Kill-on-close precedes any reap wait.
@@ -905,6 +1162,9 @@ impl Worker {
     }
 
     pub(super) fn failure(&self) -> Error {
+        if let Some(error) = self.deadline_error() {
+            return error;
+        }
         #[cfg(any(test, feature = "worker-diagnostics"))]
         if unsafe { WaitForSingleObject(raw(&self.process), 0) } == WAIT_OBJECT_0 {
             let mut exit_code = 0;
@@ -938,6 +1198,11 @@ impl Worker {
                 #[cfg(any(test, feature = "worker-diagnostics"))]
                 diagnostic("worker.job_memory_limit", "job_message", code);
                 return RASTER_LIMIT;
+            }
+            if code == JOB_OBJECT_MSG_END_OF_PROCESS_TIME {
+                #[cfg(any(test, feature = "worker-diagnostics"))]
+                diagnostic("worker.job_cpu_time_limit", "job_message", code);
+                return Error::BudgetExceeded(ascii_core::BudgetKind::WorkerCpuTime);
             }
         }
         UNAVAILABLE
@@ -1287,7 +1552,16 @@ mod tests {
         let snapshot = snapshot();
         let app_container = AppContainer::create().unwrap();
         let (pipe, nonce) = worker_pipe(&app_container).unwrap();
-        let mut worker = Worker::spawn_probe(&exe, pipe, nonce, CAP, &app_container).unwrap();
+        let mut worker = Worker::spawn_probe(
+            &exe,
+            pipe,
+            nonce,
+            CAP,
+            &app_container,
+            CodecProbeMode::StallCodec,
+            WorkerRuntimeLimits::default(),
+        )
+        .unwrap();
         let observer = BroadInheritanceChild::spawn(&exe);
         assert!(
             observer.inherited(&observer.sentinel),
@@ -1320,6 +1594,7 @@ mod tests {
             EARLY_EXIT,
             &mut environment,
             &app_container,
+            WorkerRuntimeLimits::default(),
         )
         .unwrap();
         let client = connect_to_parent(nonce, std::process::id()).unwrap();
@@ -1358,6 +1633,7 @@ mod tests {
             EARLY_EXIT,
             &mut environment,
             &app_container,
+            WorkerRuntimeLimits::default(),
         )
         .unwrap();
         assert_eq!(bootstrap(&mut worker, &snapshot()), Err(UNAVAILABLE));
