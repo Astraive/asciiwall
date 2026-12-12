@@ -13,6 +13,8 @@ use std::{
 };
 
 use ascii_core::{CancellationToken, Error};
+#[cfg(test)]
+use windows_sys::Win32::Foundation::DUPLICATE_SAME_ACCESS;
 use windows_sys::Win32::{
     Foundation::{
         DuplicateHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ,
@@ -570,7 +572,7 @@ mod tests {
     use std::{thread, time::Duration};
 
     use windows_sys::Win32::{
-        Foundation::{CompareObjectHandles, DUPLICATE_SAME_ACCESS},
+        Foundation::CompareObjectHandles,
         Security::SECURITY_ATTRIBUTES,
         System::{Pipes::PeekNamedPipe, Threading::{CREATE_SUSPENDED, STARTUPINFOW, TerminateProcess}},
     };
