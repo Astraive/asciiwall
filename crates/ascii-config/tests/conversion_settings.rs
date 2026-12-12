@@ -1,9 +1,151 @@
-use ascii_config::{
-    ConstraintReason, Constraints, EffectiveConstraint, InvalidationClass, Registry, RegistryError,
-    ResolveError, SemanticValidator, SettingDescriptor, SettingKey, SettingLayers, SettingPhase,
-    SettingScope, SettingSource, SettingType, SettingValue, conversion_descriptors, parse_rgba8,
-    resolve_settings,
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+use ascii_config::{
+    ConfigError, ConstraintReason, Constraints, EffectiveConstraint, InvalidationClass, Registry,
+    RegistryError, ResolveError, SemanticValidator, SettingChange, SettingDescriptor, SettingKey,
+    SettingLayers, SettingPhase, SettingScope, SettingSource, SettingType, SettingValue,
+    SettingsController, conversion_descriptors, parse_rgba8, resolve_settings,
+};
+
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+struct TestDirectory(PathBuf);
+
+impl TestDirectory {
+    fn new() -> Self {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "ascii-config-conversion-settings-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn config(&self) -> PathBuf {
+        self.0.join("settings.toml")
+    }
+}
+
+impl Drop for TestDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn controller_rejects_invalid_matcher_batch_atomically_and_recovers() {
+    let directory = TestDirectory::new();
+    let path = directory.config();
+    let registry = std::sync::Arc::new(Registry::new(conversion_descriptors().unwrap()).unwrap());
+    let controller = SettingsController::open(&path, registry).unwrap();
+    let tone = SettingKey::new("conversion.tone-weight").unwrap();
+    let shape = SettingKey::new("conversion.shape-weight").unwrap();
+    let brightness = SettingKey::new("conversion.brightness").unwrap();
+    let invalid = [
+        (tone.clone(), SettingChange::Set(SettingValue::Number(0.0))),
+        (shape.clone(), SettingChange::Set(SettingValue::Number(0.0))),
+        (
+            brightness.clone(),
+            SettingChange::Set(SettingValue::Number(0.5)),
+        ),
+    ];
+    assert_eq!(
+        controller.apply_batch(0, &invalid),
+        Err(ConfigError::Resolution(ResolveError::SemanticViolation {
+            key: tone.clone(),
+            related: Some(shape.clone()),
+        })),
+    );
+    let before = controller.snapshot().unwrap();
+    assert_eq!(before.revision(), 0);
+    assert_eq!(
+        before.effective().get(&brightness).unwrap().requested(),
+        &SettingValue::Number(0.0),
+    );
+    assert!(!path.exists());
+
+    let recovered = controller
+        .apply_batch(
+            0,
+            &[
+                (tone.clone(), SettingChange::Set(SettingValue::Number(0.0))),
+                (shape.clone(), SettingChange::Set(SettingValue::Number(0.5))),
+                (
+                    brightness.clone(),
+                    SettingChange::Set(SettingValue::Number(0.5)),
+                ),
+            ],
+        )
+        .unwrap();
+    assert_eq!(recovered.revision(), 1);
+    assert_eq!(
+        recovered.effective().get(&tone).unwrap().requested(),
+        &SettingValue::Number(0.0),
+    );
+    assert_eq!(
+        recovered.effective().get(&shape).unwrap().effective(),
+        &SettingValue::Number(0.5),
+    );
+    assert_eq!(
+        recovered.effective().get(&brightness).unwrap().requested(),
+        &SettingValue::Number(0.5),
+    );
+
+    let foreground = SettingKey::new("color.foreground").unwrap();
+    let invalid_color = [
+        (
+            foreground.clone(),
+            SettingChange::Set(SettingValue::text("#112233")),
+        ),
+        (
+            brightness.clone(),
+            SettingChange::Set(SettingValue::Number(-0.5)),
+        ),
+    ];
+    assert_eq!(
+        controller.apply_batch(1, &invalid_color),
+        Err(ConfigError::Resolution(ResolveError::SemanticViolation {
+            key: foreground.clone(),
+            related: None,
+        })),
+    );
+    let unchanged = controller.snapshot().unwrap();
+    assert_eq!(unchanged.revision(), 1);
+    assert_eq!(
+        unchanged.effective().get(&brightness).unwrap().requested(),
+        &SettingValue::Number(0.5),
+    );
+
+    let valid_color = controller
+        .apply_batch(
+            1,
+            &[
+                (
+                    foreground.clone(),
+                    SettingChange::Set(SettingValue::text("#11223344")),
+                ),
+                (
+                    brightness.clone(),
+                    SettingChange::Set(SettingValue::Number(-0.5)),
+                ),
+            ],
+        )
+        .unwrap();
+    assert_eq!(valid_color.revision(), 2);
+    assert_eq!(
+        valid_color.effective().get(&foreground).unwrap().requested(),
+        &SettingValue::text("#11223344"),
+    );
+    assert_eq!(
+        valid_color.effective().get(&brightness).unwrap().requested(),
+        &SettingValue::Number(-0.5),
+    );
+}
 #[test]
 fn every_cfg005_default_and_domain_metadata_is_exact() {
 
