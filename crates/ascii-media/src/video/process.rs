@@ -15,6 +15,7 @@ use std::{
 use ascii_core::{CancellationToken, Error};
 #[cfg(test)]
 use windows_sys::Win32::Foundation::DUPLICATE_SAME_ACCESS;
+use super::windows_sandbox::AppContainer;
 use windows_sys::Win32::{
     Foundation::{
         DuplicateHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ,
@@ -49,8 +50,9 @@ use windows_sys::Win32::{
             CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW,
             DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
             GetProcessId, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-            PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_JOB_LIST, ResetEvent, STARTUPINFOEXW, UpdateProcThreadAttribute,
-            WaitForSingleObject,
+            PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, ResetEvent,
+            STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
 };
@@ -214,12 +216,21 @@ impl Worker {
                 return Err(UNAVAILABLE);
             }
         }
-        let (pipe, nonce) = worker_pipe()?;
+        let app_container = AppContainer::create()?;
+        let (pipe, nonce) = worker_pipe(&app_container)?;
         let command = format!("{WORKER_EXE} {nonce:032x} {}", std::process::id());
-        let mut worker = Self::spawn(&worker, pipe, memory_limit, &command, &mut [0u16; 2])?;
+        let mut worker = Self::spawn(
+            &worker,
+            pipe,
+            memory_limit,
+            &command,
+            &mut [0u16; 2],
+            &app_container,
+        )?;
         worker.bootstrap(snapshot, cancel)?;
         Ok(worker)
     }
+
 
     #[cfg(test)]
     pub(super) fn launch_probe(
@@ -228,26 +239,64 @@ impl Worker {
         cancel: &CancellationToken,
         ready: &OwnedHandle,
         deny_commit: bool,
+        access_probe: Option<(&Path, u16)>,
     ) -> Result<(Self, OwnedHandle), Error> {
         let exe = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
-        let (pipe, nonce) = worker_pipe()?;
-        let mut worker = Self::spawn_probe(&exe, pipe, nonce, memory_limit)?;
+        let app_container = AppContainer::create()?;
+        let (pipe, nonce) = worker_pipe(&app_container)?;
+        let mut worker = Self::spawn_probe(&exe, pipe, nonce, memory_limit, &app_container)?;
         worker.bootstrap(snapshot, cancel)?;
         let event = worker.duplicate_into(ready, windows_sys::Win32::System::Threading::EVENT_MODIFY_STATE)?;
         let mut message = [0; 16];
         message[..8].copy_from_slice(&event.to_le_bytes());
-        message[8..].copy_from_slice(&(if deny_commit { memory_limit } else { 0 }).to_le_bytes());
+        let probe_value = access_probe.map_or_else(
+            || if deny_commit { memory_limit as u64 } else { 0 },
+            |_| u64::MAX,
+        );
+        message[8..].copy_from_slice(&probe_value.to_le_bytes());
         worker.request(&message, cancel)?;
+
+        if let Some((path, port)) = access_probe {
+            if port == 0 {
+                return Err(UNAVAILABLE);
+            }
+            let path: Vec<_> = path.as_os_str().encode_wide().collect();
+            let payload_bytes = path.len().checked_mul(2).ok_or(Error::SizeOverflow)?;
+            let payload_len = payload_bytes.checked_add(6).ok_or(Error::SizeOverflow)?;
+            if path.is_empty() || payload_len > PIPE_BYTES as usize - message.len() {
+                return Err(Error::SizeOverflow);
+            }
+            let mut payload = Vec::new();
+            payload.try_reserve_exact(payload_len).map_err(|_| Error::AllocationFailed)?;
+            payload.extend_from_slice(&port.to_le_bytes());
+            payload.extend_from_slice(&(path.len() as u32).to_le_bytes());
+            for unit in path {
+                payload.extend_from_slice(&unit.to_le_bytes());
+            }
+            worker.request(&payload, cancel)?;
+        }
         let process = duplicate(&worker.process, 0, DUPLICATE_SAME_ACCESS)?;
         Ok((worker, process))
     }
 
     #[cfg(test)]
-    fn spawn_probe(executable: &Path, pipe: OwnedHandle, nonce: u128, memory_limit: usize) -> Result<Self, Error> {
+    fn spawn_probe(
+        executable: &Path,
+        pipe: OwnedHandle,
+        nonce: u128,
+        memory_limit: usize,
+        app_container: &AppContainer,
+    ) -> Result<Self, Error> {
         let mut environment: Vec<_> = format!("ASCII_MEDIA_CODEC_PROBE={nonce:032x} {}\0\0", std::process::id())
             .encode_utf16().collect();
-        Self::spawn(executable, pipe, memory_limit,
-            "ascii-media-unit-test --ignored --exact video::tests::codec_probe_child", &mut environment)
+        Self::spawn(
+            executable,
+            pipe,
+            memory_limit,
+            "ascii-media-unit-test --ignored --exact video::tests::codec_probe_child",
+            &mut environment,
+            app_container,
+        )
     }
 
     fn spawn(
@@ -256,6 +305,7 @@ impl Worker {
         memory_limit: usize,
         command: &str,
         environment: &mut [u16],
+        app_container: &AppContainer,
     ) -> Result<Self, Error> {
         let dir = executable.parent().ok_or(UNAVAILABLE)?;
         let exe: Vec<_> = executable.as_os_str().encode_wide().chain([0]).collect();
@@ -263,7 +313,8 @@ impl Worker {
         let mut command: Vec<_> = command.encode_utf16().chain([0]).collect();
 
         // SAFETY: all calls use valid local buffers and OS-owned handles created here. The
-        // job is assigned atomically at launch and no handles are inherited by the worker.
+        // AppContainer and single-process job are assigned atomically before the worker runs;
+        // no controller handles are inherited.
         unsafe {
             let io_event = own(CreateEventW(ptr::null(), 1, 0, ptr::null()))?;
             let job = own(CreateJobObjectW(ptr::null(), ptr::null()))?;
@@ -287,8 +338,14 @@ impl Worker {
                 return Err(UNAVAILABLE);
             }
             let mut jobs = [raw(&job)];
-            let mut attrs = Attributes::new()?;
+            let mut security = app_container.capabilities();
+            // PROCESS_CREATION_CHILD_PROCESS_RESTRICTED from winbase.h. Keep the Job
+            // active-process limit too: the independent kernel limit is defense in depth.
+            let mut child_policy = 1u32;
+            let mut attrs = Attributes::new(3)?;
             attrs.set(PROC_THREAD_ATTRIBUTE_JOB_LIST as usize, &mut jobs)?;
+            attrs.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize, &mut security)?;
+            attrs.set(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY as usize, &mut child_policy)?;
             let mut startup: STARTUPINFOEXW = zeroed();
             startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
             startup.lpAttributeList = attrs.list();
@@ -469,17 +526,19 @@ impl Drop for Worker {
 struct Attributes(Vec<usize>);
 
 impl Attributes {
-    fn new() -> Result<Self, Error> {
+    fn new(count: u32) -> Result<Self, Error> {
         let mut bytes = 0usize;
         // SAFETY: a null list queries the exact storage required by the opaque OS structure.
-        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut bytes) };
+        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut bytes) };
         if bytes == 0 { return Err(UNAVAILABLE); }
         let words = bytes.div_ceil(size_of::<usize>());
         let mut storage = Vec::new();
         storage.try_reserve_exact(words).map_err(|_| Error::AllocationFailed)?;
         storage.resize(words, 0);
         // SAFETY: the backing is sufficiently aligned, zeroed, and sized for the list.
-        if unsafe { InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 1, 0, &mut bytes) } == 0 {
+        if unsafe {
+            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), count, 0, &mut bytes)
+        } == 0 {
             return Err(UNAVAILABLE);
         }
         Ok(Self(storage))
@@ -488,10 +547,19 @@ impl Attributes {
     fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST { self.0.as_mut_ptr().cast() }
 
     // The caller declares values before the attribute list and keeps them alive until deletion.
-    unsafe fn set<const N: usize>(&mut self, attribute: usize, value: &mut [HANDLE; N]) -> Result<(), Error> {
-        // SAFETY: the list is initialized; `value` supplies the exact fixed-size HANDLE array.
-        if unsafe { UpdateProcThreadAttribute(self.list(), 0, attribute, value.as_mut_ptr().cast(),
-            size_of::<[HANDLE; N]>(), ptr::null_mut(), ptr::null_mut()) } == 0 {
+    unsafe fn set<T>(&mut self, attribute: usize, value: &mut T) -> Result<(), Error> {
+        // SAFETY: the list is initialized; `value` supplies the exact fixed-size attribute.
+        if unsafe {
+            UpdateProcThreadAttribute(
+                self.list(),
+                0,
+                attribute,
+                (value as *mut T).cast(),
+                size_of::<T>(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        } == 0 {
             return Err(UNAVAILABLE);
         }
         Ok(())
@@ -505,7 +573,7 @@ impl Drop for Attributes {
     }
 }
 
-fn worker_pipe() -> Result<(OwnedHandle, u128), Error> {
+fn worker_pipe(app_container: &AppContainer) -> Result<(OwnedHandle, u128), Error> {
     let mut nonce = [0u8; 16];
     // SAFETY: this is a stack buffer of the exact advertised size.
     if unsafe { BCryptGenRandom(ptr::null_mut(), nonce.as_mut_ptr(), nonce.len() as u32,
@@ -514,15 +582,20 @@ fn worker_pipe() -> Result<(OwnedHandle, u128), Error> {
     }
     let nonce = u128::from_le_bytes(nonce);
     let wide = pipe_name(nonce);
-    // SAFETY: a local, single-instance server with a non-inheritable handle.
+    let mut security = app_container.pipe_security()?;
+    let attributes = security.attributes();
+    // `LOCAL\` is required for AppContainer named-pipe access. Its DACL grants only this
+    // package SID, and PIPE_REJECT_REMOTE_CLIENTS prevents remote pipe clients.
+    // SAFETY: the pipe name and security descriptor remain live through creation; the handle
+    // is non-inheritable and this process keeps the only server-side copy.
     let pipe = own(unsafe { CreateNamedPipeW(wide.as_ptr(),
         PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_REJECT_REMOTE_CLIENTS, 1, PIPE_BYTES, PIPE_BYTES, 0, ptr::null()) })?;
+        PIPE_REJECT_REMOTE_CLIENTS, 1, PIPE_BYTES, PIPE_BYTES, 0, &attributes) })?;
     Ok((pipe, nonce))
 }
 
 fn pipe_name(nonce: u128) -> Vec<u16> {
-    format!(r"\\.\pipe\asciiwall-video-{nonce:032x}").encode_utf16().chain([0]).collect()
+    format!(r"\\.\pipe\LOCAL\asciiwall-video-{nonce:032x}").encode_utf16().chain([0]).collect()
 }
 
 pub(super) fn connect_to_parent(nonce: u128, expected_parent: u32) -> Result<File, Error> {
@@ -574,7 +647,7 @@ mod tests {
     use windows_sys::Win32::{
         Foundation::CompareObjectHandles,
         Security::SECURITY_ATTRIBUTES,
-        System::{Pipes::PeekNamedPipe, Threading::{CREATE_SUSPENDED, STARTUPINFOW, TerminateProcess}},
+        System::Threading::{CREATE_SUSPENDED, STARTUPINFOW, TerminateProcess},
     };
 
     use super::*;
@@ -603,11 +676,13 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires an AppContainer-readable test executable; run explicitly on a staged Windows host"]
     fn boundary_contract_worker_bootstrap_never_inherits_through_concurrent_launch() {
         let exe = std::env::current_exe().unwrap();
         let snapshot = snapshot();
-        let (pipe, nonce) = worker_pipe().unwrap();
-        let mut worker = Worker::spawn_probe(&exe, pipe, nonce, CAP).unwrap();
+        let app_container = AppContainer::create().unwrap();
+        let (pipe, nonce) = worker_pipe(&app_container).unwrap();
+        let mut worker = Worker::spawn_probe(&exe, pipe, nonce, CAP, &app_container).unwrap();
         let observer = BroadInheritanceChild::spawn(&exe);
         assert!(observer.inherited(&observer.sentinel), "test child did not inherit the positive control");
         assert!(!observer.inherited(&snapshot.mapping));
@@ -620,36 +695,35 @@ mod tests {
         // SAFETY: the process handle is a retained duplicate of the test's own worker.
         assert_eq!(unsafe { WaitForSingleObject(raw(&process), 0) }, WAIT_OBJECT_0);
     }
-
     #[test]
-    fn boundary_contract_worker_bootstrap_refuses_wrong_peer_before_transfer() {
-        let exe = std::env::current_exe().unwrap();
-        let (pipe, nonce) = worker_pipe().unwrap();
-        let wrong = connect_to_parent(nonce, std::process::id()).unwrap();
-        let mut worker = Worker::spawn(&exe, pipe, CAP, EARLY_EXIT, &mut [0; 2]).unwrap();
-        let result = bootstrap(&mut worker, &snapshot());
-        let mut available = 0;
-        // SAFETY: this client and its server are still live, and no other call uses the client.
-        assert_ne!(unsafe {
-            PeekNamedPipe(wrong.as_raw_handle(), ptr::null_mut(), 0, ptr::null_mut(), &mut available, ptr::null_mut())
-        }, 0);
-        assert_eq!(available, 0, "the unapproved peer must not receive a bootstrap");
-        assert_eq!(result, Err(Error::PermissionDenied));
-        let process = duplicate(&worker.process, 0, DUPLICATE_SAME_ACCESS).unwrap();
-        drop(worker);
-        // SAFETY: the process handle is a retained duplicate of the test's own worker.
-        assert_eq!(unsafe { WaitForSingleObject(raw(&process), 0) }, WAIT_OBJECT_0);
+    #[ignore = "Windows native AppContainer pipe ACL probe; run explicitly on a supported Windows host"]
+    fn boundary_contract_worker_pipe_denies_nonpackage_client() {
+        let app_container = AppContainer::create().unwrap();
+        let (_pipe, nonce) = worker_pipe(&app_container).unwrap();
+        assert!(
+            connect_to_parent(nonce, std::process::id()).is_err(),
+            "a full-trust process outside the worker AppContainer must not open its private pipe"
+        );
     }
-
     #[test]
+    #[ignore = "requires an AppContainer-readable test executable; run explicitly on a staged Windows host"]
     fn boundary_contract_worker_bootstrap_reports_early_exit() {
         let exe = std::env::current_exe().unwrap();
-        let (pipe, _) = worker_pipe().unwrap();
-        let mut worker = Worker::spawn(&exe, pipe, CAP, EARLY_EXIT, &mut [0; 2]).unwrap();
+        let app_container = AppContainer::create().unwrap();
+        let (pipe, _) = worker_pipe(&app_container).unwrap();
+        let mut worker = Worker::spawn(
+            &exe,
+            pipe,
+            CAP,
+            EARLY_EXIT,
+            &mut [0; 2],
+            &app_container,
+        ).unwrap();
         assert_eq!(bootstrap(&mut worker, &snapshot()), Err(UNAVAILABLE));
         // SAFETY: the retained handle belongs to the test's own self-exiting worker.
         assert_eq!(unsafe { WaitForSingleObject(raw(&worker.process), 0) }, WAIT_OBJECT_0);
     }
+
 
     #[test]
     #[ignore = "launched by the headless early-exit test"]

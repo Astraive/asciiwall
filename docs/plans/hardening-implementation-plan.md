@@ -63,6 +63,7 @@ The [repository layout](../architecture/repository-structure.md) defines crate b
 - [ ] Implement the stated interface in the owned files with validated inputs, explicit error categories, cancellation/resource limits where relevant, and no package-controlled OS/network actions.
 - [ ] Run `cargo test -p ascii-media --test worker_confinement -- --nocapture` again, then affected workspace regressions. Expected: all applicable assertions pass; record unsupported native environments separately, not as success.
 - [ ] Review the diff and commit this independently testable unit with its fixtures/spec changes. Do not amend a failing unrelated test merely to make the suite green.
+Windows implementation status: SEC-005 adds a fail-closed AppContainer launch to the existing VID-001 worker and ignored native denial scenarios ([SEC-005 evidence recipe](../../tests/platform/windows-worker-confinement.md)). This is not completion of H02: Windows denial evidence, installer ACL policy, autonomous time limits, SEC-001 integration, and application-level worker supervision remain unverified or unimplemented.
 
 ## H03: Adaptive quality and aggregate budgets
 
