@@ -6,6 +6,10 @@ A decoder presents stream metadata and frames with presentation timestamps, dura
 
 Correct FFmpeg use requires handling send/receive backpressure, zero-or-many frames per packet, end-of-stream draining, and decoder reset. A sleep loop around an incorrect EAGAIN sequence is not a fix. [S31](../research/source-register.md#s31)
 
+The current `ascii-media` reference implementation is Windows x64/MSVC only and admits IVF streams containing VP8 or VP9. It snapshots caller-approved seekable bytes before starting a CPU-only worker; it does not accept paths or URLs and does not support playlist, nested-file, or network protocols. FFmpeg types remain private to the media crate. Frames own their pixel buffers and carry the stream time base, available PTS/duration, source color and orientation metadata. EOF remains stable until seek or reset; cancellation and terminal decode failures release the decoder's active resources while previously returned frames remain owned.
+
+Admission charges snapshot storage, worker memory capacity, IPC allowance, and retained frame pixels to the shared job ledger. A synchronous caller-provided `ReadSeek` cannot be preempted during a blocking read; cancellation is checked before and after that call and during worker operations. This implementation is not SEC-005 filesystem/network confinement, desktop playback, or a claim that MP4, MOV, or WebM decode is available. The exact worker build and staging profile is documented in [dependency policy](../tech-stack/dependency-selection-and-version-policy.md#vid-001-windows-ffmpeg-source-build).
+
 ## Presentation clock
 
 Choose a monotonic playback clock with a media epoch. Convert rational stream timestamps carefully with overflow-safe rescaling. Present the newest due frame while respecting variable frame durations. Do not derive the whole stream from a nominal FPS when timestamps are available. Missing, negative, repeated, or nonmonotonic timestamps need a documented repair policy and diagnostics.

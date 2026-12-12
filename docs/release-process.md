@@ -38,6 +38,10 @@ Both `Astraive/asciiwall` and `Astraive/asciiwall-library` currently preserve th
 - **FFmpeg & native codecs:** Record exact FFmpeg configure flags, dynamic/static linkage, LGPL vs GPL obligations, and corresponding-source notices ([source S33](research/source-register.md#s33)).
 - **Fonts & artwork provenance:** Distinguish built-in redistributable fonts (e.g., SIL OFL reserved-name and notice retention, [source S53](research/source-register.md#s53)) from user local system fonts; distinguish MIT/Apache code from CC0 / CC BY / CC BY-SA asset ledgers ([source S54](research/source-register.md#s54), [source S55](research/source-register.md#s55)). No font binaries or artwork assets are shipped today.
 
+For the current Windows VID-001 source build, retain `ffmpeg-provenance.json` and `COPYING.LGPLv2.1` with the worker package. The provenance records the signed FFmpeg 9.1 release archive and signer, the independently checked archive SHA-256, complete configure flags, MSVC/SDK tuple, ABI versions (`avutil 61.19.100`, `avcodec 63.24.100`, `avformat 63.16.100`), and byte sizes/SHA-256 values for staged headers, import libraries, and DLLs. Archive verification does not establish a signed Git commit or archive-to-commit identity. Build from source only; do not substitute a third-party FFmpeg binary archive. Package the exact `avutil`, `avcodec`, and `avformat` DLLs beside the worker executable; do not add them to a global search path. The enabled media profile is IVF with VP8/VP9 only; MOV and all protocols are unsupported.
+
+The source build disables GPL/nonfree options and uses dynamic FFmpeg libraries under LGPL-2.1-or-later. This is provenance, not a legal or patent clearance. Preserve corresponding-source availability and notices for each redistributed version, and review application relinking/replacement mechanics and platform obligations before release. The Windows worker's job-object memory limit does not establish filesystem or network confinement.
+
 ## Platform distribution lifecycles
 
 | Platform | Planned artifacts (`M8` / `M9`) | Key release verification requirements |
