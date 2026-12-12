@@ -16,6 +16,16 @@ use std::{
 
 use ascii_core::{Budget, CancellationToken, Error};
 
+use windows_sys::Win32::{
+    Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::{
+        Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        },
+        Threading::{CreateEventW, GetCurrentProcess, SetEvent, WaitForSingleObject},
+    },
+};
+
 use crate::{DecodeLimits, DecodeResources};
 
 use super::{
