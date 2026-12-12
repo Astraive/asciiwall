@@ -33,6 +33,16 @@ const VP9: [&str; 3] = [
 ];
 const VP8_HASH: &str = "c7d01553d72b3ca60979bac146aef1c0d9d6ff8e7cca86dbb6082292d068a30e";
 const VP9_HASH: &str = "3780699cff1125151f9b7137a6dafd23a59e39ea13825541da463e0ddcf7242f";
+const VP9_ALTREF_SUPERFRAMES: &[u8] = include_bytes!("fixtures/vp9_altref_superframes.ivf");
+const VP9_ALTREF_SUPERFRAMES_HASH: &str =
+    "4d42da05e2041b44635d0773959f3625fb31d94568eb8eea0b31e9bb90a340c1";
+const VP9_ALTREF_SUPERFRAMES_SETTINGS: &str = concat!(
+    "ffmpeg=7.1-essentials_build-www.gyan.dev sha256=2ce797a0f88d7f067180338fb227f7b1928ea727bd9a4d7a1d022f7c52af71a3 ",
+    "libvpx=v1.14.1-371-g32de9c2be;source=testsrc2,size=64x48,rate=30,duration=3.2,frames=96,pix_fmt=yuv420p,sha256=d5fb1f7c5ba58cba511d04e59444424c379b0ec8a1bc558393c3d280ffebb144;",
+    "vp9=profile0,deadline=good,cpu-used=0,lag-in-frames=25,auto-alt-ref=1,row-mt=0,threads=1,tile-columns=0,tile-rows=0,frame-parallel=0,g=96,keyint_min=96,b:v=0,crf=30,pass=2;container=ivf"
+);
+const VP9_ALTREF_SUPERFRAMES_SETTINGS_HASH: &str =
+    "051fcc76cfd2809889375696c48fb3414a18fbeb8dd6192b32c711d3d30f6e30";
 const SETTINGS: &str = concat!(
     "vp8:Pillow=12.2.0 libwebp=1.6.0 RGB=18x10 tones=0,128,255 quality=80 method=6 exact=true lossless=false;",
     "vp9:Chromium=158.0.8127.108 vp09.00.10.08 RGBA=18x10 tones=0,128,255 alpha=255 bitrate=100000 ",
@@ -309,4 +319,47 @@ fn io_policy_rejects_a_handle_that_cannot_seek_to_its_approved_offset() {
     assert_eq!(VideoDecoder::open(&mut handle, &limits, &CancellationToken::new()).err(), Some(INVALID));
     assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
     assert_eq!(limits.decode.resources.active_decodes(), 0);
+}
+
+#[test]
+fn decodes_vp9_altref_superframes_through_eof_and_reset() {
+    // Synthetic inter-frame VP9 with alt-ref superframes; not B-frame or delayed-tail evidence.
+    let settings_hash = format!("{:x}", Sha256::digest(VP9_ALTREF_SUPERFRAMES_SETTINGS));
+    assert_eq!(settings_hash, VP9_ALTREF_SUPERFRAMES_SETTINGS_HASH);
+    let fixture_hash = format!("{:x}", Sha256::digest(VP9_ALTREF_SUPERFRAMES));
+    assert_eq!(fixture_hash, VP9_ALTREF_SUPERFRAMES_HASH);
+
+    let token = CancellationToken::new();
+    let mut limits = limits(WORKER_BYTES * 2);
+    limits.decode.budget = Budget::new(0, WORKER_BYTES * 2, 10_000_000);
+    limits.max_packet_bytes = 1_000;
+    limits.max_packets = 192;
+    limits.max_frames = 192;
+    let mut decoder = open(VP9_ALTREF_SUPERFRAMES.to_vec(), &limits, &token).unwrap();
+    let stream = decoder.metadata();
+    assert_eq!(stream.codec, VideoCodec::Vp9);
+    assert_eq!(stream.width, 64);
+    assert_eq!(stream.height, 48);
+    assert_eq!(stream.time_base, VideoTimeBase { numerator: 1, denominator: 30 });
+    assert_eq!(stream.packet_count, 96);
+
+    let mut decode_to_eof = |decoder: &mut VideoDecoder| {
+        let observed_pts: Vec<_> = (0..96)
+            .map(|_| {
+                decoder
+                    .next_frame(&token)
+                    .unwrap()
+                    .expect("each synthetic display frame must be returned")
+                    .video_metadata()
+                    .unwrap()
+                    .pts
+            })
+            .collect();
+        assert_eq!(observed_pts, (0..96).map(Some).collect::<Vec<_>>());
+        assert!(decoder.next_frame(&token).unwrap().is_none());
+        assert!(decoder.next_frame(&token).unwrap().is_none());
+    };
+    decode_to_eof(&mut decoder);
+    decoder.reset(&token).unwrap();
+    decode_to_eof(&mut decoder);
 }
