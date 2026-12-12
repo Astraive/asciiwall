@@ -69,6 +69,23 @@ pub(super) const UNAVAILABLE: Error = Error::TemporarilyUnavailable;
 pub(super) fn diagnostic(stage: &'static str, kind: &'static str, code: u32) {
     eprintln!("[ascii-media-sec005] stage={stage} {kind}=0x{code:08X}");
 }
+
+pub(super) const WORKER_EXIT_ARGUMENTS: u8 = 0xE1;
+pub(super) const WORKER_EXIT_CONNECT_PIPE: u8 = 0xE2;
+pub(super) const WORKER_EXIT_SNAPSHOT: u8 = 0xE3;
+pub(super) const WORKER_EXIT_SESSION: u8 = 0xE4;
+
+#[cfg(any(test, feature = "worker-diagnostics"))]
+fn diagnostic_child_exit(exit_code: u32) {
+    let stage = match exit_code {
+        code if code == u32::from(WORKER_EXIT_ARGUMENTS) => "worker.startup_arguments",
+        code if code == u32::from(WORKER_EXIT_CONNECT_PIPE) => "worker.startup_connect_pipe",
+        code if code == u32::from(WORKER_EXIT_SNAPSHOT) => "worker.startup_snapshot",
+        code if code == u32::from(WORKER_EXIT_SESSION) => "worker.startup_session",
+        _ => "bootstrap.child_exit",
+    };
+    diagnostic(stage, "exit_code", exit_code);
+}
 const PIPE_BYTES: u32 = 4096;
 /// Two 4 KiB duplex pipe buffers and a page of fixed parent-side control bookkeeping.
 pub(super) const CONTROL_BYTES: u64 = PIPE_BYTES as u64 * 3;
@@ -620,7 +637,7 @@ impl Worker {
                         if connecting && process_wait == WAIT_OBJECT_0 {
                             let mut exit_code = 0;
                             if GetExitCodeProcess(raw(&self.process), &mut exit_code) != 0 {
-                                diagnostic("bootstrap.child_exit", "exit_code", exit_code);
+                                diagnostic_child_exit(exit_code);
                             } else {
                                 diagnostic("bootstrap.child_exit_query", "win32", GetLastError());
                             }
@@ -666,7 +683,7 @@ impl Worker {
         if unsafe { WaitForSingleObject(raw(&self.process), 0) } == WAIT_OBJECT_0 {
             let mut exit_code = 0;
             if unsafe { GetExitCodeProcess(raw(&self.process), &mut exit_code) } != 0 {
-                diagnostic("worker.failure_child_exit", "exit_code", exit_code);
+                diagnostic_child_exit(exit_code);
             } else {
                 diagnostic("worker.failure_exit_query", "win32", unsafe { GetLastError() });
             }

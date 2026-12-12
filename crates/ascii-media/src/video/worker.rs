@@ -15,7 +15,10 @@ use super::{
     VideoSourceColor, VideoStreamMetadata,
     input::{FILE_HEADER, Record, header_metadata, pixel_count, record},
     native::{COPY, END_INPUT, INIT_LEN, RECEIVE, REWIND, SEND, encode_error, encode_metadata},
-    process::{Snapshot, UNAVAILABLE, connect_to_parent, receive_snapshot},
+    process::{
+        Snapshot, UNAVAILABLE, WORKER_EXIT_ARGUMENTS, WORKER_EXIT_CONNECT_PIPE, WORKER_EXIT_SESSION,
+        WORKER_EXIT_SNAPSHOT, connect_to_parent, receive_snapshot,
+    },
 };
 
 const NO_DATA: c_int = av::AVERROR(libc::EAGAIN);
@@ -33,18 +36,37 @@ const COLOR: Error = Error::Unsupported(UnsupportedReason::ColorDescription);
 /// private connection and duplicates its published, immutable section into this process.
 #[doc(hidden)]
 pub unsafe fn run_worker() -> std::process::ExitCode {
-    let Some((nonce, parent)) = launch_args() else { return std::process::ExitCode::FAILURE };
-    let Ok(pipe) = connect_to_parent(nonce, parent) else { return std::process::ExitCode::FAILURE };
+    let Some((nonce, parent)) = launch_args() else { return startup_failure(WORKER_EXIT_ARGUMENTS) };
+    let Ok(pipe) = connect_to_parent(nonce, parent) else {
+        return startup_failure(WORKER_EXIT_CONNECT_PIPE);
+    };
     // SAFETY: the caller establishes the launcher trust contract and this pipe was
     // checked against its reported PID before accepting a section handle.
-    let result = unsafe { receive_snapshot(&pipe) }.and_then(|snapshot| {
-        run_session(snapshot, &pipe, &pipe, #[cfg(test)] None)
-    });
-    if let Err(error) = result {
+    let snapshot = match unsafe { receive_snapshot(&pipe) } {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            let _ = (&pipe).write_all(&[encode_error(error)]);
+            return startup_failure(WORKER_EXIT_SNAPSHOT);
+        }
+    };
+    if let Err(error) = run_session(snapshot, &pipe, &pipe, #[cfg(test)] None) {
         let _ = (&pipe).write_all(&[encode_error(error)]);
-        return std::process::ExitCode::FAILURE;
+        return startup_failure(WORKER_EXIT_SESSION);
     }
     std::process::ExitCode::SUCCESS
+}
+
+fn startup_failure(stage: u8) -> std::process::ExitCode {
+    #[cfg(feature = "worker-diagnostics")]
+    {
+        // Fixed stage IDs only: no arguments, paths, handles, or caller data enter the code.
+        std::process::ExitCode::from(stage)
+    }
+    #[cfg(not(feature = "worker-diagnostics"))]
+    {
+        let _ = stage;
+        std::process::ExitCode::FAILURE
+    }
 }
 
 fn launch_args() -> Option<(u128, u32)> {
