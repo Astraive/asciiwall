@@ -1,5 +1,6 @@
 use std::{
     mem::{size_of, zeroed},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr,
 };
 
@@ -7,11 +8,12 @@ use ascii_core::Error;
 use windows_sys::Win32::{
     Foundation::{GENERIC_READ, GENERIC_WRITE},
     Security::{
-        ACL, ACL_REVISION, AddAccessAllowedAce, FreeSid, GetLengthSid, InitializeAcl,
-        InitializeSecurityDescriptor, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
-        SECURITY_DESCRIPTOR, SetSecurityDescriptorDacl,
+        ACL, ACL_REVISION, AddAccessAllowedAce, FreeSid, GetLengthSid, GetTokenInformation,
+        InitializeAcl, InitializeSecurityDescriptor, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
+        SECURITY_DESCRIPTOR, SetSecurityDescriptorDacl, TokenLogonSid, TOKEN_GROUPS, TOKEN_QUERY,
     },
     Security::Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName},
+    System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 #[cfg(any(test, feature = "worker-diagnostics"))]
 use windows_sys::Win32::Foundation::GetLastError;
@@ -103,20 +105,69 @@ pub(super) struct PipeSecurity {
 
 impl PipeSecurity {
     fn new(app_container_sid: PSID) -> Result<Self, Error> {
-        // The client pipe handle is the worker's only bootstrap channel. Grant the package
-        // SID only; never reuse the controller's broader default DACL for this endpoint.
-        let sid_length = unsafe { GetLengthSid(app_container_sid) };
-        if sid_length == 0 {
+        let mut token_handle: windows_sys::Win32::Foundation::HANDLE = ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token_handle) } == 0 {
+            #[cfg(any(test, feature = "worker-diagnostics"))]
+            diagnostic("pipe.open_parent_token", "win32", unsafe { GetLastError() });
+            return Err(UNAVAILABLE);
+        }
+        if token_handle.is_null() {
+            #[cfg(any(test, feature = "worker-diagnostics"))]
+            diagnostic("pipe.open_parent_token", "result", 0);
+            return Err(UNAVAILABLE);
+        }
+        // SAFETY: OpenProcessToken returned a new owned token handle.
+        let token = unsafe { OwnedHandle::from_raw_handle(token_handle) };
+        let mut token_information = [0usize; 128];
+        let information_bytes = (token_information.len() * size_of::<usize>()) as u32;
+        let mut returned_bytes = 0;
+        if unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenLogonSid,
+                token_information.as_mut_ptr().cast(),
+                information_bytes,
+                &mut returned_bytes,
+            )
+        } == 0
+        {
+            #[cfg(any(test, feature = "worker-diagnostics"))]
+            diagnostic("pipe.get_logon_sid", "win32", unsafe { GetLastError() });
+            return Err(UNAVAILABLE);
+        }
+        if returned_bytes > information_bytes {
+            #[cfg(any(test, feature = "worker-diagnostics"))]
+            diagnostic("pipe.get_logon_sid", "required_length", returned_bytes);
+            return Err(UNAVAILABLE);
+        }
+        let groups = token_information.as_ptr().cast::<TOKEN_GROUPS>();
+        if unsafe { (*groups).GroupCount } != 1 {
+            #[cfg(any(test, feature = "worker-diagnostics"))]
+            diagnostic("pipe.get_logon_sid", "group_count", unsafe { (*groups).GroupCount });
+            return Err(UNAVAILABLE);
+        }
+        let logon_sid = unsafe { (*groups).Groups[0].Sid };
+        let logon_sid_length = unsafe { GetLengthSid(logon_sid) };
+        let app_container_sid_length = unsafe { GetLengthSid(app_container_sid) };
+        if logon_sid.is_null() || logon_sid_length == 0 || app_container_sid_length == 0 {
             #[cfg(any(test, feature = "worker-diagnostics"))]
             diagnostic("pipe.sid_length", "result", 0);
             return Err(UNAVAILABLE);
         }
-        let sid_bytes = usize::try_from(sid_length).map_err(|_| UNAVAILABLE)?;
-        let ace_bytes = size_of::<windows_sys::Win32::Security::ACCESS_ALLOWED_ACE>()
+
+        let ace_header = size_of::<windows_sys::Win32::Security::ACCESS_ALLOWED_ACE>()
             .checked_sub(size_of::<u32>())
-            .and_then(|header| header.checked_add(sid_bytes))
             .ok_or(Error::SizeOverflow)?;
-        let acl_bytes = size_of::<ACL>().checked_add(ace_bytes).ok_or(Error::SizeOverflow)?;
+        let logon_ace_bytes = ace_header
+            .checked_add(usize::try_from(logon_sid_length).map_err(|_| Error::SizeOverflow)?)
+            .ok_or(Error::SizeOverflow)?;
+        let package_ace_bytes = ace_header
+            .checked_add(usize::try_from(app_container_sid_length).map_err(|_| Error::SizeOverflow)?)
+            .ok_or(Error::SizeOverflow)?;
+        let acl_bytes = size_of::<ACL>()
+            .checked_add(logon_ace_bytes)
+            .and_then(|size| size.checked_add(package_ace_bytes))
+            .ok_or(Error::SizeOverflow)?;
         if acl_bytes > u16::MAX as usize {
             return Err(Error::SizeOverflow);
         }
@@ -126,10 +177,25 @@ impl PipeSecurity {
         acl.resize(words, 0);
         let acl_ptr = acl.as_mut_ptr().cast::<ACL>();
 
-        // SAFETY: `acl` is aligned, zeroed, and large enough for the single package-SID ACE.
+        // The broker pipe needs both the AppContainer package SID and its base logon SID
+        // for the Windows access check. Other logon-session clients are rejected by the
+        // parent-side pipe-client PID check before any handles or media data are sent.
         if unsafe { InitializeAcl(acl_ptr, acl_bytes as u32, ACL_REVISION) } == 0 {
             #[cfg(any(test, feature = "worker-diagnostics"))]
             diagnostic("pipe.initialize_acl", "win32", unsafe { GetLastError() });
+            return Err(UNAVAILABLE);
+        }
+        if unsafe {
+            AddAccessAllowedAce(
+                acl_ptr,
+                ACL_REVISION,
+                GENERIC_READ | GENERIC_WRITE,
+                logon_sid,
+            )
+        } == 0
+        {
+            #[cfg(any(test, feature = "worker-diagnostics"))]
+            diagnostic("pipe.add_logon_ace", "win32", unsafe { GetLastError() });
             return Err(UNAVAILABLE);
         }
         if unsafe {
