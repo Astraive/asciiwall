@@ -288,7 +288,11 @@ fn record_probe_status(
         Some(error) => {
             let raw_code = error.raw_os_error();
             let kind = if child_process {
-                if raw_code == Some(ERROR_CHILD_PROCESS_BLOCKED) { 20 } else { probe_error_kind(error.kind()) }
+                if raw_code == Some(ERROR_CHILD_PROCESS_BLOCKED) {
+                    20
+                } else {
+                    probe_error_kind(error.kind())
+                }
             } else if error.kind() == std::io::ErrorKind::PermissionDenied {
                 1
             } else {
@@ -340,20 +344,20 @@ fn probe_loopback_connect(port: u16) -> (u8, u32) {
         let mut data: WSADATA = unsafe { std::mem::zeroed() };
         let startup = unsafe { WSAStartup(0x0202, &mut data) };
         if startup != 0 {
-            return (probe_wsa_error_kind(startup), startup as u32);
+            return probe_wsa_failure(WsaProbeFailure::Startup, startup);
         }
         started = true;
 
         probe_socket = unsafe { socket(AF_INET as i32, SOCK_STREAM, IPPROTO_TCP) };
         if probe_socket == INVALID_SOCKET {
             let code = unsafe { WSAGetLastError() };
-            return (probe_wsa_error_kind(code), code as u32);
+            return probe_wsa_failure(WsaProbeFailure::Socket, code);
         }
 
         let mut nonblocking = 1;
         if unsafe { ioctlsocket(probe_socket, FIONBIO, &mut nonblocking) } == -1 {
             let code = unsafe { WSAGetLastError() };
-            return (probe_wsa_error_kind(code), code as u32);
+            return probe_wsa_failure(WsaProbeFailure::Nonblocking, code);
         }
 
         let address = SOCKADDR_IN {
@@ -381,7 +385,7 @@ fn probe_loopback_connect(port: u16) -> (u8, u32) {
             && initial_error != WSAEINPROGRESS
             && initial_error != WSAEALREADY
         {
-            return (probe_wsa_error_kind(initial_error), initial_error as u32);
+            return probe_wsa_failure(WsaProbeFailure::Connect, initial_error);
         }
 
         let mut writable = FD_SET {
@@ -413,7 +417,7 @@ fn probe_loopback_connect(port: u16) -> (u8, u32) {
         }
         if selected == -1 {
             let code = unsafe { WSAGetLastError() };
-            return (probe_wsa_error_kind(code), code as u32);
+            return probe_wsa_failure(WsaProbeFailure::Select, code);
         }
 
         let mut socket_error = 0i32;
@@ -429,12 +433,12 @@ fn probe_loopback_connect(port: u16) -> (u8, u32) {
         };
         if option_result == -1 {
             let code = unsafe { WSAGetLastError() };
-            return (probe_wsa_error_kind(code), code as u32);
+            return probe_wsa_failure(WsaProbeFailure::SocketErrorQuery, code);
         }
         if socket_error == 0 {
             (0, 0)
         } else {
-            (probe_wsa_error_kind(socket_error), socket_error as u32)
+            probe_wsa_failure(WsaProbeFailure::Connect, socket_error)
         }
     })();
 
@@ -449,6 +453,32 @@ fn probe_loopback_connect(port: u16) -> (u8, u32) {
         }
     }
     result
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+#[derive(Clone, Copy)]
+enum WsaProbeFailure {
+    Startup,
+    Socket,
+    Nonblocking,
+    Select,
+    SocketErrorQuery,
+    Connect,
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn probe_wsa_failure(stage: WsaProbeFailure, code: i32) -> (u8, u32) {
+    let status = match stage {
+        WsaProbeFailure::Startup => 24,
+        WsaProbeFailure::Socket => 25,
+        WsaProbeFailure::Nonblocking => 26,
+        WsaProbeFailure::Select => 27,
+        WsaProbeFailure::SocketErrorQuery => 28,
+        // Only a connect error or a successfully queried SO_ERROR describes the
+        // connection attempt itself. Failures in setup or observation do not.
+        WsaProbeFailure::Connect => probe_wsa_error_kind(code),
+    };
+    (status, code as u32)
 }
 
 #[cfg(feature = "worker-boundary-probe")]
@@ -1222,10 +1252,39 @@ mod tests {
 
     #[test]
     #[cfg(feature = "worker-boundary-probe")]
+    fn boundary_contract_loopback_denial_requires_connect_error() {
+        let mut reply = [0; 24];
+        for (stage, expected) in [
+            (WsaProbeFailure::Startup, 24),
+            (WsaProbeFailure::Socket, 25),
+            (WsaProbeFailure::Nonblocking, 26),
+            (WsaProbeFailure::Select, 27),
+            (WsaProbeFailure::SocketErrorQuery, 28),
+        ] {
+            let (status, code) = probe_wsa_failure(stage, WSAEACCES);
+            assert_eq!((status, code), (expected, WSAEACCES as u32));
+            assert!(!record_probe_value(&mut reply, 2, status, code));
+        }
+        // Both a direct connect error and a completed SO_ERROR use this path.
+        let (status, code) = probe_wsa_failure(WsaProbeFailure::Connect, WSAEACCES);
+        assert_eq!((status, code), (1, WSAEACCES as u32));
+        assert!(record_probe_value(&mut reply, 2, status, code));
+        let (status, code) = probe_wsa_failure(WsaProbeFailure::Connect, WSAECONNREFUSED);
+        assert_eq!((status, code), (5, WSAECONNREFUSED as u32));
+        assert!(!record_probe_value(&mut reply, 2, status, code));
+    }
+
+    #[test]
+    #[cfg(feature = "worker-boundary-probe")]
     fn boundary_contract_child_probe_requires_explicit_blocked_error() {
         let mut reply = [0; 24];
         let access_denied = std::io::Error::from_raw_os_error(5);
-        assert!(!record_probe_status(&mut reply, 3, Some(&access_denied), true));
+        assert!(!record_probe_status(
+            &mut reply,
+            3,
+            Some(&access_denied),
+            true
+        ));
         assert_ne!(reply[19], 1);
         assert_ne!(reply[19], 20);
         let blocked = std::io::Error::from_raw_os_error(ERROR_CHILD_PROCESS_BLOCKED);
@@ -1238,36 +1297,76 @@ mod tests {
     #[cfg(feature = "worker-boundary-probe")]
     fn boundary_contract_loopback_probe_distinguishes_success_from_refusal() {
         use std::net::{Ipv4Addr, TcpListener};
-        use windows_sys::Win32::Networking::WinSock::{SO_EXCLUSIVEADDRUSE, bind, getsockname, setsockopt};
+        use windows_sys::Win32::Networking::WinSock::{
+            SO_EXCLUSIVEADDRUSE, bind, getsockname, setsockopt,
+        };
 
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        assert_eq!(probe_loopback_connect(listener.local_addr().unwrap().port()), (0, 0));
+        assert_eq!(
+            probe_loopback_connect(listener.local_addr().unwrap().port()),
+            (0, 0)
+        );
 
         // Keep an exclusively bound, non-listening socket alive: the port cannot be
         // stolen between discovering it and probing, and no unrelated service is used.
         struct Socket(windows_sys::Win32::Networking::WinSock::SOCKET);
         impl Drop for Socket {
-            fn drop(&mut self) { unsafe { closesocket(self.0); } }
+            fn drop(&mut self) {
+                unsafe {
+                    closesocket(self.0);
+                }
+            }
         }
         let socket = Socket(unsafe { socket(AF_INET as i32, SOCK_STREAM, IPPROTO_TCP) });
         assert_ne!(socket.0, INVALID_SOCKET);
         let exclusive = 1i32;
-        assert_eq!(unsafe {
-            setsockopt(socket.0, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
-                (&exclusive as *const i32).cast(), std::mem::size_of::<i32>() as i32)
-        }, 0);
+        assert_eq!(
+            unsafe {
+                setsockopt(
+                    socket.0,
+                    SOL_SOCKET,
+                    SO_EXCLUSIVEADDRUSE,
+                    (&exclusive as *const i32).cast(),
+                    std::mem::size_of::<i32>() as i32,
+                )
+            },
+            0
+        );
         let mut address = SOCKADDR_IN {
             sin_family: AF_INET as u16,
             sin_port: 0,
-            sin_addr: IN_ADDR { S_un: IN_ADDR_0 { S_addr: u32::from_ne_bytes([127, 0, 0, 1]) } },
+            sin_addr: IN_ADDR {
+                S_un: IN_ADDR_0 {
+                    S_addr: u32::from_ne_bytes([127, 0, 0, 1]),
+                },
+            },
             sin_zero: [0; 8],
         };
-        assert_eq!(unsafe {
-            bind(socket.0, (&address as *const SOCKADDR_IN).cast(), std::mem::size_of::<SOCKADDR_IN>() as i32)
-        }, 0);
+        assert_eq!(
+            unsafe {
+                bind(
+                    socket.0,
+                    (&address as *const SOCKADDR_IN).cast(),
+                    std::mem::size_of::<SOCKADDR_IN>() as i32,
+                )
+            },
+            0
+        );
         let mut address_size = std::mem::size_of::<SOCKADDR_IN>() as i32;
-        assert_eq!(unsafe { getsockname(socket.0, (&mut address as *mut SOCKADDR_IN).cast(), &mut address_size) }, 0);
-        assert_eq!(probe_loopback_connect(u16::from_be(address.sin_port)), (5, WSAECONNREFUSED as u32));
+        assert_eq!(
+            unsafe {
+                getsockname(
+                    socket.0,
+                    (&mut address as *mut SOCKADDR_IN).cast(),
+                    &mut address_size,
+                )
+            },
+            0
+        );
+        assert_eq!(
+            probe_loopback_connect(u16::from_be(address.sin_port)),
+            (5, WSAECONNREFUSED as u32)
+        );
     }
 
     #[test]

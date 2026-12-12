@@ -60,9 +60,13 @@ cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe
   video::worker::tests::boundary_contract_loopback_probe_distinguishes_success_from_refusal -- --exact
 cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
   video::worker::tests::boundary_contract_child_probe_requires_explicit_blocked_error -- --exact
+cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
+  video::worker::tests::boundary_contract_loopback_denial_requires_connect_error -- --exact
 ```
 
-WinSock reports a successful nonblocking connect in `writefds` and a failed connect in `exceptfds`; both sets must be monitored before reading `SO_ERROR`, as documented by [Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-select). The earlier probe omitted `exceptfds`, so the observed pending timeout may have hidden a completed error; it is not evidence that a denial occurred. The corrected probe and these controls still need native execution. An explicit `WSAEACCES` remains required; an actual timeout, refusal, or other error does not establish network isolation. The child check accepts only `ERROR_CHILD_PROCESS_BLOCKED` (367), not a generic access-denied result.
+WinSock reports a successful nonblocking connect in `writefds` and a failed connect in `exceptfds`; both sets must be monitored before reading `SO_ERROR`, as documented by [Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-select). The earlier probe omitted `exceptfds`, so its observed pending timeout could have hidden a completed error; it was not evidence that a denial occurred. An explicit `WSAEACCES` remains required; an actual timeout, refusal, or other error does not establish network isolation. The child check accepts only `ERROR_CHILD_PROCESS_BLOCKED` (367), not a generic access-denied result.
+
+At commit `0a28532887`, the staged native scenario still returned a pending loopback timeout (`WSAEWOULDBLOCK`, 10035), while file read/write returned Win32 5 and child creation returned 367; the denial mask was `0x0b`, not the required `0x0f`. Network isolation therefore remains unproven even after monitoring `exceptfds`. The probe separately reports failures in `WSAStartup`, `socket`, `ioctlsocket`, `select`, and `getsockopt(SO_ERROR)` with their original error codes; even `WSAEACCES` at one of those stages is not a connect denial. Only `WSAEACCES` returned directly by `connect` or as the result of a successful `SO_ERROR` query sets the network-denial bit.
 
 The pipe peer-authentication scenario documents the same-logon reachability limitation and proves PID mismatch rejection before bootstrap data:
 

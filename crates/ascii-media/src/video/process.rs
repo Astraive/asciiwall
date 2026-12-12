@@ -1332,6 +1332,11 @@ fn probe_status_name(status: u8, platform: &str) -> Option<&'static str> {
         (21, "wsa") => "wsa_connect_pending_timeout",
         (22, "wsa") => "wsa_connect_in_progress",
         (23, "wsa") => "wsa_connect_already",
+        (24, "wsa") => "wsa_startup_failed",
+        (25, "wsa") => "wsa_socket_failed",
+        (26, "wsa") => "wsa_nonblocking_failed",
+        (27, "wsa") => "wsa_select_failed",
+        (28, "wsa") => "wsa_so_error_query_failed",
         _ => return None,
     })
 }
