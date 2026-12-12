@@ -142,9 +142,19 @@ $keyHome = Join-Path $BuildRoot 'gnupg'
 $tagSource = Join-Path $BuildRoot 'tag-source'
 New-Item -ItemType Directory -Path $keyHome, $tagSource | Out-Null
 $keyFile = Join-Path $BuildRoot 'ffmpeg-devel.asc'
+$gpgHome = $keyHome
+$gpgKeyFile = $keyFile
+$gpgDirectory = Split-Path -Parent $gpg
+if (Test-Path -LiteralPath (Join-Path $gpgDirectory 'msys-2.0.dll') -PathType Leaf) {
+    # Convert with GPG's own MSYS mount table, not the separate build MSYS2 installation.
+    $gpgCygpath = Join-Path $gpgDirectory 'cygpath.exe'
+    if (-not (Test-Path -LiteralPath $gpgCygpath -PathType Leaf)) { throw "MSYS GnuPG requires its companion cygpath.exe: $gpgCygpath" }
+    $gpgHome = (Invoke-Checked $gpgCygpath @('-u', $keyHome) | Select-Object -First 1).Trim()
+    $gpgKeyFile = (Invoke-Checked $gpgCygpath @('-u', $keyFile) | Select-Object -First 1).Trim()
+}
 Invoke-WebRequest -Uri $publicKeyUrl -OutFile $keyFile
-Invoke-Checked $gpg @('--batch', '--homedir', $keyHome, '--import', $keyFile) | Out-Null
-$keyListing = Invoke-Checked $gpg @('--batch', '--homedir', $keyHome, '--with-colons', '--fingerprint', '--list-keys')
+Invoke-Checked $gpg @('--batch', '--homedir', $gpgHome, '--import', $gpgKeyFile) | Out-Null
+$keyListing = Invoke-Checked $gpg @('--batch', '--homedir', $gpgHome, '--with-colons', '--fingerprint', '--list-keys')
 $fingerprints = @($keyListing | Where-Object { $_ -match '^fpr:' } | ForEach-Object { ($_ -split ':')[9] })
 if ($fingerprints -notcontains $signerFingerprint) { throw 'FFmpeg signing key fingerprint did not match the pinned upstream key.' }
 
@@ -155,7 +165,7 @@ $tagCommit = (Invoke-Checked $git @('-C', $tagSource, 'rev-parse', "refs/tags/$t
 if ($tagCommit -ne $commit) { throw "Signed FFmpeg tag resolved to unexpected commit $tagCommit" }
  $previousGnupgHome = $env:GNUPGHOME
  try {
-     $env:GNUPGHOME = $keyHome
+    $env:GNUPGHOME = $gpgHome
      $verification = Invoke-Checked $git @('-C', $tagSource, '-c', "gpg.program=$gpg", 'verify-tag', '--raw', "refs/tags/$tag")
  } finally {
      if ($null -eq $previousGnupgHome) { Remove-Item Env:GNUPGHOME -ErrorAction SilentlyContinue } else { $env:GNUPGHOME = $previousGnupgHome }
