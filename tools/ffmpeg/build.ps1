@@ -255,7 +255,9 @@ foreach ($path in $required) { if (-not (Test-Path -LiteralPath $path -PathType 
      $macro = $name.ToUpperInvariant()
      $versionHeader = Join-Path $InstallRoot "include\lib$name\version.h"
      $versionText = Get-Content -LiteralPath $versionHeader -Raw
-     $major = [regex]::Match($versionText, "(?m)^#define LIB${macro}_VERSION_MAJOR\s+(\d+)").Groups[1].Value
+     $majorHeader = Join-Path $InstallRoot "include\lib$name\version_major.h"
+     $majorText = if (Test-Path -LiteralPath $majorHeader -PathType Leaf) { Get-Content -LiteralPath $majorHeader -Raw } else { $versionText }
+     $major = [regex]::Match($majorText, "(?m)^#define LIB${macro}_VERSION_MAJOR\s+(\d+)").Groups[1].Value
      $minor = [regex]::Match($versionText, "(?m)^#define LIB${macro}_VERSION_MINOR\s+(\d+)").Groups[1].Value
      $micro = [regex]::Match($versionText, "(?m)^#define LIB${macro}_VERSION_MICRO\s+(\d+)").Groups[1].Value
      $actualVersion = "$major.$minor.$micro"
