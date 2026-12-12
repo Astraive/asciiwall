@@ -326,18 +326,20 @@ impl SceneGenerator for WaveFieldGenerator<'_> {
         let phase_time = u32::from(self.phase_q16);
         let amplitude = u64::from(self.config.amplitude_q16);
         let max_index = (glyphs.len() - 1) as i64;
-        let denom = 20_u64 * Q16;
+        let scale = 32_767_i64 * 10 * Q16 as i64;
         for row in 0..dimensions.rows() {
             for column in 0..dimensions.columns() {
                 let horizontal = u64::from(column) * frequency / columns;
                 let vertical = u64::from(row) * frequency / rows / 2;
                 let phase = (horizontal + vertical + u64::from(phase_time)) as u16;
                 let wave = i64::from(sine_q15(phase));
-                let displacement = wave * amplitude as i64 * max_index / (32_767 * denom as i64);
-                let center = max_index / 2;
+                // Round only after translating the signed field into the full glyph range.
+                // Truncating the signed displacement first collapses almost the entire
+                // waveform to the center glyph for small repertoires.
+                let numerator = max_index * (scale + wave * amplitude as i64);
+                let index = (numerator + scale) / (2 * scale);
                 let cell_index = row as usize * columns as usize + column as usize;
-                output[cell_index] =
-                    glyphs[((center + displacement).clamp(0, max_index)) as usize].character();
+                output[cell_index] = glyphs[index as usize].character();
             }
         }
     }

@@ -148,6 +148,37 @@ fn simulation_hash_matches_at_20_30_and_60_presentations() {
 }
 
 #[test]
+fn full_amplitude_reaches_both_extrema_at_equal_simulation_times() {
+    let glyphs = table();
+    let config = WaveFieldConfig::new(10.0, 0.0, 0.25, 0xffff_ffff).unwrap();
+    let expected = glyphs.glyphs();
+    for fps in [20, 30, 60] {
+        let mut wave = runtime(config, &glyphs, 8, 4, 60);
+        assert!(wave.frame().iter().all(|cell| *cell == expected[1].character()));
+        for frame in 0..fps * 3 {
+            wave.advance(elapsed_for_frame(frame, fps), &ApprovedSnapshots::empty())
+                .unwrap();
+            if frame + 1 == fps {
+                assert_eq!(wave.simulation_step_count(), 60);
+                assert!(wave.frame().iter().all(|cell| *cell == expected[2].character()));
+            }
+        }
+        assert_eq!(wave.simulation_step_count(), 180);
+        assert!(wave.frame().iter().all(|cell| *cell == expected[0].character()));
+    }
+}
+
+#[test]
+fn non_peak_samples_do_not_collapse_to_the_center_glyph() {
+    let glyphs = table();
+    let config = WaveFieldConfig::new(10.0, 1.0, 0.0, 0).unwrap();
+    let wave = runtime(config, &glyphs, 8, 1, 60);
+    let expected = glyphs.glyphs();
+    assert_eq!(wave.frame()[1], expected[2].character());
+    assert_eq!(wave.frame()[5], expected[0].character());
+}
+
+#[test]
 fn zero_frequency_and_amplitude_remain_finite_and_bounded() {
     let glyphs = table();
     for config in [
