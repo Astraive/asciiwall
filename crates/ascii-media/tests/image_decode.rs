@@ -430,6 +430,54 @@ fn malformed_unsupported_and_truncated_are_distinct() {
 }
 
 #[test]
+fn short_png_payload_releases_reservations_and_allows_next_decode() {
+    // Rights-cleared locally generated 1x1 RGB PNG; retain its zlib header but omit the
+    // compressed raster and remaining IDAT framing to make the short input deterministic.
+    let valid = png(1, 1, image::ColorType::Rgb8, &[10, 20, 30]);
+    let mut chunk_offset = 8;
+    let (idat_start, idat_length) = loop {
+        let length = u32::from_be_bytes([
+            valid[chunk_offset],
+            valid[chunk_offset + 1],
+            valid[chunk_offset + 2],
+            valid[chunk_offset + 3],
+        ]) as usize;
+        if &valid[chunk_offset + 4..chunk_offset + 8] == b"IDAT" {
+            break (chunk_offset + 8, length);
+        }
+        chunk_offset += 12 + length;
+    };
+    assert!(idat_length > 2);
+    let short = &valid[..idat_start + 2];
+    println!(
+        "short-png source_sha256={:x} short_sha256={:x}",
+        Sha256::digest(&valid),
+        Sha256::digest(short)
+    );
+
+    let decode_limits = limits();
+    let resources = decode_limits.resources.clone();
+    let token = CancellationToken::new();
+    let baseline = (resources.cpu_bytes_in_use(), resources.active_decodes());
+    assert!(matches!(
+        decode_image(&mut Cursor::new(short), &decode_limits, &token),
+        Err(ascii_core::Error::Malformed(_))
+    ));
+    assert_eq!(
+        (resources.cpu_bytes_in_use(), resources.active_decodes()),
+        baseline
+    );
+
+    let frame = decode_image(&mut Cursor::new(&valid), &decode_limits, &token).unwrap();
+    assert_eq!(frame.pixels(), &[10, 20, 30]);
+    drop(frame);
+    assert_eq!(
+        (resources.cpu_bytes_in_use(), resources.active_decodes()),
+        baseline
+    );
+}
+
+#[test]
 fn png_requires_a_complete_valid_iend_before_publishing() {
     // The encoder and its inputs are the same locally generated 1x1 RGB fixture as above.
     // Derive one fixture by corrupting the final IEND CRC, truncating that CRC, or appending data.
@@ -682,14 +730,17 @@ fn limits_and_ownership_cancel_and_errors_release_all_ledger_permits() {
     assert_eq!(resources.cpu_bytes_in_use(), 0);
     assert_eq!(resources.active_decodes(), 0);
 
+    let jpeg = jpeg(1, 1, &[20, 40, 60]);
     let frame = decode_image(
-        &mut Cursor::new(&bytes),
+        &mut Cursor::new(&jpeg),
         &decode_limits,
         &CancellationToken::new(),
     )
     .unwrap();
+    assert_eq!((frame.width(), frame.height()), (1, 1));
     drop(frame);
     assert_eq!(resources.cpu_bytes_in_use(), 0);
+    assert_eq!(resources.active_decodes(), 0);
 }
 
 struct BlockingInput<'a> {
@@ -831,4 +882,36 @@ fn compressed_raster_exceeding_budget_is_rejected() {
     ));
     assert_eq!(decode_limits.resources.cpu_bytes_in_use(), 0);
     assert_eq!(decode_limits.resources.active_decodes(), 0);
+}
+
+#[test]
+fn fuzz_corpus_png_and_jpeg_seeds_decode_as_still_images() {
+    let resources = DecodeResources::new(1, 16 << 20);
+    let mut decode_limits = limits();
+    decode_limits.resources = resources.clone();
+
+    for (encoded, width, height) in [
+        (
+            &include_bytes!("../../../fuzz/corpus/image_decode/repo-png-1x1")[..],
+            1,
+            1,
+        ),
+        (
+            &include_bytes!("../../../fuzz/corpus/image_decode/repo-jpeg-2x1")[..],
+            2,
+            1,
+        ),
+    ] {
+        let frame = decode_image(
+            &mut Cursor::new(encoded),
+            &decode_limits,
+            &CancellationToken::new(),
+        )
+        .expect("fuzz corpus still seed must decode through decode_image");
+        assert_eq!((frame.width(), frame.height()), (width, height));
+        assert!(resources.cpu_bytes_in_use() > 0);
+        drop(frame);
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+    }
 }
