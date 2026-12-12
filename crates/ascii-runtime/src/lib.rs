@@ -40,6 +40,7 @@ pub mod cache;
 mod queues;
 mod raster_consumer;
 pub mod storage;
+pub mod clock;
 
 pub use buffer_pool::{
     BufferPool, CompletionToken, FillLease, FrameDescriptor, FrameLease, RasterDescriptorMetadata,
