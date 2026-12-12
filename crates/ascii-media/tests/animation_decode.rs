@@ -491,6 +491,161 @@ fn update_chunk_crc(bytes: &mut [u8], chunk_start: usize) {
     bytes[crc_start..crc_start + 4].copy_from_slice(&(!crc).to_be_bytes());
 }
 
+// Source-generated PNG chunks with uncompressed zlib streams. The Adam7 pass
+// rows use filter 0 and are small enough for one DEFLATE stored block.
+fn fixture_png_chunk(encoded: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    let start = encoded.len();
+    encoded.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+    encoded.extend_from_slice(kind);
+    encoded.extend_from_slice(data);
+    encoded.extend_from_slice(&[0; 4]);
+    update_chunk_crc(encoded, start);
+}
+
+fn fixture_adam7_zlib(width: usize, height: usize, pixels: &[[u8; 4]]) -> Vec<u8> {
+    assert_eq!(pixels.len(), width * height);
+    let passes = [
+        (0, 0, 8, 8),
+        (4, 0, 8, 8),
+        (0, 4, 4, 8),
+        (2, 0, 4, 4),
+        (0, 2, 2, 4),
+        (1, 0, 2, 2),
+        (0, 1, 1, 2),
+    ];
+    let mut scanlines = Vec::new();
+    for (start_x, start_y, step_x, step_y) in passes {
+        if start_x >= width {
+            continue;
+        }
+        for y in (start_y..height).step_by(step_y) {
+            scanlines.push(0);
+            for x in (start_x..width).step_by(step_x) {
+                scanlines.extend_from_slice(&pixels[y * width + x]);
+            }
+        }
+    }
+    let len = u16::try_from(scanlines.len()).unwrap();
+    let mut zlib = vec![0x78, 0x01, 0x01];
+    zlib.extend_from_slice(&len.to_le_bytes());
+    zlib.extend_from_slice(&(!len).to_le_bytes());
+    zlib.extend_from_slice(&scanlines);
+    let (mut a, mut b) = (1_u32, 0_u32);
+    for byte in scanlines {
+        a = (a + u32::from(byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    zlib
+}
+
+fn separate_default_adam7_apng() -> Vec<u8> {
+    let mut encoded = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&3_u32.to_be_bytes());
+    ihdr.extend_from_slice(&2_u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 1]);
+    fixture_png_chunk(&mut encoded, b"IHDR", &ihdr);
+    fixture_png_chunk(&mut encoded, b"acTL", &[0, 0, 0, 2, 0, 0, 0, 1]);
+    let default = [[90, 80, 70, 255]; 6];
+    fixture_png_chunk(
+        &mut encoded,
+        b"IDAT",
+        &fixture_adam7_zlib(3, 2, &default),
+    );
+    for (sequence, x, dispose, pixels) in [
+        (0_u32, 1_u32, 2_u8, [[255, 0, 0, 255], [0, 0, 255, 255]]),
+        (2_u32, 2_u32, 0_u8, [[0, 255, 0, 255], [255, 255, 0, 255]]),
+    ] {
+        let mut control = Vec::new();
+        for value in [sequence, 1, 2, x, 0] {
+            control.extend_from_slice(&value.to_be_bytes());
+        }
+        control.extend_from_slice(&[0, 1, 0, 100, dispose, 0]);
+        fixture_png_chunk(&mut encoded, b"fcTL", &control);
+        let mut data = (sequence + 1).to_be_bytes().to_vec();
+        data.extend_from_slice(&fixture_adam7_zlib(1, 2, &pixels));
+        fixture_png_chunk(&mut encoded, b"fdAT", &data);
+    }
+    fixture_png_chunk(&mut encoded, b"IEND", &[]);
+    encoded
+}
+
+#[test]
+fn separate_default_adam7_partial_rows_compose_with_canvas_stride() {
+    let encoded = separate_default_adam7_apng();
+    println!(
+        "Adam7 separate-default APNG fixture_sha256={:x}",
+        Sha256::digest(&encoded)
+    );
+    let resources = DecodeResources::new(1, 1 << 20);
+    let animation = decode_animation(
+        &mut Cursor::new(&encoded),
+        &limits(resources.clone()),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(animation.frames().len(), 2);
+    assert_eq!(animation.loops(), AnimationLoops::Finite(1));
+    assert_eq!(animation.loop_duration(), Duration::from_millis(20));
+    assert_eq!(
+        animation.frames()[0].image().pixels(),
+        &[
+            0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0,
+        ]
+    );
+    assert_eq!(
+        animation.frames()[1].image().pixels(),
+        &[
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 255,
+            0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 255,
+        ]
+    );
+    assert_eq!(resources.cpu_bytes_in_use(), 48);
+    assert_eq!(resources.active_decodes(), 0);
+    drop(animation);
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+
+    let mut malformed = encoded.clone();
+    let control = malformed
+        .windows(4)
+        .position(|bytes| bytes == b"fcTL")
+        .unwrap();
+    malformed[control + 16..control + 20].copy_from_slice(&3_u32.to_be_bytes());
+    update_chunk_crc(&mut malformed, control - 4);
+    assert!(matches!(
+        decode_animation(
+            &mut Cursor::new(malformed),
+            &limits(resources.clone()),
+            &CancellationToken::new(),
+        ),
+        Err(Error::Malformed(MalformedReason::InvalidEncodedData))
+    ));
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+    assert_eq!(resources.active_decodes(), 0);
+
+    for declared in [1_u32, 3] {
+        let mut malformed = encoded.clone();
+        let control = malformed
+            .windows(4)
+            .position(|bytes| bytes == b"acTL")
+            .unwrap();
+        malformed[control + 4..control + 8].copy_from_slice(&declared.to_be_bytes());
+        update_chunk_crc(&mut malformed, control - 4);
+        assert!(matches!(
+            decode_animation(
+                &mut Cursor::new(malformed),
+                &limits(resources.clone()),
+                &CancellationToken::new(),
+            ),
+            Err(Error::Malformed(MalformedReason::InvalidEncodedData))
+        ));
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+    }
+}
+
 #[test]
 fn invalid_subframe_rectangle_is_rejected_without_retained_memory() {
     let resources = DecodeResources::new(1, 1 << 20);

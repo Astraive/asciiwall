@@ -150,7 +150,10 @@ These fixture checks do not imply native-codec, performance, or platform-support
 
 `ascii-media::image_capabilities()` reports still PNG and baseline/progressive JPEG plus animated
 GIF composition. APNG composition supports 8-bit samples with either a participating or separate
-default image; 16-bit APNG is disabled. GIF remains animation-only.
+default image, including Adam7 subframes. A separate default is validated but never seeds the
+animation canvas. 16-bit APNG is disabled: composition needs a 16-bit canvas and blend/disposal
+history before the documented final 8-bit rounding; rounding each subframe first changes results.
+GIF remains animation-only.
 WebP pixel-decoding variants remain disabled. The WebP classifier validates RIFF extents, chunk
 bounds, and zero padding, and returns `Unsupported(AnimatedImage)` for animation markers before any
 pixel-decoding path. WebP remains disabled because the pinned upstream `image-webp` 0.2.4 lossless

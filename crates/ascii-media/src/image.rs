@@ -190,6 +190,10 @@ fn decode_apng_snapshot(
     if frame_count > MAX_ANIMATION_FRAMES {
         return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
     }
+    // Reader::finish discards trailing frames without checking acTL's count.
+    if header.frame_controls != declared_frames {
+        return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+    }
     if let Some(reason) = header.unsupported {
         return Err(Error::Unsupported(reason));
     }
@@ -365,12 +369,22 @@ fn decode_apng_snapshot(
         if decoded.width != control.width || decoded.height != control.height {
             return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
         }
+        // png 0.18 expands Adam7 subframes into rows spaced by the IHDR canvas
+        // width, even though OutputInfo::line_size reports the subframe width.
+        let source_stride = if reader.info().interlaced {
+            usize::try_from(header.width)
+                .map_err(|_| Error::SizeOverflow)?
+                .checked_mul(source_layout.bytes_per_pixel())
+                .ok_or(Error::SizeOverflow)?
+        } else {
+            decoded.line_size
+        };
         compose_apng_subframe(
             &mut canvas,
             header.width,
             ApngSubframe {
                 source: &raw,
-                source_stride: decoded.line_size,
+                source_stride,
                 layout: source_layout,
                 rect: current_rect,
                 blend: control.blend_op,
@@ -1492,6 +1506,7 @@ struct PngHeader {
     gamma: Option<u32>,
     chromaticities: Option<[u32; 8]>,
     animation: Option<(u32, u32)>,
+    frame_controls: u32,
     unsupported: Option<UnsupportedReason>,
 }
 
@@ -1537,6 +1552,7 @@ fn inspect_png(encoded: &[u8], cancel: &CancellationToken) -> Result<PngHeader, 
         gamma: None,
         chromaticities: None,
         animation: None,
+        frame_controls: 0,
         unsupported: None,
     };
     let mut offset = PNG_SIGNATURE.len();
@@ -1738,7 +1754,13 @@ fn inspect_png(encoded: &[u8], cancel: &CancellationToken) -> Result<PngHeader, 
                 }
                 header.animation = Some((frame_count, plays));
             }
-            b"fcTL" | b"fdAT" => {}
+            b"fcTL" => {
+                header.frame_controls = header
+                    .frame_controls
+                    .checked_add(1)
+                    .ok_or(Error::SizeOverflow)?;
+            }
+            b"fdAT" => {}
             b"cICP" | b"mDCv" | b"cLLi" => {
                 header
                     .unsupported

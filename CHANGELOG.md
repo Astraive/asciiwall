@@ -25,8 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added `ascii-media` PNG/JPEG decoding with content sniffing, strict PNG/JPEG validation, normalized owned RGB/RGBA frames, EXIF orientation, explicit color-capability errors, cancellation, and operation/shared-resource preflight budgets (`[IMG-001]`).
 - Added a build-accurate `ascii-media::image_capabilities()` report for PNG/JPEG; APNG and all WebP pixel-decoding variants are disabled (`[IMG-002]`).
 - Added bounded WebP RIFF chunk/padding validation and animated-input classification without decoding pixels; disabled the pinned WebP codec because lossless meta-codes can request unbounded Huffman-group allocations (`[IMG-002]`).
-- Refined PNG capability reporting to distinguish supported 8-bit APNG from unsupported 16-bit and separate-default-image variants (`[IMG-003]`).
-- Added bounded APNG and GIF timeline composition with full-canvas frames, source-over/transparency, background/previous/preserve disposal, a 10 ms duration floor, 24-hour loop and 256-frame ceilings, finite/infinite play semantics, cancellation, and shared preview/export frame selection (`[IMG-003]`). WebP pixels/animation, 16-bit APNG, and separate-default APNG remain disabled; application/CLI preview/export is not present.
+- Refined PNG capability reporting to distinguish supported 8-bit APNG, including separate-default-image variants, from unsupported 16-bit APNG (`[IMG-003]`).
+- Added bounded APNG and GIF timeline composition with full-canvas frames, source-over/transparency, background/previous/preserve disposal, a 10 ms duration floor, 24-hour loop and 256-frame ceilings, finite/infinite play semantics, cancellation, and shared preview/export frame selection (`[IMG-003]`). WebP pixels/animation and 16-bit APNG remain disabled; application/CLI preview/export is not present.
 - Added allocation-free source-profile/range provenance to `ColorDescription`/`DecodedFrame`; unsupported profiles and ranges remain typed capability errors without ICC/HDR conversion (`[IMG-002]`).
 - Kept generic `ColorDescription::srgb()` provenance unspecified and made malformed EXIF Orientation/ExifIFD metadata fail with typed encoded-data errors instead of silent fallback (`[IMG-002]`).
 - Explicit `ascii-convert` sRGB/linear-light normalization, opaque-background compositing, alpha-preserving transparent-layer source-over, profile warnings, and typed HDR rejection ([CNV-002](docs/engine/color-and-image-processing.md)).
@@ -40,6 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Corrected the source stride for Adam7 APNG subframes, including separate-default animations, when the subframe is narrower than the canvas (`[IMG-003]`).
 - Durable publication-ledger replacement uses a same-directory overwrite rename instead of the Windows PowerShell `File.Replace` null-backup binding; a real filesystem regression runs locally and in CI.
 - Project-field schema preflight preserves singleton GraphQL argument collections instead of mistaking a valid input object for multiple arguments.
 - Preserve ISO-looking JSON text and exact protected ledger timestamp strings through repeated reads and atomic writes; the real filesystem regression now exercises lossless reloads.
