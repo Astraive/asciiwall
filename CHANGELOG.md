@@ -54,6 +54,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - [WND-002] Treat a confirmed Explorer exit during the initial probe, target discovery, or attachment as shell loss: retire active leases and use bounded recovery, without recategorizing genuine placement errors.
 - [INT-001] Bound wallpaper recovery when display enumeration keeps failing, treat attachment GPU faults as terminal, and revoke pointer consent when the observer worker faults.
 - [INT-001] Withdraw pending pointer observations at protected-session notifications and reset the desktop consent control when the observer stops on a secure or unavailable desktop.
+- [INT-001] Refuse pointer observation when Windows session notification registration fails or the WTS session is disconnected, even if Windows reports the default input desktop.
 - [COR-009] Continue cache eviction past lock-blocked entries sharing an LRU tick; test identity
   changes for every GPU uniform independently.
 - [COR-009] Reject symlink output destinations and retain dangling recovery paths; roll back

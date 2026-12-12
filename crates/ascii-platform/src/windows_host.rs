@@ -2097,6 +2097,11 @@ fn map_native(error: native::NativeError) -> WindowsHostError {
     }
 }
 
+// The observer needs the same connectivity predicate without exposing native errors.
+pub(crate) fn has_active_wts_session() -> bool {
+    matches!(native::current_session_active(), Ok(true))
+}
+
 fn query_session() -> Result<(), WindowsHostError> {
     require_active_session(
         native::current_session_active(),
