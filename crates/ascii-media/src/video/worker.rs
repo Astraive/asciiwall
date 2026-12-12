@@ -782,6 +782,121 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vp9_packet_oracle_matches_consumer_eof_reset_and_cancel() {
+        use ascii_core::{Budget, CancellationToken, Error};
+        use crate::{DecodeLimits, DecodeResources};
+        use super::super::{VideoDecodeLimits, VideoDecoder};
+        use std::io::Cursor;
+
+        // Same repository-authored two-pass fixture and provenance as video_decode.rs.
+        let bytes = include_bytes!("../../tests/fixtures/vp9_altref_superframes.ivf");
+        let metadata = header_metadata(&bytes[..FILE_HEADER], 64, 48).unwrap();
+        let mut builder = super::super::process::SnapshotBuilder::new(bytes.len()).unwrap();
+        builder.bytes().copy_from_slice(bytes);
+        let io = Io {
+            snapshot: builder.publish().unwrap(),
+            pos: Cell::new(0),
+            fault: Cell::new(None),
+            metadata,
+            max_width: 64,
+            max_height: 48,
+            probe: None,
+        };
+
+        // Drive the actual decoder one packet at a time, independently of Session.
+        // Bound every receive loop; neither packet count nor a superframe index is
+        // treated as a promise of one display frame per packet.
+        fn receive_available(
+            decoder: &mut Decoder<'_>,
+            frames: &mut Vec<(VideoFrameMetadata, Vec<u8>)>,
+            draining: bool,
+        ) -> usize {
+            let before = frames.len();
+            for _ in 0..=96 {
+                match decoder.receive().unwrap() {
+                    Received::Frame(metadata) => {
+                        let mut pixels = Vec::new();
+                        decoder.copy_frame(&mut pixels).unwrap();
+                        assert_eq!(pixels.first(), Some(&0));
+                        frames.push((metadata, pixels[1..].to_vec()));
+                    }
+                    Received::NeedInput if !draining => return frames.len() - before,
+                    Received::Eof if draining => return frames.len() - before,
+                    _ => panic!("unexpected native receive state"),
+                }
+            }
+            panic!("native receive exceeded the fixture's frame bound");
+        }
+
+        let mut native = Decoder::open(&io).unwrap();
+        let mut reference = Vec::new();
+        assert_eq!(receive_available(&mut native, &mut reference, false), 0);
+        let mut offset = FILE_HEADER;
+        let mut packet_outputs = Vec::new();
+        while let Some(packet) = record(bytes, metadata.codec, pixel_count(metadata), offset).unwrap() {
+            assert!(packet_outputs.len() < 96);
+            assert!(native.send(packet).unwrap(), "receive-before-send must make progress");
+            packet_outputs.push(receive_available(&mut native, &mut reference, false));
+            offset = packet.end;
+        }
+        assert_eq!(packet_outputs.len(), 96);
+        assert!(native.end_input().unwrap());
+        let tail = receive_available(&mut native, &mut reference, true);
+        assert!(matches!(native.receive().unwrap(), Received::Eof));
+        assert_eq!(reference.len(), 96);
+        assert_eq!(
+            reference.iter().map(|(frame, _)| frame.pts).collect::<Vec<_>>(),
+            (0..96).map(Some).collect::<Vec<_>>()
+        );
+        eprintln!("native packet output counts: {packet_outputs:?}; EOF tail: {tail}");
+        drop(native);
+        drop(io);
+
+        let limits = VideoDecodeLimits {
+            decode: DecodeLimits::new(
+                Budget::new(0, 64 * 1024 * 1024, 10_000_000),
+                DecodeResources::new(1, 64 * 1024 * 1024),
+                64, 48, bytes.len() as u64, 32 * 1024 * 1024,
+            ),
+            max_packet_bytes: 1_333,
+            max_packets: 300,
+            max_frames: 300,
+        };
+        let cancel = CancellationToken::new();
+        let mut consumer = VideoDecoder::open(&mut Cursor::new(bytes), &limits, &cancel).unwrap();
+        let compare = |frame: &crate::DecodedFrame, expected: &(VideoFrameMetadata, Vec<u8>)| {
+            assert_eq!(frame.video_metadata().unwrap(), expected.0);
+            assert_eq!(frame.pixels(), expected.1.as_slice());
+        };
+        for expected in &reference {
+            compare(&consumer.next_frame(&cancel).unwrap().unwrap(), expected);
+        }
+        assert!(consumer.next_frame(&cancel).unwrap().is_none());
+        assert!(consumer.next_frame(&cancel).unwrap().is_none());
+
+        consumer.reset(&cancel).unwrap();
+        for expected in reference.iter().take(40) {
+            compare(&consumer.next_frame(&cancel).unwrap().unwrap(), expected);
+        }
+        consumer.reset(&cancel).unwrap();
+        for expected in &reference {
+            compare(&consumer.next_frame(&cancel).unwrap().unwrap(), expected);
+        }
+        assert!(consumer.next_frame(&cancel).unwrap().is_none());
+
+        consumer.reset(&cancel).unwrap();
+        let retained = consumer.next_frame(&cancel).unwrap().unwrap();
+        compare(&retained, &reference[0]);
+        cancel.cancel();
+        assert_eq!(consumer.next_frame(&cancel).err(), Some(Error::Cancelled));
+        assert_eq!(limits.decode.resources.active_decodes(), 0);
+        assert_eq!(limits.decode.resources.cpu_bytes_in_use(), retained.pixels().len() as u64);
+        compare(&retained, &reference[0]);
+        drop(retained);
+        assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
+    }
+
+    #[test]
     fn boundary_contract_copies_padded_native_color_planes() {
         struct OwnedFrame(*mut av::AVFrame);
         impl Drop for OwnedFrame {
