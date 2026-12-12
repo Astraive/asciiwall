@@ -720,7 +720,8 @@ mod tests {
         };
         let mut decoder = Decoder::open(&io).unwrap();
         let pending = records
-            .into_iter()
+            .iter()
+            .copied()
             .find(|record| !decoder.send(*record).unwrap())
             .expect("the bounded input sequence must reach native send-side EAGAIN");
 
@@ -739,6 +740,41 @@ mod tests {
         assert!(
             decoder.send(pending).unwrap(),
             "the identical retained packet is accepted after receive progress"
+        );
+        let mut retried_pts = Vec::new();
+        loop {
+            match decoder.receive().unwrap() {
+                Received::Frame(metadata) => retried_pts.push(metadata.pts),
+                Received::NeedInput => break,
+                Received::Eof => panic!("decoder reached EOF before input drain"),
+            }
+        }
+        assert!(
+            retried_pts.contains(&Some(pending.pts)),
+            "the retried packet must produce its own PTS after acceptance"
+        );
+
+        let _reset_pending = records
+            .iter()
+            .copied()
+            .filter(|record| record.start > pending.start)
+            .find(|record| !decoder.send(*record).unwrap())
+            .expect("the bounded input sequence must reach EAGAIN again before rewind");
+        assert!(decoder.pending_packet);
+        decoder.rewind().unwrap();
+        assert!(!decoder.pending_packet);
+        assert!(decoder.send(records[0]).unwrap());
+        let mut rewound_pts = Vec::new();
+        loop {
+            match decoder.receive().unwrap() {
+                Received::Frame(metadata) => rewound_pts.push(metadata.pts),
+                Received::NeedInput => break,
+                Received::Eof => panic!("decoder reached EOF after rewind"),
+            }
+        }
+        assert!(
+            rewound_pts.contains(&Some(records[0].pts)),
+            "rewind must release the native pending packet and decode from the first record"
         );
     }
 }

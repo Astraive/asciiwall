@@ -369,7 +369,7 @@ fn assert_reaped(process: &OwnedHandle, limits: &VideoDecodeLimits) {
 }
 
 #[test]
-fn boundary_contract_cancelled_native_codec_reaps_worker() {
+fn public_decoder_cancellation_releases_resources_while_decoder_remains_alive() {
     let token = CancellationToken::new();
     let limits = limits();
     let (mut decoder, ready, process) = open_probe(&limits, &token, false);
@@ -385,7 +385,13 @@ fn boundary_contract_cancelled_native_codec_reaps_worker() {
         assert_eq!(control.join().unwrap(), (WAIT_OBJECT_0, WAIT_TIMEOUT));
         assert_eq!(result, Some(Error::Cancelled));
     });
-    assert_reaped(&process, &limits);
+    assert_eq!(wait(&process, 0), WAIT_OBJECT_0, "worker not reaped before returning");
+    assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
+    assert_eq!(
+        limits.decode.resources.active_decodes(),
+        0,
+        "VideoDecoder::run must drop its Session permit on cancellation while the public decoder remains alive"
+    );
     assert_eq!(decoder.next_frame(&CancellationToken::new()).err(), Some(Error::Cancelled));
 }
 
