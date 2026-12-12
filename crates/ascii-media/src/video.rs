@@ -33,6 +33,9 @@ mod native;
 mod process;
 mod worker;
 
+#[cfg(test)]
+mod tests;
+
 #[doc(hidden)]
 pub use worker::run_worker as __run_worker;
 
@@ -168,6 +171,15 @@ impl VideoDecoder {
         limits: &VideoDecodeLimits,
         cancel: &CancellationToken,
     ) -> Result<Self, Error> {
+        Self::open_with(input, limits, cancel, process::Worker::launch)
+    }
+
+    fn open_with(
+        input: &mut dyn ReadSeek,
+        limits: &VideoDecodeLimits,
+        cancel: &CancellationToken,
+        launch: impl FnOnce(&process::Snapshot, usize) -> Result<process::Worker, Error>,
+    ) -> Result<Self, Error> {
         check_cancel(cancel)?;
         let decode = &limits.decode;
         if decode.max_width == 0
@@ -184,7 +196,7 @@ impl VideoDecoder {
         let mut work_left = decode.budget.max_work_units();
         let inspected = IvpInput::snapshot(input, limits, &mut work_left, cancel)?;
         let metadata = inspected.metadata;
-        let native = Native::open(inspected, limits, cancel)?;
+        let native = Native::open(inspected, limits, cancel, launch)?;
         cancel.commit_if_not_cancelled(|| Self {
             metadata,
             state: Ok(Session {

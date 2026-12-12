@@ -1,12 +1,11 @@
 use std::{
-    fs::File,
-    io::Write,
     mem::{size_of, zeroed},
     os::windows::{
         ffi::OsStrExt,
         fs::MetadataExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
+    path::Path,
     ptr::{self, NonNull},
     slice,
 };
@@ -14,13 +13,13 @@ use std::{
 use ascii_core::{CancellationToken, Error};
 use windows_sys::Win32::{
     Foundation::{
-        DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_IO_PENDING, GENERIC_WRITE, GetLastError,
+        DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, GetLastError,
         HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG},
     Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE,
-        FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_INBOUND, ReadFile,
+        FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND, ReadFile, WriteFile,
     },
     System::{
         IO::{CancelIoEx, CreateIoCompletionPort, GetOverlappedResult, GetQueuedCompletionStatus, OVERLAPPED},
@@ -35,7 +34,7 @@ use windows_sys::Win32::{
             CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS,
             MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile,
         },
-        Pipes::{CreateNamedPipeW, CreatePipe, PIPE_REJECT_REMOTE_CLIENTS},
+        Pipes::{CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS},
         SystemInformation::{GetSystemInfo, SYSTEM_INFO},
         SystemServices::{JOB_OBJECT_MSG_JOB_MEMORY_LIMIT, JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT},
         Threading::{
@@ -179,12 +178,12 @@ impl Snapshot {
 
 pub(super) struct Worker {
     // Keeping the process handle lets us wait until all private allocations are gone.
-    job: OwnedHandle,
+    job: Option<OwnedHandle>,
     process: OwnedHandle,
     events: OwnedHandle,
-    input: File,
+    input: OwnedHandle,
     output: OwnedHandle,
-    output_event: OwnedHandle,
+    io_event: OwnedHandle,
 }
 
 impl Worker {
@@ -198,18 +197,47 @@ impl Worker {
                 return Err(UNAVAILABLE);
             }
         }
-        let exe: Vec<_> = worker.as_os_str().encode_wide().chain([0]).collect();
+        Self::start(&worker, snapshot, memory_limit, #[cfg(test)] None)
+    }
+
+    #[cfg(test)]
+    pub(super) fn launch_probe(
+        snapshot: &Snapshot,
+        memory_limit: usize,
+        ready: &OwnedHandle,
+        deny_commit: bool,
+    ) -> Result<(Self, OwnedHandle), Error> {
+        let exe = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
+        let worker = Self::start(&exe, snapshot, memory_limit, Some((ready, deny_commit)))?;
+        let process = duplicate(&worker.process, 0, false, DUPLICATE_SAME_ACCESS)?;
+        Ok((worker, process))
+    }
+
+    fn start(
+        executable: &Path,
+        snapshot: &Snapshot,
+        memory_limit: usize,
+        #[cfg(test)] probe: Option<(&OwnedHandle, bool)>,
+    ) -> Result<Self, Error> {
+        let dir = executable.parent().ok_or(UNAVAILABLE)?;
+        let exe: Vec<_> = executable.as_os_str().encode_wide().chain([0]).collect();
         let cwd: Vec<_> = dir.as_os_str().encode_wide().chain([0]).collect();
-        let (child_in, parent_in) = request_pipe()?;
-        let (parent_out, child_out) = reply_pipe()?;
+        let (parent_in, child_in) = worker_pipe(PIPE_ACCESS_OUTBOUND, GENERIC_READ)?;
+        let (parent_out, child_out) = worker_pipe(PIPE_ACCESS_INBOUND, GENERIC_WRITE)?;
         let inherited = duplicate(&snapshot.mapping, FILE_MAP_READ, true, 0)?;
         let command_line = format!("{WORKER_EXE} {} {}", raw(&inherited) as usize, snapshot.view.len);
+        #[cfg(test)]
+        let command_line = if probe.is_some() {
+            "ascii-media-unit-test --ignored --exact video::tests::codec_probe_child".into()
+        } else {
+            command_line
+        };
         let mut command: Vec<_> = command_line.encode_utf16().chain([0]).collect();
 
         // SAFETY: all calls use valid local buffers and OS-owned handles created here; only
         // the declared read-only section and child pipe ends can be inherited by this worker.
         unsafe {
-            let output_event = own(CreateEventW(ptr::null(), 1, 0, ptr::null()))?;
+            let io_event = own(CreateEventW(ptr::null(), 1, 0, ptr::null()))?;
             let job = own(CreateJobObjectW(ptr::null(), ptr::null()))?;
             let events = own(CreateIoCompletionPort(INVALID_HANDLE_VALUE, ptr::null_mut(), 0, 1))?;
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
@@ -231,9 +259,27 @@ impl Worker {
                 return Err(UNAVAILABLE);
             }
             let mut handles = [raw(&child_in), raw(&child_out), raw(&inherited)];
+            #[cfg(test)]
+            let extra = probe.map(|(ready, deny_commit)| {
+                // Keep libtest stdout and stderr separate from the raw worker reply pipe.
+                let nul = std::fs::OpenOptions::new().write(true).open("NUL").map_err(|_| UNAVAILABLE)?;
+                let nul = duplicate(&nul.into(), 0, true, DUPLICATE_SAME_ACCESS)?;
+                let ready = duplicate(ready, 0, true, DUPLICATE_SAME_ACCESS)?;
+                Ok::<_, Error>((nul, ready, deny_commit))
+            }).transpose()?;
+            #[cfg(test)]
+            let mut probe_handles = [ptr::null_mut(); 5];
             let mut jobs = [raw(&job)];
             let mut attrs = Attributes::new()?;
+            #[cfg(not(test))]
             attrs.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, &mut handles)?;
+            #[cfg(test)]
+            if let Some((nul, ready, _)) = &extra {
+                probe_handles.copy_from_slice(&[handles[0], handles[1], handles[2], raw(nul), raw(ready)]);
+                attrs.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, &mut probe_handles)?;
+            } else {
+                attrs.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, &mut handles)?;
+            }
             attrs.set(PROC_THREAD_ATTRIBUTE_JOB_LIST as usize, &mut jobs)?;
             let mut startup: STARTUPINFOEXW = zeroed();
             startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -243,12 +289,28 @@ impl Worker {
             // A valid inherited handle that cannot be written avoids a console and keeps
             // diagnostic output out of the binary reply channel.
             startup.StartupInfo.hStdError = raw(&child_in);
+            let mut empty_environment = [0u16; 2];
+            let environment = empty_environment.as_mut_ptr();
+            #[cfg(test)]
+            let mut probe_environment;
+            #[cfg(test)]
+            let environment = if let Some((nul, ready, deny_commit)) = &extra {
+                startup.StartupInfo.hStdOutput = raw(nul);
+                startup.StartupInfo.hStdError = raw(nul);
+                probe_environment = format!(
+                    "ASCII_MEDIA_CODEC_PROBE={} {} {} {} {}\0\0",
+                    raw(&inherited) as usize, snapshot.view.len, raw(&child_out) as usize,
+                    raw(ready) as usize, if *deny_commit { memory_limit } else { 0 },
+                ).encode_utf16().collect::<Vec<_>>();
+                probe_environment.as_mut_ptr()
+            } else {
+                environment
+            };
             startup.lpAttributeList = attrs.list();
             let mut process: PROCESS_INFORMATION = zeroed();
-            let mut empty_environment = [0u16; 2];
             if CreateProcessW(exe.as_ptr(), command.as_mut_ptr(), ptr::null(), ptr::null(), 1,
                 CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-                empty_environment.as_mut_ptr().cast(), cwd.as_ptr(), &startup.StartupInfo,
+                environment.cast(), cwd.as_ptr(), &startup.StartupInfo,
                 &mut process) == 0
             {
                 return Err(UNAVAILABLE);
@@ -256,23 +318,34 @@ impl Worker {
             // Success guarantees a process and primary thread handle owned by the caller.
             let process_handle = OwnedHandle::from_raw_handle(process.hProcess);
             drop(OwnedHandle::from_raw_handle(process.hThread));
-            Ok(Self { job, process: process_handle, events, input: parent_in.into(), output: parent_out, output_event })
+            Ok(Self { job: Some(job), process: process_handle, events, input: parent_in, output: parent_out, io_event })
         }
     }
 
-    pub(super) fn request(&mut self, request: &[u8], cancel: &CancellationToken) -> Result<(), Error> {
-        check_cancel(cancel)?;
-        // Requests are shorter than the pipe buffer. There is exactly one request in flight;
-        // the child consumed the previous request before sending its fully read reply.
+    pub(super) fn request(&mut self, mut request: &[u8], cancel: &CancellationToken) -> Result<(), Error> {
+        let pipe = raw(&self.input);
         debug_assert!(request.len() <= PIPE_BYTES as usize);
-        self.input.write_all(request).map_err(|_| self.failure())?;
+        while !request.is_empty() {
+            let sent = self.transfer(pipe, cancel, |overlapped| {
+                // SAFETY: transfer drains the operation before this borrowed slice is released.
+                unsafe { WriteFile(pipe, request.as_ptr(), request.len() as u32, ptr::null_mut(), overlapped) }
+            })?;
+            if sent == 0 {
+                return Err(self.failure());
+            }
+            request = &request[sent..];
+        }
         check_cancel(cancel)
     }
 
     pub(super) fn read(&mut self, mut output: &mut [u8], cancel: &CancellationToken) -> Result<(), Error> {
+        let pipe = raw(&self.output);
         while !output.is_empty() {
-            check_cancel(cancel)?;
-            let received = self.read_one(output, cancel)?;
+            let requested = output.len().min(PIPE_BYTES as usize) as u32;
+            let received = self.transfer(pipe, cancel, |overlapped| {
+                // SAFETY: the output region stays exclusively borrowed through completion.
+                unsafe { ReadFile(pipe, output.as_mut_ptr(), requested, ptr::null_mut(), overlapped) }
+            })?;
             if received == 0 {
                 return Err(self.failure());
             }
@@ -281,15 +354,21 @@ impl Worker {
         check_cancel(cancel)
     }
 
-    fn read_one(&self, output: &mut [u8], cancel: &CancellationToken) -> Result<usize, Error> {
-        let requested = output.len().min(PIPE_BYTES as usize) as u32;
-        // SAFETY: the OVERLAPPED, event and output slice stay live and immobile until
+    // One operation at a time owns the event and its borrowed I/O buffer.
+    fn transfer(
+        &mut self,
+        pipe: HANDLE,
+        cancel: &CancellationToken,
+        start: impl FnOnce(*mut OVERLAPPED) -> i32,
+    ) -> Result<usize, Error> {
+        check_cancel(cancel)?;
+        // SAFETY: the OVERLAPPED, event and the caller's slice stay live and immobile until
         // completion, including on the cancellation and wait-error paths below.
         unsafe {
             let mut overlapped: OVERLAPPED = zeroed();
-            overlapped.hEvent = raw(&self.output_event);
+            overlapped.hEvent = raw(&self.io_event);
             if ResetEvent(overlapped.hEvent) == 0 { return Err(UNAVAILABLE); }
-            if ReadFile(raw(&self.output), output.as_mut_ptr(), requested, ptr::null_mut(), &mut overlapped) == 0 {
+            if start(&mut overlapped) == 0 {
                 if GetLastError() != ERROR_IO_PENDING { return Err(self.failure()); }
                 loop {
                     let wait = WaitForSingleObject(overlapped.hEvent, 5);
@@ -297,21 +376,36 @@ impl Worker {
                         break;
                     }
                     if wait != WAIT_TIMEOUT || cancel.is_cancelled() {
-                        CancelIoEx(raw(&self.output), &overlapped);
+                        CancelIoEx(pipe, &overlapped);
+                        self.terminate();
                         let mut discarded = 0;
-                        // A cancel request alone does not relinquish the OVERLAPPED or buffer.
-                        GetOverlappedResult(raw(&self.output), &overlapped, &mut discarded, 1);
+                        // A cancel request alone does not release the OVERLAPPED or buffer.
+                        // Closing the job also shuts down the private pipe's only peer.
+                        GetOverlappedResult(pipe, &overlapped, &mut discarded, 1);
                         check_cancel(cancel)?;
                         return Err(UNAVAILABLE);
                     }
                 }
             }
-            let mut received = 0;
-            if GetOverlappedResult(raw(&self.output), &overlapped, &mut received, 0) == 0 {
+            let mut count = 0;
+            if GetOverlappedResult(pipe, &overlapped, &mut count, 0) == 0 {
                 return Err(self.failure());
             }
             check_cancel(cancel)?;
-            Ok(received as usize)
+            Ok(count as usize)
+        }
+    }
+
+    fn terminate(&mut self) {
+        if let Some(job) = self.job.take() {
+            // SAFETY: both handles were obtained on atomic job launch. No child or other
+            // owner holds a copy of the job handle. Kill-on-close precedes any reap wait.
+            unsafe {
+                if TerminateJobObject(raw(&job), 1) == 0 {
+                    windows_sys::Win32::System::Threading::TerminateProcess(raw(&self.process), 1);
+                }
+            }
+            drop(job);
         }
     }
 
@@ -334,17 +428,10 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // SAFETY: these handles were obtained on an atomic job launch; terminate before waiting
-        // so this also reaps a worker blocked in a codec call or writing a large response.
-        unsafe {
-            if TerminateJobObject(raw(&self.job), 1) != 0 {
-                WaitForSingleObject(raw(&self.process), u32::MAX);
-            } else {
-                // Kill-on-close also protects against failure to terminate or parent death.
-                windows_sys::Win32::System::Threading::TerminateProcess(raw(&self.process), 1);
-                WaitForSingleObject(raw(&self.process), u32::MAX);
-            }
-        }
+        self.terminate();
+        // SAFETY: the retained process handle remains valid after job termination. Keep
+        // the worker's ledger permits alive until its private allocations are gone.
+        unsafe { WaitForSingleObject(raw(&self.process), u32::MAX) };
     }
 }
 
@@ -387,19 +474,7 @@ impl Drop for Attributes {
     }
 }
 
-fn request_pipe() -> Result<(OwnedHandle, OwnedHandle), Error> {
-    let mut read = ptr::null_mut();
-    let mut write = ptr::null_mut();
-    // SAFETY: both output slots live through the call. With null attributes neither side inherits.
-    if unsafe { CreatePipe(&mut read, &mut write, ptr::null(), PIPE_BYTES) } == 0 {
-        return Err(UNAVAILABLE);
-    }
-    let read = own(read)?;
-    let write = own(write)?;
-    Ok((duplicate(&read, 0, true, DUPLICATE_SAME_ACCESS)?, write))
-}
-
-fn reply_pipe() -> Result<(OwnedHandle, OwnedHandle), Error> {
+fn worker_pipe(access: u32, client_access: u32) -> Result<(OwnedHandle, OwnedHandle), Error> {
     let mut nonce = [0u8; 16];
     // SAFETY: this is a stack buffer of the exact advertised size.
     if unsafe { BCryptGenRandom(ptr::null_mut(), nonce.as_mut_ptr(), nonce.len() as u32,
@@ -411,21 +486,31 @@ fn reply_pipe() -> Result<(OwnedHandle, OwnedHandle), Error> {
     // SAFETY: fresh, local single-instance pipe. The sole connected client is opened before
     // any handle inheritance. A conflicting connection makes this launch fail closed.
     unsafe {
-        let read = own(CreateNamedPipeW(wide.as_ptr(),
-            PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_REJECT_REMOTE_CLIENTS, 1, 0, PIPE_BYTES, 0, ptr::null()))?;
-        let write = own(CreateFileW(wide.as_ptr(), GENERIC_WRITE, 0, ptr::null(),
+        let (out, input) = if access == PIPE_ACCESS_INBOUND { (0, PIPE_BYTES) } else { (PIPE_BYTES, 0) };
+        let parent = own(CreateNamedPipeW(wide.as_ptr(),
+            access | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_REJECT_REMOTE_CLIENTS, 1, out, input, 0, ptr::null()))?;
+        let child = own(CreateFileW(wide.as_ptr(), client_access, 0, ptr::null(),
             OPEN_EXISTING, 0, ptr::null_mut()))?;
-        Ok((read, duplicate(&write, 0, true, DUPLICATE_SAME_ACCESS)?))
+        Ok((parent, duplicate(&child, 0, true, DUPLICATE_SAME_ACCESS)?))
     }
 }
 
 fn duplicate(source: &OwnedHandle, access: u32, inherit: bool, options: u32) -> Result<OwnedHandle, Error> {
+    duplicate_raw(raw(source), access, inherit, options)
+}
+
+#[cfg(test)]
+pub(super) fn duplicate_probe_handle(source: usize) -> Result<OwnedHandle, Error> {
+    duplicate_raw(source as HANDLE, 0, false, DUPLICATE_SAME_ACCESS)
+}
+
+fn duplicate_raw(source: HANDLE, access: u32, inherit: bool, options: u32) -> Result<OwnedHandle, Error> {
     let mut duplicate = ptr::null_mut();
-    // SAFETY: source is live and only this code owns the returned duplicated handle.
+    // SAFETY: the OS validates the source; only this code owns the returned duplicate.
     unsafe {
         let this_process = GetCurrentProcess();
-        if DuplicateHandle(this_process, raw(source), this_process, &mut duplicate, access,
+        if DuplicateHandle(this_process, source, this_process, &mut duplicate, access,
             i32::from(inherit), options) == 0 {
             return Err(UNAVAILABLE);
         }

@@ -9,7 +9,7 @@ use super::{
     INVALID_DATA, RASTER_LIMIT, VideoColorMatrix, VideoColorRange, VideoDecodeLimits,
     VideoFrameMetadata, VideoSourceColor, VideoStreamMetadata, charge, check_cancel,
     input::{IvpInput, Record, output_bytes, pixel_count, zeroed},
-    process::{CONTROL_BYTES, MIN_WORKER_BYTES, UNAVAILABLE, Worker, page_bytes},
+    process::{CONTROL_BYTES, MIN_WORKER_BYTES, Snapshot, UNAVAILABLE, Worker, page_bytes},
 };
 
 pub(super) const RECEIVE: u8 = 1;
@@ -37,12 +37,13 @@ impl Native {
         input: IvpInput,
         limits: &VideoDecodeLimits,
         cancel: &CancellationToken,
+        launch: impl FnOnce(&Snapshot, usize) -> Result<Worker, Error>,
     ) -> Result<Self, Error> {
         check_cancel(cancel)?;
         let cap = worker_bytes(limits)?;
         let permit = limits.decode.resources.try_reserve_memory(cap)?;
         let memory_limit = usize::try_from(cap - CONTROL_BYTES).map_err(|_| Error::SizeOverflow)?;
-        let mut worker = Worker::launch(&input.snapshot, memory_limit)?;
+        let mut worker = launch(&input.snapshot, memory_limit)?;
         let mut init = [0; INIT_LEN];
         init[..4].copy_from_slice(b"AV01");
         init[4..8].copy_from_slice(&limits.decode.max_width.to_le_bytes());

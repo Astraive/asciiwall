@@ -4,7 +4,9 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Cursor, Read, Seek, SeekFrom, Write},
     path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use ascii_core::{Budget, BudgetKind, CancellationToken, Error, MalformedReason, RasterOrientation, UnsupportedReason};
@@ -238,8 +240,28 @@ fn boundary_contract_reports_malformed_and_unsupported_without_frames() {
 fn boundary_contract_cancelled_ingestion_releases_the_job() {
     let token = CancellationToken::new();
     let limits = limits(WORKER_BYTES * 2);
-    let mut source = CancelDuringRead { inner: Cursor::new(fixture(VideoCodec::Vp8)), token: &token };
-    assert_eq!(VideoDecoder::open(&mut source, &limits, &token).err(), Some(Error::Cancelled));
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let (finished_tx, finished_rx) = mpsc::channel();
+    thread::scope(|scope| {
+        let cancel = &token;
+        let limits = &limits;
+        scope.spawn(move || {
+            let mut source = BlockedRead {
+                inner: Cursor::new(fixture(VideoCodec::Vp8)),
+                gate: Some((entered_tx, release_rx)),
+            };
+            let result = VideoDecoder::open(&mut source, limits, cancel).err();
+            finished_tx.send(result).unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        token.cancel();
+        assert_eq!(finished_rx.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(limits.decode.resources.active_decodes(), 1);
+        assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 4096);
+        release_tx.send(()).unwrap();
+        assert_eq!(finished_rx.recv_timeout(Duration::from_secs(10)).unwrap(), Some(Error::Cancelled));
+    });
     assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
     assert_eq!(limits.decode.resources.active_decodes(), 0);
     let fresh = CancellationToken::new();
@@ -249,18 +271,24 @@ fn boundary_contract_cancelled_ingestion_releases_the_job() {
     assert_eq!(limits.decode.resources.active_decodes(), 0);
 }
 
-struct CancelDuringRead<'a> {
+struct BlockedRead {
     inner: Cursor<Vec<u8>>,
-    token: &'a CancellationToken,
+    gate: Option<(Sender<()>, Receiver<()>)>,
 }
 
-impl Read for CancelDuringRead<'_> {
+impl Read for BlockedRead {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        if self.inner.position() >= 32 { self.token.cancel(); }
+        if self.inner.position() >= 32 {
+            if let Some((entered, release)) = self.gate.take() {
+                entered.send(()).unwrap();
+                release.recv_timeout(Duration::from_secs(10))
+                    .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))?;
+            }
+        }
         self.inner.read(bytes)
     }
 }
-impl Seek for CancelDuringRead<'_> {
+impl Seek for BlockedRead {
     fn seek(&mut self, seek: SeekFrom) -> io::Result<u64> { self.inner.seek(seek) }
 }
 

@@ -53,9 +53,16 @@ unsafe fn run() -> Result<(), Error> {
     }
     // SAFETY: the worker launcher supplies an immutable, inherited section handle.
     let snapshot = unsafe { inherited_snapshot(handle, len) }?;
+    run_session(snapshot, io::stdin().lock(), io::stdout().lock(), #[cfg(test)] None)
+}
+
+pub(super) fn run_session(
+    snapshot: Snapshot,
+    mut input: impl Read,
+    mut output: impl Write,
+    #[cfg(test)] probe: Option<super::tests::CodecProbe>,
+) -> Result<(), Error> {
     let bytes = snapshot.bytes();
-    let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
     let mut init = [0; INIT_LEN];
     input.read_exact(&mut init).map_err(|_| UNAVAILABLE)?;
     if &init[..4] != b"AV01" {
@@ -64,7 +71,11 @@ unsafe fn run() -> Result<(), Error> {
     let max_width = u32::from_le_bytes(init[4..8].try_into().map_err(|_| UNAVAILABLE)?);
     let max_height = u32::from_le_bytes(init[8..12].try_into().map_err(|_| UNAVAILABLE)?);
     let metadata = header_metadata(&bytes[..FILE_HEADER], max_width, max_height)?;
-    let io = Io { snapshot, pos: Cell::new(0), fault: Cell::new(None), metadata, max_width, max_height };
+    let io = Io {
+        snapshot, pos: Cell::new(0), fault: Cell::new(None), metadata, max_width, max_height,
+        #[cfg(test)]
+        probe,
+    };
     let mut decoder = Decoder::open(&io)?;
     write(&mut output, &[0])?;
     output.flush().map_err(|_| UNAVAILABLE)?;
@@ -125,6 +136,8 @@ struct Io {
     metadata: VideoStreamMetadata,
     max_width: u32,
     max_height: u32,
+    #[cfg(test)]
+    probe: Option<super::tests::CodecProbe>,
 }
 
 impl Io {
@@ -461,6 +474,13 @@ unsafe extern "C" fn get_buffer(context: *mut av::AVCodecContext, frame: *mut av
     if let Err(error) = unsafe { io.dimensions((*frame).width, (*frame).height) } {
         io.fail(error);
         return BAD_DATA;
+    }
+    #[cfg(test)]
+    if let Some(probe) = &io.probe {
+        if let Err(error) = probe.enter() {
+            io.fail(error);
+            return av::AVERROR(libc::ENOMEM);
+        }
     }
     unsafe { av::avcodec_default_get_buffer2(context, frame, flags) }
 }

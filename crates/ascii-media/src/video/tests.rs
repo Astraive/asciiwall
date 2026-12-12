@@ -1,0 +1,193 @@
+use std::{
+    fs::File,
+    io::{self, Cursor, Write},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr, thread,
+};
+
+use ascii_core::{Budget, CancellationToken, Error};
+use windows_sys::Win32::{
+    Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::{
+        Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree},
+        Threading::{CreateEventW, GetCurrentProcess, SetEvent, WaitForSingleObject},
+    },
+};
+
+use crate::{DecodeLimits, DecodeResources};
+
+use super::{
+    RASTER_LIMIT, VideoDecodeLimits, VideoDecoder,
+    native::encode_error,
+    process::{UNAVAILABLE, Worker, duplicate_probe_handle, inherited_snapshot, page_bytes},
+    worker::run_session,
+};
+
+const WORKER_BYTES: u64 = 32 * 1024 * 1024;
+const TIMEOUT_MS: u32 = 10_000;
+
+fn fixture() -> Cursor<Vec<u8>> {
+    // First keyframe of the synthetic monochrome VP8 IVF fixture in tests/video_decode.rs.
+    let encoded = b"b002009d012a12000a003e6d2c9145a422a19804004006c4b480003d900000fefb9cc000";
+    let mut bytes = Vec::from(b"DKIF\0\0\x20\0VP80\x12\0\x0a\0\x30\x75\0\0\xe9\x03\0\0\x01\0\0\0\0\0\0\0".as_slice());
+    bytes.extend_from_slice(&((encoded.len() / 2) as u32).to_le_bytes());
+    bytes.extend_from_slice(&3u64.to_le_bytes());
+    bytes.extend(encoded.chunks_exact(2).map(|pair| {
+        u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()
+    }));
+    Cursor::new(bytes)
+}
+
+fn limits() -> VideoDecodeLimits {
+    VideoDecodeLimits {
+        decode: DecodeLimits::new(
+            Budget::new(0, WORKER_BYTES * 2, 100_000),
+            DecodeResources::new(1, WORKER_BYTES * 2),
+            128, 128, 10_000, WORKER_BYTES,
+        ),
+        max_packet_bytes: 1_000,
+        max_packets: 20,
+        max_frames: 20,
+    }
+}
+
+fn open_probe(
+    limits: &VideoDecodeLimits,
+    token: &CancellationToken,
+    deny_commit: bool,
+) -> (VideoDecoder, OwnedHandle, OwnedHandle) {
+    // SAFETY: an unnamed manual-reset event created solely for this test.
+    let ready = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+    assert!(!ready.is_null());
+    let ready = unsafe { OwnedHandle::from_raw_handle(ready) };
+    let mut process = None;
+    let decoder = VideoDecoder::open_with(&mut fixture(), limits, token, |snapshot, cap| {
+        let (worker, handle) = Worker::launch_probe(snapshot, cap, &ready, deny_commit)?;
+        process = Some(handle);
+        Ok(worker)
+    }).unwrap();
+    (decoder, ready, process.unwrap())
+}
+
+fn wait(handle: &OwnedHandle, milliseconds: u32) -> u32 {
+    // SAFETY: the owned event or process stays open for the duration of the wait.
+    unsafe { WaitForSingleObject(handle.as_raw_handle(), milliseconds) }
+}
+
+fn assert_reaped(process: &OwnedHandle, limits: &VideoDecodeLimits) {
+    assert_eq!(wait(process, 0), WAIT_OBJECT_0, "worker not reaped before returning");
+    assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
+    assert_eq!(limits.decode.resources.active_decodes(), 0);
+}
+
+#[test]
+fn boundary_contract_cancelled_native_codec_reaps_worker() {
+    let token = CancellationToken::new();
+    let limits = limits();
+    let (mut decoder, ready, process) = open_probe(&limits, &token, false);
+    assert_eq!(wait(&process, 0), WAIT_TIMEOUT);
+    thread::scope(|scope| {
+        let control = scope.spawn(|| {
+            let entered = wait(&ready, TIMEOUT_MS);
+            let live = wait(&process, 0);
+            token.cancel(); // Also wake the test if the codec callback was never entered.
+            (entered, live)
+        });
+        let result = decoder.next_frame(&token).err();
+        assert_eq!(control.join().unwrap(), (WAIT_OBJECT_0, WAIT_TIMEOUT));
+        assert_eq!(result, Some(Error::Cancelled));
+    });
+    assert_reaped(&process, &limits);
+    assert_eq!(decoder.next_frame(&CancellationToken::new()).err(), Some(Error::Cancelled));
+}
+
+#[test]
+fn boundary_contract_private_job_commit_denial_reaps_worker() {
+    let result = private_job_commit_denial();
+    eprintln!("Private job commit denial reported as {result:?}");
+}
+
+#[test]
+#[ignore = "hard-limit completion packets are best-effort; run for positive Windows host evidence"]
+fn observe_private_job_limit_packet() {
+    assert_eq!(private_job_commit_denial(), RASTER_LIMIT,
+        "Windows did not report an observable private job limit event");
+}
+
+fn private_job_commit_denial() -> Error {
+    let token = CancellationToken::new();
+    let limits = limits();
+    let (mut decoder, denied, process) = open_probe(&limits, &token, true);
+    // The probe sends generic AllocationFailed, not RasterBytes. The only way for that
+    // response to be promoted is a real hard-memory message on the private job port.
+    let result = decoder.next_frame(&token).err();
+    assert_eq!(wait(&denied, 0), WAIT_OBJECT_0, "codec did not observe a kernel commit denial");
+    assert_reaped(&process, &limits);
+    let error = result.expect("commit denial returned a successful decode result");
+    assert!(matches!(error, Error::AllocationFailed | RASTER_LIMIT), "unexpected commit denial outcome: {error:?}");
+    assert_eq!(decoder.next_frame(&token).err(), Some(error));
+    let (decoder, _, process) = open_probe(&limits, &token, false);
+    drop(decoder);
+    assert_reaped(&process, &limits);
+    error
+}
+
+pub(super) struct CodecProbe {
+    ready: OwnedHandle,
+    cap: usize,
+}
+
+impl CodecProbe {
+    pub(super) fn enter(&self) -> Result<(), Error> {
+        // This is called synchronously by FFmpeg while its first frame allocation is in flight.
+        if self.cap == 0 {
+            // SAFETY: only the test-owned event is signaled. Waiting on our own process
+            // holds this callback until the parent terminates and reaps the private job.
+            unsafe {
+                if SetEvent(self.ready.as_raw_handle()) != 0 {
+                    WaitForSingleObject(GetCurrentProcess(), u32::MAX);
+                }
+            }
+            return Err(UNAVAILABLE);
+        }
+
+        let page = page_bytes(1)? as usize;
+        // SAFETY: reserve private address space owned only by this helper. The cap is
+        // larger than one page and page-aligned; we never dereference the reservation.
+        unsafe {
+            let base = VirtualAlloc(ptr::null(), self.cap, MEM_RESERVE, PAGE_READWRITE);
+            if base.is_null() {
+                return Err(UNAVAILABLE);
+            }
+            // The child has already committed private memory. Committing the whole cap
+            // must fail, while committing just one page at the same address must work.
+            let denied = VirtualAlloc(base, self.cap, MEM_COMMIT, PAGE_READWRITE).is_null();
+            let can_commit = denied && !VirtualAlloc(base, page, MEM_COMMIT, PAGE_READWRITE).is_null();
+            let released = VirtualFree(base, 0, MEM_RELEASE) != 0;
+            if can_commit && released && SetEvent(self.ready.as_raw_handle()) != 0 {
+                return Err(Error::AllocationFailed);
+            }
+        }
+        Err(UNAVAILABLE)
+    }
+}
+
+#[test]
+#[ignore = "launched by the test-owned capped worker process"]
+fn codec_probe_child() {
+    let args = std::env::var("ASCII_MEDIA_CODEC_PROBE").unwrap();
+    let mut args = args.split_ascii_whitespace().map(|arg| arg.parse::<usize>().unwrap());
+    let handle = args.next().unwrap();
+    let len = args.next().unwrap();
+    let mut output = File::from(duplicate_probe_handle(args.next().unwrap()).unwrap());
+    let ready = duplicate_probe_handle(args.next().unwrap()).unwrap();
+    let cap = args.next().unwrap();
+    assert!(args.next().is_none());
+    // SAFETY: the test launcher supplies its immutable read-only snapshot and the private job.
+    let snapshot = unsafe { inherited_snapshot(handle, len) }.unwrap();
+    let probe = CodecProbe { ready, cap };
+    if let Err(error) = run_session(snapshot, io::stdin().lock(), &mut output, Some(probe)) {
+        output.write_all(&[encode_error(error)]).unwrap();
+        output.flush().unwrap();
+    }
+}
