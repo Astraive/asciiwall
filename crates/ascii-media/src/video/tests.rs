@@ -16,7 +16,7 @@ use windows_sys::Win32::{
 use crate::{DecodeLimits, DecodeResources};
 
 use super::{
-    BackpressureState, INVALID_DATA, RASTER_LIMIT, VideoDecodeLimits, VideoDecoder,
+    BackpressureState, INVALID_DATA, Phase, RASTER_LIMIT, VideoDecodeLimits, VideoDecoder,
     native::encode_error,
     process::{UNAVAILABLE, Worker, connect_to_parent, page_bytes, receive_probe, receive_snapshot},
     worker::run_session,
@@ -46,6 +46,27 @@ fn drain_eagain_and_reset_clear_progress_requirement() {
     state.on_send(false);
     state.reset();
     assert_eq!(state.on_receive(false), Ok(()));
+}
+
+#[test]
+fn draining_after_backpressure_finishes_the_pending_packet() {
+    let mut phase = Phase::Reading;
+    let mut backpressure = BackpressureState::default();
+
+    backpressure.on_send(false);
+    assert_eq!(backpressure.on_receive(true), Ok(()));
+
+    phase.request_drain(true);
+    assert_eq!(phase, Phase::EndPendingPacket);
+    phase.packet_accepted();
+    assert_eq!(phase, Phase::EndInput);
+}
+
+#[test]
+fn draining_without_a_pending_packet_starts_eof_drain() {
+    let mut phase = Phase::Reading;
+    phase.request_drain(false);
+    assert_eq!(phase, Phase::EndInput);
 }
 
 const WORKER_BYTES: u64 = 32 * 1024 * 1024;

@@ -184,12 +184,31 @@ impl BackpressureState {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
     Reading,
+    EndPendingPacket,
     EndInput,
     Draining,
     Eof,
+}
+
+impl Phase {
+    fn request_drain(&mut self, has_pending_packet: bool) {
+        if *self == Self::Reading {
+            *self = if has_pending_packet {
+                Self::EndPendingPacket
+            } else {
+                Self::EndInput
+            };
+        }
+    }
+
+    fn packet_accepted(&mut self) {
+        if *self == Self::EndPendingPacket {
+            *self = Self::EndInput;
+        }
+    }
 }
 
 impl VideoDecoder {
@@ -256,13 +275,11 @@ impl VideoDecoder {
         self.run(cancel, |session| session.next(cancel))
     }
 
-    /// Stops feeding packets and returns a buffered displayable frame, if any.
+    /// Stops reading new packets and completes any send already rejected for backpressure.
     /// Repeat until `Ok(None)`. Demuxing stays stopped until [`Self::seek`] or [`Self::reset`].
     pub fn drain(&mut self, cancel: &CancellationToken) -> Result<Option<DecodedFrame>, Error> {
         self.run(cancel, |session| {
-            if session.phase == Phase::Reading {
-                session.phase = Phase::EndInput;
-            }
+            session.phase.request_drain(session.pending_record.is_some());
             session.seek_target = None;
             session.next(cancel)
         })
@@ -336,7 +353,10 @@ impl Session {
                     return Err(INVALID_DATA);
                 }
             }
-            if self.phase == Phase::Reading {
+            if self.phase == Phase::Reading || self.phase == Phase::EndPendingPacket {
+                if self.phase == Phase::EndPendingPacket && self.pending_record.is_none() {
+                    return Err(INVALID_DATA);
+                }
                 let record = match self.pending_record {
                     Some(record) => record,
                     None => {
@@ -355,6 +375,7 @@ impl Session {
                 if accepted {
                     self.packet_offset = record.end;
                     self.pending_record = None;
+                    self.phase.packet_accepted();
                 }
                 continue;
             }
