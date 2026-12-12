@@ -527,6 +527,42 @@ fn invalid_font_path_batch_preserves_existing_configuration() {
 }
 
 #[test]
+fn grid_font_settings_enforce_consumer_boundaries() {
+    let registry = Registry::new(ascii_config::grid_font_descriptors().unwrap()).unwrap();
+    let cases = [
+        ("grid.columns", SettingValue::Integer(32), SettingValue::Integer(1024), SettingValue::Integer(31)),
+        ("grid.rows", SettingValue::Integer(0), SettingValue::Integer(1024), SettingValue::Integer(1025)),
+        ("grid.cell-aspect", number(0.0), number(4.0), number(4.1)),
+        ("grid.fit", SettingValue::text("contain"), SettingValue::text("stretch"), SettingValue::text("invalid")),
+        ("grid.anchor-x", number(0.0), number(1.0), number(-0.1)),
+        ("grid.anchor-y", number(0.0), number(1.0), number(1.1)),
+        ("grid.padding-cells", SettingValue::Integer(0), SettingValue::Integer(64), SettingValue::Integer(65)),
+        ("font.face", SettingValue::text("builtin-mono"), SettingValue::text("package-font"), SettingValue::text("C:\\font.ttf")),
+        ("font.pixel-size", SettingValue::Integer(6), SettingValue::Integer(128), SettingValue::Integer(5)),
+        ("font.line-spacing", number(0.5), number(3.0), number(3.1)),
+        ("font.letter-spacing", number(-2.0), number(8.0), number(-2.1)),
+        ("font.antialias", SettingValue::Boolean(false), SettingValue::Boolean(true), SettingValue::text("true")),
+        ("charset.mode", SettingValue::text("ascii"), SettingValue::text("braille"), SettingValue::text("invalid")),
+        ("charset.custom", SettingValue::text("#"), SettingValue::text("██"), SettingValue::text("\n")),
+        ("charset.invert", SettingValue::Boolean(false), SettingValue::Boolean(true), SettingValue::Integer(1)),
+    ];
+
+    for (name, first, second, invalid) in cases {
+        let setting_key = key(name);
+        for valid in [first, second] {
+            let mut layers = SettingLayers::default();
+            layers.set(SettingSource::Package, setting_key.clone(), valid.clone());
+            let settings = resolve_settings(&registry, &layers, &Constraints::default())
+                .unwrap_or_else(|error| panic!("{name}: valid request rejected: {error}"));
+            assert_eq!(settings.get(&setting_key).unwrap().requested(), &valid, "{name}");
+        }
+        let mut layers = SettingLayers::default();
+        layers.set(SettingSource::Package, setting_key, invalid);
+        assert!(resolve_settings(&registry, &layers, &Constraints::default()).is_err(), "{name}");
+    }
+}
+
+#[test]
 fn concurrent_same_revision_writes_commit_exactly_once() {
     let directory = TestDirectory::new();
     let controller = Arc::new(SettingsController::open(directory.config(), registry()).unwrap());
