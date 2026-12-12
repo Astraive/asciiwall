@@ -557,6 +557,29 @@ pub struct QualityPatches {
 }
 
 impl QualityPatches {
+    // Include both backing allocations and the inline owner, as in sampling preflight.
+    pub(crate) fn retained_storage_bytes(&self) -> Result<u64, Error> {
+        Self::storage_bytes(
+            u64::try_from(self.luminance.capacity()).map_err(|_| Error::SizeOverflow)?,
+            u64::try_from(self.descriptors.capacity()).map_err(|_| Error::SizeOverflow)?,
+        )
+    }
+
+    fn storage_bytes(value_count: u64, descriptor_count: u64) -> Result<u64, Error> {
+        let values = value_count
+            .checked_mul(size_of::<f32>() as u64)
+            .ok_or(Error::SizeOverflow)?;
+        let descriptors = descriptor_count
+            .checked_mul(size_of::<PatchDescriptors>() as u64)
+            .ok_or(Error::SizeOverflow)?;
+        let _values_layout = isize::try_from(values).map_err(|_| Error::SizeOverflow)?;
+        let _descriptors_layout = isize::try_from(descriptors).map_err(|_| Error::SizeOverflow)?;
+        values
+            .checked_add(descriptors)
+            .and_then(|bytes| bytes.checked_add(size_of::<Self>() as u64))
+            .ok_or(Error::SizeOverflow)
+    }
+
     /// Returns the common patch dimensions.
     #[must_use]
     pub const fn dimensions(&self) -> PatchDimensions {
@@ -605,6 +628,9 @@ impl QualityPatches {
         luminance
             .try_reserve_exact(patch_value_count)
             .map_err(|_| Error::AllocationFailed)?;
+        if luminance.capacity() != patch_value_count {
+            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+        }
         if cancellation.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -612,6 +638,9 @@ impl QualityPatches {
         descriptors
             .try_reserve_exact(cell_count)
             .map_err(|_| Error::AllocationFailed)?;
+        if descriptors.capacity() != cell_count {
+            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+        }
         for index in 0..patch_value_count {
             if index.is_multiple_of(PATCH_INITIALIZATION_CANCEL_INTERVAL)
                 && cancellation.is_cancelled()
@@ -1566,21 +1595,7 @@ pub(crate) fn prepare_sampling(
         )
         .ok_or(Error::SizeOverflow)?;
     let retained_patch_bytes = if patch_dimensions.is_some() {
-        let values = sample_count
-            .checked_mul(u64::try_from(size_of::<f32>()).map_err(|_| Error::SizeOverflow)?)
-            .ok_or(Error::SizeOverflow)?;
-        let _values_allocation_layout = isize::try_from(values).map_err(|_| Error::SizeOverflow)?;
-        let descriptors = cell_count
-            .checked_mul(
-                u64::try_from(size_of::<PatchDescriptors>()).map_err(|_| Error::SizeOverflow)?,
-            )
-            .ok_or(Error::SizeOverflow)?;
-        let _descriptor_allocation_layout =
-            isize::try_from(descriptors).map_err(|_| Error::SizeOverflow)?;
-        values
-            .checked_add(descriptors)
-            .and_then(|bytes| bytes.checked_add(u64::try_from(size_of::<QualityPatches>()).ok()?))
-            .ok_or(Error::SizeOverflow)?
+        QualityPatches::storage_bytes(sample_count, cell_count)?
     } else {
         0
     };

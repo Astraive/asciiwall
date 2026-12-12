@@ -89,6 +89,11 @@ Color fitting compares each glyph using its own mask and resolved colors. For ro
 
 Palette storage, source sampling, candidate fitting, and frame construction are preflighted against checked operation budgets; cancellation or a failed limit publishes no partial frame. Fixed palettes are capped at 4,096 colors, gradients at 128 stops, and one color-fit patch at 65,536 samples, with lower effective limits where the work budget requires them. A detailed conversion retains the palette kind and cache identity, selected strategy, and—when using ANSI palettes—a notice that names in the xterm table do not determine actual terminal appearance.
 
+The color-fit regression pins its synthetic configuration and shared font-fixture source. The
+source SHA-256 for `crates/ascii-convert/tests/support/synthetic_font.rs` is
+`b77dc05dea837a4abcc03f20d6412290640d22a7885daf8a1783d7da5ab8476b`; the source pin covers
+fixture provenance, not generated-font behavior.
+
 The frame stores explicit resolved sRGBA8 foreground and background colors. `ascii-render`'s
 `Renderer::write_png` uses those colors and the glyph masks in the normal render passes, not the
 source image. It renders one pixel per glyph-mask sample into an owned offscreen sRGB RGBA8
