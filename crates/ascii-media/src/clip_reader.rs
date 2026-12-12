@@ -1,8 +1,10 @@
 //! Bounded reader for the draft ASCII clip v1 container.
 use crate::clip::{
-    ClipGlyphTable, ClipGlyphTableError, MAX_CLIP_GLYPH_COUNT, parse_clip_glyph_table,
+    ClipGlyphTable, ClipGlyphTableError, MAX_CLIP_GLYPH_COUNT, parse_clip_glyph_table_with_poll,
 };
 use crate::resources::{DecodeResources, MemoryPermit, exact_vec};
+use ascii_core::CancellationToken;
+use std::sync::Arc;
 use std::fmt;
 
 const HEADER_LEN: usize = 64;
@@ -28,6 +30,8 @@ pub struct ClipReadLimits {
     pub max_input_bytes: u64,
     /// Share this ledger with other clip parses and image decodes in the same job.
     pub resources: DecodeResources,
+    /// Cancellation may be requested from another thread while parsing.
+    pub cancellation: Arc<CancellationToken>,
 }
 
 impl Default for ClipReadLimits {
@@ -38,6 +42,7 @@ impl Default for ClipReadLimits {
             max_working_bytes: 128 * 1024 * 1024,
             max_input_bytes: 128 * 1024 * 1024,
             resources: DecodeResources::new(u32::MAX, 128 * 1024 * 1024),
+            cancellation: Arc::new(CancellationToken::new()),
         }
     }
 }
@@ -209,6 +214,8 @@ pub enum ClipReadError {
     InputLimitExceeded { bytes: u64, maximum: u64 },
     /// The shared ledger cannot admit the complete working set.
     SharedBudgetExceeded,
+    /// Parsing was cancelled before a complete clip was published.
+    Cancelled,
     AllocationFailed,
 }
 
@@ -299,6 +306,7 @@ impl fmt::Display for ClipReadError {
                 "ASCII clip input size {bytes} exceeds limit {maximum}"
             ),
             Self::SharedBudgetExceeded => formatter.write_str("shared ASCII clip budget exceeded"),
+            Self::Cancelled => formatter.write_str("ASCII clip parsing cancelled"),
             Self::AllocationFailed => {
                 formatter.write_str("could not allocate bounded ASCII clip data")
             }
@@ -359,6 +367,26 @@ pub fn parse_ascii_clip_with_limits(
     bytes: &[u8],
     limits: &ClipReadLimits,
 ) -> Result<AsciiClip, ClipReadError> {
+    parse_ascii_clip_with_poll(bytes, limits, &mut |_| {
+        if limits.cancellation.is_cancelled() {
+            Err(ClipReadError::Cancelled)
+        } else {
+            Ok(())
+        }
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ParsePhase {
+    Header, Glyph, Index, Checksum, Sort, Validate, Decode, Publish,
+}
+
+fn parse_ascii_clip_with_poll(
+    bytes: &[u8],
+    limits: &ClipReadLimits,
+    poll: &mut impl FnMut(ParsePhase) -> Result<(), ClipReadError>,
+) -> Result<AsciiClip, ClipReadError> {
+    poll(ParsePhase::Header)?;
     let input_bytes = u64::try_from(bytes.len()).map_err(|_| ClipReadError::AllocationFailed)?;
     if input_bytes > limits.max_input_bytes {
         return Err(ClipReadError::InputLimitExceeded {
@@ -460,7 +488,7 @@ pub fn parse_ascii_clip_with_limits(
         });
     }
 
-    let table_end = glyph_table_end(bytes, glyph_offset, glyph_count)?;
+    let table_end = glyph_table_end(bytes, glyph_offset, glyph_count, poll)?;
     let header_range = (0usize, HEADER_LEN);
     let table_range = (glyph_offset, table_end);
     let index_range = (index_offset, index_end);
@@ -529,15 +557,24 @@ pub fn parse_ascii_clip_with_limits(
     let mut scratch_permit = limits.resources.try_reserve_memory(working_bytes)
         .map_err(|_| ClipReadError::SharedBudgetExceeded)?;
     let output_permit = scratch_permit.split(retained_bytes);
-    let glyph_table = parse_clip_glyph_table(&bytes[glyph_offset..table_end], glyph_count)
-        .map_err(ClipReadError::InvalidGlyphTable)?;
+    poll(ParsePhase::Glyph)?;
+    let glyph_table = parse_clip_glyph_table_with_poll(
+        &bytes[glyph_offset..table_end], glyph_count,
+        &mut || poll(ParsePhase::Glyph).map_err(|_| ClipGlyphTableError::Cancelled),
+    ).map_err(|error| match error {
+        ClipGlyphTableError::Cancelled => ClipReadError::Cancelled,
+        other => ClipReadError::InvalidGlyphTable(other),
+    })?;
 
     let frame_capacity =
         usize::try_from(frame_count).map_err(|_| ClipReadError::AllocationFailed)?;
+    poll(ParsePhase::Index)?;
     let mut entries = exact_vec(frame_capacity).map_err(|_| ClipReadError::AllocationFailed)?;
+    poll(ParsePhase::Index)?;
     let mut payload_ranges = exact_vec(frame_capacity).map_err(|_| ClipReadError::AllocationFailed)?;
     let mut previous_pts = None;
     for index in 0..frame_count {
+        poll(ParsePhase::Index)?;
         let start = index_offset + index as usize * FRAME_INDEX_ENTRY_LEN;
         let entry = &bytes[start..start + FRAME_INDEX_ENTRY_LEN];
         let pts = i64::from_le_bytes(entry[0..8].try_into().expect("fixed-size field"));
@@ -597,7 +634,7 @@ pub fn parse_ascii_clip_with_limits(
         {
             return Err(invalid(ClipFrameError::PayloadOverlap));
         }
-        let actual_checksum = crc32(&bytes[payload_offset..payload_end]);
+        let actual_checksum = crc32(&bytes[payload_offset..payload_end], poll)?;
         if actual_checksum != checksum {
             return Err(invalid(ClipFrameError::ChecksumMismatch {
                 expected: checksum,
@@ -607,12 +644,17 @@ pub fn parse_ascii_clip_with_limits(
         payload_ranges.push(payload_range);
         entries.push((pts, duration, payload_offset));
     }
-    payload_ranges.sort_unstable_by_key(|range| range.0);
-    if payload_ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
-        return Err(ClipReadError::OverlappingSections {
-            first: "frame payload",
-            second: "another frame payload",
-        });
+    sort_ranges(&mut payload_ranges, poll)?;
+    for (index, pair) in payload_ranges.windows(2).enumerate() {
+        if index % 128 == 0 {
+            poll(ParsePhase::Sort)?;
+        }
+        if pair[0].1 > pair[1].0 {
+            return Err(ClipReadError::OverlappingSections {
+                first: "frame payload",
+                second: "another frame payload",
+            });
+        }
     }
 
     let frames = validate_then_decode(
@@ -620,12 +662,18 @@ pub fn parse_ascii_clip_with_limits(
         &entries,
         raw_length as usize,
         glyph_table.glyphs().len(),
-        |entries| {
+        poll,
+        |entries, poll| {
+            poll(ParsePhase::Decode)?;
             let mut frames = exact_vec(frame_capacity).map_err(|_| ClipReadError::AllocationFailed)?;
             for &(pts_us, duration_us, payload_offset) in entries {
+                poll(ParsePhase::Decode)?;
                 let payload = &bytes[payload_offset..payload_offset + raw_length as usize];
                 let mut cells = exact_vec(cell_count as usize).map_err(|_| ClipReadError::AllocationFailed)?;
-                for chunk in payload.as_chunks::<CELL_LEN>().0 {
+                for (index, chunk) in payload.as_chunks::<CELL_LEN>().0.iter().enumerate() {
+                    if index % 128 == 0 {
+                        poll(ParsePhase::Decode)?;
+                    }
                     let glyph_index =
                         u32::from_le_bytes(chunk[0..4].try_into().expect("fixed-size field"));
                     cells.push(ClipCell {
@@ -643,13 +691,16 @@ pub fn parse_ascii_clip_with_limits(
             Ok(frames)
         },
     )?;
-    Ok(AsciiClip {
+    let clip = AsciiClip {
         columns,
         rows,
         glyphs: glyph_table,
         frames,
         _memory_permit: output_permit,
-    })
+    };
+    poll(ParsePhase::Publish)?;
+    limits.cancellation.commit_if_not_cancelled(|| clip)
+        .map_err(|_| ClipReadError::Cancelled)
 }
 
 // Keeping validation and decoding as separate phases prevents any decoded-output
@@ -659,11 +710,16 @@ fn validate_then_decode<T>(
     entries: &[(i64, u64, usize)],
     raw_length: usize,
     glyph_count: usize,
-    decode: impl FnOnce(&[(i64, u64, usize)]) -> Result<T, ClipReadError>,
+    poll: &mut impl FnMut(ParsePhase) -> Result<(), ClipReadError>,
+    decode: impl FnOnce(&[(i64, u64, usize)], &mut dyn FnMut(ParsePhase) -> Result<(), ClipReadError>) -> Result<T, ClipReadError>,
 ) -> Result<T, ClipReadError> {
     for (index, &(_, _, payload_offset)) in entries.iter().enumerate() {
+        poll(ParsePhase::Validate)?;
         let payload = &bytes[payload_offset..payload_offset + raw_length];
         for (cell, chunk) in payload.as_chunks::<CELL_LEN>().0.iter().enumerate() {
+            if cell % 128 == 0 {
+                poll(ParsePhase::Validate)?;
+            }
             let glyph_index = u32::from_le_bytes(chunk[0..4].try_into().expect("fixed-size field"));
             if glyph_index as usize >= glyph_count {
                 return Err(ClipReadError::InvalidFrame {
@@ -676,7 +732,7 @@ fn validate_then_decode<T>(
             }
         }
     }
-    decode(entries)
+    decode(entries, poll)
 }
 
 #[cfg(test)]
@@ -689,7 +745,7 @@ mod validation_tests {
         payloads[CELL_LEN..CELL_LEN + 4].copy_from_slice(&1u32.to_le_bytes());
         let entries = [(0, 1, 0), (1, 1, CELL_LEN)];
         let mut decode_called = false;
-        let result = validate_then_decode(&payloads, &entries, CELL_LEN, 1, |_| {
+        let result = validate_then_decode(&payloads, &entries, CELL_LEN, 1, &mut |_| Ok(()), |_, _| {
             decode_called = true;
             Ok(())
         });
@@ -705,16 +761,94 @@ mod validation_tests {
         );
         assert!(!decode_called);
         payloads[CELL_LEN..CELL_LEN + 4].copy_from_slice(&0u32.to_le_bytes());
-        validate_then_decode(&payloads, &entries, CELL_LEN, 1, |_| {
+        validate_then_decode(&payloads, &entries, CELL_LEN, 1, &mut |_| Ok(()), |_, _| {
             decode_called = true;
             Ok(())
         })
         .unwrap();
         assert!(decode_called);
     }
+
+    fn wide_clip() -> Vec<u8> {
+        let glyph_offset = HEADER_LEN;
+        let index_offset = glyph_offset + 3;
+        let payload_offset = index_offset + FRAME_INDEX_ENTRY_LEN;
+        let payload_len = 512 * CELL_LEN;
+        let mut bytes = vec![0; payload_offset + payload_len];
+        bytes[..8].copy_from_slice(b"ASCIICL1");
+        bytes[8..10].copy_from_slice(&1u16.to_le_bytes());
+        bytes[12..16].copy_from_slice(&(HEADER_LEN as u32).to_le_bytes());
+        bytes[16..20].copy_from_slice(&512u32.to_le_bytes());
+        bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+        bytes[24..28].copy_from_slice(&1u32.to_le_bytes());
+        bytes[28..32].copy_from_slice(&1u32.to_le_bytes());
+        bytes[32..36].copy_from_slice(&1_000_000u32.to_le_bytes());
+        bytes[36..44].copy_from_slice(&1u64.to_le_bytes());
+        bytes[44..52].copy_from_slice(&(glyph_offset as u64).to_le_bytes());
+        bytes[52..60].copy_from_slice(&(index_offset as u64).to_le_bytes());
+        bytes[glyph_offset..index_offset].copy_from_slice(&[1, 0, b'A']);
+        bytes[index_offset + 8..index_offset + 16].copy_from_slice(&1u64.to_le_bytes());
+        bytes[index_offset + 16..index_offset + 24].copy_from_slice(&(payload_offset as u64).to_le_bytes());
+        bytes[index_offset + 24..index_offset + 28].copy_from_slice(&(payload_len as u32).to_le_bytes());
+        bytes[index_offset + 28..index_offset + 32].copy_from_slice(&(payload_len as u32).to_le_bytes());
+        let checksum = crc32(&bytes[payload_offset..], &mut |_| Ok(())).unwrap();
+        bytes[index_offset + 36..index_offset + 40].copy_from_slice(&checksum.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn cancellation_during_checksum_validation_and_decoding_releases_the_job() {
+        let bytes = wide_clip();
+        for (target, cancel_at) in [
+            (ParsePhase::Glyph, 2),
+            (ParsePhase::Index, 2),
+            (ParsePhase::Checksum, 2),
+            (ParsePhase::Validate, 3),
+            (ParsePhase::Decode, 4),
+            (ParsePhase::Publish, 1),
+        ] {
+            let mut limits = ClipReadLimits::default();
+            let mut visits = 0;
+            let result = parse_ascii_clip_with_poll(&bytes, &limits, &mut |phase| {
+                if phase == target {
+                    visits += 1;
+                    if visits == cancel_at {
+                        assert!(limits.resources.cpu_bytes_in_use() > 0);
+                        limits.cancellation.cancel();
+                    }
+                }
+                if limits.cancellation.is_cancelled() {
+                    Err(ClipReadError::Cancelled)
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(result, Err(ClipReadError::Cancelled));
+            assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
+            assert_eq!(parse_ascii_clip_with_limits(&bytes, &limits), Err(ClipReadError::Cancelled));
+            limits.cancellation = Arc::new(CancellationToken::new());
+            let clip = parse_ascii_clip_with_limits(&bytes, &limits).unwrap();
+            assert_eq!(clip.frames()[0].cells().len(), 512);
+            assert!(limits.resources.cpu_bytes_in_use() > 0);
+            drop(clip);
+            assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
+        }
+    }
+
+    #[test]
+    fn range_sort_checks_cancellation_and_sorts_without_extra_storage() {
+        let mut ranges = [(8, 9), (1, 2), (5, 6), (3, 4), (0, 1)];
+        let mut visits = 0;
+        assert_eq!(sort_ranges(&mut ranges, &mut |_| {
+            visits += 1;
+            if visits == 3 { Err(ClipReadError::Cancelled) } else { Ok(()) }
+        }), Err(ClipReadError::Cancelled));
+        sort_ranges(&mut ranges, &mut |_| Ok(())).unwrap();
+        assert!(ranges.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+    }
 }
 
-fn glyph_table_end(bytes: &[u8], offset: usize, count: u32) -> Result<usize, ClipReadError> {
+fn glyph_table_end(bytes: &[u8], offset: usize, count: u32, poll: &mut impl FnMut(ParsePhase) -> Result<(), ClipReadError>) -> Result<usize, ClipReadError> {
     if offset < HEADER_LEN || offset > bytes.len() {
         return Err(ClipReadError::InvalidOffset {
             section: "glyph table",
@@ -723,6 +857,9 @@ fn glyph_table_end(bytes: &[u8], offset: usize, count: u32) -> Result<usize, Cli
     }
     let mut cursor = offset;
     for index in 0..count {
+        if index % 128 == 0 {
+            poll(ParsePhase::Glyph)?;
+        }
         let available = bytes.len().saturating_sub(cursor);
         if available < 2 {
             return Err(ClipReadError::InvalidGlyphTable(
@@ -749,6 +886,38 @@ fn glyph_table_end(bytes: &[u8], offset: usize, count: u32) -> Result<usize, Cli
         cursor += usize::from(length);
     }
     Ok(cursor)
+}
+
+// In-place heapsort bounds work between cancellation checks without allocating scratch.
+fn sort_ranges(
+    ranges: &mut [(usize, usize)],
+    poll: &mut impl FnMut(ParsePhase) -> Result<(), ClipReadError>,
+) -> Result<(), ClipReadError> {
+    fn sift(ranges: &mut [(usize, usize)], mut root: usize, end: usize) {
+        while root < end / 2 {
+            let mut child = root * 2 + 1;
+            if child + 1 < end && ranges[child].0 < ranges[child + 1].0 {
+                child += 1;
+            }
+            if ranges[root].0 >= ranges[child].0 {
+                break;
+            }
+            ranges.swap(root, child);
+            root = child;
+        }
+    }
+
+    for root in (0..ranges.len() / 2).rev() {
+        poll(ParsePhase::Sort)?;
+        let len = ranges.len();
+        sift(ranges, root, len);
+    }
+    for end in (1..ranges.len()).rev() {
+        poll(ParsePhase::Sort)?;
+        ranges.swap(0, end);
+        sift(ranges, 0, end);
+    }
+    Ok(())
 }
 
 fn usize_offset(offset: u64, section: &'static str) -> Result<usize, ClipReadError> {
@@ -779,14 +948,17 @@ fn u64_at(bytes: &[u8], offset: usize) -> u64 {
     )
 }
 
-fn crc32(bytes: &[u8]) -> u32 {
+fn crc32(bytes: &[u8], poll: &mut impl FnMut(ParsePhase) -> Result<(), ClipReadError>) -> Result<u32, ClipReadError> {
     let mut crc = !0u32;
-    for byte in bytes {
+    for (index, byte) in bytes.iter().enumerate() {
+        if index % 1024 == 0 {
+            poll(ParsePhase::Checksum)?;
+        }
         crc ^= u32::from(*byte);
         for _ in 0..8 {
             let mask = 0u32.wrapping_sub(crc & 1);
             crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
         }
     }
-    !crc
+    Ok(!crc)
 }

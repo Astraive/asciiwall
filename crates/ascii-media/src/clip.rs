@@ -45,6 +45,8 @@ pub enum ClipGlyphTableError {
     CountMismatch { declared: u32, actual: u32 },
     /// The bounded output table could not reserve its required storage.
     AllocationFailed,
+    /// Parsing was cancelled by the enclosing clip reader.
+    Cancelled,
 }
 
 impl fmt::Display for ClipGlyphTableError {
@@ -91,6 +93,7 @@ impl fmt::Display for ClipGlyphTableError {
                 "clip glyph table declares {declared} entries but contains {actual}"
             ),
             Self::AllocationFailed => formatter.write_str("could not allocate clip glyph table"),
+            Self::Cancelled => formatter.write_str("clip glyph parsing cancelled"),
         }
     }
 }
@@ -108,6 +111,15 @@ pub fn parse_clip_glyph_table(
     bytes: &[u8],
     declared_count: u32,
 ) -> Result<ClipGlyphTable, ClipGlyphTableError> {
+    parse_clip_glyph_table_with_poll(bytes, declared_count, &mut || Ok(()))
+}
+
+pub(crate) fn parse_clip_glyph_table_with_poll(
+    bytes: &[u8],
+    declared_count: u32,
+    poll: &mut impl FnMut() -> Result<(), ClipGlyphTableError>,
+) -> Result<ClipGlyphTable, ClipGlyphTableError> {
+    poll()?;
     if declared_count > MAX_CLIP_GLYPH_COUNT {
         return Err(ClipGlyphTableError::GlyphCountLimitExceeded {
             count: declared_count,
@@ -122,6 +134,9 @@ pub fn parse_clip_glyph_table(
     let mut offset = 0;
     let mut parsed_count = 0;
     while offset < bytes.len() {
+        if parsed_count % 128 == 0 {
+            poll()?;
+        }
         if parsed_count == MAX_CLIP_GLYPH_COUNT {
             return Err(ClipGlyphTableError::GlyphCountLimitExceeded {
                 count: MAX_CLIP_GLYPH_COUNT + 1,

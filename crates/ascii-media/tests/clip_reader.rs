@@ -390,3 +390,57 @@ fn malformed_input_rolls_back_and_borrowed_input_is_not_charged() {
     drop(parse_ascii_clip_with_limits(&bytes, &limits).unwrap());
     assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
 }
+
+#[test]
+fn image_and_clip_share_retained_capacity_in_both_directions() {
+    use ascii_core::{Budget, BudgetKind, CancellationToken, Error};
+    use ascii_media::{DecodeLimits, decode_image};
+    use image::ImageEncoder;
+    use std::io::Cursor;
+
+    let cell_count = 81_920usize;
+    let mut bytes = valid_clip();
+    bytes.resize(PAYLOAD_OFFSET + cell_count * 12, 0);
+    bytes[PAYLOAD_OFFSET..].fill(0);
+    bytes[16..20].copy_from_slice(&(cell_count as u32).to_le_bytes());
+    let payload_len = (cell_count * 12) as u32;
+    bytes[INDEX_OFFSET + 24..INDEX_OFFSET + 28].copy_from_slice(&payload_len.to_le_bytes());
+    bytes[INDEX_OFFSET + 28..INDEX_OFFSET + 32].copy_from_slice(&payload_len.to_le_bytes());
+    let checksum = crc32(&bytes[PAYLOAD_OFFSET..]);
+    bytes[INDEX_OFFSET + 36..INDEX_OFFSET + 40].copy_from_slice(&checksum.to_le_bytes());
+
+    let working = (2 * std::mem::size_of::<char>()
+        + std::mem::size_of::<ClipFrame>()
+        + cell_count * std::mem::size_of::<ClipCell>()
+        + std::mem::size_of::<(i64, u64, usize)>()
+        + std::mem::size_of::<(usize, usize)>()) as u64;
+    let resources = DecodeResources::new(1, working);
+    let clip_limits = ClipReadLimits {
+        resources: resources.clone(),
+        ..ClipReadLimits::default()
+    };
+    let image_limits = DecodeLimits::new(
+        Budget::new(1 << 20, 1 << 20, 1 << 20),
+        resources.clone(), 1024, 1024, 1 << 20, 1 << 20,
+    );
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&[10, 20, 30], 1, 1, image::ColorType::Rgb8.into())
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let frame = decode_image(&mut Cursor::new(&png), &image_limits, &cancel).unwrap();
+    assert_eq!(frame.pixels(), &[10, 20, 30]);
+    assert_eq!(resources.cpu_bytes_in_use(), 3);
+    assert!(matches!(parse_ascii_clip_with_limits(&bytes, &clip_limits), Err(ClipReadError::SharedBudgetExceeded)));
+    drop(frame);
+    let clip = parse_ascii_clip_with_limits(&bytes, &clip_limits).unwrap();
+    assert_eq!(clip.frames()[0].cells().len(), cell_count);
+    assert!(matches!(
+        decode_image(&mut Cursor::new(&png), &image_limits, &cancel),
+        Err(Error::BudgetExceeded(BudgetKind::RasterBytes))
+    ));
+    drop(clip);
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+    drop(decode_image(&mut Cursor::new(&png), &image_limits, &cancel).unwrap());
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+}

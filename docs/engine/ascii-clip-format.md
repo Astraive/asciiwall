@@ -42,6 +42,8 @@ The portable reader currently accepts only `codec=0` complete frames with zero f
 
 For uncompressed clips, the reader checks CRCs, region overlap and every frame's glyph references before allocating any decoded frame or cell vectors. Glyph-table and index scratch allocations still occur during validation, after whole-job admission.
 
+The limits carry a shared `CancellationToken`. Cancellation is checked during glyph and index processing, CRC calculation, range sorting, glyph-reference validation and cell decoding, and before output publication. Checks occur at most 1024 CRC bytes or 128 cells/glyph entries apart; an individual allocator call is not interruptible. Cancellation drops partial storage and its reservations. A fresh token is required for a subsequent operation.
+
 The hand-authored `clip_conformance` golden uses a 1×1 uncompressed frame and contains no external assets. Its SHA-256 and frame settings are recorded alongside its literal bytes. Its tests and the existing reader and glyph tests are conformance candidates, not evidence that the draft is stable; broader cross-platform test evidence remains outstanding.
 
 ## Seeking and export
