@@ -1,3 +1,5 @@
+#Requires -Version 7.0
+
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
@@ -8,6 +10,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 Set-StrictMode -Version Latest
  Import-Module (Join-Path $PSScriptRoot 'DumpbinImports.psm1') -Force
 
@@ -72,11 +75,9 @@ if ($archiveHash -ne $archiveSha256) { throw "Cached LLVM archive SHA-256 mismat
      $libclangFile = Join-Path $stagingRoot 'bin\libclang.dll'
      $dumpbinOutput = & $dumpbin '/DEPENDENTS' $libclangFile 2>&1
      if ($LASTEXITCODE -ne 0) { throw "Pinned dumpbin could not inspect libclang.dll imports ($LASTEXITCODE)." }
-     $libclangDependencies = @(Get-DumpbinDependencies -OutputLines $dumpbinOutput | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique)
+     $libclangDependencies = @(Get-DumpbinDependencies -OutputLines $dumpbinOutput)
      $expectedSystemDependencies = @('advapi32.dll', 'kernel32.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll', 'shell32.dll', 'version.dll')
-     if (Compare-Object @($expectedSystemDependencies | Sort-Object) $libclangDependencies) {
-         throw "Pinned libclang.dll dependency closure differs from the reviewed Windows-system set. Found: $($libclangDependencies -join ', ')"
-     }
+     Assert-DumpbinAllowedImports -Actual $libclangDependencies -Allowed $expectedSystemDependencies
      foreach ($dependency in $libclangDependencies) {
          if (-not (Test-Path -LiteralPath (Join-Path ([Environment]::SystemDirectory) $dependency) -PathType Leaf)) {
              throw "libclang.dll imports an unavailable Windows system DLL: $dependency"

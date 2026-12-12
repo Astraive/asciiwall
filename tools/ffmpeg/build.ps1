@@ -1,3 +1,5 @@
+#Requires -Version 7.0
+
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
@@ -10,15 +12,16 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 Set-StrictMode -Version Latest
 
 $tag = 'n9.1'
 $commit = '74e4393595cf2b5857f0da925c4e0dd74ea306e5'
 $sourceArchiveSha256 = '1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433'
-$signerFingerprint = 'FCF986EA15E6E293A5644F10B4322F04D67658D8'
+$signerFingerprint = 'DD1EC9E8DE085C629B3E1846B18E8928B3948D64'
 $sourceUrl = 'https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz'
 $gitUrl = 'https://git.ffmpeg.org/ffmpeg.git'
-$publicKeyUrl = 'https://ffmpeg.org/ffmpeg-devel.asc'
+$publicKeyUrl = 'https://ffmpeg.org/git-tag-key.asc'
  Import-Module (Join-Path $PSScriptRoot 'GpgStatus.psm1') -Force
  Import-Module (Join-Path $PSScriptRoot 'DumpbinImports.psm1') -Force
 
@@ -141,7 +144,7 @@ if ($archiveHash -ne $sourceArchiveSha256) { throw "Cached FFmpeg source archive
 $keyHome = Join-Path $BuildRoot 'gnupg'
 $tagSource = Join-Path $BuildRoot 'tag-source'
 New-Item -ItemType Directory -Path $keyHome, $tagSource | Out-Null
-$keyFile = Join-Path $BuildRoot 'ffmpeg-devel.asc'
+$keyFile = Join-Path $BuildRoot 'git-tag-key.asc'
 $gpgHome = $keyHome
 $gpgKeyFile = $keyFile
 $gpgDirectory = Split-Path -Parent $gpg
@@ -156,7 +159,7 @@ Invoke-WebRequest -Uri $publicKeyUrl -OutFile $keyFile
 Invoke-Checked $gpg @('--batch', '--homedir', $gpgHome, '--import', $gpgKeyFile) | Out-Null
 $keyListing = Invoke-Checked $gpg @('--batch', '--homedir', $gpgHome, '--with-colons', '--fingerprint', '--list-keys')
 $fingerprints = @($keyListing | Where-Object { $_ -match '^fpr:' } | ForEach-Object { ($_ -split ':')[9] })
-if ($fingerprints -notcontains $signerFingerprint) { throw 'FFmpeg signing key fingerprint did not match the pinned upstream key.' }
+if ($fingerprints -cnotcontains $signerFingerprint) { throw 'FFmpeg Git-tag signing key fingerprint did not match the pinned upstream key.' }
 
 Invoke-Checked $git @('-C', $tagSource, 'init', '--quiet') | Out-Null
 Invoke-Checked $git @('-C', $tagSource, 'remote', 'add', 'origin', $gitUrl) | Out-Null
@@ -173,8 +176,8 @@ if ($tagCommit -ne $commit) { throw "Signed FFmpeg tag resolved to unexpected co
  Assert-PinnedSignatureStatus -OutputLines $verification -PinnedFingerprint $signerFingerprint
 Invoke-Checked $git @('-C', $tagSource, 'checkout', '--detach', $commit) | Out-Null
 
- # The release archive and signed tag are authenticated independently. Build only
- # from the checked-out signed Git commit, never from an unchecked mirror/binary.
+ # Check the release archive checksum separately; build only from the verified
+ # signed Git tag checkout, never from the archive.
  $source = $tagSource
 
  $cygpath = Join-Path $Msys2Root 'usr\bin\cygpath.exe'
@@ -278,27 +281,28 @@ foreach ($name in $expectedNames) {
      'rpcrt4.dll', 'secur32.dll', 'setupapi.dll', 'shell32.dll', 'shlwapi.dll', 'ucrtbase.dll',
      'user32.dll', 'version.dll', 'winmm.dll', 'wintrust.dll'
  )
+ $windowsSystemDllNames = [System.Collections.Generic.HashSet[string]]::new(
+     [string[]] $windowsSystemDllAllowlist, [StringComparer]::OrdinalIgnoreCase)
  $system32 = [Environment]::SystemDirectory
  $nativeDependencyClosure = @()
  foreach ($dll in $dlls) {
      $dumpbinOutput = Invoke-Checked $dumpbin @('/DEPENDENTS', $dll.FullName)
-     $allDependencies = @(Get-DumpbinDependencies -OutputLines $dumpbinOutput | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique)
+     $allDependencies = @(Get-DumpbinDependencies -OutputLines $dumpbinOutput)
      $dllBaseName = [regex]::Replace([IO.Path]::GetFileNameWithoutExtension($dll.Name), '-\d+$', '').ToLowerInvariant()
-     $expectedDependencies = switch ($dllBaseName) {
-         'avutil' { @() }
+     $expectedDependencies = @(switch ($dllBaseName) {
+         'avutil' { }
          'avcodec' { @("avutil-$avutilMajor.dll") }
          'avformat' { @("avcodec-$avcodecMajor.dll", "avutil-$avutilMajor.dll") }
          default { throw "Unexpected FFmpeg DLL: $($dll.Name)" }
-     }
-     $ffmpegDependencies = @($allDependencies | Where-Object { $_ -match '^av(codec|format|util)-\d+\.dll$' })
-     if (Compare-Object @($expectedDependencies | Sort-Object) @($ffmpegDependencies | Sort-Object)) {
-         throw "Unexpected FFmpeg DLL dependency closure for $($dll.Name): $($ffmpegDependencies -join ', ')"
-     }
-     $systemDependencies = @($allDependencies | Where-Object { $_ -notin $ffmpegDependencies })
+     })
+     $systemDependencies = @($allDependencies | Where-Object { $windowsSystemDllNames.Contains($_) })
+     $allowedDependencies = $expectedDependencies + $systemDependencies
+     Assert-DumpbinAllowedImports -Actual $allDependencies -Allowed $allowedDependencies
+     $ffmpegDependencies = @($allDependencies | Where-Object { -not $windowsSystemDllNames.Contains($_) })
      foreach ($dependency in $systemDependencies) {
          $systemPath = Join-Path $system32 $dependency
-         if ($dependency -notin $windowsSystemDllAllowlist -or -not (Test-Path -LiteralPath $systemPath -PathType Leaf)) {
-             throw "Unapproved or unstaged external dependency $dependency imported by $($dll.Name)"
+         if (-not (Test-Path -LiteralPath $systemPath -PathType Leaf)) {
+             throw "Unavailable Windows system DLL $dependency imported by $($dll.Name)"
          }
      }
      $nativeDependencyClosure += [ordered]@{ dll = $dll.Name; ffmpegDependencies = $ffmpegDependencies; windowsSystemDependencies = $systemDependencies; dumpbinOutput = $dumpbinOutput }
@@ -307,7 +311,7 @@ foreach ($name in $expectedNames) {
  Copy-Item -LiteralPath (Join-Path $tagSource 'COPYING.LGPLv2.1') -Destination (Join-Path $InstallRoot 'COPYING.LGPLv2.1')
  $artifactFiles = @($imports + $dlls + (Get-ChildItem -LiteralPath (Join-Path $InstallRoot 'include') -File -Recurse) + (Get-Item -LiteralPath (Join-Path $InstallRoot 'COPYING.LGPLv2.1')))
  $manifest = [ordered]@{
-     source = [ordered]@{ tag = $tag; commit = $commit; tagSignerFingerprint = $signerFingerprint; archiveUrl = $sourceUrl; archiveSha256 = $archiveHash; archiveBytes = (Get-Item -LiteralPath $archive).Length }
+     source = [ordered]@{ tag = $tag; commit = $commit; tagSignerFingerprint = $signerFingerprint; tagSignerKeyUrl = $publicKeyUrl; archiveUrl = $sourceUrl; archiveSha256 = $archiveHash; archiveBytes = (Get-Item -LiteralPath $archive).Length }
      license = 'FFmpeg LGPL-2.1-or-later; GPL/nonfree disabled; preserve upstream COPYING.LGPLv2.1'
      target = 'x86_64-pc-windows-msvc'
      compiler = [ordered]@{ msvcToolsetDirectory = '14.44.35207'; clFileVersion = $compilerFileVersion; windowsSdk = '10.0.26100.0'; windowsSdkManifestToolPath = $manifestTool; clVersionOutput = $compilerInfo; buildTools = $toolVersions }
