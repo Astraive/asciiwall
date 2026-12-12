@@ -42,6 +42,8 @@ Use `tools/ffmpeg/stage-worker.ps1` to place the worker executable and the three
 
 FFmpeg build and LLVM provisioning require PowerShell 7 or later (`pwsh`), not Windows PowerShell 5.1. Run the following commands from the repository root in a Visual Studio Developer PowerShell with the stated MSVC/SDK selected. Use an isolated local MSYS2 installation and paths without spaces. Cargo reports the worker and test executable paths; the recipe does not assume a target directory layout.
 
+Run this recipe with a trusted Cargo, toolchain, and checkout. Cargo JSON reports where artifacts were written; it does not authenticate them. Staging accepts only the expected executables inside fresh, task-owned Cargo directories.
+
  ```powershell
  pwsh -File tools/ffmpeg/provision-llvm.ps1 -Root D:\ffmpeg-tools\llvm-20.1.8 -Msys2Root D:\ffmpeg-tools\msys64
  if ($LASTEXITCODE -ne 0) { throw 'Pinned LLVM provisioning failed; do not reuse an unverified root.' }
@@ -71,11 +73,30 @@ FFmpeg build and LLVM provisioning require PowerShell 7 or later (`pwsh`), not W
  pwsh -File tools/ffmpeg/build.ps1 -BuildRoot D:\ffmpeg-build\9.1 -InstallRoot D:\ffmpeg-stage\9.1 -Msys2Root D:\ffmpeg-tools\msys64
  if ($LASTEXITCODE -ne 0) { throw 'FFmpeg build failed; do not use its install root.' }
  $env:FFMPEG_DIR = 'D:\ffmpeg-stage\9.1'
- $env:CARGO_TARGET_DIR = 'D:\ffmpeg-target'
+ function Get-PlainItem([string] $Path) {
+     $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+     for ($entry = $item; $null -ne $entry;) {
+         if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+             throw 'Refusing a symlink or other reparse point in a Cargo artifact path.'
+         }
+         $parent = [IO.Path]::GetDirectoryName($entry.FullName)
+         if (-not $parent) { break }
+         $entry = Get-Item -LiteralPath $parent -Force -ErrorAction Stop
+     }
+     return $item
+ }
+
+ $scratchParent = Get-PlainItem ([Environment]::GetFolderPath('LocalApplicationData'))
+ $scratchPath = Join-Path $scratchParent.FullName ('asciiwall-vid001-' + [Guid]::NewGuid().ToString('N'))
+ $scratchRoot = (New-Item -ItemType Directory -Path $scratchPath -ErrorAction Stop).FullName
+ $env:CARGO_TARGET_DIR = Join-Path $scratchRoot 'target'
+ $env:CARGO_BUILD_BUILD_DIR = Join-Path $scratchRoot 'build'
+ $cargoRoots = @($env:CARGO_TARGET_DIR, $env:CARGO_BUILD_BUILD_DIR)
  $target = 'x86_64-pc-windows-msvc'
  $mediaManifest = (Resolve-Path -LiteralPath 'crates/ascii-media/Cargo.toml' -ErrorAction Stop).ProviderPath
- function Get-MediaCargoExecutable([string[]] $Messages, [string] $Name, [string] $Kind) {
-     $executables = @(foreach ($line in $Messages) {
+ function Get-MediaCargoExecutable([string[]] $Messages, [string] $Name, [string] $Kind, [string] $Source) {
+     $targetSource = (Resolve-Path -LiteralPath $Source -ErrorAction Stop).ProviderPath
+     $artifacts = @(foreach ($line in $Messages) {
          # Other tools can write non-JSON lines to Cargo's stdout.
          if (-not $line.StartsWith('{', [StringComparison]::Ordinal)) { continue }
          try {
@@ -84,35 +105,56 @@ FFmpeg build and LLVM provisioning require PowerShell 7 or later (`pwsh`), not W
              throw 'Could not parse Cargo JSON artifact metadata.'
          }
          if ($message.reason -ceq 'compiler-artifact' -and
-             [string]::Equals($message.manifest_path, $mediaManifest, [StringComparison]::OrdinalIgnoreCase) -and
+             [string]::Equals($message.manifest_path, $mediaManifest, [StringComparison]::Ordinal) -and
+             [string]::Equals($message.target.src_path, $targetSource, [StringComparison]::Ordinal) -and
              $message.target.name -ceq $Name -and $message.target.kind -ccontains $Kind -and
-             $message.profile.test -eq ($Kind -ceq 'test') -and $message.executable) {
-             $message.executable
+             $message.profile.test -is [bool] -and $message.profile.test -eq ($Kind -ceq 'test')) {
+             $message
          }
      })
-     if ($executables.Count -ne 1) {
-         throw "Expected exactly one Cargo executable for $Name; got $($executables.Count)."
+     if ($artifacts.Count -ne 1) {
+         throw "Expected exactly one Cargo artifact for $Name; got $($artifacts.Count)."
      }
-     $executable = $executables[0]
-     if ($executable -isnot [string] -or -not [IO.Path]::IsPathFullyQualified($executable) -or
-         -not (Test-Path -LiteralPath $executable -PathType Leaf)) {
-         throw "Cargo did not report an existing absolute executable path for $Name."
+     $reported = $artifacts[0].executable
+     if ($reported -isnot [string] -or $reported -cnotmatch '\A[A-Za-z]:[\\/]' -or
+         $reported.Substring(3) -match '[<>:"|?*\x00-\x1f]') {
+         throw "Cargo did not report a normal absolute executable path for $Name."
      }
-     return $executable
+     $path = $reported.Replace('/', '\')
+     if (-not [string]::Equals($path, [IO.Path]::GetFullPath($path), [StringComparison]::Ordinal) -or
+         $path -match '[. ](?:\\|\z)') {
+         throw "Cargo reported a non-canonical path for $Name."
+     }
+     $roots = @($cargoRoots | Where-Object { $path.StartsWith(($_ + '\'), [StringComparison]::Ordinal) })
+     if ($roots.Count -ne 1) {
+         throw "Cargo reported an executable outside the task's build and target directories for $Name."
+     }
+     $fileName = [IO.Path]::GetFileName($path)
+     if (($Kind -ceq 'bin' -and $fileName -cne "$Name.exe") -or
+         ($Kind -ceq 'test' -and $fileName -cnotmatch '\Avideo_decode-[0-9a-f]{16}\.exe\z')) {
+         throw "Cargo reported an unexpected executable filename for $Name."
+     }
+     $item = Get-PlainItem $path
+     if ($item -isnot [IO.FileInfo] -or
+         -not [string]::Equals($item.FullName, $path, [StringComparison]::Ordinal)) {
+         throw "Cargo did not report the canonical path of an existing executable for $Name."
+     }
+     return $item.FullName
  }
 
  $workerMessages = @(cargo build --locked -p ascii-media --features video-ffmpeg --bin ascii-media-video-worker --target $target --message-format=json)
  if ($LASTEXITCODE -ne 0) { throw 'Video worker build failed.' }
- $workerExe = Get-MediaCargoExecutable -Messages $workerMessages -Name 'ascii-media-video-worker' -Kind 'bin'
+ $workerExe = Get-MediaCargoExecutable -Messages $workerMessages -Name 'ascii-media-video-worker' -Kind 'bin' -Source 'crates/ascii-media/src/bin/ascii-media-video-worker.rs'
  $testMessages = @(cargo test --no-run --locked -p ascii-media --features video-ffmpeg --test video_decode --target $target --message-format=json)
  if ($LASTEXITCODE -ne 0) { throw 'Video test compilation failed.' }
- $testExe = Get-MediaCargoExecutable -Messages $testMessages -Name 'video_decode' -Kind 'test'
+ $testExe = Get-MediaCargoExecutable -Messages $testMessages -Name 'video_decode' -Kind 'test' -Source 'crates/ascii-media/tests/video_decode.rs'
  $runtimeDirectory = Split-Path -LiteralPath $testExe
  pwsh -File tools/ffmpeg/stage-test-runtime.ps1 -InstallRoot $env:FFMPEG_DIR -WorkerExe $workerExe -RuntimeDirectories $runtimeDirectory
  if ($LASTEXITCODE -ne 0) { throw 'Video test runtime staging failed.' }
  cargo test --locked -p ascii-media --features video-ffmpeg --test video_decode --target $target
  if ($LASTEXITCODE -ne 0) { throw 'Video decoder tests failed.' }
- pwsh -File tools/ffmpeg/stage-worker.ps1 -WorkerExe $workerExe -InstallRoot $env:FFMPEG_DIR -OutputDirectory D:\ffmpeg-package\video-worker
+ $packageDirectory = Join-Path $scratchRoot 'package'
+ pwsh -File tools/ffmpeg/stage-worker.ps1 -WorkerExe $workerExe -InstallRoot $env:FFMPEG_DIR -OutputDirectory $packageDirectory
  if ($LASTEXITCODE -ne 0) { throw 'Video worker staging failed.' }
  ```
 
