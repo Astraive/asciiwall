@@ -45,10 +45,10 @@ pub fn grid_font_descriptors() -> Result<Vec<SettingDescriptor>, GridFontDescrip
 
     for (key, default, value_type, invalidation) in definitions {
         let key = SettingKey::new(key).map_err(|_| GridFontDescriptorError::InvalidKey)?;
-        let semantic_validator = if key.as_str() == "charset.custom" {
-            SemanticValidator::CustomGlyphRepertoire
-        } else {
-            SemanticValidator::None
+        let semantic_validator = match key.as_str() {
+            "charset.custom" => SemanticValidator::CustomGlyphRepertoire,
+            "font.face" => SemanticValidator::FontIdentifier,
+            _ => SemanticValidator::None,
         };
         let descriptor = SettingDescriptor::new(
             key,
@@ -69,6 +69,18 @@ pub fn grid_font_descriptors() -> Result<Vec<SettingDescriptor>, GridFontDescrip
 fn strings(values: &[&str]) -> Vec<std::sync::Arc<str>> {
     values.iter().map(|value| std::sync::Arc::from(*value)).collect()
 }
+
+pub(crate) fn valid_font_identifier(face: &str) -> bool {
+    let mut count = 0;
+    for character in face.chars() {
+        count += 1;
+        if count > 80 || character.is_control() || matches!(character, '/' | '\\' | ':') {
+            return false;
+        }
+    }
+    count != 0
+}
+
 pub(crate) fn valid_custom_glyphs(input: &str) -> bool {
     let mut count = 0;
     for glyph in input.chars() {
@@ -215,10 +227,7 @@ pub fn validate_font_face<'a>(
             Err(FontFaceError::PackageAssetMissing)
         };
     }
-    if face.is_empty()
-        || face.chars().count() > 80
-        || face.bytes().any(|byte| matches!(byte, b'/' | b'\\' | b':'))
-    {
+    if !valid_font_identifier(face) {
         return Err(FontFaceError::InvalidIdentifier);
     }
     if approved_builtins.into_iter().any(|approved| approved == face) {
@@ -348,6 +357,40 @@ mod tests {
     }
 
     #[test]
+    fn resolution_rejects_paths_and_control_characters_in_font_requests() {
+        use crate::{
+            ConstraintReason, Constraints, EffectiveConstraint, Registry, ResolveError,
+            SettingLayers, SettingSource, resolve_settings,
+        };
+
+        let registry = Registry::new(grid_font_descriptors().unwrap()).unwrap();
+        let key = SettingKey::new("font.face").unwrap();
+        for invalid in ["", "C:\\fonts\\face.ttf", "../face", "face\nname"] {
+            let mut layers = SettingLayers::default();
+            layers.set(SettingSource::Package, key.clone(), SettingValue::Text(invalid.into()));
+            assert!(matches!(
+                resolve_settings(&registry, &layers, &Constraints::default()),
+                Err(ResolveError::SemanticViolation { key: rejected, .. }) if rejected == key
+            ));
+        }
+
+        let mut layers = SettingLayers::default();
+        layers.set(SettingSource::Package, key.clone(), SettingValue::Text("package-font".into()));
+        assert!(resolve_settings(&registry, &layers, &Constraints::default()).is_ok());
+        assert_eq!(validate_font_face("package-font", [], false), Err(FontFaceError::PackageAssetMissing));
+
+        let mut constraints = Constraints::default();
+        constraints.set(key.clone(), EffectiveConstraint::Unavailable {
+            fallback: SettingValue::Text("C:\\unsafe.ttf".into()),
+            reason: ConstraintReason::SafetyPolicy,
+        });
+        assert!(matches!(
+            resolve_settings(&registry, &layers, &constraints),
+            Err(ResolveError::SemanticViolation { key: rejected, .. }) if rejected == key
+        ));
+    }
+
+    #[test]
     fn custom_glyphs_are_deduplicated_and_unsupported_scalars_rejected() {
         assert_eq!(normalize_custom_glyphs("##.. ").unwrap(), "#. ");
         assert_eq!(normalize_custom_glyphs(" .:-=+*#%@").unwrap(), " .:-=+*#%@");
@@ -386,6 +429,7 @@ mod tests {
         assert_eq!(validate_font_face("package-font", [], false), Err(FontFaceError::PackageAssetMissing));
         assert_eq!(validate_font_face("package-font", [], true), Ok(()));
         assert_eq!(validate_font_face("C:\\windows\\font.ttf", ["builtin-mono"], false), Err(FontFaceError::InvalidIdentifier));
+        assert_eq!(validate_font_face("\n", ["\n"], false), Err(FontFaceError::InvalidIdentifier));
         assert_eq!(validate_font_face("unknown", ["builtin-mono"], false), Err(FontFaceError::UnapprovedFont));
     }
 }
