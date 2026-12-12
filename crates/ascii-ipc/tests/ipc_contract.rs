@@ -165,7 +165,7 @@ mod windows {
         JobContext, Operation, Outcome, OwnedHost, PeerIdentity, Rejection};
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, GetProcessId, OpenProcess,
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, GetExitCodeProcess, GetProcessId, OpenProcess,
         PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject};
     use std::os::windows::io::AsRawHandle;
 
@@ -383,6 +383,164 @@ mod windows {
         });
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum CancellationMode {
+        BlockUntilCancelled,
+        DenyCancel,
+        CommitBeforeCancel,
+    }
+
+    struct CancellationGate {
+        mode: CancellationMode,
+        started: mpsc::SyncSender<()>,
+        cancel_seen: mpsc::SyncSender<()>,
+        release: std::sync::Mutex<mpsc::Receiver<()>>,
+        executions: AtomicU32,
+        cleaned: AtomicBool,
+    }
+
+    impl Handler for CancellationGate {
+        fn authorize(&self, _: &PeerIdentity, operation: Operation, _: &Value) -> Result<(), Rejection> {
+            match operation {
+                Operation::PackageImport => Ok(()),
+                Operation::JobCancel => {
+                    self.cancel_seen.send(()).unwrap();
+                    if self.mode == CancellationMode::DenyCancel {
+                        Err(Rejection::Unauthorized)
+                    } else {
+                        Ok(())
+                    }
+                }
+                _ => Err(Rejection::Unauthorized),
+            }
+        }
+
+        fn resolve_scope(&self, operation: Operation, _: &Value) -> Result<AuthorizedScope, Rejection> {
+            assert_eq!(operation, Operation::PackageImport);
+            Ok(AuthorizedScope { generation: 0, revision: Some(1) })
+        }
+
+        fn execute(&self, operation: Operation, _: &Envelope, job: &JobContext) -> Outcome {
+            assert_eq!(operation, Operation::PackageImport);
+            self.executions.fetch_add(1, Ordering::AcqRel);
+            if self.mode == CancellationMode::CommitBeforeCancel {
+                job.begin_commit().unwrap();
+            }
+            self.started.send(()).unwrap();
+
+            if self.mode == CancellationMode::BlockUntilCancelled {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    match self.release.lock().unwrap().recv_timeout(Duration::from_millis(10)) {
+                        Ok(()) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if let Err(reason) = job.checkpoint() {
+                                self.cleaned.store(true, Ordering::Release);
+                                return Outcome::Failed { reason };
+                            }
+                            if Instant::now() >= deadline {
+                                return Outcome::Failed { reason: Failure::OperationFailed };
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            return Outcome::Failed { reason: Failure::OperationFailed };
+                        }
+                    }
+                }
+            } else if !matches!(
+                self.release.lock().unwrap().recv_timeout(Duration::from_secs(5)),
+                Ok(())
+            ) {
+                return Outcome::Failed { reason: Failure::OperationFailed };
+            }
+
+            if self.mode != CancellationMode::CommitBeforeCancel {
+                job.begin_commit().unwrap();
+            }
+            Outcome::Succeeded { revision: Some(2), result: json!(1) }
+        }
+    }
+
+    fn exercise_cancellation_race(mode: CancellationMode) {
+        let label = match mode {
+            CancellationMode::BlockUntilCancelled => "blocked",
+            CancellationMode::DenyCancel => "denied",
+            CancellationMode::CommitBeforeCancel => "committed",
+        };
+        let namespace = format!("ascii-ipc-cancel-{label}-{}", std::process::id());
+        let mut controller = ControllerPipe::bind(&namespace).unwrap();
+        let rendezvous = controller.rendezvous().unwrap();
+        let (started, wait_started) = mpsc::sync_channel(1);
+        let (cancel_seen, wait_cancel) = mpsc::sync_channel(2);
+        let (release, wait_release) = mpsc::sync_channel(1);
+        let job = CancellationGate {
+            mode,
+            started,
+            cancel_seen,
+            release: std::sync::Mutex::new(wait_release),
+            executions: AtomicU32::new(0),
+            cleaned: AtomicBool::new(false),
+        };
+        let replays_cancel = mode == CancellationMode::BlockUntilCancelled;
+
+        thread::scope(|scope| {
+            let handler = &job;
+            let server = scope.spawn(move || {
+                let mut connection = controller.accept().unwrap();
+                connection.serve_next(handler).unwrap();
+                if replays_cancel {
+                    connection.serve_next(handler).unwrap();
+                }
+            });
+            let mut client = Client::connect(&rendezvous).unwrap();
+            let signal = CancellationToken::new();
+            let signal_ref = &signal;
+            let trigger = scope.spawn(move || {
+                wait_started.recv_timeout(Duration::from_secs(5)).unwrap();
+                signal_ref.cancel();
+                if mode != CancellationMode::BlockUntilCancelled {
+                    wait_cancel.recv_timeout(Duration::from_secs(5)).unwrap();
+                    release.send(()).unwrap();
+                }
+            });
+
+            let request = client.session().request(
+                "gate-job".into(), 0, Operation::PackageImport, Some(1), Value::Null,
+            );
+            let outcome = client.execute_cancellable(&request, "gate-cancel", &signal, |_| {}).unwrap().unwrap();
+            let expected = if mode == CancellationMode::BlockUntilCancelled {
+                Outcome::Failed { reason: Failure::Cancelled }
+            } else {
+                Outcome::Succeeded { revision: Some(2), result: json!(1) }
+            };
+            assert_eq!(outcome, expected);
+            trigger.join().unwrap();
+
+            if replays_cancel {
+                let cancellation = client.session().request(
+                    "gate-cancel".into(), 0, Operation::JobCancel, None, json!({"request_id":"gate-job"}),
+                );
+                assert_eq!(
+                    client.execute(&cancellation, |_| {}).unwrap(),
+                    Ok(Outcome::Succeeded { revision: None, result: Value::Null }),
+                );
+            }
+            drop(client);
+            server.join().unwrap();
+        });
+
+        assert_eq!(job.executions.load(Ordering::Acquire), 1);
+        assert_eq!(job.cleaned.load(Ordering::Acquire), mode == CancellationMode::BlockUntilCancelled);
+    }
+
+    #[test]
+    fn authenticated_cancel_is_serviced_during_a_blocked_operation_and_loses_cleanly_to_policy_or_commit() {
+        exercise_cancellation_race(CancellationMode::BlockUntilCancelled);
+        exercise_cancellation_race(CancellationMode::DenyCancel);
+        exercise_cancellation_race(CancellationMode::CommitBeforeCancel);
+    }
+
+
     #[test]
     fn disconnect_stops_staging_and_journals_the_terminal_outcome_before_reconnect() {
         let namespace = format!("ascii-ipc-job-drop-{}", std::process::id());
@@ -536,6 +694,179 @@ mod windows {
         unrelated.kill().unwrap();
         unrelated.wait().unwrap();
         assert!(matches!(denied, Err(Error::UnauthorizedPeer)));
+    }
+
+    fn host_test_args(test: &str) -> Vec<OsString> {
+        ["--ignored", "--exact", test, "--nocapture"].into_iter().map(OsString::from).collect()
+    }
+
+    fn inherited_rendezvous() -> ControllerRendezvous {
+        let argument = std::env::args()
+            .find(|argument| argument.starts_with("asciiwall-controller-v1:"))
+            .expect("owned-host bootstrap argument");
+        // SAFETY: ControllerPipe::spawn_host appended this one live, allow-listed inherited handle.
+        unsafe { ControllerRendezvous::from_inherited_argument(&argument).unwrap() }
+    }
+
+    fn assert_host_succeeded(host: &OwnedHost) {
+        assert!(host.wait(Duration::from_secs(10)).unwrap(), "owned fixture timed out");
+        let process = process(host.process_id());
+        let mut exit_code = u32::MAX;
+        // SAFETY: The owned process handle is live and the exit-code output is writable.
+        assert_ne!(unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut exit_code) }, 0);
+        assert_eq!(exit_code, 0, "owned fixture failed");
+    }
+
+    struct ChildCancellation {
+        child_pid: u32,
+        executions: AtomicU32,
+        cleaned: AtomicBool,
+    }
+
+    impl Handler for ChildCancellation {
+        fn authorize(&self, peer: &PeerIdentity, operation: Operation, _: &Value) -> Result<(), Rejection> {
+            // SAFETY: The authenticated process handle is pinned by PeerIdentity.
+            let pid = unsafe { GetProcessId(peer.as_handle().as_raw_handle()) };
+            if pid != self.child_pid {
+                return Err(Rejection::Unauthorized);
+            }
+            match operation {
+                Operation::PackageImport | Operation::JobCancel => Ok(()),
+                _ => Err(Rejection::Unauthorized),
+            }
+        }
+
+        fn resolve_scope(&self, operation: Operation, _: &Value) -> Result<AuthorizedScope, Rejection> {
+            assert_eq!(operation, Operation::PackageImport);
+            Ok(AuthorizedScope { generation: 0, revision: Some(1) })
+        }
+
+        fn execute(&self, operation: Operation, _: &Envelope, job: &JobContext) -> Outcome {
+            assert_eq!(operation, Operation::PackageImport);
+            self.executions.fetch_add(1, Ordering::AcqRel);
+            job.report_progress(0).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Err(reason) = job.checkpoint() {
+                    self.cleaned.store(true, Ordering::Release);
+                    return Outcome::Failed { reason };
+                }
+                if Instant::now() >= deadline {
+                    return Outcome::Failed { reason: Failure::OperationFailed };
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    #[test]
+    fn owned_headless_child_cancels_and_replays_its_blocked_job_once() {
+        let namespace = format!("ascii-ipc-child-cancel-{}", std::process::id());
+        let mut controller = ControllerPipe::bind(&namespace).unwrap();
+        let child = controller.spawn_host(
+            AssignmentId::new([0xC1; 16]).unwrap(),
+            &std::env::current_exe().unwrap(),
+            &host_test_args("windows::cancel_client_fixture"),
+        ).unwrap();
+        let handler = ChildCancellation {
+            child_pid: child.process_id(),
+            executions: AtomicU32::new(0),
+            cleaned: AtomicBool::new(false),
+        };
+        thread::scope(|scope| {
+            let server_handler = &handler;
+            let server = scope.spawn(move || {
+                let mut connection = controller.accept().unwrap();
+                connection.serve_next(server_handler).unwrap();
+                connection.serve_next(server_handler).unwrap();
+            });
+            assert_host_succeeded(&child);
+            server.join().unwrap();
+        });
+        assert_eq!(handler.executions.load(Ordering::Acquire), 1);
+        assert!(handler.cleaned.load(Ordering::Acquire));
+    }
+
+    #[test]
+    #[ignore = "private headless cancellation client fixture"]
+    fn cancel_client_fixture() {
+        let rendezvous = inherited_rendezvous();
+        let mut client = Client::connect(&rendezvous).unwrap();
+        let signal = CancellationToken::new();
+        let request = client.session().request(
+            "child-job".into(), 0, Operation::PackageImport, Some(1), Value::Null,
+        );
+        assert_eq!(
+            client.execute_cancellable(&request, "child-cancel", &signal, |percent| {
+                assert_eq!(percent, 0);
+                signal.cancel();
+            }).unwrap(),
+            Ok(Outcome::Failed { reason: Failure::Cancelled }),
+        );
+        let replay = client.session().request(
+            "child-cancel".into(), 0, Operation::JobCancel, None, json!({"request_id":"child-job"}),
+        );
+        assert_eq!(
+            client.execute(&replay, |_| {}).unwrap(),
+            Ok(Outcome::Succeeded { revision: None, result: Value::Null }),
+        );
+    }
+
+    struct ParentOnlyPeer {
+        parent_pid: u32,
+    }
+
+    impl Handler for ParentOnlyPeer {
+        fn authorize(&self, peer: &PeerIdentity, operation: Operation, _: &Value) -> Result<(), Rejection> {
+            // SAFETY: The authenticated process handle is pinned by PeerIdentity.
+            let pid = unsafe { GetProcessId(peer.as_handle().as_raw_handle()) };
+            if pid == self.parent_pid && operation == Operation::JobCancel {
+                Ok(())
+            } else {
+                Err(Rejection::Unauthorized)
+            }
+        }
+
+        fn resolve_scope(&self, _: Operation, _: &Value) -> Result<AuthorizedScope, Rejection> {
+            Err(Rejection::Unauthorized)
+        }
+
+        fn execute(&self, _: Operation, _: &Envelope, _: &JobContext) -> Outcome {
+            Outcome::Failed { reason: Failure::OperationFailed }
+        }
+    }
+
+    #[test]
+    fn authenticated_same_logon_child_is_denied_unauthorized_cancel_control() {
+        let namespace = format!("ascii-ipc-child-denied-{}", std::process::id());
+        let mut controller = ControllerPipe::bind(&namespace).unwrap();
+        let child = controller.spawn_host(
+            AssignmentId::new([0xC2; 16]).unwrap(),
+            &std::env::current_exe().unwrap(),
+            &host_test_args("windows::unauthorized_cancel_fixture"),
+        ).unwrap();
+        let handler = ParentOnlyPeer { parent_pid: std::process::id() };
+        thread::scope(|scope| {
+            let server_handler = &handler;
+            let server = scope.spawn(move || {
+                let mut connection = controller.accept().unwrap();
+                connection.serve_next(server_handler).unwrap();
+            });
+            assert_host_succeeded(&child);
+            server.join().unwrap();
+        });
+    }
+
+    #[test]
+    #[ignore = "private headless unauthorized-peer fixture"]
+    fn unauthorized_cancel_fixture() {
+        let rendezvous = inherited_rendezvous();
+        let mut client = Client::connect(&rendezvous).unwrap();
+        let request = client.session().request(
+            "child-forbidden-cancel".into(), 0, Operation::JobCancel, None,
+            json!({"request_id":"unowned-job"}),
+        );
+        assert_eq!(client.execute(&request, |_| {}).unwrap(), Err(Rejection::Unauthorized));
     }
 
     #[test]

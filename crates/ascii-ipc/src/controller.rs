@@ -355,6 +355,8 @@ impl ServerConnection<'_> {
             return Err(error);
         }
 
+        // One scoped worker is the entire operation owner: capacity is one, with no pending
+        // job queue. This pipe-owning thread remains available to authenticate control frames.
         let deadline = Instant::now() + MAX_JOB_TIME;
         let job = JobContext::new(deadline);
         let (outcome, delivery) = thread::scope(|scope| {
@@ -518,6 +520,8 @@ impl<'a> Client<'a> {
         self.execute_inner(request, None, on_progress)
     }
 
+    /// This remains a synchronous call; another local thread may signal `signal` while it waits.
+    /// Cancellation is sent on this request's authenticated connection, never a second endpoint.
     /// While the request is active, a local signal (e.g. Ctrl+C) sends one authenticated
     /// `job.cancel` on this same connection. Use a fresh ID for that control. Cancellation
     /// races commit: this returns the original job's actual final outcome, not the receipt.
