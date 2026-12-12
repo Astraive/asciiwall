@@ -1,12 +1,13 @@
 use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+    Arc, Barrier,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use ascii_core::{AssignmentId, Generation};
+use ascii_core::{AssignmentId, CancellationToken, Generation};
 use ascii_runtime::{
     ApplyInput, AssignmentController, AssignmentHost, AssignmentState, Blocker, CompletionOutcome,
-    ReasonCode, ReconciliationOutcome, StopKind, SwitchFailure, SwitchResolution, SwitchTransition,
+    PreparationCompletion, PreparationDispatchError, PreparationJob, ReasonCode,
+    ReconciliationOutcome, StopKind, SwitchFailure, SwitchResolution, SwitchTransition,
 };
 
 fn assignment(value: u8) -> AssignmentId {
@@ -71,6 +72,9 @@ struct Host {
     validate_count: usize,
     attach_count: usize,
     switch_count: usize,
+    prepare_started: Option<Arc<Barrier>>,
+    prepare_release: Option<Arc<Barrier>>,
+    cancellation_seen: Option<Arc<AtomicBool>>,
 }
 
 impl AssignmentHost for Host {
@@ -88,7 +92,18 @@ impl AssignmentHost for Host {
         }
     }
 
-    fn prepare(&mut self, input: Input) -> Result<Prepared, ReasonCode> {
+    fn prepare(
+        &mut self,
+        input: Input,
+        cancellation: &CancellationToken,
+    ) -> Result<Prepared, ReasonCode> {
+        if let (Some(started), Some(release)) = (&self.prepare_started, &self.prepare_release) {
+            started.wait();
+            release.wait();
+            if let Some(seen) = &self.cancellation_seen {
+                seen.store(cancellation.is_cancelled(), Ordering::SeqCst);
+            }
+        }
         if self.prepare_fails {
             Err(ReasonCode::PreparationFailed)
         } else {
@@ -163,6 +178,16 @@ impl AssignmentHost for Host {
     }
 }
 
+trait ExecuteTestJob {
+    fn execute(self, host: &mut Host) -> PreparationCompletion<Prepared>;
+}
+
+impl ExecuteTestJob for PreparationJob<Input> {
+    fn execute(self, host: &mut Host) -> PreparationCompletion<Prepared> {
+        self.try_execute(host).expect("test job should be dispatchable")
+    }
+}
+
 fn input(id: u8) -> ApplyInput<Input> {
     input_with_transition(id, SwitchTransition::UserRequested)
 }
@@ -196,17 +221,20 @@ fn only_newest_generation_commits_and_stale_preparation_releases_its_resource() 
     let mut host = Host::default();
     install_initial(&mut controller, &mut host);
     let old = controller.request(input(2), &mut host).unwrap();
-    let new = controller.request(input(3), &mut host).unwrap();
-    assert_eq!(controller.snapshot().active_assignment, Some(assignment(1)));
-
     let stale_completion = old.execute(&mut host);
-    let current_completion = new.execute(&mut host);
+    let new = controller.request(input(3), &mut host).unwrap();
+    let new = match new.try_execute(&mut host) {
+        Err(PreparationDispatchError::Busy(job)) => job,
+        _ => panic!("new preparation must wait for stale resource acknowledgement"),
+    };
+    assert_eq!(controller.snapshot().active_assignment, Some(assignment(1)));
     assert_eq!(
         controller.complete_preparation(stale_completion, &mut host),
         CompletionOutcome::Stale
     );
     assert_eq!(host.drops.count(), 1);
     assert_eq!(controller.snapshot().active_assignment, Some(assignment(1)));
+    let current_completion = new.execute(&mut host);
     assert_eq!(
         controller.complete_preparation(current_completion, &mut host),
         CompletionOutcome::Committed
@@ -220,6 +248,114 @@ fn only_newest_generation_commits_and_stale_preparation_releases_its_resource() 
             .map(|resource| resource.transition),
         Some(SwitchTransition::UserRequested)
     );
+}
+
+#[test]
+fn newest_request_waits_for_cancelled_worker_and_resource_release() {
+    let mut controller = AssignmentController::<Active>::new();
+    let mut host = Host::default();
+    install_initial(&mut controller, &mut host);
+    let started = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    let seen = Arc::new(AtomicBool::new(false));
+    let mut worker_host = Host {
+        drops: host.drops.clone(),
+        prepare_started: Some(started.clone()),
+        prepare_release: Some(release.clone()),
+        cancellation_seen: Some(seen.clone()),
+        ..Host::default()
+    };
+    let old = controller.request(input(2), &mut host).unwrap();
+    let worker = std::thread::spawn(move || old.execute(&mut worker_host));
+    started.wait();
+    let middle = controller.request(input(3), &mut host).unwrap();
+    let middle = match middle.try_execute(&mut host) {
+        Err(PreparationDispatchError::Busy(job)) => job,
+        _ => panic!("worker must retain the only preparation slot"),
+    };
+    let newest = controller.request(input(4), &mut host).unwrap();
+    assert!(matches!(
+        middle.try_execute(&mut host),
+        Err(PreparationDispatchError::Cancelled)
+    ));
+    let newest = match newest.try_execute(&mut host) {
+        Err(PreparationDispatchError::Busy(job)) => job,
+        _ => panic!("newest must wait for cancelled worker cleanup"),
+    };
+    release.wait();
+    let stale = worker.join().unwrap();
+    assert!(seen.load(Ordering::SeqCst));
+    let newest = match newest.try_execute(&mut host) {
+        Err(PreparationDispatchError::Busy(job)) => job,
+        _ => panic!("completed preparation must retain its slot until released"),
+    };
+    assert_eq!(host.drops.count(), 0);
+    drop(stale);
+    assert_eq!(host.drops.count(), 1);
+    assert_eq!(
+        controller.complete_preparation(newest.execute(&mut host), &mut host),
+        CompletionOutcome::Committed
+    );
+    assert_eq!(controller.snapshot().active_assignment, Some(assignment(4)));
+    assert_eq!(host.drops.count(), 2);
+}
+
+#[test]
+fn stop_and_reset_do_not_release_slot_held_by_old_completion() {
+    let mut controller = AssignmentController::<Active>::new();
+    let mut host = Host::default();
+    install_initial(&mut controller, &mut host);
+    let old = controller.request(input(2), &mut host).unwrap();
+    let stale = old.execute(&mut host);
+    let token = controller.begin_stop(StopKind::Forced);
+    assert!(controller.complete_stop(token));
+    assert!(controller.reset_unloaded());
+    let newest = controller.request(input(3), &mut host).unwrap();
+    let newest = match newest.try_execute(&mut host) {
+        Err(PreparationDispatchError::Busy(job)) => job,
+        _ => panic!("stop cannot release an outstanding preparation"),
+    };
+    drop(stale);
+    assert_eq!(
+        controller.complete_preparation(newest.execute(&mut host), &mut host),
+        CompletionOutcome::Committed
+    );
+    assert_eq!(controller.snapshot().active_assignment, Some(assignment(3)));
+}
+
+#[test]
+fn controller_drop_cancels_undispatched_work() {
+    let mut host = Host::default();
+    let mut controller = AssignmentController::<Active>::new();
+    let job = controller.request(input(1), &mut host).unwrap();
+    drop(controller);
+    assert!(matches!(
+        job.try_execute(&mut host),
+        Err(PreparationDispatchError::Cancelled)
+    ));
+    assert_eq!(host.drops.count(), 0);
+}
+
+#[test]
+fn completion_from_another_controller_cannot_commit_matching_generation() {
+    let mut first = AssignmentController::<Active>::new();
+    let mut second = AssignmentController::<Active>::new();
+    let mut host = Host::default();
+    let first_job = first.request(input(1), &mut host).unwrap();
+    let second_job = second.request(input(2), &mut host).unwrap();
+    assert_eq!(first_job.generation(), second_job.generation());
+    let foreign = first_job.execute(&mut host);
+    assert_eq!(
+        second.complete_preparation(foreign, &mut host),
+        CompletionOutcome::Stale
+    );
+    assert_eq!(second.snapshot().state, AssignmentState::Preparing);
+    assert_eq!(second.snapshot().active_assignment, None);
+    assert_eq!(
+        second.complete_preparation(second_job.execute(&mut host), &mut host),
+        CompletionOutcome::Committed
+    );
+    assert_eq!(second.snapshot().active_assignment, Some(assignment(2)));
 }
 
 #[test]
@@ -707,15 +843,15 @@ fn clearing_hard_blockers_does_not_revive_initial_preparation() {
     let unblocked = controller.snapshot();
     assert_eq!(unblocked.state, AssignmentState::Unloaded);
     assert_eq!(unblocked.reason, None);
-    assert_eq!(
-        controller.complete_preparation(job.execute(&mut host), &mut host),
-        CompletionOutcome::Stale
-    );
+    assert!(matches!(
+        job.try_execute(&mut host),
+        Err(PreparationDispatchError::Cancelled)
+    ));
     assert_eq!(controller.snapshot(), unblocked);
     assert!(controller.active_resource().is_none());
     assert_eq!(host.attach_count, 0);
     assert_eq!(host.switch_count, 0);
-    assert_eq!(host.drops.count(), 1);
+    assert_eq!(host.drops.count(), 0);
 
     let fresh = controller.request(input(12), &mut host).unwrap();
     assert_eq!(

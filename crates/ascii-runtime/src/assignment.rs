@@ -4,7 +4,12 @@
 //! [`AssignmentHost`] and report whether a failed switch preserved, invalidated, or left the
 //! previous presentation indeterminate.
 
-use ascii_core::{AssignmentId, Generation};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use ascii_core::{AssignmentId, CancellationToken, Generation};
 
 /// Public lifecycle states exposed to command and presentation consumers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -178,19 +183,43 @@ pub struct AssignmentSnapshot {
     pub reason: Option<ReasonCode>,
 }
 
-/// Input carried to asynchronous preparation. Its payload belongs to the caller/host and is never
-/// copied by this crate.
+/// Lightweight input carried to asynchronous preparation. The payload must not own prepared
+/// presentation resources; at most the newest validated input may be dispatched.
 pub struct ApplyInput<I> {
     pub assignment: AssignmentId,
     pub transition: SwitchTransition,
     pub payload: I,
 }
 
-/// Work ticket returned after validation. Execute `prepare` away from the controller thread and
-/// submit its generation-tagged result with [`AssignmentController::complete_preparation`].
+/// A validated preparation request. A busy job remains owned by its caller for later retry.
 pub struct PreparationJob<I> {
     generation: Generation,
     input: ApplyInput<I>,
+    cancellation: Arc<CancellationToken>,
+    slot: Arc<AtomicBool>,
+}
+
+/// A dispatch that cannot start yet, or was superseded or cancelled before it started.
+pub enum PreparationDispatchError<I> {
+    Busy(PreparationJob<I>),
+    Cancelled,
+}
+
+impl<I> core::fmt::Debug for PreparationDispatchError<I> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Busy(_) => formatter.write_str("Busy"),
+            Self::Cancelled => formatter.write_str("Cancelled"),
+        }
+    }
+}
+
+struct PreparationSlot(Arc<AtomicBool>);
+
+impl Drop for PreparationSlot {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl<I> PreparationJob<I> {
@@ -200,19 +229,37 @@ impl<I> PreparationJob<I> {
         self.generation
     }
 
-    /// Consumes the job in a background worker and returns an ownership-carrying completion.
-    pub fn execute<H>(self, host: &mut H) -> PreparationCompletion<H::Prepared>
+    /// Attempts dispatch without blocking. `Busy` returns the same job for retry once the prior
+    /// completion is consumed or dropped. A cancelled job never calls the host.
+    pub fn try_execute<H>(
+        self,
+        host: &mut H,
+    ) -> Result<PreparationCompletion<H::Prepared>, PreparationDispatchError<I>>
     where
         H: AssignmentHost<Input = I>,
     {
-        let generation = self.generation;
-        let result = host.prepare(self.input.payload);
-        PreparationCompletion {
-            generation,
+        if self.cancellation.is_cancelled() {
+            return Err(PreparationDispatchError::Cancelled);
+        }
+        if self
+            .slot
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(PreparationDispatchError::Busy(self));
+        }
+        let slot = PreparationSlot(Arc::clone(&self.slot));
+        if self.cancellation.is_cancelled() {
+            return Err(PreparationDispatchError::Cancelled);
+        }
+        let result = host.prepare(self.input.payload, &self.cancellation);
+        Ok(PreparationCompletion {
+            generation: self.generation,
             assignment: self.input.assignment,
             transition: self.input.transition,
             result,
-        }
+            _slot: slot,
+        })
     }
 }
 
@@ -222,6 +269,8 @@ pub struct PreparationCompletion<P> {
     assignment: AssignmentId,
     transition: SwitchTransition,
     result: Result<P, ReasonCode>,
+    // Drop after `result`: another preparation must not start before stale resources are gone.
+    _slot: PreparationSlot,
 }
 
 impl<P> PreparationCompletion<P> {
@@ -280,8 +329,14 @@ pub trait AssignmentHost {
     /// Performs bounded, non-heavy validation before a preparation job is issued.
     fn validate(&mut self, input: &Self::Input) -> Result<(), ReasonCode>;
 
-    /// Heavy work, called only by `PreparationJob::execute` on the caller-selected worker.
-    fn prepare(&mut self, input: Self::Input) -> Result<Self::Prepared, ReasonCode>;
+    /// Heavy work on the caller-selected worker. Poll cancellation during bounded work, and
+    /// release intermediate resources before returning an error. The returned resource must own
+    /// every resource that remains live after this call.
+    fn prepare(
+        &mut self,
+        input: Self::Input,
+        cancellation: &CancellationToken,
+    ) -> Result<Self::Prepared, ReasonCode>;
 
     /// Attaches a prepared safe-first-frame surface in a hidden/ready state.
     /// Failure must classify any concurrent loss of the previous presentation.
@@ -348,6 +403,8 @@ pub struct AssignmentController<A> {
     active: Option<A>,
     pending_assignment: Option<AssignmentId>,
     pending_generation: Option<Generation>,
+    preparation_slot: Arc<AtomicBool>,
+    preparation_cancellation: Option<Arc<CancellationToken>>,
     blockers: Blockers,
     reason: Option<ReasonCode>,
 }
@@ -358,10 +415,16 @@ impl<A> Default for AssignmentController<A> {
     }
 }
 
+impl<A> Drop for AssignmentController<A> {
+    fn drop(&mut self) {
+        self.cancel_preparation();
+    }
+}
+
 impl<A> AssignmentController<A> {
     /// Creates an unloaded controller.
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             generation: Generation::INITIAL,
             state: AssignmentState::Unloaded,
@@ -370,6 +433,8 @@ impl<A> AssignmentController<A> {
             pending_assignment: None,
             pending_generation: None,
             active: None,
+            preparation_slot: Arc::new(AtomicBool::new(false)),
+            preparation_cancellation: None,
             blockers: Blockers(0),
             reason: None,
         }
@@ -443,13 +508,22 @@ impl<A> AssignmentController<A> {
         }
         let Some(generation) = self.generation.checked_next() else {
             self.state = AssignmentState::Failed;
+            self.cancel_preparation();
             self.reason = Some(ReasonCode::GenerationExhausted);
             return Err(ReasonCode::GenerationExhausted);
         };
+        self.cancel_preparation();
+        let cancellation = Arc::new(CancellationToken::new());
+        self.preparation_cancellation = Some(Arc::clone(&cancellation));
         self.generation = generation;
         self.state = AssignmentState::Preparing;
         self.reason = None;
-        Ok(PreparationJob { generation, input })
+        Ok(PreparationJob {
+            generation,
+            input,
+            cancellation,
+            slot: Arc::clone(&self.preparation_slot),
+        })
     }
 
     /// Completes current preparation and delegates native outcome classification to the host.
@@ -461,7 +535,10 @@ impl<A> AssignmentController<A> {
     where
         H: AssignmentHost<Active = A>,
     {
-        if completion.generation != self.generation || self.state != AssignmentState::Preparing {
+        if !Arc::ptr_eq(&completion._slot.0, &self.preparation_slot)
+            || completion.generation != self.generation
+            || self.state != AssignmentState::Preparing
+        {
             return CompletionOutcome::Stale;
         }
         let prepared = match completion.result {
@@ -570,12 +647,19 @@ impl<A> AssignmentController<A> {
         self.active = None;
         self.active_assignment = None;
         self.active_generation = None;
+        self.cancel_preparation();
         if self.pending_assignment.is_none() && self.state != AssignmentState::Stopping {
             self.generation = self.generation.checked_next().unwrap_or(self.generation);
             self.state = AssignmentState::Failed;
             self.reason = Some(ReasonCode::HostUnavailable);
         }
         true
+    }
+
+    fn cancel_preparation(&mut self) {
+        if let Some(cancellation) = self.preparation_cancellation.take() {
+            cancellation.cancel();
+        }
     }
 
     /// Tracks blockers even during stop and detach without changing the stop reason.
@@ -592,6 +676,7 @@ impl<A> AssignmentController<A> {
             && let Some(reason) = hard_blocker_reason(self.blockers)
         {
             if self.state == AssignmentState::Preparing {
+                self.cancel_preparation();
                 self.generation = self.generation.checked_next().unwrap_or(self.generation);
             }
             self.state = if self.active.is_some() {
@@ -626,6 +711,7 @@ impl<A> AssignmentController<A> {
         {
             return current;
         }
+        self.cancel_preparation();
         self.generation = self.generation.checked_next().unwrap_or(self.generation);
         self.state = AssignmentState::Stopping;
         self.reason = Some(match kind {
