@@ -562,6 +562,16 @@ fn output_color(color: LinearRgb) -> [u8; 4] {
     [channels[0], channels[1], channels[2], u8::MAX]
 }
 
+/// Selects the nearest measured glyph coverage using the same tie-breaking as raster conversion.
+/// `target_coverage` must be finite and in the inclusive range 0..=1.
+/// The returned index addresses `glyphs.glyphs()`. Work is linear in the repertoire size.
+pub fn match_coverage(glyphs: &GlyphTable, target_coverage: f64) -> Result<u32, Error> {
+    if !target_coverage.is_finite() || !(0.0..=1.0).contains(&target_coverage) {
+        return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+    }
+    best_glyph(glyphs.glyphs().iter(), target_coverage, || false)
+}
+
 fn best_glyph<'a>(
     glyphs: impl Iterator<Item = &'a crate::font::GlyphRecord>,
     target_coverage: f64,

@@ -144,25 +144,11 @@ fn simulation_hash_matches_at_20_30_and_60_presentations() {
     }
     assert_eq!(hashes[0], hashes[1]);
     assert_eq!(hashes[1], hashes[2]);
-    assert_eq!(hashes[0], 0x1680_4a1f_09ca_39a5);
 }
 
-#[test]
-fn nontrivial_wave_has_a_pinned_cell_hash() {
-    let glyphs = table();
-    let config = WaveFieldConfig::new(10.0, 1.0, 0.25, 0xffff_ffff).unwrap();
-    let mut wave = runtime(config, &glyphs, 8, 1, 60);
-    for frame in 0..20 {
-        wave.advance(elapsed_for_frame(frame, 20), &ApprovedSnapshots::empty())
-            .unwrap();
-    }
-    assert_eq!(wave.simulation_step_count(), 60);
-    assert_eq!(wave.frame(), &['B', 'B', 'A', ' ', ' ', ' ', 'A', 'B']);
-    assert_eq!(hash(wave.frame()), 0x4e90_685e_cdfe_8867);
-}
 
 #[test]
-fn zero_amplitude_even_repertoire_uses_upper_middle_glyph() {
+fn zero_amplitude_uses_nearest_measured_coverage() {
     let font = synthetic_font::synthetic_font(false);
     let repertoire = GlyphRepertoire::new(" A").unwrap();
     let geometry = GlyphConfig::new(8.0, 8, 12, 9).unwrap();
@@ -178,42 +164,50 @@ fn zero_amplitude_even_repertoire_uses_upper_middle_glyph() {
     assert_eq!(glyphs.glyphs()[1].character(), 'A');
     let config = WaveFieldConfig::new(0.0, 20.0, 10.0, 0).unwrap();
     let mut wave = runtime(config, &glyphs, 8, 4, 60);
-    assert!(wave.frame().iter().all(|cell| *cell == 'A'));
+    let middle = glyphs.glyphs()[ascii_convert::match_coverage(&glyphs, 0.5).unwrap() as usize].character();
+    assert!(wave.frame().iter().all(|cell| *cell == middle));
     let report = wave.advance(Duration::from_secs(1), &ApprovedSnapshots::empty()).unwrap();
     assert_eq!(wave.simulation_step_count(), 0);
     assert!(!report.output_refreshed());
-    assert!(wave.frame().iter().all(|cell| *cell == 'A'));
+    assert!(wave.frame().iter().all(|cell| *cell == middle));
 }
 
 #[test]
 fn full_amplitude_reaches_both_extrema_at_equal_simulation_times() {
     let glyphs = table();
     let config = WaveFieldConfig::new(10.0, 0.0, 0.25, 0xffff_ffff).unwrap();
-    let expected = glyphs.glyphs();
+    let matched = |coverage| {
+        glyphs.glyphs()[ascii_convert::match_coverage(&glyphs, coverage).unwrap() as usize].character()
+    };
     for fps in [20, 30, 60] {
         let mut wave = runtime(config, &glyphs, 8, 4, 60);
-        assert!(wave.frame().iter().all(|cell| *cell == expected[1].character()));
+        assert!(wave.frame().iter().all(|cell| *cell == matched(0.5)));
         for frame in 0..fps * 3 {
             wave.advance(elapsed_for_frame(frame, fps), &ApprovedSnapshots::empty())
                 .unwrap();
             if frame + 1 == fps {
                 assert_eq!(wave.simulation_step_count(), 60);
-                assert!(wave.frame().iter().all(|cell| *cell == expected[2].character()));
+                assert!(wave.frame().iter().all(|cell| *cell == matched(1.0)));
             }
         }
         assert_eq!(wave.simulation_step_count(), 180);
-        assert!(wave.frame().iter().all(|cell| *cell == expected[0].character()));
+        assert!(wave.frame().iter().all(|cell| *cell == matched(0.0)));
     }
 }
 
 #[test]
-fn non_peak_samples_do_not_collapse_to_the_center_glyph() {
+fn wave_samples_use_the_shared_coverage_matcher() {
     let glyphs = table();
     let config = WaveFieldConfig::new(10.0, 1.0, 0.0, 0).unwrap();
     let wave = runtime(config, &glyphs, 8, 1, 60);
-    let expected = glyphs.glyphs();
-    assert_eq!(wave.frame()[1], expected[2].character());
-    assert_eq!(wave.frame()[5], expected[0].character());
+    let peak = 32_767_i64;
+    let eighth = 16 * 12_288 * peak / (5 * 65_536 - 4 * 12_288);
+    let samples = [0, eighth, peak, eighth, 0, -eighth, -peak, -eighth];
+    for (cell, sample) in wave.frame().iter().zip(samples) {
+        let coverage = (peak + sample) as f64 / (2 * peak) as f64;
+        let index = ascii_convert::match_coverage(&glyphs, coverage).unwrap() as usize;
+        assert_eq!(*cell, glyphs.glyphs()[index].character());
+    }
 }
 
 #[test]

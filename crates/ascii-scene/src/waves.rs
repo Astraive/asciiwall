@@ -1,4 +1,4 @@
-use ascii_convert::GlyphTable;
+use ascii_convert::{GlyphTable, match_coverage};
 use ascii_core::{Error, MalformedReason};
 
 use crate::descriptor::{
@@ -270,6 +270,18 @@ impl SceneGenerator for WaveFieldGenerator<'_> {
         Ok(WAVE_FIXED_BYTES)
     }
 
+    fn additional_work_units_per_advance(
+        &self,
+        dimensions: SceneDimensions,
+        _parameters: &SceneParameters,
+        _max_catch_up_steps: u8,
+    ) -> Result<u64, Error> {
+        let cells = u64::try_from(dimensions.cell_count()).map_err(|_| Error::SizeOverflow)?;
+        let glyphs = u64::try_from(self.glyph_table.glyphs().len())
+            .map_err(|_| Error::SizeOverflow)?;
+        cells.checked_mul(glyphs).ok_or(Error::SizeOverflow)
+    }
+
     fn prepare(
         &mut self,
         _permit: &GeneratorPreparationPermit<'_>,
@@ -325,19 +337,18 @@ impl SceneGenerator for WaveFieldGenerator<'_> {
         let frequency = u64::from(self.config.frequency_q16);
         let phase_time = u32::from(self.phase_q16);
         let amplitude = u64::from(self.config.amplitude_q16);
-        let max_index = (glyphs.len() - 1) as i64;
         let scale = 32_767_i64 * 10 * Q16 as i64;
+        let coverage_denominator = (2 * scale) as f64;
         for row in 0..dimensions.rows() {
             for column in 0..dimensions.columns() {
                 let horizontal = u64::from(column) * frequency / columns;
                 let vertical = u64::from(row) * frequency / rows / 2;
                 let phase = (horizontal + vertical + u64::from(phase_time)) as u16;
                 let wave = i64::from(sine_q15(phase));
-                // Round only after translating the signed field into the full glyph range.
-                // Truncating the signed displacement first collapses almost the entire
-                // waveform to the center glyph for small repertoires.
-                let numerator = max_index * (scale + wave * amplitude as i64);
-                let index = (numerator + scale) / (2 * scale);
+                let coverage = (scale + wave * amplitude as i64) as f64 / coverage_denominator;
+                // A constructed GlyphTable has finite coverages and is nonempty after prepare.
+                let index = match_coverage(self.glyph_table, coverage)
+                    .expect("validated wave coverage and glyph table");
                 let cell_index = row as usize * columns as usize + column as usize;
                 output[cell_index] = glyphs[index as usize].character();
             }
