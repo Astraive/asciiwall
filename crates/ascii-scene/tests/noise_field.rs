@@ -527,6 +527,82 @@ fn benchmark_noise_field_27_sixty_second_timelines() {
     }
 }
 
+#[test]
+#[ignore = "opt-in isolated scene-state accounting benchmark; run with --ignored --nocapture"]
+fn benchmark_noise_field_live_scene_state_27_sixty_second_timelines() {
+    let glyphs = fixture();
+    let glyph_fingerprint = fixture_hash(&glyphs);
+    let limits = NOISE_FIELD_DESCRIPTOR.limits;
+    eprintln!(
+        "environment,os={},arch={},algorithm={NOISE_ALGORITHM},debug_assertions={},seed=1,simulation_hz=60,simulated_seconds=60,accounting=runtime_inline_size_plus_frame_vec_capacity",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        cfg!(debug_assertions),
+    );
+    eprintln!(
+        "preset,columns,rows,fps,fixture_hash,settings_hash,peak_scene_state_bytes,runtime_inline_bytes,frame_capacity_bytes,sim_steps"
+    );
+
+    for preset in NOISE_FIELD_PRESETS {
+        for columns in [160_u32, 240, 320] {
+            for fps in [20_u32, 30, 60] {
+                let rows = columns * 9 / 16;
+                let dimensions = SceneDimensions::new(columns, rows).unwrap();
+                assert!(columns <= limits.max_columns);
+                assert!(rows <= limits.max_rows);
+                assert!(dimensions.cell_count() <= limits.max_cells as usize);
+
+                let is_static = preset.config.speed_q16() == 0
+                    && !preset.terrain.is_some_and(TerrainControls::parallax);
+                let parameters =
+                    SceneParameters::new(1, if is_static { 0.0 } else { 1.0 }, 0, 60, !is_static)
+                        .unwrap();
+                let mut generator = NoiseFieldGenerator::new(&glyphs, preset.config);
+                if let Some(terrain) = preset.terrain {
+                    generator = generator.with_terrain_controls(terrain);
+                }
+                let mut runtime = SceneRuntime::try_new(
+                    parameters,
+                    dimensions,
+                    generator,
+                    &SceneResourceBudget::default(),
+                )
+                .unwrap();
+                let estimate = runtime.resource_estimate();
+                assert!(estimate.total_bytes() <= limits.max_runtime_resource_bytes);
+                assert!(estimate.work_units() <= limits.max_work_units_per_advance);
+                assert_eq!(runtime.frame().len(), dimensions.cell_count());
+
+                let runtime_inline_bytes = std::mem::size_of_val(&runtime);
+                let frame_capacity_bytes =
+                    runtime.frame_storage_capacity() * std::mem::size_of::<char>();
+                assert_eq!(runtime.frame_storage_capacity(), dimensions.cell_count());
+                let peak_scene_state_bytes = runtime_inline_bytes + frame_capacity_bytes;
+
+                let frame_count = fps * 60;
+                let elapsed_ns = 60_000_000_000_u64;
+                let base_ns = elapsed_ns / u64::from(frame_count);
+                let extra_ns = elapsed_ns % u64::from(frame_count);
+                let snapshots = ApprovedSnapshots::empty();
+                for frame in 0..frame_count {
+                    let elapsed =
+                        Duration::from_nanos(base_ns + u64::from(u64::from(frame) < extra_ns));
+                    let report = runtime.advance(elapsed, &snapshots).unwrap();
+                    assert!(report.simulation_steps() <= limits.max_catch_up_steps);
+                    assert_eq!(runtime.frame_storage_capacity(), dimensions.cell_count());
+                }
+                let expected_steps = if is_static { 0 } else { 60 * 60 };
+                assert_eq!(runtime.simulation_step_count(), expected_steps);
+                eprintln!(
+                    "{},{columns},{rows},{fps},{glyph_fingerprint},{:016x},{peak_scene_state_bytes},{runtime_inline_bytes},{frame_capacity_bytes},{expected_steps}",
+                    preset.name,
+                    benchmark_settings_hash(preset, 1, columns, rows, fps),
+                );
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 #[repr(C)]
 struct ProcessMemoryCounters {
