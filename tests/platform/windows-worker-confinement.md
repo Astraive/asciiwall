@@ -102,6 +102,18 @@ cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe
   boundary_contract_decodes_owned_strided_vp8_and_vp9_frames `
   -- --exact --nocapture
 ```
+
+The production-only regression must separately build both artifacts with `video-ffmpeg` only, with no diagnostics or probe features. Use a clean, task-owned target directory, select the exact integration-test executable from Cargo's JSON artifacts, and stage the exact freshly built worker and pinned DLLs beside that executable using the staging procedure above. Record the worker hash and feature set; the test cannot infer the features of a separately staged executable.
+
+```powershell
+cargo build --locked -p ascii-media --bin ascii-media-video-worker --features video-ffmpeg --target $target
+cargo test --no-run --locked -p ascii-media --features video-ffmpeg --test video_decode --target $target --message-format=json
+# After staging those exact artifacts together:
+& $testExe boundary_contract_production_feature_worker_initializes_and_decodes --exact --nocapture
+& $testExe boundary_contract_production_feature_concurrent_worker_launches --exact --nocapture
+```
+
+At `deefc317d56f`, the no-diagnostics production integration suite failed four concurrent worker opens with `TemporarilyUnavailable`; a single production decode passed when rerun separately. A diagnostics-parent parallel run reported `profile.create` HRESULT `0x8000FFFF` and `process.create_restricted_worker` Win32 `2`. The launcher now serializes profile setup through restricted process creation within one controller process, with a finite 10-second gate wait; a timed-out or failed wait returns unavailable, while a cancellation observed before or after the wait returns cancelled. Cancellation cannot interrupt the gate wait or synchronous process creation. An abandoned or poisoned gate fails closed. The gate is released before bootstrap and decoding, does not serialize independent controller processes, and is not evidence of a general concurrency guarantee. Re-run both production-only regressions and the full integration suite on the named tuple.
 ### Failure diagnostics
 
 `bootstrap.child_exit exit_code=0xC0000142` is `STATUS_DLL_INIT_FAILED`: the child failed during DLL initialization before the pipe handshake, so no confinement-denial or lifecycle assertion ran. This was observed with the console-subsystem library-test child; it does not identify a module or prove a missing ACL. The restricted-access and lifecycle probes now use the separate GUI-subsystem worker executable, with their modes gated behind `worker-boundary-probe`. Enable `worker-diagnostics` first; if a child still reports this status, use a loader trace in the disposable staged runtime. Do not broaden ACLs or change desktop/session policy based on this failure.

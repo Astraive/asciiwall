@@ -172,6 +172,57 @@ impl Drop for TempFile {
     }
 }
 
+// This must run with a separately staged `video-ffmpeg`-only worker, not a probe or
+// diagnostics build. The staging recipe records the exact worker artifact used.
+#[cfg(not(feature = "worker-diagnostics"))]
+#[test]
+fn boundary_contract_production_feature_worker_initializes_and_decodes() {
+    let token = CancellationToken::new();
+    let limits = limits(WORKER_BYTES * 2);
+    for codec in [VideoCodec::Vp8, VideoCodec::Vp9] {
+        let mut decoder = open(fixture(codec), &limits, &token)
+            .expect("production-feature worker failed to complete initialization");
+        let frame = decoder.next_frame(&token)
+            .expect("production-feature worker failed to decode")
+            .expect("synthetic fixture did not produce a frame");
+        assert_eq!(frame.pixels().len(), RGB_BYTES);
+        drop(frame);
+        drop(decoder);
+        assert_eq!(limits.decode.resources.active_decodes(), 0);
+        assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
+    }
+}
+#[cfg(not(feature = "worker-diagnostics"))]
+#[test]
+fn boundary_contract_production_feature_concurrent_worker_launches() {
+    const WORKERS: usize = 4;
+    let barrier = std::sync::Barrier::new(WORKERS);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..WORKERS).map(|_| {
+            scope.spawn(|| {
+                let token = CancellationToken::new();
+                let limits = limits(WORKER_BYTES * 2);
+                let input = fixture(VideoCodec::Vp8);
+                barrier.wait();
+                let mut decoder = open(input, &limits, &token)
+                    .expect("concurrent production worker failed to initialize");
+                let frame = decoder.next_frame(&token)
+                    .expect("concurrent production worker failed to decode")
+                    .expect("synthetic fixture did not produce a frame");
+                assert_eq!(frame.pixels().len(), RGB_BYTES);
+                drop(frame);
+                drop(decoder);
+                assert_eq!(limits.decode.resources.active_decodes(), 0);
+                assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
+            })
+        }).collect();
+        for worker in workers {
+            worker.join().expect("concurrent worker test panicked");
+        }
+    });
+}
+
+
 #[test]
 fn boundary_contract_decodes_owned_strided_vp8_and_vp9_frames() {
     let settings_hash = format!("{:x}", Sha256::digest(SETTINGS));

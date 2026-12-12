@@ -10,6 +10,10 @@ use std::{
     path::Path,
     ptr::{self, NonNull},
     slice,
+    sync::{
+        LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -22,7 +26,7 @@ use windows_sys::Win32::System::Threading::GetExitCodeProcess;
 use windows_sys::Win32::{
     Foundation::{
         DuplicateHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE,
-        GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
     Storage::FileSystem::{
@@ -60,13 +64,13 @@ use windows_sys::Win32::{
         },
         Threading::{
             CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateEventW,
-            CreateProcessW, CreateTimerQueueTimer, DeleteProcThreadAttributeList,
+            CreateMutexW, CreateProcessW, CreateTimerQueueTimer, DeleteProcThreadAttributeList,
             DeleteTimerQueueTimer, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetProcessId,
             InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
             PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResetEvent,
-            ResumeThread, STARTUPINFOEXW, UpdateProcThreadAttribute, WT_EXECUTEONLYONCE,
-            WaitForSingleObject,
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ReleaseMutex,
+            ResetEvent, ResumeThread, STARTUPINFOEXW, UpdateProcThreadAttribute,
+            WT_EXECUTEONLYONCE, WaitForSingleObject,
         },
     },
 };
@@ -77,6 +81,65 @@ pub(super) const UNAVAILABLE: Error = Error::TemporarilyUnavailable;
 const WORKER_STARTUP_LIMIT: Duration = Duration::from_secs(10);
 const WORKER_WALL_CLOCK_LIMIT: Duration = Duration::from_secs(60);
 const WORKER_CPU_LIMIT: Duration = Duration::from_secs(20);
+
+// Windows profile provisioning and restricted process creation have failed under concurrent
+// launches. Serialize only this process's setup, never bootstrap, decoding, or timer callbacks.
+const LAUNCH_GATE_TIMEOUT_MS: u32 = 10_000;
+static LAUNCH_GATE: LazyLock<Option<OwnedHandle>> = LazyLock::new(|| {
+    // SAFETY: unnamed, non-inheritable mutex; no security attributes are shared.
+    own(unsafe { CreateMutexW(ptr::null(), 0, ptr::null()) }).ok()
+});
+static LAUNCH_GATE_POISONED: AtomicBool = AtomicBool::new(false);
+
+struct LaunchGuard(&'static OwnedHandle);
+
+impl LaunchGuard {
+    fn acquire(cancel: &CancellationToken) -> Result<Self, Error> {
+        check_cancel(cancel)?;
+        if LAUNCH_GATE_POISONED.load(Ordering::Acquire) {
+            return Err(UNAVAILABLE);
+        }
+        let gate = LAUNCH_GATE.as_ref().ok_or(UNAVAILABLE)?;
+        // Cancellation cannot interrupt this Win32 wait; recheck immediately afterwards.
+        let result = unsafe { WaitForSingleObject(raw(gate), LAUNCH_GATE_TIMEOUT_MS) };
+        if result == WAIT_ABANDONED {
+            #[cfg(any(test, feature = "worker-diagnostics"))]
+            diagnostic("process.launch_gate_abandoned", "result", 0);
+            LAUNCH_GATE_POISONED.store(true, Ordering::Release);
+            unsafe { ReleaseMutex(raw(gate)) };
+            return Err(UNAVAILABLE);
+        }
+        if result != WAIT_OBJECT_0 {
+            #[cfg(any(test, feature = "worker-diagnostics"))]
+            if result == WAIT_TIMEOUT {
+                diagnostic("process.launch_gate_timeout", "result", 0);
+            } else {
+                diagnostic("process.launch_gate_wait", "win32", unsafe {
+                    GetLastError()
+                });
+            }
+            check_cancel(cancel)?;
+            return Err(UNAVAILABLE);
+        }
+        let guard = Self(gate);
+        if LAUNCH_GATE_POISONED.load(Ordering::Acquire) {
+            return Err(UNAVAILABLE);
+        }
+        check_cancel(cancel)?;
+        Ok(guard)
+    }
+}
+
+impl Drop for LaunchGuard {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            LAUNCH_GATE_POISONED.store(true, Ordering::Release);
+        }
+        if unsafe { ReleaseMutex(raw(self.0)) } == 0 {
+            LAUNCH_GATE_POISONED.store(true, Ordering::Release);
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct WorkerRuntimeLimits {
@@ -515,6 +578,7 @@ impl Worker {
                 return Err(UNAVAILABLE);
             }
         }
+        let launch_guard = LaunchGuard::acquire(cancel)?;
         let app_container = AppContainer::create()?;
         let (pipe, nonce) = worker_pipe(&app_container)?;
         let command = format!("{WORKER_EXE} {nonce:032x} {}", std::process::id());
@@ -528,6 +592,7 @@ impl Worker {
             &app_container,
             WorkerRuntimeLimits::default(),
         )?;
+        drop(launch_guard);
         worker.bootstrap(snapshot, cancel)?;
         Ok(worker)
     }
@@ -551,6 +616,7 @@ impl Worker {
                 return Err(UNAVAILABLE);
             }
         }
+        let launch_guard = LaunchGuard::acquire(cancel)?;
         let app_container = AppContainer::create()?;
         let (pipe, nonce) = worker_pipe(&app_container)?;
         let mut worker = Self::spawn_probe(
@@ -562,6 +628,7 @@ impl Worker {
             mode,
             runtime_limits,
         )?;
+        drop(launch_guard);
         *observed_process = Some(duplicate(&worker.process, 0, DUPLICATE_SAME_ACCESS)?);
         worker.bootstrap(snapshot, cancel)?;
         let event = worker.duplicate_into(
@@ -618,6 +685,7 @@ impl Worker {
                 return Err(UNAVAILABLE);
             }
         }
+        let launch_guard = LaunchGuard::acquire(cancel)?;
         let app_container = AppContainer::create()?;
         let (pipe, nonce) = worker_pipe(&app_container)?;
         let command = format!(
@@ -634,6 +702,7 @@ impl Worker {
             &app_container,
             WorkerRuntimeLimits::default(),
         )?;
+        drop(launch_guard);
         worker.bootstrap(snapshot, cancel)?;
         let mut payload = Vec::new();
         payload
