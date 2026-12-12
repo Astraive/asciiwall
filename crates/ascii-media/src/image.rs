@@ -841,12 +841,8 @@ fn compose_apng_subframe(
             let destination_offset = usize::try_from(y + row)
                 .map_err(|_| Error::SizeOverflow)?
                 .checked_mul(usize::try_from(canvas_width).map_err(|_| Error::SizeOverflow)?)
-                .and_then(|offset| {
-                    usize::try_from(x + col)
-                        .ok()
-                        .and_then(|col| col.checked_mul(4))
-                        .and_then(|col| offset.checked_add(col))
-                })
+                .and_then(|offset| offset.checked_add(usize::try_from(x + col).ok()?))
+                .and_then(|offset| offset.checked_mul(4))
                 .ok_or(Error::SizeOverflow)?;
             let pixel = source_pixel(source, source_offset, layout)?;
             if blend == png::BlendOp::Source {

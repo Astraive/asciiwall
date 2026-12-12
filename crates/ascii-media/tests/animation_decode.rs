@@ -578,6 +578,10 @@ fn separate_default_adam7_partial_rows_compose_with_canvas_stride() {
         "Adam7 separate-default APNG fixture_sha256={:x}",
         Sha256::digest(&encoded)
     );
+    assert_sha256(
+        &encoded,
+        "4e29ef6454dd5d34a32482a7102685b2abfd9ed85d93ccb1079cd8d3ab34db34",
+    );
     let resources = DecodeResources::new(1, 1 << 20);
     let animation = decode_animation(
         &mut Cursor::new(&encoded),
@@ -644,6 +648,63 @@ fn separate_default_adam7_partial_rows_compose_with_canvas_stride() {
         assert_eq!(resources.cpu_bytes_in_use(), 0);
         assert_eq!(resources.active_decodes(), 0);
     }
+}
+
+#[test]
+fn separate_default_noninterlaced_subframes_address_rows_and_restore_history() {
+    let mut encoded = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut encoded, 2, 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_animated(3, 1).unwrap();
+        encoder.set_sep_def_img(true).unwrap();
+        encoder.validate_sequence(true);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[90; 16]).unwrap();
+        writer.set_frame_dimension(1, 2).unwrap();
+        writer.set_blend_op(png::BlendOp::Source).unwrap();
+        writer
+            .write_image_data(&[255, 0, 0, 255, 0, 0, 255, 255])
+            .unwrap();
+        writer.reset_frame_position().unwrap();
+        writer.set_frame_dimension(2, 1).unwrap();
+        writer.set_frame_position(0, 1).unwrap();
+        writer.set_dispose_op(png::DisposeOp::Previous).unwrap();
+        writer
+            .write_image_data(&[0, 255, 0, 255, 255, 255, 255, 255])
+            .unwrap();
+        writer.reset_frame_position().unwrap();
+        writer.set_frame_dimension(1, 1).unwrap();
+        writer.set_frame_position(1, 0).unwrap();
+        writer.set_dispose_op(png::DisposeOp::None).unwrap();
+        writer.write_image_data(&[255, 255, 0, 255]).unwrap();
+        writer.finish().unwrap();
+    }
+    let resources = DecodeResources::new(1, 1 << 20);
+    let animation = decode_animation(
+        &mut Cursor::new(&encoded),
+        &limits(resources.clone()),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(animation.frames().len(), 3);
+    assert_eq!(
+        animation.frames()[0].image().pixels(),
+        &[255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0]
+    );
+    assert_eq!(
+        animation.frames()[1].image().pixels(),
+        &[255, 0, 0, 255, 0, 0, 0, 0, 0, 255, 0, 255, 255, 255, 255, 255]
+    );
+    assert_eq!(
+        animation.frames()[2].image().pixels(),
+        &[255, 0, 0, 255, 255, 255, 0, 255, 0, 0, 255, 255, 0, 0, 0, 0]
+    );
+    assert_eq!(resources.cpu_bytes_in_use(), 48);
+    drop(animation);
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+    assert_eq!(resources.active_decodes(), 0);
 }
 
 #[test]
