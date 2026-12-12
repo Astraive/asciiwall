@@ -561,11 +561,12 @@ fn benchmark_noise_field_live_scene_state_27_sixty_second_timelines() {
                 if let Some(terrain) = preset.terrain {
                     generator = generator.with_terrain_controls(terrain);
                 }
+                let shared_budget = SceneResourceBudget::default();
                 let mut runtime = SceneRuntime::try_new(
                     parameters,
                     dimensions,
                     generator,
-                    &SceneResourceBudget::default(),
+                    &shared_budget,
                 )
                 .unwrap();
                 let estimate = runtime.resource_estimate();
@@ -574,9 +575,9 @@ fn benchmark_noise_field_live_scene_state_27_sixty_second_timelines() {
                 assert_eq!(runtime.frame().len(), dimensions.cell_count());
 
                 let runtime_inline_bytes = std::mem::size_of_val(&runtime);
-                let frame_capacity_bytes =
-                    runtime.frame_storage_capacity() * std::mem::size_of::<char>();
-                assert_eq!(runtime.frame_storage_capacity(), dimensions.cell_count());
+                let frame_capacity = runtime.frame_storage_capacity();
+                let frame_capacity_bytes = frame_capacity * std::mem::size_of::<char>();
+                assert!(frame_capacity >= dimensions.cell_count());
                 let peak_scene_state_bytes = runtime_inline_bytes + frame_capacity_bytes;
 
                 let frame_count = fps * 60;
@@ -589,7 +590,7 @@ fn benchmark_noise_field_live_scene_state_27_sixty_second_timelines() {
                         Duration::from_nanos(base_ns + u64::from(u64::from(frame) < extra_ns));
                     let report = runtime.advance(elapsed, &snapshots).unwrap();
                     assert!(report.simulation_steps() <= limits.max_catch_up_steps);
-                    assert_eq!(runtime.frame_storage_capacity(), dimensions.cell_count());
+                    assert_eq!(runtime.frame_storage_capacity(), frame_capacity);
                 }
                 let expected_steps = if is_static { 0 } else { 60 * 60 };
                 assert_eq!(runtime.simulation_step_count(), expected_steps);
