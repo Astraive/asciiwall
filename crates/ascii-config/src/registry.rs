@@ -31,7 +31,7 @@ impl Registry {
                         ));
                     }
                 }
-                SemanticValidator::CustomGlyphRepertoire => {
+                SemanticValidator::CustomGlyphRepertoire | SemanticValidator::FontIdentifier => {
                     if !matches!(&descriptor.value_type, SettingType::String { .. }) {
                         return Err(RegistryError::IncompatibleSemanticHook(
                             descriptor.key.clone(),
