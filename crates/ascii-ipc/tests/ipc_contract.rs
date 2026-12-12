@@ -499,6 +499,8 @@ mod windows {
                 if replays_cancel {
                     connection.serve_next(handler).unwrap();
                 }
+                // Keep the pipe connected until the client consumes its last final outcome.
+                assert!(connection.serve_next(handler).is_err());
             });
             let mut client = Client::connect(&rendezvous).unwrap();
             let signal_ref = &signal;
