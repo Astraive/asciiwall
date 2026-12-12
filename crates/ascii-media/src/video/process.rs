@@ -1034,6 +1034,7 @@ impl Worker {
     }
 }
 
+#[cfg(all(test, feature = "worker-boundary-probe"))]
 fn probe_status_name(status: u8, platform: &str) -> Option<&'static str> {
     Some(match (status, platform) {
         (0, _) => "result",
