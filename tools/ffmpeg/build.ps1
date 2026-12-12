@@ -199,7 +199,7 @@ Assert-PinnedSignatureStatus -OutputLines $verification -PinnedFingerprint $sign
  $configure = @(
      './configure', '--target-os=win64', '--toolchain=msvc', '--cc=cl', '--ld=link', '--ar=lib', '--nm=dumpbin',
      "--prefix=$bashPrefix", "--bindir=$bashPrefix/bin", "--libdir=$bashPrefix/lib", "--shlibdir=$bashPrefix/bin", "--incdir=$bashPrefix/include",
-     '--disable-all', '--disable-autodetect', '--disable-network', '--disable-protocols', '--disable-static', '--enable-shared',
+     '--disable-all', '--disable-autodetect', '--disable-network', '--disable-protocols', '--disable-static', '--enable-shared', '--enable-avcodec', '--enable-avformat',
      '--disable-programs', '--disable-doc', '--disable-debug', '--disable-avdevice', '--disable-avfilter', '--disable-swresample', '--disable-swscale',
      '--disable-encoders', '--disable-muxers', '--disable-hwaccels', '--disable-devices',
      '--disable-pthreads', '--disable-w32threads', '--disable-os2threads', '--disable-x86asm', '--extra-cflags=-MT',
