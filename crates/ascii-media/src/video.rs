@@ -16,12 +16,13 @@
 //! decoder uses its internal dependencies. `ffmpeg-sys-next =9.1.1` binds against the staged
 //! headers/import libraries. Other FFmpeg builds are not supported.
 //!
-//! Windows atomically places the worker under a private-commit cap before it runs. This
-//! does not establish SEC-005 filesystem/network confinement, bound physical memory
-//! residency of DLL code, or imply that pagefile-backed bytes never reach disk. Caller
-//! `ReadSeek` operations are synchronous and cannot be preempted; they are size-bounded
-//! and polled for cancellation before and after each call. During native decode, the
-//! parent can cancel and reap the entire worker. Work units meter admitted bytes, packets
+//! Windows requests a no-capabilities AppContainer and assigns the worker to a private-commit,
+//! one-process Job Object before it runs. The input is supplied through an immutable snapshot
+//! handle; no media path or URL is passed to the worker. This is an unverified OS restriction,
+//! not a sandbox proof, installer policy, or platform support claim. The job does not bound
+//! physical memory residency of DLL code, and pagefile-backed bytes may reach disk. Caller
+//! `ReadSeek` operations are synchronous and cannot be preempted; they are size-bounded and
+//! polled for cancellation before and after each call. Work units meter admitted bytes, packets,
 //! and coded pixels, not CPU instructions or elapsed time.
 //! Only unspecified, BT.601-family, and BT.709 matrix descriptions are admitted; source
 //! range is preserved as metadata and normalized to full-range RGB. Untagged primaries
@@ -31,6 +32,7 @@
 mod input;
 mod native;
 mod process;
+mod windows_sandbox;
 mod worker;
 
 #[cfg(test)]

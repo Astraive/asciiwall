@@ -8,13 +8,17 @@ Set limits on address space where supported, committed memory, CPU time, concurr
 
 ## Platform restriction plan
 
-Windows: investigate restricted tokens/AppContainer-compatible helper design and Job Objects for resource/process limits. Job Objects alone are not a filesystem/network sandbox. Confirm decoder operation through supplied handles and test denied access to unrelated files/network.
+Windows: the existing `ascii-media` video worker now requests a Windows AppContainer with no capabilities and is atomically assigned to a one-process Job Object with memory and kill-on-close limits. The launcher disables child-process creation, inherits no controller handles, and provisions its private bootstrap pipe with the package SID DACL in the local pipe namespace. Approved media bytes still enter through the existing immutable snapshot handle; existing codec I/O and parent-side output validation remain in force. AppContainer setup, private pipe ACL creation, and restricted process creation fail closed; there is no full-trust fallback.
+
+This is an unverified restricted-launch implementation, not a sandbox proof or Windows support claim. The ignored Windows denial test checks read/write against a self-owned file, connection to a self-owned loopback listener, and creation of a self-owned child process. It must run on a clean, supported Windows host after staging the AppContainer-readable test executable and pinned FFmpeg runtime with `tools/ffmpeg/stage-test-runtime.ps1`; the staging ACEs grant only traversal on each runtime directory and read/execute to the named worker/runtime binaries (plus the optional test executable), without inheritance. No installer/runtime distribution support or native denial result is included.
+
+This worker still uses the VID-001 launch-local contract; it does not consume SEC-001's unpublished session/lease contract from draft PR #423 and is not integrated into an application binary. AppContainer access depends on the tested Windows build and runtime-directory ACLs. The existing path has cancellation/controller-drop termination and job cleanup, but no autonomous startup, CPU-time, or wall-clock deadline; SEC-001 / the owning caller contract must define and enforce one before claiming bounded time. Do not describe this worker as sandboxed until the denial test passes on the exact shipped tuple and the package/installer access rules are verified.
 
 macOS: design a signed restricted helper with the minimum entitlements and explicit file access. Avoid broad home-directory permissions. Validate the actual sandbox/signing behavior instead of assuming a child process inherits the intended restrictions automatically.
 
 Linux: investigate namespaces, seccomp, and filesystem restriction mechanisms available on the supported kernel/package combination. A Flatpak package and a custom worker sandbox solve different boundaries. [S46](../research/source-register.md#s46) Absence of a required isolation primitive must be visible, not silently called secure.
 
-These are implementation spikes with pass/fail tests, not completed sandbox code.
+macOS and Linux remain design spikes with pass/fail tests. Windows has a restricted-launch slice but no completed or verified sandbox.
 
 ## FFmpeg restriction
 
