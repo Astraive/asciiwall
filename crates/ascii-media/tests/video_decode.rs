@@ -197,27 +197,83 @@ fn boundary_contract_production_feature_worker_initializes_and_decodes() {
 fn boundary_contract_production_feature_concurrent_worker_launches() {
     const WORKERS: usize = 4;
     let barrier = std::sync::Barrier::new(WORKERS);
+    let resources = DecodeResources::new(WORKERS as u32, WORKERS as u64 * WORKER_BYTES * 2);
     std::thread::scope(|scope| {
+        let (opened_tx, opened_rx) = mpsc::sync_channel(WORKERS);
+        let mut releases = Vec::new();
         let workers: Vec<_> = (0..WORKERS).map(|_| {
-            scope.spawn(|| {
+            let barrier = &barrier;
+            let resources = resources.clone();
+            let opened_tx = opened_tx.clone();
+            let (release_tx, release_rx) = mpsc::sync_channel(1);
+            releases.push(release_tx);
+            scope.spawn(move || -> Result<(), String> {
                 let token = CancellationToken::new();
-                let limits = limits(WORKER_BYTES * 2);
+                let mut limits = limits(WORKER_BYTES * 2);
+                limits.decode.resources = resources;
                 let input = fixture(VideoCodec::Vp8);
                 barrier.wait();
-                let mut decoder = open(input, &limits, &token)
-                    .expect("concurrent production worker failed to initialize");
+                let mut decoder = match open(input, &limits, &token) {
+                    Ok(decoder) => decoder,
+                    Err(error) => {
+                        let _ = opened_tx.send(Err(error));
+                        return Err(format!("concurrent worker open failed: {error:?}"));
+                    }
+                };
+                opened_tx.send(Ok(())).map_err(|_| "open observer disconnected".to_owned())?;
+                match release_rx.recv_timeout(Duration::from_secs(45)) {
+                    Ok(true) => {}
+                    _ => return Err("worker released without a successful overlap check".to_owned()),
+                }
                 let frame = decoder.next_frame(&token)
-                    .expect("concurrent production worker failed to decode")
-                    .expect("synthetic fixture did not produce a frame");
-                assert_eq!(frame.pixels().len(), RGB_BYTES);
-                drop(frame);
-                drop(decoder);
-                assert_eq!(limits.decode.resources.active_decodes(), 0);
-                assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
+                    .map_err(|error| format!("concurrent decode failed: {error:?}"))?
+                    .ok_or("synthetic fixture did not produce a frame")?;
+                if frame.pixels().len() != RGB_BYTES {
+                    return Err("decoded frame had an unexpected size".to_owned());
+                }
+                Ok(())
             })
         }).collect();
+        drop(opened_tx);
+
+        // Each success keeps its decoder alive until released. Do not panic while workers
+        // are waiting: a failed open, disconnection, or deadline releases every waiter.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut failure = None;
+        for _ in 0..WORKERS {
+            match opened_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    failure = Some(format!("concurrent open failed: {error:?}"));
+                    break;
+                }
+                Err(error) => {
+                    failure = Some(format!("timed out waiting for all worker opens: {error}"));
+                    break;
+                }
+            }
+        }
+        if failure.is_none() && (resources.active_decodes() != WORKERS as u32
+            || resources.cpu_bytes_in_use() != WORKERS as u64 * SESSION_BYTES)
+        {
+            failure = Some("all worker owners were not simultaneously live".to_owned());
+        }
+        for release in releases {
+            let _ = release.send(failure.is_none());
+        }
         for worker in workers {
-            worker.join().expect("concurrent worker test panicked");
+            match worker.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) if failure.is_none() => failure = Some(error),
+                Err(_) if failure.is_none() => failure = Some("concurrent worker panicked".to_owned()),
+                _ => {}
+            }
+        }
+        if failure.is_none() && (resources.active_decodes() != 0 || resources.cpu_bytes_in_use() != 0) {
+            failure = Some("worker resource leases were not released".to_owned());
+        }
+        if let Some(error) = failure {
+            panic!("{error}");
         }
     });
 }
