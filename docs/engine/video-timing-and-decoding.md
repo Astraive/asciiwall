@@ -13,6 +13,7 @@ No delayed/reordered fixture is checked in. The staged FFmpeg profile is decoder
 ```text
 ffmpeg -hide_banner -y -f lavfi -i "testsrc2=size=64x48:rate=30:duration=3.2" -frames:v 96 -pix_fmt yuv420p -f yuv4mpegpipe source.y4m
 ```
+The video content comes only from FFmpeg's synthetic `testsrc2` pattern; no external third-party media was used. The generated IVF fixture is licensed under the repository's MIT License (`LICENSE` and the `ascii-media` package manifest). This applies to the generated fixture only and makes no claim about licensing the FFmpeg/libvpx encoder software or binary.
 
 The source Y4M SHA-256 is `d5fb1f7c5ba58cba511d04e59444424c379b0ec8a1bc558393c3d280ffebb144`. Two-pass encoding used the same options in both passes:
 
