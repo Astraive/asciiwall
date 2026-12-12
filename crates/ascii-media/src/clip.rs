@@ -116,9 +116,7 @@ pub fn parse_clip_glyph_table(
     }
 
     let capacity = declared_count as usize;
-    let mut glyphs = Vec::new();
-    glyphs
-        .try_reserve_exact(capacity)
+    let mut glyphs = crate::resources::exact_vec(capacity)
         .map_err(|_| ClipGlyphTableError::AllocationFailed)?;
 
     let mut offset = 0;

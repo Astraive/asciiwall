@@ -56,12 +56,12 @@ fn structural_rejection_mutations() {
 fn independent_admission_limits_precede_allocations() {
     let mut limits = ClipReadLimits::default();
     limits.max_frames = 0;
-    assert!(matches!(parse_ascii_clip_with_limits(&GOLDEN, limits), Err(ClipReadError::FrameCountLimitExceeded { .. })));
+    assert!(matches!(parse_ascii_clip_with_limits(&GOLDEN, &limits), Err(ClipReadError::FrameCountLimitExceeded { .. })));
     limits.max_frames = 1;
     limits.max_decoded_bytes = 11;
-    assert!(matches!(parse_ascii_clip_with_limits(&GOLDEN, limits), Err(ClipReadError::DecodedLimitExceeded { bytes: 12, maximum: 11 })));
+    assert!(matches!(parse_ascii_clip_with_limits(&GOLDEN, &limits), Err(ClipReadError::DecodedLimitExceeded { bytes: 12, maximum: 11 })));
     limits.max_decoded_bytes = 12;
     limits.max_working_bytes = 0;
-    assert!(matches!(parse_ascii_clip_with_limits(&GOLDEN, limits), Err(ClipReadError::WorkingLimitExceeded { maximum: 0, .. })));
+    assert!(matches!(parse_ascii_clip_with_limits(&GOLDEN, &limits), Err(ClipReadError::WorkingLimitExceeded { maximum: 0, .. })));
     assert!(parse_ascii_clip(&GOLDEN).is_ok());
 }

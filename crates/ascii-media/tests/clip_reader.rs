@@ -1,4 +1,7 @@
-use ascii_media::{ClipFrameError, ClipReadError, parse_ascii_clip};
+use ascii_media::{
+    ClipCell, ClipFrame, ClipFrameError, ClipReadError, ClipReadLimits, DecodeResources,
+    parse_ascii_clip, parse_ascii_clip_with_limits,
+};
 
 const HEADER_LEN: usize = 64;
 const INDEX_LEN: usize = 40;
@@ -295,4 +298,95 @@ fn rejects_oversized_dimensions_and_frame_counts_before_allocation() {
         parse_ascii_clip(&invalid),
         Err(ClipReadError::InvalidGlyphTable(_))
     ));
+}
+
+fn storage_sizes() -> (u64, u64) {
+    let retained = (2 * std::mem::size_of::<char>()
+        + std::mem::size_of::<ClipFrame>()
+        + 2 * std::mem::size_of::<ClipCell>()) as u64;
+    let scratch = (std::mem::size_of::<(i64, u64, usize)>()
+        + std::mem::size_of::<(usize, usize)>()) as u64;
+    (retained, retained + scratch)
+}
+
+#[test]
+fn retained_capacity_blocks_reuse_until_clip_is_dropped() {
+    let (retained, working) = storage_sizes();
+    let limits = ClipReadLimits {
+        resources: DecodeResources::new(1, working),
+        ..ClipReadLimits::default()
+    };
+    let bytes = valid_clip();
+    let clip = parse_ascii_clip_with_limits(&bytes, &limits).unwrap();
+    assert_eq!(clip.frames()[0].cells().len(), 2);
+    assert_eq!(limits.resources.cpu_bytes_in_use(), retained);
+    assert!(matches!(
+        parse_ascii_clip_with_limits(&bytes, &limits),
+        Err(ClipReadError::SharedBudgetExceeded)
+    ));
+    drop(clip);
+    assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
+    let clip = parse_ascii_clip_with_limits(&bytes, &limits).unwrap();
+    drop(clip);
+    assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
+}
+
+#[test]
+fn concurrent_parses_share_atomic_whole_job_admission() {
+    use std::sync::{Arc, Barrier};
+
+    let (retained, working) = storage_sizes();
+    let limits = ClipReadLimits {
+        resources: DecodeResources::new(1, working),
+        ..ClipReadLimits::default()
+    };
+    let barrier = Arc::new(Barrier::new(3));
+    let mut workers = Vec::new();
+    for _ in 0..2 {
+        let limits = limits.clone();
+        let barrier = Arc::clone(&barrier);
+        workers.push(std::thread::spawn(move || {
+            let bytes = valid_clip();
+            barrier.wait();
+            let result = parse_ascii_clip_with_limits(&bytes, &limits);
+            barrier.wait();
+            barrier.wait();
+            result
+        }));
+    }
+    barrier.wait();
+    barrier.wait();
+    assert_eq!(limits.resources.cpu_bytes_in_use(), retained);
+    barrier.wait();
+    let results: Vec<_> = workers.into_iter().map(|worker| worker.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert_eq!(results.iter().filter(|result| matches!(result, Err(ClipReadError::SharedBudgetExceeded))).count(), 1);
+    drop(results);
+    assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
+}
+
+#[test]
+fn malformed_input_rolls_back_and_borrowed_input_is_not_charged() {
+    let (_, working) = storage_sizes();
+    let mut limits = ClipReadLimits {
+        resources: DecodeResources::new(1, working),
+        ..ClipReadLimits::default()
+    };
+    let mut bytes = valid_clip();
+    bytes[GLYPH_OFFSET + 2] = b'\n';
+    assert!(matches!(
+        parse_ascii_clip_with_limits(&bytes, &limits),
+        Err(ClipReadError::InvalidGlyphTable(_))
+    ));
+    assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
+    bytes = valid_clip();
+    limits.max_input_bytes = bytes.len() as u64 - 1;
+    assert!(matches!(
+        parse_ascii_clip_with_limits(&bytes, &limits),
+        Err(ClipReadError::InputLimitExceeded { .. })
+    ));
+    assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
+    limits.max_input_bytes += 1;
+    drop(parse_ascii_clip_with_limits(&bytes, &limits).unwrap());
+    assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
 }

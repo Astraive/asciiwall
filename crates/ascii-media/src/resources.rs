@@ -5,10 +5,11 @@ use std::sync::{
 
 use ascii_core::{BudgetKind, Error};
 
-/// Shared memory and concurrency ceilings for image decodes.
+/// Shared memory and concurrency ceilings for media decoding.
 ///
-/// Clone one value and share it across every image decode that belongs to the same job or
-/// process. Retained [`crate::DecodedFrame`] pixels remain charged until their owner is dropped.
+/// Clone one value across image decodes and clip parses in the same job or process.
+/// Retained image pixels and clips remain charged until their owners are dropped.
+/// The concurrency ceiling applies to image decodes; clip parsing uses the memory ledger.
 #[derive(Clone, Debug)]
 pub struct DecodeResources {
     shared: Arc<Shared>,
@@ -42,7 +43,7 @@ impl DecodeResources {
         self.shared.active_decodes.load(Ordering::Acquire)
     }
 
-    /// Returns bytes currently reserved by active decodes and retained frames.
+    /// Returns bytes currently reserved by active operations and retained outputs.
     #[must_use]
     pub fn cpu_bytes_in_use(&self) -> u64 {
         self.shared.cpu_bytes.load(Ordering::Acquire)
@@ -91,7 +92,7 @@ impl DecodeResources {
     }
 }
 
-/// A reservation for a temporary codec/input buffer or a retained decoded raster.
+/// A reservation for temporary or retained media storage.
 #[derive(Debug)]
 pub(crate) struct MemoryPermit {
     shared: Arc<Shared>,
@@ -101,6 +102,15 @@ pub(crate) struct MemoryPermit {
 impl MemoryPermit {
     pub(crate) const fn bytes(&self) -> u64 {
         self.bytes
+    }
+
+    pub(crate) fn split(&mut self, bytes: u64) -> Self {
+        assert!(bytes <= self.bytes);
+        self.bytes -= bytes;
+        Self {
+            shared: Arc::clone(&self.shared),
+            bytes,
+        }
     }
 }
 
@@ -122,6 +132,28 @@ impl Drop for DecodePermit {
         let previous = self.0.active_decodes.fetch_sub(1, Ordering::AcqRel);
         debug_assert!(previous > 0, "decoder concurrency permit underflow");
     }
+}
+/// Allocates a vector with precisely the requested logical capacity.
+///
+/// Callers must reserve `Layout::array::<T>(capacity).size()` before calling this when
+/// the allocation belongs to a shared budget, and must never grow the returned vector.
+pub(crate) fn exact_vec<T>(capacity: usize) -> Result<Vec<T>, ()> {
+    if capacity == 0 {
+        return Ok(Vec::new());
+    }
+    let layout = std::alloc::Layout::array::<T>(capacity).map_err(|_| ())?;
+    if layout.size() == 0 {
+        return Err(());
+    }
+    // SAFETY: layout is valid and nonzero. The pointer is checked before ownership is
+    // transferred to a Vec using the same allocator, alignment, and exact capacity.
+    let pointer = unsafe { std::alloc::alloc(layout) }.cast::<T>();
+    if pointer.is_null() {
+        return Err(());
+    }
+    // SAFETY: the allocation has space for `capacity` T values; length zero means no
+    // uninitialized value is read or dropped, including on partial initialization.
+    Ok(unsafe { Vec::from_raw_parts(pointer, 0, capacity) })
 }
 
 #[cfg(test)]
@@ -150,5 +182,31 @@ mod tests {
         drop(decode);
         assert_eq!(resources.cpu_bytes_in_use(), 0);
         assert_eq!(resources.active_decodes(), 0);
+    }
+
+    #[test]
+    fn exact_vector_handles_layout_and_partial_initialization() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        #[repr(align(64))]
+        struct Tracked(Arc<AtomicUsize>);
+        impl Drop for Tracked {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut values = super::exact_vec::<Tracked>(3).unwrap();
+        assert_eq!(values.capacity(), 3);
+        assert_eq!((values.as_ptr() as usize) % 64, 0);
+        values.push(Tracked(Arc::clone(&drops)));
+        values.push(Tracked(Arc::clone(&drops)));
+        drop(values);
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        assert!(super::exact_vec::<u64>(usize::MAX).is_err());
+        assert!(super::exact_vec::<()>(1).is_err());
+        assert_eq!(super::exact_vec::<u8>(0).unwrap().capacity(), 0);
     }
 }

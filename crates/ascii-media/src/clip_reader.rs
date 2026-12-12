@@ -2,6 +2,7 @@
 use crate::clip::{
     ClipGlyphTable, ClipGlyphTableError, MAX_CLIP_GLYPH_COUNT, parse_clip_glyph_table,
 };
+use crate::resources::{DecodeResources, MemoryPermit, exact_vec};
 use std::fmt;
 
 const HEADER_LEN: usize = 64;
@@ -11,11 +12,11 @@ const MAX_CELLS_PER_FRAME: u64 = 1_048_576;
 const MAX_FRAME_COUNT: u64 = 65_536;
 const MAX_DECODED_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Per-call limits for requested owned and temporary clip storage.
+/// Per-call limits and shared retained-storage ledger for clip parsing.
 ///
-/// These limits do not reserve process-wide memory or include the borrowed input,
-/// allocator overhead, or capacity that an allocator may provide beyond a request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Input remains borrowed and separately owned. Allocator metadata and physical
+/// allocator overhead are not included in the logical capacity ledger.
+#[derive(Clone, Debug)]
 pub struct ClipReadLimits {
     /// Maximum accepted frame count, also subject to the format reader ceiling.
     pub max_frames: u64,
@@ -23,6 +24,10 @@ pub struct ClipReadLimits {
     pub max_decoded_bytes: u64,
     /// Maximum combined requested bytes for cells, glyphs, frames and parser scratch.
     pub max_working_bytes: u64,
+    /// Maximum borrowed input length; the input itself is not charged to this ledger.
+    pub max_input_bytes: u64,
+    /// Share this ledger with other clip parses and image decodes in the same job.
+    pub resources: DecodeResources,
 }
 
 impl Default for ClipReadLimits {
@@ -31,18 +36,33 @@ impl Default for ClipReadLimits {
             max_frames: MAX_FRAME_COUNT,
             max_decoded_bytes: MAX_DECODED_BYTES,
             max_working_bytes: 128 * 1024 * 1024,
+            max_input_bytes: 128 * 1024 * 1024,
+            resources: DecodeResources::new(u32::MAX, 128 * 1024 * 1024),
         }
     }
 }
 
 /// A decoded ASCII clip v1 with validated glyph identities and complete frames.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub struct AsciiClip {
     columns: u32,
     rows: u32,
     glyphs: ClipGlyphTable,
     frames: Vec<ClipFrame>,
+    // Dropped after the allocations it charges.
+    _memory_permit: MemoryPermit,
 }
+
+impl PartialEq for AsciiClip {
+    fn eq(&self, other: &Self) -> bool {
+        self.columns == other.columns
+            && self.rows == other.rows
+            && self.glyphs == other.glyphs
+            && self.frames == other.frames
+    }
+}
+
+impl Eq for AsciiClip {}
 
 impl AsciiClip {
     /// Returns the number of columns in each frame.
@@ -185,6 +205,10 @@ pub enum ClipReadError {
         bytes: u64,
         maximum: u64,
     },
+    /// The caller-owned input exceeds the per-call input length limit.
+    InputLimitExceeded { bytes: u64, maximum: u64 },
+    /// The shared ledger cannot admit the complete working set.
+    SharedBudgetExceeded,
     AllocationFailed,
 }
 
@@ -270,6 +294,11 @@ impl fmt::Display for ClipReadError {
                 formatter,
                 "ASCII clip requested working storage {bytes} exceeds limit {maximum}"
             ),
+            Self::InputLimitExceeded { bytes, maximum } => write!(
+                formatter,
+                "ASCII clip input size {bytes} exceeds limit {maximum}"
+            ),
+            Self::SharedBudgetExceeded => formatter.write_str("shared ASCII clip budget exceeded"),
             Self::AllocationFailed => {
                 formatter.write_str("could not allocate bounded ASCII clip data")
             }
@@ -322,14 +351,21 @@ impl std::error::Error for ClipReadError {}
 /// only complete frames. Zstandard (`codec=1`) is rejected because v1 has no enabled compression
 /// feature in its zero-flags header. The decoded-memory ceiling is independent of input size.
 pub fn parse_ascii_clip(bytes: &[u8]) -> Result<AsciiClip, ClipReadError> {
-    parse_ascii_clip_with_limits(bytes, ClipReadLimits::default())
+    parse_ascii_clip_with_limits(bytes, &ClipReadLimits::default())
 }
 
-/// Parses a clip under caller-selected local limits; this does not reserve a shared budget.
+/// Parses a clip under caller-selected local limits and a shared memory ledger.
 pub fn parse_ascii_clip_with_limits(
     bytes: &[u8],
-    limits: ClipReadLimits,
+    limits: &ClipReadLimits,
 ) -> Result<AsciiClip, ClipReadError> {
+    let input_bytes = u64::try_from(bytes.len()).map_err(|_| ClipReadError::AllocationFailed)?;
+    if input_bytes > limits.max_input_bytes {
+        return Err(ClipReadError::InputLimitExceeded {
+            bytes: input_bytes,
+            maximum: limits.max_input_bytes,
+        });
+    }
     if bytes.len() < HEADER_LEN {
         return Err(ClipReadError::TruncatedHeader {
             available: bytes.len(),
@@ -479,19 +515,27 @@ pub fn parse_ascii_clip_with_limits(
             maximum: limits.max_working_bytes,
         });
     }
+    let retained_bytes = frame_count
+        .checked_mul(std::mem::size_of::<ClipFrame>() as u64)
+        .and_then(|n| n.checked_add(u64::from(glyph_count) * std::mem::size_of::<char>() as u64))
+        .and_then(|n| {
+            cell_count.checked_mul(frame_count)?
+                .checked_mul(std::mem::size_of::<ClipCell>() as u64)?
+                .checked_add(n)
+        })
+        .ok_or(ClipReadError::FrameIndexLengthOverflow)?;
+    // Admit the entire job atomically before any owned storage is allocated.
+    // Both permits precede their allocations so error-path drop order frees storage first.
+    let mut scratch_permit = limits.resources.try_reserve_memory(working_bytes)
+        .map_err(|_| ClipReadError::SharedBudgetExceeded)?;
+    let output_permit = scratch_permit.split(retained_bytes);
     let glyph_table = parse_clip_glyph_table(&bytes[glyph_offset..table_end], glyph_count)
         .map_err(ClipReadError::InvalidGlyphTable)?;
 
     let frame_capacity =
         usize::try_from(frame_count).map_err(|_| ClipReadError::AllocationFailed)?;
-    let mut entries = Vec::new();
-    let mut payload_ranges = Vec::new();
-    entries
-        .try_reserve_exact(frame_capacity)
-        .map_err(|_| ClipReadError::AllocationFailed)?;
-    payload_ranges
-        .try_reserve_exact(frame_capacity)
-        .map_err(|_| ClipReadError::AllocationFailed)?;
+    let mut entries = exact_vec(frame_capacity).map_err(|_| ClipReadError::AllocationFailed)?;
+    let mut payload_ranges = exact_vec(frame_capacity).map_err(|_| ClipReadError::AllocationFailed)?;
     let mut previous_pts = None;
     for index in 0..frame_count {
         let start = index_offset + index as usize * FRAME_INDEX_ENTRY_LEN;
@@ -577,16 +621,10 @@ pub fn parse_ascii_clip_with_limits(
         raw_length as usize,
         glyph_table.glyphs().len(),
         |entries| {
-            let mut frames = Vec::new();
-            frames
-                .try_reserve_exact(frame_capacity)
-                .map_err(|_| ClipReadError::AllocationFailed)?;
+            let mut frames = exact_vec(frame_capacity).map_err(|_| ClipReadError::AllocationFailed)?;
             for &(pts_us, duration_us, payload_offset) in entries {
                 let payload = &bytes[payload_offset..payload_offset + raw_length as usize];
-                let mut cells = Vec::new();
-                cells
-                    .try_reserve_exact(cell_count as usize)
-                    .map_err(|_| ClipReadError::AllocationFailed)?;
+                let mut cells = exact_vec(cell_count as usize).map_err(|_| ClipReadError::AllocationFailed)?;
                 for chunk in payload.as_chunks::<CELL_LEN>().0 {
                     let glyph_index =
                         u32::from_le_bytes(chunk[0..4].try_into().expect("fixed-size field"));
@@ -610,6 +648,7 @@ pub fn parse_ascii_clip_with_limits(
         rows,
         glyphs: glyph_table,
         frames,
+        _memory_permit: output_permit,
     })
 }
 
