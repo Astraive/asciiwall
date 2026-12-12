@@ -571,45 +571,108 @@ pub fn parse_ascii_clip_with_limits(
         });
     }
 
-    let mut frames = Vec::new();
-    frames
-        .try_reserve_exact(frame_capacity)
-        .map_err(|_| ClipReadError::AllocationFailed)?;
-    for (index, (pts_us, duration_us, payload_offset)) in entries.into_iter().enumerate() {
-        let payload = &bytes[payload_offset..payload_offset + raw_length as usize];
-        let mut cells = Vec::new();
-        cells
-            .try_reserve_exact(cell_count as usize)
-            .map_err(|_| ClipReadError::AllocationFailed)?;
-        for (cell_index, chunk) in payload.as_chunks::<CELL_LEN>().0.iter().enumerate() {
-            let glyph_index = u32::from_le_bytes(chunk[0..4].try_into().expect("fixed-size field"));
-            if glyph_index as usize >= glyph_table.glyphs().len() {
-                return Err(ClipReadError::InvalidFrame {
-                    index: index as u64,
-                    reason: ClipFrameError::GlyphIndexOutOfBounds {
-                        cell: cell_index as u64,
+    let frames = validate_then_decode(
+        bytes,
+        &entries,
+        raw_length as usize,
+        glyph_table.glyphs().len(),
+        |entries| {
+            let mut frames = Vec::new();
+            frames
+                .try_reserve_exact(frame_capacity)
+                .map_err(|_| ClipReadError::AllocationFailed)?;
+            for &(pts_us, duration_us, payload_offset) in entries {
+                let payload = &bytes[payload_offset..payload_offset + raw_length as usize];
+                let mut cells = Vec::new();
+                cells
+                    .try_reserve_exact(cell_count as usize)
+                    .map_err(|_| ClipReadError::AllocationFailed)?;
+                for chunk in payload.as_chunks::<CELL_LEN>().0 {
+                    let glyph_index =
+                        u32::from_le_bytes(chunk[0..4].try_into().expect("fixed-size field"));
+                    cells.push(ClipCell {
                         glyph_index,
-                    },
+                        foreground: [chunk[4], chunk[5], chunk[6], chunk[7]],
+                        background: [chunk[8], chunk[9], chunk[10], chunk[11]],
+                    });
+                }
+                frames.push(ClipFrame {
+                    pts_us,
+                    duration_us,
+                    cells,
                 });
             }
-            cells.push(ClipCell {
-                glyph_index,
-                foreground: [chunk[4], chunk[5], chunk[6], chunk[7]],
-                background: [chunk[8], chunk[9], chunk[10], chunk[11]],
-            });
-        }
-        frames.push(ClipFrame {
-            pts_us,
-            duration_us,
-            cells,
-        });
-    }
+            Ok(frames)
+        },
+    )?;
     Ok(AsciiClip {
         columns,
         rows,
         glyphs: glyph_table,
         frames,
     })
+}
+
+// Keeping validation and decoding as separate phases prevents any decoded-output
+// allocation until even the last frame's references have been checked.
+fn validate_then_decode<T>(
+    bytes: &[u8],
+    entries: &[(i64, u64, usize)],
+    raw_length: usize,
+    glyph_count: usize,
+    decode: impl FnOnce(&[(i64, u64, usize)]) -> Result<T, ClipReadError>,
+) -> Result<T, ClipReadError> {
+    for (index, &(_, _, payload_offset)) in entries.iter().enumerate() {
+        let payload = &bytes[payload_offset..payload_offset + raw_length];
+        for (cell, chunk) in payload.as_chunks::<CELL_LEN>().0.iter().enumerate() {
+            let glyph_index = u32::from_le_bytes(chunk[0..4].try_into().expect("fixed-size field"));
+            if glyph_index as usize >= glyph_count {
+                return Err(ClipReadError::InvalidFrame {
+                    index: index as u64,
+                    reason: ClipFrameError::GlyphIndexOutOfBounds {
+                        cell: cell as u64,
+                        glyph_index,
+                    },
+                });
+            }
+        }
+    }
+    decode(entries)
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+
+    #[test]
+    fn late_invalid_glyph_never_enters_decoded_allocation_phase() {
+        let mut payloads = [0u8; CELL_LEN * 2];
+        payloads[CELL_LEN..CELL_LEN + 4].copy_from_slice(&1u32.to_le_bytes());
+        let entries = [(0, 1, 0), (1, 1, CELL_LEN)];
+        let mut decode_called = false;
+        let result = validate_then_decode(&payloads, &entries, CELL_LEN, 1, |_| {
+            decode_called = true;
+            Ok(())
+        });
+        assert_eq!(
+            result,
+            Err(ClipReadError::InvalidFrame {
+                index: 1,
+                reason: ClipFrameError::GlyphIndexOutOfBounds {
+                    cell: 0,
+                    glyph_index: 1,
+                },
+            })
+        );
+        assert!(!decode_called);
+        payloads[CELL_LEN..CELL_LEN + 4].copy_from_slice(&0u32.to_le_bytes());
+        validate_then_decode(&payloads, &entries, CELL_LEN, 1, |_| {
+            decode_called = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(decode_called);
+    }
 }
 
 fn glyph_table_end(bytes: &[u8], offset: usize, count: u32) -> Result<usize, ClipReadError> {

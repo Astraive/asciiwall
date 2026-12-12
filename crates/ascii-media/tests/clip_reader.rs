@@ -253,6 +253,27 @@ fn accepts_adjacent_frame_payloads_and_rejects_cross_frame_aliasing() {
 }
 
 #[test]
+fn rejects_late_invalid_glyph_after_valid_frame_with_valid_checksum() {
+    let mut clip = two_frame_clip();
+    let second_index = INDEX_OFFSET + INDEX_LEN;
+    let second_payload = INDEX_OFFSET + 2 * INDEX_LEN + PAYLOAD_LEN;
+    clip[second_payload + 12..second_payload + 16].copy_from_slice(&2u32.to_le_bytes());
+    let checksum = crc32(&clip[second_payload..second_payload + PAYLOAD_LEN]);
+    clip[second_index + 36..second_index + 40].copy_from_slice(&checksum.to_le_bytes());
+    assert_eq!(
+        parse_ascii_clip(&clip),
+        Err(ClipReadError::InvalidFrame {
+            index: 1,
+            reason: ClipFrameError::GlyphIndexOutOfBounds {
+                cell: 1,
+                glyph_index: 2,
+            },
+        })
+    );
+    assert!(parse_ascii_clip(&two_frame_clip()).is_ok());
+}
+
+#[test]
 fn rejects_oversized_dimensions_and_frame_counts_before_allocation() {
     let mut invalid = valid_clip();
     invalid[16..20].copy_from_slice(&1_048_577u32.to_le_bytes());
