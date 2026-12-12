@@ -27,7 +27,7 @@ function Assert-PinnedSignatureStatus {
     $directSigner = $fields[2].ToUpperInvariant()
     $primarySigner = if ($fields.Count -eq 12) { $fields[11].ToUpperInvariant() } else { $null }
     if ($directSigner -ne $PinnedFingerprint.ToUpperInvariant() -and $primarySigner -ne $PinnedFingerprint.ToUpperInvariant()) {
-        throw "Signed FFmpeg tag signer did not match the pinned fingerprint: $directSigner"
+        throw "GnuPG signature signer did not match the pinned fingerprint: $directSigner"
     }
 }
 
