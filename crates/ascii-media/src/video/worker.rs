@@ -338,6 +338,17 @@ fn probe_error_kind(kind: std::io::ErrorKind) -> u8 {
 }
 #[cfg(feature = "worker-boundary-probe")]
 fn probe_loopback_connect(port: u16) -> (u8, u32) {
+    probe_loopback_connect_with_timeout(
+        port,
+        TIMEVAL {
+            tv_sec: 0,
+            tv_usec: 500_000,
+        },
+    )
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn probe_loopback_connect_with_timeout(port: u16, timeout: TIMEVAL) -> (u8, u32) {
     let mut started = false;
     let mut probe_socket = INVALID_SOCKET;
     let result = (|| {
@@ -397,10 +408,6 @@ fn probe_loopback_connect(port: u16) -> (u8, u32) {
         let mut exceptional = FD_SET {
             fd_count: 1,
             fd_array: [probe_socket; 64],
-        };
-        let timeout = TIMEVAL {
-            tv_sec: 0,
-            tv_usec: 500_000,
         };
         let selected = unsafe {
             select(
@@ -1363,9 +1370,15 @@ mod tests {
             },
             0
         );
+        // Windows may retransmit a refused SYN before reporting WSAECONNREFUSED;
+        // give this local negative control a longer but still bounded wait.
+        let timeout = TIMEVAL {
+            tv_sec: 10,
+            tv_usec: 0,
+        };
         assert_eq!(
-            probe_loopback_connect(u16::from_be(address.sin_port)),
-            (5, WSAECONNREFUSED as u32)
+            probe_loopback_connect_with_timeout(u16::from_be(address.sin_port), timeout),
+            (5, WSAECONNREFUSED as u32),
         );
     }
 
