@@ -11,9 +11,10 @@ use std::{
 use ascii_config::{
     ConfigError, ConstraintReason, Constraints, ControllerStatus, DocumentError,
     EffectiveConstraint, InvalidationClass, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, Registry,
-    ResolveError, SemanticValidator, SettingChange, SettingDescriptor, SettingKey, SettingLayers,
-    SettingPhase, SettingScope, SettingSource, SettingType, SettingValue, SettingsController,
-    TypeViolation, resolve_settings,
+    RegistryError, ResolveError, SemanticValidator, SettingChange, SettingDescriptor,
+    SettingFallback, SettingKey, SettingLayers, SettingPhase, SettingScope, SettingSource,
+    SettingType, SettingValue, SettingsController, TypeViolation, privacy_descriptors,
+    resolve_settings,
 };
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -72,87 +73,82 @@ fn descriptor(
 
 fn registry() -> Arc<Registry> {
     Arc::new(
-        Registry::new([
-            descriptor(
-                "grid.columns",
-                SettingValue::Integer(240),
-                SettingType::Integer { min: 32, max: 1024 },
-                SettingScope::P,
-                None,
-                InvalidationClass::Conversion,
-                SemanticValidator::None,
-            ),
-            descriptor(
-                "playback.fps",
-                SettingValue::Integer(30),
-                SettingType::Integer { min: 1, max: 120 },
-                SettingScope::P,
-                None,
-                InvalidationClass::Scheduler,
-                SemanticValidator::None,
-            ),
-            descriptor(
-                "conversion.brightness",
-                number(0.0),
-                SettingType::Number {
-                    min: -1.0,
-                    max: 1.0,
-                },
-                SettingScope::P,
-                None,
-                InvalidationClass::Conversion,
-                SemanticValidator::None,
-            ),
-            descriptor(
-                "conversion.gamma",
-                number(1.0),
-                SettingType::Number { min: 0.1, max: 5.0 },
-                SettingScope::P,
-                None,
-                InvalidationClass::Conversion,
-                SemanticValidator::None,
-            ),
-            descriptor(
-                "privacy.pointer-observation",
-                SettingValue::Boolean(false),
-                SettingType::Boolean,
-                SettingScope::A,
-                Some("pointer-position"),
-                InvalidationClass::Observer,
-                SemanticValidator::None,
-            ),
-            descriptor(
-                "visibility.covered-threshold",
-                number(0.98),
-                SettingType::Number { min: 0.5, max: 1.0 },
-                SettingScope::A,
-                Some("window-rectangles"),
-                InvalidationClass::Runtime,
-                SemanticValidator::None,
-            ),
-            descriptor(
-                "visibility.resume-threshold",
-                number(0.9),
-                SettingType::Number {
-                    min: 0.0,
-                    max: 0.99,
-                },
-                SettingScope::A,
-                Some("window-rectangles"),
-                InvalidationClass::Runtime,
-                SemanticValidator::LessThan(key("visibility.covered-threshold")),
-            ),
-            descriptor(
-                "diagnostics.overlay",
-                SettingValue::Boolean(false),
-                SettingType::Boolean,
-                SettingScope::S,
-                None,
-                InvalidationClass::Runtime,
-                SemanticValidator::None,
-            ),
-        ])
-        .expect("valid fixture registry"),
+        Registry::new(
+            [
+                descriptor(
+                    "grid.columns",
+                    SettingValue::Integer(240),
+                    SettingType::Integer { min: 32, max: 1024 },
+                    SettingScope::P,
+                    None,
+                    InvalidationClass::Conversion,
+                    SemanticValidator::None,
+                ),
+                descriptor(
+                    "playback.fps",
+                    SettingValue::Integer(30),
+                    SettingType::Integer { min: 1, max: 120 },
+                    SettingScope::P,
+                    None,
+                    InvalidationClass::Scheduler,
+                    SemanticValidator::None,
+                ),
+                descriptor(
+                    "conversion.brightness",
+                    number(0.0),
+                    SettingType::Number {
+                        min: -1.0,
+                        max: 1.0,
+                    },
+                    SettingScope::P,
+                    None,
+                    InvalidationClass::Conversion,
+                    SemanticValidator::None,
+                ),
+                descriptor(
+                    "conversion.gamma",
+                    number(1.0),
+                    SettingType::Number { min: 0.1, max: 5.0 },
+                    SettingScope::P,
+                    None,
+                    InvalidationClass::Conversion,
+                    SemanticValidator::None,
+                ),
+                descriptor(
+                    "visibility.covered-threshold",
+                    number(0.98),
+                    SettingType::Number { min: 0.5, max: 1.0 },
+                    SettingScope::A,
+                    Some("window-rectangles"),
+                    InvalidationClass::Runtime,
+                    SemanticValidator::None,
+                ),
+                descriptor(
+                    "visibility.resume-threshold",
+                    number(0.9),
+                    SettingType::Number {
+                        min: 0.0,
+                        max: 0.99,
+                    },
+                    SettingScope::A,
+                    Some("window-rectangles"),
+                    InvalidationClass::Runtime,
+                    SemanticValidator::LessThan(key("visibility.covered-threshold")),
+                ),
+                descriptor(
+                    "diagnostics.overlay",
+                    SettingValue::Boolean(false),
+                    SettingType::Boolean,
+                    SettingScope::S,
+                    None,
+                    InvalidationClass::Runtime,
+                    SemanticValidator::None,
+                ),
+            ]
+            .into_iter()
+            .chain(privacy_descriptors()),
+        )
+        .expect("valid test registry"),
     )
 }
 
@@ -181,7 +177,10 @@ fn registry_metadata_and_range_endpoints_are_exact() {
         .get_str("privacy.pointer-observation")
         .expect("pointer descriptor");
     assert_eq!(pointer.capability(), Some("pointer-position"));
-    assert_eq!(pointer.semantic_validator(), &SemanticValidator::None);
+    assert_eq!(
+        pointer.semantic_validator(),
+        &SemanticValidator::UnavailableFallback(SettingFallback::Boolean(false))
+    );
     let resume = registry
         .get_str("visibility.resume-threshold")
         .expect("resume threshold descriptor");
@@ -244,6 +243,593 @@ fn package_scope_cannot_enable_pointer_observation() {
             ..
         })
     ));
+}
+
+#[test]
+fn cfg009_privacy_descriptors_match_the_normative_registry() {
+    type PrivacyDescriptorMetadata = (
+        &'static str,
+        SettingValue,
+        SettingType,
+        Option<&'static str>,
+        InvalidationClass,
+        SemanticValidator,
+    );
+    let expected: [PrivacyDescriptorMetadata; 10] = [
+        (
+            "privacy.pointer-observation",
+            SettingValue::Boolean(false),
+            SettingType::Boolean,
+            Some("pointer-position"),
+            InvalidationClass::Observer,
+            SemanticValidator::UnavailableFallback(SettingFallback::Boolean(false)),
+        ),
+        (
+            "privacy.button-observation",
+            SettingValue::Boolean(false),
+            SettingType::Boolean,
+            Some("pointer-buttons"),
+            InvalidationClass::Observer,
+            SemanticValidator::UnavailableFallback(SettingFallback::Boolean(false)),
+        ),
+        (
+            "privacy.window-observation",
+            SettingValue::Boolean(false),
+            SettingType::Boolean,
+            Some("window-state"),
+            InvalidationClass::Observer,
+            SemanticValidator::UnavailableFallback(SettingFallback::Boolean(false)),
+        ),
+        (
+            "privacy.interaction-scope",
+            SettingValue::text("desktop-only"),
+            SettingType::Enum {
+                values: vec![Arc::from("desktop-only"), Arc::from("global-observed")],
+            },
+            Some("pointer-position"),
+            InvalidationClass::Observer,
+            SemanticValidator::UnavailableFallback(SettingFallback::Text("desktop-only".into())),
+        ),
+        (
+            "privacy.observe-right-click",
+            SettingValue::Boolean(false),
+            SettingType::Boolean,
+            Some("pointer-buttons"),
+            InvalidationClass::Observer,
+            SemanticValidator::UnavailableFallback(SettingFallback::Boolean(false)),
+        ),
+        (
+            "privacy.observe-middle-click",
+            SettingValue::Boolean(false),
+            SettingType::Boolean,
+            Some("pointer-buttons"),
+            InvalidationClass::Observer,
+            SemanticValidator::UnavailableFallback(SettingFallback::Boolean(false)),
+        ),
+        (
+            "privacy.observe-wheel",
+            SettingValue::Boolean(false),
+            SettingType::Boolean,
+            Some("pointer-buttons"),
+            InvalidationClass::Observer,
+            SemanticValidator::UnavailableFallback(SettingFallback::Boolean(false)),
+        ),
+        (
+            "privacy.network-enabled",
+            SettingValue::Boolean(false),
+            SettingType::Boolean,
+            None,
+            InvalidationClass::Controller,
+            SemanticValidator::None,
+        ),
+        (
+            "privacy.diagnostics-detail",
+            SettingValue::text("redacted"),
+            SettingType::Enum {
+                values: vec![
+                    Arc::from("minimal"),
+                    Arc::from("redacted"),
+                    Arc::from("explicit-full"),
+                ],
+            },
+            None,
+            InvalidationClass::Controller,
+            SemanticValidator::None,
+        ),
+        (
+            "privacy.crash-upload",
+            SettingValue::Boolean(false),
+            SettingType::Boolean,
+            None,
+            InvalidationClass::Controller,
+            SemanticValidator::MustBeFalse,
+        ),
+    ];
+
+    let registry = Registry::new(privacy_descriptors()).unwrap();
+    assert_eq!(registry.len(), expected.len());
+    for (name, default, value_type, capability, invalidation, semantic) in expected {
+        let descriptor = registry.get_str(name).expect("privacy descriptor");
+        assert_eq!(descriptor.default(), &default, "{name}");
+        assert_eq!(descriptor.value_type(), &value_type, "{name}");
+        assert_eq!(descriptor.scope(), SettingScope::A, "{name}");
+        assert_eq!(descriptor.phase(), SettingPhase::V1, "{name}");
+        assert_eq!(descriptor.capability(), capability, "{name}");
+        assert_eq!(descriptor.invalidation(), invalidation, "{name}");
+        assert_eq!(descriptor.semantic_validator(), &semantic, "{name}");
+    }
+}
+
+#[test]
+fn registry_rejects_unavailable_fallback_with_wrong_type() {
+    let descriptor = descriptor(
+        "privacy.invalid-fallback",
+        SettingValue::Boolean(false),
+        SettingType::Boolean,
+        SettingScope::A,
+        None,
+        InvalidationClass::Observer,
+        SemanticValidator::UnavailableFallback(SettingFallback::Text("false".into())),
+    );
+    assert!(matches!(
+        Registry::new([descriptor]),
+        Err(RegistryError::IncompatibleSemanticHook(found))
+            if found == key("privacy.invalid-fallback")
+    ));
+}
+
+#[test]
+fn privacy_requests_are_application_only_and_independent() {
+    let registry = Registry::new(privacy_descriptors()).unwrap();
+    let mut layers = SettingLayers::default();
+    layers.set(
+        SettingSource::Application,
+        key("privacy.pointer-observation"),
+        SettingValue::Boolean(true),
+    );
+    let resolved = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+    assert_eq!(
+        resolved
+            .get_str("privacy.pointer-observation")
+            .unwrap()
+            .requested(),
+        &SettingValue::Boolean(true)
+    );
+    for name in [
+        "privacy.button-observation",
+        "privacy.window-observation",
+        "privacy.observe-right-click",
+        "privacy.observe-middle-click",
+        "privacy.observe-wheel",
+    ] {
+        assert_eq!(
+            resolved.get_str(name).unwrap().requested(),
+            &SettingValue::Boolean(false),
+            "{name} consent remains independent",
+        );
+    }
+
+    for source in [SettingSource::Package, SettingSource::Preset] {
+        for descriptor in privacy_descriptors() {
+            let mut forbidden = SettingLayers::default();
+            forbidden.set(
+                source,
+                descriptor.key().clone(),
+                descriptor.default().clone(),
+            );
+            assert!(
+                matches!(
+                    resolve_settings(&registry, &forbidden, &Constraints::default()),
+                    Err(ResolveError::UnauthorizedSource {
+                        source: found,
+                        scope: SettingScope::A,
+                        ..
+                    }) if found == source
+                ),
+                "{source:?} cannot set {}",
+                descriptor.key()
+            );
+        }
+    }
+}
+
+#[test]
+fn privacy_wrong_types_and_unknown_enums_are_rejected() {
+    let directory = TestDirectory::new();
+    let controller = SettingsController::open(directory.config(), registry()).unwrap();
+    for name in [
+        "privacy.pointer-observation",
+        "privacy.button-observation",
+        "privacy.window-observation",
+        "privacy.observe-right-click",
+        "privacy.observe-middle-click",
+        "privacy.observe-wheel",
+        "privacy.network-enabled",
+        "privacy.crash-upload",
+    ] {
+        assert!(
+            matches!(
+                controller.apply_batch(
+                    0,
+                    &[(key(name), SettingChange::Set(SettingValue::text("true")))]
+                ),
+                Err(ConfigError::InvalidPersistentValue {
+                    violation: TypeViolation::WrongType,
+                    ..
+                })
+            ),
+            "{name}"
+        );
+    }
+    for (name, invalid) in [
+        ("privacy.interaction-scope", SettingValue::Boolean(true)),
+        ("privacy.diagnostics-detail", SettingValue::Boolean(true)),
+    ] {
+        assert!(
+            matches!(
+                controller.apply_batch(0, &[(key(name), SettingChange::Set(invalid))]),
+                Err(ConfigError::InvalidPersistentValue {
+                    violation: TypeViolation::WrongType,
+                    ..
+                })
+            ),
+            "{name}"
+        );
+    }
+    for (name, invalid) in [
+        (
+            "privacy.interaction-scope",
+            SettingValue::text("system-wide"),
+        ),
+        ("privacy.diagnostics-detail", SettingValue::text("verbose")),
+    ] {
+        assert!(
+            matches!(
+                controller.apply_batch(0, &[(key(name), SettingChange::Set(invalid))]),
+                Err(ConfigError::InvalidPersistentValue {
+                    violation: TypeViolation::NotAllowed,
+                    ..
+                })
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn privacy_capability_denial_preserves_requests_and_never_grants_consent() {
+    let registry = Registry::new(privacy_descriptors()).unwrap();
+    let mut layers = SettingLayers::default();
+    let mut constraints = Constraints::default();
+    for name in [
+        "privacy.pointer-observation",
+        "privacy.button-observation",
+        "privacy.window-observation",
+        "privacy.observe-right-click",
+        "privacy.observe-middle-click",
+        "privacy.observe-wheel",
+    ] {
+        layers.set(
+            SettingSource::Application,
+            key(name),
+            SettingValue::Boolean(true),
+        );
+        constraints.set(
+            key(name),
+            EffectiveConstraint::Unavailable {
+                fallback: SettingValue::Boolean(false),
+                reason: ConstraintReason::CapabilityUnavailable,
+            },
+        );
+    }
+    layers.set(
+        SettingSource::Application,
+        key("privacy.interaction-scope"),
+        SettingValue::text("global-observed"),
+    );
+    constraints.set(
+        key("privacy.interaction-scope"),
+        EffectiveConstraint::Unavailable {
+            fallback: SettingValue::text("desktop-only"),
+            reason: ConstraintReason::CapabilityUnavailable,
+        },
+    );
+    layers.set(
+        SettingSource::Application,
+        key("privacy.network-enabled"),
+        SettingValue::Boolean(true),
+    );
+
+    let resolved = resolve_settings(&registry, &layers, &constraints).unwrap();
+    for name in [
+        "privacy.pointer-observation",
+        "privacy.button-observation",
+        "privacy.window-observation",
+        "privacy.observe-right-click",
+        "privacy.observe-middle-click",
+        "privacy.observe-wheel",
+    ] {
+        let value = resolved.get_str(name).unwrap();
+        assert_eq!(value.requested(), &SettingValue::Boolean(true), "{name}");
+        assert_eq!(value.source(), Some(SettingSource::Application), "{name}");
+        assert_eq!(value.effective(), &SettingValue::Boolean(false), "{name}");
+        assert_eq!(
+            value.constraint_reason(),
+            Some(ConstraintReason::CapabilityUnavailable),
+            "{name}",
+        );
+    }
+    let scope = resolved.get_str("privacy.interaction-scope").unwrap();
+    assert_eq!(scope.requested(), &SettingValue::text("global-observed"));
+    assert_eq!(scope.effective(), &SettingValue::text("desktop-only"));
+    assert_eq!(scope.source(), Some(SettingSource::Application));
+    assert_eq!(
+        scope.constraint_reason(),
+        Some(ConstraintReason::CapabilityUnavailable)
+    );
+    let network = resolved.get_str("privacy.network-enabled").unwrap();
+    assert_eq!(network.requested(), &SettingValue::Boolean(true));
+    assert_eq!(network.effective(), &SettingValue::Boolean(true));
+    assert_eq!(network.source(), Some(SettingSource::Application));
+    assert_eq!(network.constraint_reason(), None);
+
+    let allowed = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+    assert_eq!(
+        allowed
+            .get_str("privacy.pointer-observation")
+            .unwrap()
+            .effective(),
+        &SettingValue::Boolean(true)
+    );
+}
+
+#[test]
+fn privacy_unavailable_constraints_reject_non_fail_closed_fallbacks() {
+    let registry = Registry::new(privacy_descriptors()).unwrap();
+    for name in [
+        "privacy.pointer-observation",
+        "privacy.button-observation",
+        "privacy.window-observation",
+        "privacy.observe-right-click",
+        "privacy.observe-middle-click",
+        "privacy.observe-wheel",
+    ] {
+        let mut layers = SettingLayers::default();
+        layers.set(
+            SettingSource::Application,
+            key(name),
+            SettingValue::Boolean(true),
+        );
+        let mut constraints = Constraints::default();
+        constraints.set(
+            key(name),
+            EffectiveConstraint::Unavailable {
+                fallback: SettingValue::Boolean(true),
+                reason: ConstraintReason::CapabilityUnavailable,
+            },
+        );
+        assert!(
+            matches!(
+                resolve_settings(&registry, &layers, &constraints),
+                Err(ResolveError::InvalidConstraint(found)) if found == key(name)
+            ),
+            "{name}"
+        );
+    }
+
+    let mut layers = SettingLayers::default();
+    layers.set(
+        SettingSource::Application,
+        key("privacy.interaction-scope"),
+        SettingValue::text("global-observed"),
+    );
+    let mut constraints = Constraints::default();
+    constraints.set(
+        key("privacy.interaction-scope"),
+        EffectiveConstraint::Unavailable {
+            fallback: SettingValue::text("global-observed"),
+            reason: ConstraintReason::CapabilityUnavailable,
+        },
+    );
+    assert!(matches!(
+        resolve_settings(&registry, &layers, &constraints),
+        Err(ResolveError::InvalidConstraint(found))
+            if found == key("privacy.interaction-scope")
+    ));
+}
+
+#[test]
+fn reserved_crash_upload_true_is_rejected_transactionally() {
+    let directory = TestDirectory::new();
+    let path = directory.config();
+    let controller = SettingsController::open(&path, registry()).unwrap();
+    assert!(matches!(
+        controller.apply_batch(
+            0,
+            &[(
+                key("privacy.crash-upload"),
+                SettingChange::Set(SettingValue::Boolean(true))
+            )]
+        ),
+        Err(ConfigError::Resolution(
+            ResolveError::SemanticViolation { .. }
+        ))
+    ));
+    assert_eq!(controller.snapshot().unwrap().revision(), 0);
+    assert!(!path.exists());
+    assert!(matches!(
+        resolve_settings(
+            &Registry::new(privacy_descriptors()).unwrap(),
+            &SettingLayers::default(),
+            &{
+                let mut constraints = Constraints::default();
+                constraints.set(
+                    key("privacy.crash-upload"),
+                    EffectiveConstraint::Unavailable {
+                        fallback: SettingValue::Boolean(true),
+                        reason: ConstraintReason::SafetyPolicy,
+                    },
+                );
+                constraints
+            }
+        ),
+        Err(ResolveError::SemanticViolation { .. })
+    ));
+}
+
+#[test]
+fn network_policy_persists_resets_and_reports_stale_revision() {
+    let directory = TestDirectory::new();
+    let path = directory.config();
+    let controller = SettingsController::open(&path, registry()).unwrap();
+    let enabled = controller
+        .apply_batch(
+            0,
+            &[(
+                key("privacy.network-enabled"),
+                SettingChange::Set(SettingValue::Boolean(true)),
+            )],
+        )
+        .unwrap();
+    assert_eq!(enabled.revision(), 1);
+    assert_eq!(
+        enabled
+            .effective()
+            .get_str("privacy.network-enabled")
+            .unwrap()
+            .requested(),
+        &SettingValue::Boolean(true)
+    );
+    assert!(matches!(
+        controller.apply_batch(
+            0,
+            &[(
+                key("privacy.network-enabled"),
+                SettingChange::Set(SettingValue::Boolean(false))
+            )]
+        ),
+        Err(ConfigError::Conflict {
+            expected: 0,
+            current: 1,
+        })
+    ));
+    let reopened = SettingsController::open(&path, registry()).unwrap();
+    assert_eq!(
+        reopened
+            .snapshot()
+            .unwrap()
+            .effective()
+            .get_str("privacy.network-enabled")
+            .unwrap()
+            .requested(),
+        &SettingValue::Boolean(true)
+    );
+    let reset = reopened
+        .apply_batch(1, &[(key("privacy.network-enabled"), SettingChange::Reset)])
+        .unwrap();
+    assert_eq!(reset.revision(), 2);
+    assert!(
+        !reset
+            .overrides()
+            .contains_key(&key("privacy.network-enabled"))
+    );
+    assert_eq!(
+        reset
+            .effective()
+            .get_str("privacy.network-enabled")
+            .unwrap()
+            .requested(),
+        &SettingValue::Boolean(false)
+    );
+}
+
+#[test]
+fn synthetic_privacy_migrations_preserve_absence_defaults_and_explicit_choices() {
+    // These are invented pre-release v1 documents, not deployed user data.
+    let cases = [
+        ("privacy.pointer-observation", "false", "true"),
+        ("privacy.button-observation", "false", "true"),
+        ("privacy.window-observation", "false", "true"),
+        ("privacy.interaction-scope", "\"desktop-only\"", "\"global-observed\""),
+        ("privacy.observe-right-click", "false", "true"),
+        ("privacy.observe-middle-click", "false", "true"),
+        ("privacy.observe-wheel", "false", "true"),
+        ("privacy.network-enabled", "false", "true"),
+        ("privacy.diagnostics-detail", "\"redacted\"", "\"explicit-full\""),
+        // The reserved policy has no valid non-default choice in v1.
+        ("privacy.crash-upload", "false", "false"),
+    ];
+    for (name, default_literal, choice_literal) in cases {
+        for literal in [None, Some(default_literal), Some(choice_literal)] {
+            let directory = TestDirectory::new();
+            let path = directory.config();
+            let entry = literal.map_or_else(String::new, |value| format!("\"{name}\" = {value}\n"));
+            let old = format!(
+                "# Synthetic pre-release fixture; not historical user data.\nschema_version = 1\nrevision = 4\n[settings]\n{entry}"
+            );
+            fs::write(&path, old.as_bytes()).unwrap();
+            let controller = SettingsController::open(&path, registry()).unwrap();
+            assert_eq!(controller.status().unwrap(), ControllerStatus::Ready, "{name}");
+            let migrated = controller.snapshot().unwrap();
+            let descriptor = privacy_descriptors().into_iter().find(|d| d.key() == &key(name)).unwrap();
+            let expected = match literal {
+                None => descriptor.default().clone(),
+                Some(value) if value == default_literal => descriptor.default().clone(),
+                Some("\"global-observed\"") => SettingValue::text("global-observed"),
+                Some("\"explicit-full\"") => SettingValue::text("explicit-full"),
+                Some("true") => SettingValue::Boolean(true),
+                _ => unreachable!(),
+            };
+            assert_eq!(migrated.revision(), 5, "{name}");
+            assert_eq!(migrated.overrides().get(&key(name)), literal.map(|_| &expected), "{name}");
+            let resolved = migrated.effective().get_str(name).unwrap();
+            assert_eq!(resolved.requested(), &expected, "{name}");
+            assert_eq!(resolved.effective(), &expected, "{name}");
+            assert_eq!(resolved.source(), literal.map(|_| SettingSource::Application), "{name}");
+            assert_eq!(resolved.constraint_reason(), None, "{name}");
+            assert_eq!(fs::read(path.with_file_name("settings.toml.bak")).unwrap(), old.as_bytes());
+
+            let reopened = SettingsController::open(&path, registry()).unwrap();
+            assert_eq!(reopened.snapshot().unwrap().as_ref(), migrated.as_ref(), "{name}");
+            let before = fs::read(&path).unwrap();
+            assert!(matches!(
+                reopened.apply_batch(4, &[(key(name), SettingChange::Reset)]),
+                Err(ConfigError::Conflict { expected: 4, current: 5 })
+            ), "{name}");
+            assert_eq!(fs::read(&path).unwrap(), before, "{name}");
+            assert_eq!(reopened.snapshot().unwrap().as_ref(), migrated.as_ref(), "{name}");
+            let reset = reopened.apply_batch(5, &[(key(name), SettingChange::Reset)]).unwrap();
+            assert!(!reset.overrides().contains_key(&key(name)), "{name}");
+            let value = reset.effective().get_str(name).unwrap();
+            assert_eq!(value.requested(), descriptor.default(), "{name}");
+            assert_eq!(value.source(), None, "{name}");
+            let after_reopen = SettingsController::open(&path, registry()).unwrap().snapshot().unwrap();
+            assert_eq!(after_reopen.as_ref(), reset.as_ref(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn portable_privacy_grant_attempts_are_rejected_before_value_semantics() {
+    let registry = Registry::new(privacy_descriptors()).unwrap();
+    for descriptor in privacy_descriptors() {
+        let name = descriptor.key().as_str();
+        let attempted = match name {
+            "privacy.interaction-scope" => SettingValue::text("global-observed"),
+            "privacy.diagnostics-detail" => SettingValue::text("explicit-full"),
+            _ => SettingValue::Boolean(true),
+        };
+        for source in [SettingSource::Package, SettingSource::Preset] {
+            let mut layers = SettingLayers::default();
+            layers.set(SettingSource::Application, descriptor.key().clone(), descriptor.default().clone());
+            layers.set(source, descriptor.key().clone(), attempted.clone());
+            assert!(matches!(
+                resolve_settings(&registry, &layers, &Constraints::default()),
+                Err(ResolveError::UnauthorizedSource { key: denied, source: denied_source, scope: SettingScope::A })
+                    if denied == *descriptor.key() && denied_source == source
+            ), "{name} from {source:?}");
+        }
+    }
 }
 
 #[test]

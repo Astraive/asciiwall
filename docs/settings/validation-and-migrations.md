@@ -32,7 +32,17 @@ Property-test range boundaries, overflow, nesting, duplicate keys, invalid UTF-8
 
 ## CFG-001 implementation boundary
 
-`ascii-config` owns typed descriptors, P/A/O/S layer authority, requested/effective resolution, validation, immutable snapshots, revisioned batch updates, and schema migration. `Registry::empty()` is the foundation default. Domain descriptors and their source-documented defaults remain assigned to CFG-004 through CFG-016; the proposed 172-key registry is not populated by this crate.
+`ascii-config` owns typed descriptors, P/A/O/S layer authority, requested/effective resolution, validation, immutable snapshots, revisioned batch updates, and schema migration. `Registry::empty()` is the foundation default. CFG-009 supplies the source-owned Privacy descriptor fragment through `privacy_descriptors()`; other domain descriptors remain assigned to CFG-004–CFG-016. This fragment is not a populated application registry, and the proposed 172-key registry is not implemented by this crate.
+
+## CFG-009 privacy descriptor boundary
+
+`privacy_descriptors()` exposes the ten exact Privacy descriptors from the settings reference: all are scope A and phase v1, with source-defined defaults, enums, invalidation classes, and capabilities. Package and preset sources are rejected by the common resolver for these application-policy keys. Consent controls are independent. Each observer descriptor also declares its fail-closed unavailable fallback (`false` for consent booleans, `desktop-only` for interaction scope); the shared resolver rejects a caller-supplied unsafe fallback while retaining the requested value when the safe fallback is applied. The capability owner MUST supply an `Unavailable` constraint when its capability is missing; the registry does not probe capabilities itself.
+
+Native button-observation consumers MUST enforce `privacy.button-observation` as master consent and also require the applicable granular right-click, middle-click, or wheel opt-in. This crate does not bind or implement those consumers.
+
+`privacy.crash-upload` is reserved false in v1 and the resolver rejects true requests or an effective true fallback. `privacy.network-enabled` is only a saved opt-in policy value; its default remains false and resolving it does not add network behavior or enable an optional downloader. The `explicit-full` diagnostics enum does not itself provide the separately required fresh export confirmation. There is no settings UI, native observation consumer, online service, deployed-schema migration evidence, or support claim in CFG-009.
+
+The CFG-009 integration tests include generated, explicitly synthetic schema-1 documents for each privacy key: absent values, explicit defaults and valid alternate requests (crash upload has no valid alternate). They exercise migration, backup, reopen, stale reset and reset persistence through `SettingsController`, and reject grant attempts from package and preset resolver layers. These fixtures are not evidence of a deployed historical schema or of native enforcement.
 
 The consumer chooses the path to `settings.toml`. Schema 2 uses the closed envelope `schema_version`, `revision`, and an inline `settings = { ... }` table with quoted dotted scalar keys. The decoder also accepts `[settings]` table input. It rejects unknown root fields and setting keys, invalid UTF-8, duplicate keys, non-finite numbers, unsupported older versions, and invalid scalar structures. The limits are 256 KiB, 16 levels of nesting, and 4,096 setting entries in addition to the two envelope assignments. There is no extension namespace.
 
