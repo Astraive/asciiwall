@@ -1,16 +1,21 @@
 use ascii_media::{
     ClipFrameError, ClipReadError, ClipReadLimits, parse_ascii_clip, parse_ascii_clip_with_limits,
 };
+use sha2::{Digest, Sha256};
 
 // Hand-authored synthetic fixture, original work: no external assets or font data.
 // Settings: draft v1, 1x1, glyph A, one complete uncompressed frame, PTS -10 us,
 // duration 10000 us, red foreground, transparent background. CRC-32/ISO-HDLC.
 // SHA-256 of these 119 bytes: 185735a265f7a9b69c94bde0d6991b2eacb2d9aed1d88d5b67c7007b1f5092bc.
-// Canonical UTF-8 settings string (no newline):
-// ascii-clip-v1;grid=1x1;glyph=U+0041;frames=1;codec=0;kind=0;pts_us=-10;duration_us=10000;foreground=ff0000ff;background=00000000;crc=CRC-32/ISO-HDLC
+// Canonical settings are the ASCII bytes below, without a trailing newline.
 // Settings SHA-256: d3219977237ec0cbb22a9ff19b02279f72f508c16ddd0915f3659e106f8792c4.
 // Original synthetic bytes are covered by this repository's MIT license. No generator,
 // third-party font, codec dependency, or platform-specific setting is needed to create them.
+const GOLDEN_SETTINGS: &str = concat!(
+    "ascii-clip-v1;grid=1x1;glyph=U+0041;frames=1;codec=0;kind=0;",
+    "pts_us=-10;duration_us=10000;foreground=ff0000ff;background=00000000;",
+    "crc=CRC-32/ISO-HDLC",
+);
 const GOLDEN: [u8; 119] = [
     0x41, 0x53, 0x43, 0x49, 0x49, 0x43, 0x4c, 0x31, 0x01, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
     0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
@@ -21,6 +26,16 @@ const GOLDEN: [u8; 119] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x07, 0xfa, 0x97, 0x00, 0x00, 0x00, 0x00, 0xff,
     0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00,
 ];
+
+#[test]
+fn golden_fixture_and_settings_match_recorded_sha256() {
+    let fixture_hash = format!("{:x}", Sha256::digest(GOLDEN));
+    let settings_hash = format!("{:x}", Sha256::digest(GOLDEN_SETTINGS.as_bytes()));
+    println!("clip fixture sha256={fixture_hash}");
+    println!("clip settings sha256={settings_hash}");
+    assert_eq!(fixture_hash, "185735a265f7a9b69c94bde0d6991b2eacb2d9aed1d88d5b67c7007b1f5092bc");
+    assert_eq!(settings_hash, "d3219977237ec0cbb22a9ff19b02279f72f508c16ddd0915f3659e106f8792c4");
+}
 
 #[test]
 fn header_and_index_hand_authored_golden() {
