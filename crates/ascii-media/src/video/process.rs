@@ -649,7 +649,18 @@ impl Worker {
             let kind = probe_status_name(status, platform).ok_or(UNAVAILABLE)?;
             diagnostic(stage, kind, code);
         }
+        // Complete the primary probe first. A diagnostic-only timeout or API failure
+        // cannot alter its validated socket status or denial bits.
         worker.finish_startup()?;
+        let mut policy = [0; super::network_probe::BYTES];
+        let policy_wait = Instant::now() + Duration::from_secs(2);
+        worker.wall_clock_deadline = worker.wall_clock_deadline.min(policy_wait);
+        let observed = worker.read(&mut policy, cancel);
+        match observed {
+            Ok(()) => super::network_probe::report(&policy),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(_) => diagnostic("boundary_probe.network_policy", "inconclusive_no_report", 0),
+        }
         Ok((worker, process, denied as u8))
     }
 

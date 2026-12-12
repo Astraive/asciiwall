@@ -38,6 +38,8 @@ mod channel;
 mod input;
 mod lifecycle;
 mod native;
+#[cfg(feature = "worker-boundary-probe")]
+mod network_probe;
 mod process;
 mod windows_sandbox;
 mod worker;

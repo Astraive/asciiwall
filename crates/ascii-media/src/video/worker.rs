@@ -103,8 +103,13 @@ pub unsafe fn run_worker() -> i32 {
     if mode == LaunchMode::BoundaryProbe {
         let result = run_boundary_access_probe(&mut rx);
         match result {
-            Ok(result) => {
-                let _ = tx.write_all(&result);
+            Ok((result, connect_incomplete)) => {
+                if tx.write_all(&result).is_ok() {
+                    // The base response is already published before optional OS diagnosis.
+                    // Its socket status and denial bits are never modified by the diagnosis.
+                    let records = super::network_probe::observe(connect_incomplete);
+                    let _ = tx.write_all(&records);
+                }
                 return 0;
             }
             Err(error) => {
@@ -204,7 +209,7 @@ fn is_probe_sentinel() -> bool {
 const ERROR_CHILD_PROCESS_BLOCKED: i32 = 367;
 
 #[cfg(feature = "worker-boundary-probe")]
-fn run_boundary_access_probe(mut pipe: impl Read) -> Result<[u8; 24], Error> {
+fn run_boundary_access_probe(mut pipe: impl Read) -> Result<([u8; 24], bool), Error> {
     const HEADER: usize = 14;
     const MAX_UNITS: usize = (4096 - HEADER) / 2;
     let mut header = [0u8; HEADER];
@@ -276,7 +281,9 @@ fn run_boundary_access_probe(mut pipe: impl Read) -> Result<[u8; 24], Error> {
         }
     }
     reply[..4].copy_from_slice(&denied.to_le_bytes());
-    Ok(reply)
+    // Statuses 1..=23 refer to connect results or an attempt still pending at the
+    // deadline; 24..=28 are setup/observation errors, not a diagnosed connect failure.
+    Ok((reply, matches!(status, 1..=23)))
 }
 
 #[cfg(feature = "worker-boundary-probe")]

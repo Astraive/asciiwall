@@ -219,17 +219,17 @@ fn boundary_contract_appcontainer_denies_user_file_loopback_and_child_process() 
         Some(UNAVAILABLE),
         "probe must not open a decoder"
     );
-    assert_eq!(
-        observed,
-        Some(0x0f),
-        "worker must observe actual access denials for file read/write, loopback, and child creation"
-    );
     drop(probe_worker);
     assert_reaped(&process.unwrap(), &limits);
     assert_eq!(fs::read(&sentinel.0).unwrap(), before);
     assert!(
         matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
         "the worker connected to a controller-owned loopback sentinel"
+    );
+    assert_eq!(
+        observed,
+        Some(0x0f),
+        "worker must observe actual access denials for file read/write, loopback, and child creation"
     );
 }
 
