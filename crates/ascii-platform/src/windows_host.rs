@@ -2454,10 +2454,11 @@ mod tests {
                 .expect("requires a supported Explorer hierarchy");
         }
 
-        for stop in [
-            AttachmentCheckpoint::BeforeHiddenFrame,
-            AttachmentCheckpoint::AfterReveal,
-            AttachmentCheckpoint::BeforePublish,
+        for (stop, expected_visible) in [
+            (AttachmentCheckpoint::BeforeHiddenFrame, false),
+            (AttachmentCheckpoint::BeforeReveal, false),
+            (AttachmentCheckpoint::AfterReveal, true),
+            (AttachmentCheckpoint::BeforePublish, true),
         ] {
             host.check_session(SessionCheck::Fresh).unwrap();
             host.recovery_schedule.failures = 2;
@@ -2473,10 +2474,7 @@ mod tests {
                             "ran another stage after observing lock"
                         );
                         if *display == second && stage == stop {
-                            assert_eq!(
-                                window.is_visible(),
-                                stop != AttachmentCheckpoint::BeforePublish
-                            );
+                            assert_eq!(window.is_visible(), expected_visible);
                             aborted_window = Some(window.raw_handle());
                             native::send_test_session_lock(host.controller.as_ref().unwrap(), true);
                         }

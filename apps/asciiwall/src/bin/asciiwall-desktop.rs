@@ -65,6 +65,7 @@ mod desktop {
     const POINTER_CONTROL_ID: u16 = 1003;
     const PRIVACY_LABEL_ID: u16 = 1004;
     const RETRY_CONTROL_ID: u16 = 1005;
+    const RETRY_CONTROL_LABEL: &str = "Retry wallpaper";
     const DISPLAY_COVERAGE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
     // Follow the host's bounded ceiling when a display has not published its first lease.
     const MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS: u8 = 5;
@@ -1462,6 +1463,7 @@ mod desktop {
         fn label(self) -> &'static str {
             match self {
                 Self::WaitingForHost => "Waiting for Windows wallpaper surfaces.",
+                // Either display enumeration or Explorer placement can exhaust recovery.
                 Self::RecoveryRequired => "Wallpaper recovery stopped. Select Retry wallpaper.",
                 Self::RetryOnInteractiveDesktop => "Return to your unlocked desktop, then retry.",
                 Self::Playing => "Playback enabled.",
@@ -1755,7 +1757,7 @@ mod desktop {
                 let pause_text = wide("Pause");
                 let stop_text = wide("Stop and exit");
                 let pointer_text = wide(pointer_observation_label(false));
-                let retry_text = wide("Retry wallpaper");
+                let retry_text = wide(RETRY_CONTROL_LABEL);
                 let status_label = unsafe {
                     CreateWindowExW(
                         WS_EX_NOPARENTNOTIFY, label_class.as_ptr(), status.as_ptr(),
@@ -1955,11 +1957,11 @@ mod desktop {
         use super::{
             Coverage, CursorHalo, DISPLAY_COVERAGE_CHECK_INTERVAL, LeaseSubmission,
             MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS, NewOutputAttachRetry, ObserverNoticeState,
-            ObserverStop, ParticleFieldGenerator, PlaybackState, PlaybackStatus, SCENE_COLUMNS,
-            SCENE_ROWS, SceneDimensions, SceneGlyphs, SceneParameters, SceneResourceBudget,
-            SceneRuntime, detach_all, new_lease_set, observer_stop, observer_suspension_message,
-            playback_elapsed, present_leases, privacy_label_text, reduce_lease_events,
-            replace_leases_from_snapshot, styled_cells,
+            ObserverStop, ParticleFieldGenerator, PlaybackState, PlaybackStatus, RETRY_CONTROL_LABEL,
+            SCENE_COLUMNS, SCENE_ROWS, SceneDimensions, SceneGlyphs, SceneParameters,
+            SceneResourceBudget, SceneRuntime, detach_all, new_lease_set, observer_stop,
+            observer_suspension_message, playback_elapsed, present_leases, privacy_label_text,
+            reduce_lease_events, replace_leases_from_snapshot, styled_cells,
         };
         use ascii_core::{MonitorFallbackMatch, MonitorId, MonitorIdentity};
         use ascii_platform::{
@@ -2525,11 +2527,21 @@ mod desktop {
         }
 
         #[test]
+        fn exhausted_recovery_copy_does_not_guess_which_phase_failed() {
+            let status = PlaybackStatus::for_host(true, false, false, false);
+            assert!(status.offers_retry());
+            assert_eq!(RETRY_CONTROL_LABEL, "Retry wallpaper");
+            assert_eq!(
+                status.label(),
+                "Wallpaper recovery stopped. Select Retry wallpaper."
+            );
+        }
+
+        #[test]
         fn recovery_requires_an_explicit_request_without_altering_playback_or_consent() {
             let status = PlaybackStatus::for_host(true, false, false, true);
             assert!(status.offers_retry());
             assert!(matches!(status, PlaybackStatus::RecoveryRequired));
-            assert!(status.label().contains("Retry wallpaper"));
             assert!(PlaybackStatus::for_host(true, true, false, true).offers_retry());
             assert!(!PlaybackStatus::for_host(false, true, false, true).offers_retry());
 
