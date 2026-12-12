@@ -442,6 +442,122 @@ fn rgba_hooks_validate_defaults_without_requiring_other_descriptors() {
 }
 
 #[test]
+fn enum_domains_reject_unknown_and_wrong_typed_requests() {
+    let registry = Registry::new(conversion_descriptors().unwrap()).unwrap();
+    for (name, values) in [
+        ("conversion.matcher", &["density", "structural"][..]),
+        ("conversion.sample", &["area", "bilinear"][..]),
+        ("conversion.dither", &["none", "ordered", "error-diffusion"][..]),
+        ("conversion.alpha", &["composite", "preserve"][..]),
+        ("color.mode", &["monochrome", "source", "ansi16", "ansi256", "duotone"][..]),
+    ] {
+        let key = SettingKey::new(name).unwrap();
+        for value in values {
+            let mut layers = SettingLayers::default();
+            layers.set(
+                SettingSource::Package,
+                key.clone(),
+                SettingValue::text(*value),
+            );
+            let resolved =
+                resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+            assert_eq!(
+                resolved.get(&key).unwrap().requested(),
+                &SettingValue::text(*value),
+                "{name} must accept {value}",
+            );
+        }
+
+        for invalid in [SettingValue::text("not-a-choice"), SettingValue::Integer(0)] {
+            let mut layers = SettingLayers::default();
+            layers.set(SettingSource::Package, key.clone(), invalid);
+            assert!(
+                resolve_settings(&registry, &layers, &Constraints::default()).is_err(),
+                "{name} must reject an unknown value and a value of the wrong type",
+            );
+        }
+    }
+}
+
+#[test]
+fn numeric_domains_reject_non_finite_values_and_integer_overflow() {
+    let registry = Registry::new(conversion_descriptors().unwrap()).unwrap();
+    for name in [
+        "conversion.brightness",
+        "conversion.contrast",
+        "conversion.gamma",
+        "conversion.saturation",
+        "conversion.edge-strength",
+        "conversion.tone-weight",
+        "conversion.shape-weight",
+        "conversion.dither-strength",
+        "conversion.temporal-stability",
+        "conversion.cut-threshold",
+        "color.opacity",
+    ] {
+        let key = SettingKey::new(name).unwrap();
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut layers = SettingLayers::default();
+            layers.set(
+                SettingSource::Package,
+                key.clone(),
+                SettingValue::Number(value),
+            );
+            assert!(
+                resolve_settings(&registry, &layers, &Constraints::default()).is_err(),
+                "{name} must reject non-finite values",
+            );
+        }
+    }
+
+    let key = SettingKey::new("conversion.candidate-count").unwrap();
+    for value in [0, 129] {
+        let mut layers = SettingLayers::default();
+        layers.set(
+            SettingSource::Package,
+            key.clone(),
+            SettingValue::Integer(value),
+        );
+        assert!(
+            resolve_settings(&registry, &layers, &Constraints::default()).is_err(),
+            "candidate count must reject {value}",
+        );
+    }
+    let mut layers = SettingLayers::default();
+    layers.set(
+        SettingSource::Package,
+        key,
+        SettingValue::Number(12.0),
+    );
+    assert!(resolve_settings(&registry, &layers, &Constraints::default()).is_err());
+}
+
+#[test]
+fn conversion_settings_reject_application_scope_requests() {
+    let registry = Registry::new(conversion_descriptors().unwrap()).unwrap();
+    for descriptor in registry.descriptors() {
+        let mut layers = SettingLayers::default();
+        layers.set(
+            SettingSource::Application,
+            descriptor.key().clone(),
+            descriptor.default().clone(),
+        );
+        assert!(
+            matches!(
+                resolve_settings(&registry, &layers, &Constraints::default()),
+                Err(ResolveError::UnauthorizedSource {
+                    source: SettingSource::Application,
+                    scope: SettingScope::P,
+                    ..
+                })
+            ),
+            "{} must remain portable-only",
+            descriptor.key(),
+        );
+    }
+}
+
+#[test]
 fn portable_scope_accepts_per_assignment_overrides() {
     let registry = Registry::new(conversion_descriptors().unwrap()).unwrap();
     let mut layers = SettingLayers::default();
