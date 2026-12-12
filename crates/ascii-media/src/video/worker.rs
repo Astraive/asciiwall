@@ -319,30 +319,33 @@ impl Decoder<'_> {
     fn copy_frame(&mut self, output: &mut impl Write) -> Result<(), Error> {
         // SAFETY: the worker protocol calls copy only after receive initialized this frame,
         // before unref or another native operation. Frame storage stays alive through the copy.
-        let frame = unsafe { &*self.frame };
-        let width = frame.width as usize;
-        let height = frame.height as usize;
-        let y = plane(frame, 0, width, height)?;
-        let u = plane(frame, 1, width.div_ceil(2), height.div_ceil(2))?;
-        let v = plane(frame, 2, width.div_ceil(2), height.div_ceil(2))?;
-        let color = source_color(frame)?;
-        let coefficients = Coefficients::new(color);
-        let mut chunk = [0; 3 * 256];
-        write(output, &[0])?;
-        for row in 0..height {
-            let luma = y.row(row);
-            let chroma_u = u.row(row / 2);
-            let chroma_v = v.row(row / 2);
-            for (block, source) in luma.chunks(256).enumerate() {
-                for (index, (&sample, rgb)) in source.iter().zip(chunk.chunks_exact_mut(3)).enumerate() {
-                    let col = block * 128 + index / 2;
-                    coefficients.convert(sample, chroma_u[col], chroma_v[col], rgb);
-                }
-                write(output, &chunk[..source.len() * 3])?;
-            }
-        }
-        Ok(())
+        copy_frame(unsafe { &*self.frame }, output)
     }
+}
+
+fn copy_frame(frame: &av::AVFrame, output: &mut impl Write) -> Result<(), Error> {
+    let width = frame.width as usize;
+    let height = frame.height as usize;
+    let y = plane(frame, 0, width, height)?;
+    let u = plane(frame, 1, width.div_ceil(2), height.div_ceil(2))?;
+    let v = plane(frame, 2, width.div_ceil(2), height.div_ceil(2))?;
+    let color = source_color(frame)?;
+    let coefficients = Coefficients::new(color);
+    let mut chunk = [0; 3 * 256];
+    write(output, &[0])?;
+    for row in 0..height {
+        let luma = y.row(row);
+        let chroma_u = u.row(row / 2);
+        let chroma_v = v.row(row / 2);
+        for (block, source) in luma.chunks(256).enumerate() {
+            for (index, (&sample, rgb)) in source.iter().zip(chunk.chunks_exact_mut(3)).enumerate() {
+                let col = block * 128 + index / 2;
+                coefficients.convert(sample, chroma_u[col], chroma_v[col], rgb);
+            }
+            write(output, &chunk[..source.len() * 3])?;
+        }
+    }
+    Ok(())
 }
 
 impl Drop for Decoder<'_> {
@@ -568,5 +571,70 @@ impl Coefficients {
         rgb[0] = clamp(y + self.rv * cr);
         rgb[1] = clamp(y - self.gu * cb - self.gv * cr);
         rgb[2] = clamp(y + self.bu * cb);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boundary_contract_copies_padded_native_color_planes() {
+        struct OwnedFrame(*mut av::AVFrame);
+        impl Drop for OwnedFrame {
+            fn drop(&mut self) {
+                // SAFETY: the frame was allocated by FFmpeg and is freed exactly once.
+                unsafe { av::av_frame_free(&mut self.0) };
+            }
+        }
+
+        // SAFETY: the allocated frame is exclusively owned by this test. FFmpeg allocates
+        // the backing buffers; the visible rows and their padding are initialized below.
+        unsafe {
+            let frame = OwnedFrame(av::av_frame_alloc());
+            assert!(!frame.0.is_null());
+            (*frame.0).width = 6;
+            (*frame.0).height = 4;
+            (*frame.0).format = AVPixelFormat::AV_PIX_FMT_YUV420P as c_int;
+            (*frame.0).colorspace = AVColorSpace::AVCOL_SPC_BT709;
+            (*frame.0).color_range = AVColorRange::AVCOL_RANGE_JPEG;
+            assert_eq!(av::av_frame_get_buffer(frame.0, 32), 0);
+            let native = &mut *frame.0;
+            let y_rows = [[64u8; 6], [96; 6], [128; 6], [160; 6]];
+            let u_rows = [[128u8, 160, 128], [128, 128, 160]];
+            let v_rows = [[128u8, 128, 160], [160, 128, 128]];
+            for (plane_index, rows, row_bytes) in [(0, 4, 6), (1, 2, 3), (2, 2, 3)] {
+                let stride = usize::try_from(native.linesize[plane_index]).unwrap();
+                assert!(stride > row_bytes, "fixture must actually have padded planes");
+                ptr::write_bytes(native.data[plane_index], 255, stride * rows);
+            }
+            for (index, row) in y_rows.iter().enumerate() {
+                ptr::copy_nonoverlapping(row.as_ptr(), native.data[0].add(index * native.linesize[0] as usize), row.len());
+            }
+            for (plane_index, rows) in [(1, &u_rows), (2, &v_rows)] {
+                for (index, row) in rows.iter().enumerate() {
+                    ptr::copy_nonoverlapping(row.as_ptr(), native.data[plane_index].add(index * native.linesize[plane_index] as usize), row.len());
+                }
+            }
+            let expected = [
+                [[64, 64, 64], [64, 58, 123], [114, 49, 64]],
+                [[96, 96, 96], [96, 90, 155], [146, 81, 96]],
+                [[178, 113, 128], [128, 128, 128], [128, 122, 187]],
+                [[210, 145, 160], [160, 160, 160], [160, 154, 219]],
+            ];
+            let mut output = Vec::new();
+            copy_frame(native, &mut output).unwrap();
+            assert_eq!(output[0], 0);
+            let pixels = &output[1..];
+            assert_eq!(pixels.len(), 6 * 4 * 3);
+            for (row_index, groups) in expected.iter().enumerate() {
+                for (group_index, rgb) in groups.iter().enumerate() {
+                    for pixel in 0..2 {
+                        let offset = (row_index * 6 + group_index * 2 + pixel) * 3;
+                        assert_eq!(&pixels[offset..offset + 3], rgb, "row {row_index}, group {group_index}");
+                    }
+                }
+            }
+        }
     }
 }
