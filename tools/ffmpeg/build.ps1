@@ -264,12 +264,23 @@ foreach ($path in $required) { if (-not (Test-Path -LiteralPath $path -PathType 
      if ($actualVersion -ne $expectedVersions[$name]) { throw "Unexpected $name ABI version $actualVersion; expected $($expectedVersions[$name])." }
      $nativeVersions[$name] = $actualVersion
  }
+ $expectedNames = @('avcodec', 'avformat', 'avutil')
+ $binDirectory = Join-Path $InstallRoot 'bin'
+ $libDirectory = Join-Path $InstallRoot 'lib'
+ $installedImports = @(Get-ChildItem -LiteralPath $binDirectory -Filter '*.lib' -File)
+ if ($installedImports.Count -ne $expectedNames.Count) {
+     throw "Expected three FFmpeg import libraries in bin, found $($installedImports.Count)."
+ }
+ foreach ($name in $expectedNames) {
+     $sourceImport = Join-Path $binDirectory "$name.lib"
+     if (-not (Test-Path -LiteralPath $sourceImport -PathType Leaf)) { throw "Missing installed $name import library." }
+     Move-Item -LiteralPath $sourceImport -Destination (Join-Path $libDirectory "$name.lib")
+ }
 $imports = @(Get-ChildItem -LiteralPath (Join-Path $InstallRoot 'lib') -Filter '*.lib' -File | Sort-Object Name)
 $dlls = @(Get-ChildItem -LiteralPath (Join-Path $InstallRoot 'bin') -Filter '*.dll' -File | Sort-Object Name)
 if ($imports.Count -ne 3 -or $dlls.Count -ne 3) {
     throw "Expected exactly three FFmpeg import libraries and DLLs (avutil, avcodec, avformat), got $($imports.Count) and $($dlls.Count). Inspect the configure closure."
 }
-$expectedNames = @('avcodec', 'avformat', 'avutil')
 foreach ($name in $expectedNames) {
      if (-not ($imports | Where-Object Name -Match "^$name(-\d+)?\.lib$")) { throw "Missing $name import library" }
      if (-not ($dlls | Where-Object Name -Match "^$name-\d+\.dll$")) { throw "Missing $name runtime DLL" }
