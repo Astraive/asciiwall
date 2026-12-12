@@ -99,7 +99,7 @@ if ($env:VCToolsVersion -ne '14.44.35207') {
  $compilerProbeSource = Join-Path $compilerProbeRoot 'version-probe.c'
  $compilerProbeObject = Join-Path $compilerProbeRoot 'version-probe.obj'
  [IO.File]::WriteAllText($compilerProbeSource, "int main(void) { return 0; }`r`n", [Text.Encoding]::ASCII)
- $compilerInfo = Invoke-Checked $cl @('/nologo', '/Bv', '/c', $compilerProbeSource, "/Fo$compilerProbeObject")
+ $compilerInfo = Invoke-Checked $cl @('/Bv', '/c', $compilerProbeSource, "/Fo$compilerProbeObject")
  if (-not (Test-Path -LiteralPath $compilerProbeObject -PathType Leaf)) { throw 'MSVC version probe did not produce its expected object file.' }
  $reportedCompilerMatch = [regex]::Match(($compilerInfo -join "`n"), '(?m)Microsoft \(R\) C/C\+\+ Optimizing Compiler Version (\d+\.\d+\.\d+(?:\.\d+)?)')
  if (-not $reportedCompilerMatch.Success) { throw "Could not parse the cl.exe compiler version from the successful probe:`n$($compilerInfo -join "`n")" }
