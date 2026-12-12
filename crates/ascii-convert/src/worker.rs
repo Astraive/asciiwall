@@ -371,6 +371,8 @@ impl<'a> JobExecution<'a> {
         range: WorkerRange,
         cancellation: &CancellationToken,
     ) -> Result<(), Error> {
+        #[cfg(test)]
+        tests::on_range_check();
         if range.generation_id != self.generation_id {
             return Err(Error::Cancelled);
         }
@@ -405,7 +407,205 @@ mod tests {
     use super::{ConversionResources, GenerationController, JobExecution};
     use ascii_core::{BudgetKind, CancellationToken, Error};
     use core::num::NonZeroUsize;
+    use std::cell::RefCell;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    thread_local! {
+        static RANGE_CHECK_HOOK: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn on_range_check() {
+        RANGE_CHECK_HOOK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook();
+            }
+        });
+    }
+
+    #[allow(dead_code)]
+    mod synthetic_font {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/synthetic_font.rs"
+        ));
+    }
+
+    #[test]
+    fn overlapping_generations_cancel_and_publish_with_bounded_reservations() {
+        use crate::{
+            ConversionSettings, DensityConversionError, GlyphConfig, GlyphRepertoire, GlyphTable,
+            GridSizing, LinearRgb, NormalizedRasterResources, build_glyph_table,
+            convert_density_detailed,
+        };
+        use ascii_core::{
+            AlphaMode, Budget, ColorDescription, FrameMetadata, GlyphTableId, PixelFormat,
+            RasterFrameView, RasterOrientation,
+        };
+        use std::sync::Mutex;
+
+        const TIMEOUT: Duration = Duration::from_secs(10);
+        const WIDTH: u32 = 16;
+        const HEIGHT: u32 = 12 * 9;
+        const BUDGET: Budget = Budget::new(8_000_000, 64_000_000, 16_000_000);
+
+        #[allow(clippy::too_many_arguments)]
+        fn run(
+            id: u64,
+            generations: &GenerationController,
+            resources: &ConversionResources,
+            raster_resources: &NormalizedRasterResources,
+            table: &GlyphTable,
+            pixels: &[u8],
+            published: &Mutex<Vec<u64>>,
+            started: mpsc::Sender<()>,
+            resume: mpsc::Receiver<()>,
+        ) -> Result<(), DensityConversionError> {
+            let mut checks = 0;
+            RANGE_CHECK_HOOK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    checks += 1;
+                    // With one worker and no color fitting, the second check follows the
+                    // first completed tile, so the conversion is holding real work and leases.
+                    if checks == 2 {
+                        started.send(()).expect("coordinator is listening");
+                        resume
+                            .recv_timeout(TIMEOUT)
+                            .expect("coordinator resumes work");
+                    }
+                }));
+            });
+            let cancellation = CancellationToken::new();
+            let settings = ConversionSettings::new(
+                GridSizing::fixed_pixel_surface(WIDTH, HEIGHT),
+                FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, id, 0, 1),
+                &cancellation,
+                LinearRgb::WHITE,
+                LinearRgb::BLACK,
+            )
+            .unwrap()
+            .with_worker_pool(resources, NonZeroUsize::new(1).unwrap())
+            .with_generation_controller(generations);
+            let raster = RasterFrameView::new(
+                WIDTH,
+                HEIGHT,
+                WIDTH as usize,
+                PixelFormat::gray8(),
+                ColorDescription::srgb(AlphaMode::Opaque),
+                RasterOrientation::TopDown,
+                pixels,
+            );
+            let result =
+                convert_density_detailed(raster, table, &settings, &BUDGET, raster_resources);
+            RANGE_CHECK_HOOK.with(|hook| *hook.borrow_mut() = None);
+            result.map(|conversion| {
+                assert!(!conversion.frame().cells().is_empty());
+                let generation = conversion.frame().metadata().generation();
+                assert!(generations.publish_if_current(generation, || {
+                    published.lock().unwrap().push(generation);
+                }));
+            })
+        }
+
+        let table = build_glyph_table(
+            &synthetic_font::synthetic_font(false),
+            &GlyphRepertoire::new("BA ").unwrap(),
+            &GlyphConfig::new(8.0, 8, 12, 9).unwrap(),
+            &Budget::new(1_000_000, 2_000_000, 2_000_000),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let pixels: Vec<u8> = (0..(WIDTH * HEIGHT))
+            .map(|index| ((index * 37 + index / 3) % 256) as u8)
+            .collect();
+        let resources = ConversionResources::new(64_000_000, NonZeroUsize::new(2).unwrap());
+        let raster_resources = NormalizedRasterResources::new(64_000_000);
+        let generations = GenerationController::new(41);
+        let published = Mutex::new(Vec::new());
+        let (a_started_tx, a_started_rx) = mpsc::channel();
+        let (a_resume_tx, a_resume_rx) = mpsc::channel();
+        let (a_done_tx, a_done_rx) = mpsc::channel();
+        let (b_started_tx, b_started_rx) = mpsc::channel();
+        let (b_resume_tx, b_resume_rx) = mpsc::channel();
+        let (b_done_tx, b_done_rx) = mpsc::channel();
+
+        std::thread::scope(|scope| {
+            let resources = &resources;
+            let raster_resources = &raster_resources;
+            let generations = &generations;
+            let table = &table;
+            let pixels = &pixels;
+            let published = &published;
+            scope.spawn(move || {
+                let result = run(
+                    41,
+                    generations,
+                    resources,
+                    raster_resources,
+                    table,
+                    pixels,
+                    published,
+                    a_started_tx,
+                    a_resume_rx,
+                );
+                a_done_tx.send(result).unwrap();
+            });
+            a_started_rx
+                .recv_timeout(TIMEOUT)
+                .expect("A finishes a tile");
+            let a_bytes = resources.active_bytes();
+            let a_raster_bytes = raster_resources.retained_bytes_in_use();
+            assert!(a_bytes > 0);
+            assert!(a_raster_bytes > 0);
+            assert_eq!(resources.active_workers(), 1);
+
+            assert_eq!(generations.advance(), Ok(42));
+            scope.spawn(move || {
+                let result = run(
+                    42,
+                    generations,
+                    resources,
+                    raster_resources,
+                    table,
+                    pixels,
+                    published,
+                    b_started_tx,
+                    b_resume_rx,
+                );
+                b_done_tx.send(result).unwrap();
+            });
+            b_started_rx
+                .recv_timeout(TIMEOUT)
+                .expect("B finishes a tile while A is held");
+            assert_eq!(resources.active_workers(), 2);
+            assert_eq!(resources.active_bytes(), 2 * a_bytes);
+            assert_eq!(
+                raster_resources.retained_bytes_in_use(),
+                2 * a_raster_bytes
+            );
+
+            a_resume_tx.send(()).unwrap();
+            assert!(matches!(
+                a_done_rx.recv_timeout(TIMEOUT).expect("A cancels"),
+                Err(DensityConversionError::Core(Error::Cancelled))
+            ));
+            assert_eq!(resources.active_workers(), 1);
+            assert_eq!(resources.active_bytes(), a_bytes);
+            assert_eq!(raster_resources.retained_bytes_in_use(), a_raster_bytes);
+            assert!(!generations.publish_if_current(41, || {
+                published.lock().unwrap().push(41);
+            }));
+            assert!(published.lock().unwrap().is_empty());
+
+            b_resume_tx.send(()).unwrap();
+            assert!(b_done_rx.recv_timeout(TIMEOUT).expect("B finishes").is_ok());
+            assert_eq!(*published.lock().unwrap(), vec![42]);
+            assert_eq!(resources.active_workers(), 0);
+            assert_eq!(resources.active_bytes(), 0);
+            assert_eq!(raster_resources.retained_bytes_in_use(), 0);
+        });
+    }
 
     #[test]
     fn row_ranges_are_stable_contiguous_and_tile_bounded() {
