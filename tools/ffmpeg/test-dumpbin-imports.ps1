@@ -29,18 +29,59 @@ $realisticOutput = @(
 )
 $expected = @('runtime+helper.dll', 'runtime helper.dll', 'KERNEL32.dll', 'USER32.dll')
 $parsed = @(Get-DumpbinDependencies -OutputLines $realisticOutput)
-if (Compare-Object $expected $parsed) { throw "Realistic dumpbin output parsed incorrectly: $($parsed -join ', ')" }
+if ($parsed.Count -ne $expected.Count) { throw 'Realistic dumpbin output has the wrong dependency count.' }
+for ($i = 0; $i -lt $expected.Count; $i++) {
+    if (-not [string]::Equals($parsed[$i], $expected[$i], [System.StringComparison]::Ordinal)) {
+        throw "Realistic dumpbin output parsed incorrectly: $($parsed -join ', ')"
+    }
+}
 
 foreach ($sectionHeader in @($header, $delayHeader)) {
     $parsed = @(Get-DumpbinDependencies -OutputLines @('', $sectionHeader, '', '    kernel32.dll', '', '  Summary', '', '        1000 .text'))
     if ($parsed.Count -ne 1 -or $parsed[0] -ne 'kernel32.dll') { throw "Single dependency section parsed incorrectly: $sectionHeader" }
 }
 
-$allowed = @('kernel32.dll')
-foreach ($unexpectedName in @('runtime+helper.dll', 'runtime helper.dll')) {
-    $parsed = @(Get-DumpbinDependencies -OutputLines @($header, "    $unexpectedName"))
-    if ($parsed -notcontains $unexpectedName) { throw "Dumpbin parser dropped dependency name: $unexpectedName" }
-    if (-not (Compare-Object $allowed $parsed)) { throw "Unexpected dependency passed exact allowlist comparison: $unexpectedName" }
+$nbsp = [string][char]0x00a0
+$emSpace = [string][char]0x2003
+$softHyphen = [string][char]0x00ad
+$oddNames = @(
+    "${nbsp}kernel32.dll", "kernel32.dll${nbsp}", "${emSpace}kernel32.dll",
+    "kernel32.dll${emSpace}", "kernel${softHyphen}32.dll",
+    'runtime+helper.dll', 'runtime helper.dll', 'runtime.dll ', 'runtime.dll.', 'x'
+)
+foreach ($name in $oddNames) {
+    $parsed = @(Get-DumpbinDependencies -OutputLines @($header, "    $name"))
+    if ($parsed.Count -ne 1 -or -not [string]::Equals($parsed[0], $name, [System.StringComparison]::Ordinal)) {
+        throw "Dumpbin parser changed dependency name: '$name'"
+    }
+    $rejected = $false
+    try { Assert-DumpbinAllowedImports -Actual $parsed -Allowed @('kernel32.dll') }
+    catch { $rejected = $true }
+    if (-not $rejected) { throw "Unexpected dependency passed exact allowlist comparison: '$name'" }
+}
+
+$previousCulture = [System.Threading.Thread]::CurrentThread.CurrentCulture
+try {
+    [System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::GetCultureInfo('tr-TR')
+    $parsed = @(Get-DumpbinDependencies -OutputLines @($header, '    KERNEL32.dll', $delayHeader, '    kernel32.DLL'))
+    Assert-DumpbinAllowedImports -Actual $parsed -Allowed @('kernel32.dll')
+    Assert-DumpbinAllowedImports -Actual @() -Allowed @()
+    foreach ($case in @(
+        @{ actual = @("kernel${softHyphen}32.dll"); allowed = @('kernel32.dll') },
+        @{ actual = @('kernel32.dll'); allowed = @('kernel32.dll', 'user32.dll') },
+        @{ actual = @('kernel32.dll', 'user32.dll'); allowed = @('kernel32.dll') },
+        @{ actual = @(); allowed = @('kernel32.dll') },
+        @{ actual = @('kernel32.dll'); allowed = @() },
+        @{ actual = @('i.dll'); allowed = @("$([char]0x130).dll") }
+    )) {
+        $rejected = $false
+        try { Assert-DumpbinAllowedImports -Actual $case.actual -Allowed $case.allowed }
+        catch { $rejected = $true }
+        if (-not $rejected) { throw "Mismatched import sets were accepted: $($case.actual -join ', ')" }
+    }
+}
+finally {
+    [System.Threading.Thread]::CurrentThread.CurrentCulture = $previousCulture
 }
 
 $invalidSections = @(
@@ -50,6 +91,13 @@ $invalidSections = @(
     @{ name = 'empty normal section after delay section'; lines = @($delayHeader, '', '    kernel32.dll', '', $header, '', '  Summary') },
     @{ name = 'malformed unindented entry'; lines = @($header, '', 'runtime.dll') },
     @{ name = 'malformed delay entry'; lines = @($delayHeader, '', 'runtime.dll') },
+    @{ name = 'ambiguous five-space indentation'; lines = @($header, '     kernel32.dll') },
+    @{ name = 'ambiguous tab indentation'; lines = @($header, "    `tkernel32.dll") },
+    @{ name = 'tab instead of formatting spaces'; lines = @($header, "`tkernel32.dll") },
+    @{ name = 'formatting without a name'; lines = @($header, '    ') },
+    @{ name = 'whitespace-only ambiguous entry'; lines = @($header, '     ') },
+    @{ name = 'duplicate entry within section'; lines = @($header, '    kernel32.dll', '    KERNEL32.DLL') },
+    @{ name = 'malformed summary indentation'; lines = @($header, '    kernel32.dll', ' Summary') },
     @{ name = 'duplicate normal section'; lines = @($header, '    kernel32.dll', '', $header, '    user32.dll') },
     @{ name = 'duplicate delay section'; lines = @($delayHeader, '    kernel32.dll', '', $delayHeader, '    user32.dll') },
     @{ name = 'missing section'; lines = @('', 'Dump of file sample.dll', '') }
