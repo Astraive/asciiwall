@@ -562,6 +562,123 @@ fn grid_font_settings_enforce_consumer_boundaries() {
     }
 }
 
+// The TOML literals are synthetic v1 inputs, not claims about deployed historical defaults.
+fn grid_font_persistence_cases() -> Vec<(&'static str, SettingValue, SettingValue, &'static str, &'static str, SettingValue)> {
+    vec![
+        ("grid.columns", SettingValue::Integer(240), SettingValue::Integer(300), "240", "300", SettingValue::Integer(31)),
+        ("grid.rows", SettingValue::Integer(0), SettingValue::Integer(100), "0", "100", SettingValue::Integer(1025)),
+        ("grid.cell-aspect", number(0.0), number(1.5), "0.0", "1.5", number(4.1)),
+        ("grid.fit", SettingValue::text("contain"), SettingValue::text("cover"), "\"contain\"", "\"cover\"", SettingValue::text("invalid")),
+        ("grid.anchor-x", number(0.5), number(0.25), "0.5", "0.25", number(-0.1)),
+        ("grid.anchor-y", number(0.5), number(0.75), "0.5", "0.75", number(1.1)),
+        ("grid.padding-cells", SettingValue::Integer(0), SettingValue::Integer(4), "0", "4", SettingValue::Integer(65)),
+        ("font.face", SettingValue::text("builtin-mono"), SettingValue::text("package-font"), "\"builtin-mono\"", "\"package-font\"", SettingValue::text("C:\\font.ttf")),
+        ("font.pixel-size", SettingValue::Integer(16), SettingValue::Integer(24), "16", "24", SettingValue::Integer(5)),
+        ("font.line-spacing", number(1.0), number(1.5), "1.0", "1.5", number(3.1)),
+        ("font.letter-spacing", number(0.0), number(2.0), "0.0", "2.0", number(-2.1)),
+        ("font.antialias", SettingValue::Boolean(true), SettingValue::Boolean(false), "true", "false", SettingValue::text("true")),
+        ("charset.mode", SettingValue::text("ascii"), SettingValue::text("blocks"), "\"ascii\"", "\"blocks\"", SettingValue::text("invalid")),
+        ("charset.custom", SettingValue::text(" .:-=+*#%@"), SettingValue::text("#."), "\" .:-=+*#%@\"", "\"#.\"", SettingValue::text("\n")),
+        ("charset.invert", SettingValue::Boolean(false), SettingValue::Boolean(true), "false", "true", SettingValue::Integer(1)),
+    ]
+}
+
+#[test]
+fn grid_font_each_override_round_trips_and_reset_exposes_package() {
+    let registry = Arc::new(Registry::new(ascii_config::grid_font_descriptors().unwrap()).unwrap());
+    for (name, default, alternate, _, _, _) in grid_font_persistence_cases() {
+        let directory = TestDirectory::new();
+        let path = directory.config();
+        let setting_key = key(name);
+        let controller = SettingsController::open(&path, registry.clone()).unwrap();
+        let initial = controller.snapshot().unwrap();
+        assert!(!initial.overrides().contains_key(&setting_key), "{name}");
+        assert_eq!(initial.effective().get(&setting_key).unwrap().requested(), &default, "{name}");
+        assert_eq!(initial.effective().get(&setting_key).unwrap().source(), None, "{name}");
+
+        // An explicit default is not absence: it must override a package suggestion.
+        controller.apply_batch(0, &[(setting_key.clone(), SettingChange::Set(default.clone()))]).unwrap();
+        let reopened = SettingsController::open(&path, registry.clone()).unwrap();
+        let explicit = reopened.snapshot().unwrap();
+        assert_eq!(explicit.overrides().get(&setting_key), Some(&default), "{name}");
+        assert_eq!(explicit.effective().get(&setting_key).unwrap().source(), Some(SettingSource::Assignment), "{name}");
+        let mut layers = SettingLayers::default();
+        layers.set(SettingSource::Package, setting_key.clone(), alternate.clone());
+        layers.set(SettingSource::Assignment, setting_key.clone(), explicit.overrides()[&setting_key].clone());
+        let resolved = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+        assert_eq!(resolved.get(&setting_key).unwrap().requested(), &default, "{name}");
+        assert_eq!(resolved.get(&setting_key).unwrap().source(), Some(SettingSource::Assignment), "{name}");
+
+        let updated = reopened.apply_batch(explicit.revision(), &[(setting_key.clone(), SettingChange::Set(alternate.clone()))]).unwrap();
+        let reopened = SettingsController::open(&path, registry.clone()).unwrap();
+        assert_eq!(reopened.snapshot().unwrap().overrides().get(&setting_key), Some(&alternate), "{name}");
+        let reset = reopened.apply_batch(updated.revision(), &[(setting_key.clone(), SettingChange::Reset)]).unwrap();
+        assert!(!reset.overrides().contains_key(&setting_key), "{name}");
+        let reopened = SettingsController::open(&path, registry.clone()).unwrap().snapshot().unwrap();
+        assert!(!reopened.overrides().contains_key(&setting_key), "{name}");
+        assert_eq!(reopened.effective().get(&setting_key).unwrap().requested(), &default, "{name}");
+        assert_eq!(reopened.effective().get(&setting_key).unwrap().source(), None, "{name}");
+        layers.remove(SettingSource::Assignment, &setting_key);
+        let package = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+        assert_eq!(package.get(&setting_key).unwrap().requested(), &alternate, "{name}");
+        assert_eq!(package.get(&setting_key).unwrap().source(), Some(SettingSource::Package), "{name}");
+    }
+}
+
+#[test]
+fn grid_font_each_synthetic_v1_migration_preserves_explicit_and_absent() {
+    let registry = Arc::new(Registry::new(ascii_config::grid_font_descriptors().unwrap()).unwrap());
+    for (name, default, alternate, default_toml, alternate_toml, _) in grid_font_persistence_cases() {
+        for (literal, expected) in [(Some(default_toml), Some(&default)), (Some(alternate_toml), Some(&alternate)), (None, None)] {
+            let directory = TestDirectory::new();
+            let path = directory.config();
+            let setting_key = key(name);
+            let assignment = literal.map(|value| format!("\"{name}\" = {value}\n")).unwrap_or_default();
+            let legacy = format!("schema_version = 1\nrevision = 4\n[settings]\n{assignment}");
+            fs::write(&path, legacy.as_bytes()).unwrap();
+            let migrated = SettingsController::open(&path, registry.clone()).unwrap().snapshot().unwrap();
+            assert_eq!(migrated.revision(), 5, "{name}");
+            assert_eq!(migrated.overrides().get(&setting_key), expected, "{name}");
+            let value = migrated.effective().get(&setting_key).unwrap();
+            assert_eq!(value.requested(), expected.unwrap_or(&default), "{name}");
+            assert_eq!(value.source(), expected.map(|_| SettingSource::Assignment), "{name}");
+            assert_eq!(fs::read(path.with_file_name("settings.toml.bak")).unwrap(), legacy.as_bytes(), "{name}");
+            let reopened = SettingsController::open(&path, registry.clone()).unwrap().snapshot().unwrap();
+            assert_eq!(reopened.as_ref(), migrated.as_ref(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn grid_font_each_invalid_mixed_batch_and_stale_write_preserve_disk() {
+    let registry = Arc::new(Registry::new(ascii_config::grid_font_descriptors().unwrap()).unwrap());
+    for (name, _, alternate, _, _, invalid) in grid_font_persistence_cases() {
+        let directory = TestDirectory::new();
+        let path = directory.config();
+        let setting_key = key(name);
+        let companion = if name == "grid.columns" { key("grid.rows") } else { key("grid.columns") };
+        let companion_value = if name == "grid.columns" { SettingValue::Integer(100) } else { SettingValue::Integer(300) };
+        let controller = SettingsController::open(&path, registry.clone()).unwrap();
+        let before = controller.apply_batch(0, &[(setting_key.clone(), SettingChange::Set(alternate))]).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let error = controller.apply_batch(before.revision(), &[
+            (companion.clone(), SettingChange::Set(companion_value.clone())),
+            (setting_key.clone(), SettingChange::Set(invalid)),
+        ]).unwrap_err();
+        match error {
+            ConfigError::InvalidPersistentValue { key: rejected, .. }
+            | ConfigError::Resolution(ResolveError::SemanticViolation { key: rejected, .. }) => assert_eq!(rejected, setting_key, "{name}"),
+            other => panic!("{name}: unexpected rejection: {other:?}"),
+        }
+        assert_eq!(controller.snapshot().unwrap().as_ref(), before.as_ref(), "{name}");
+        assert_eq!(fs::read(&path).unwrap(), bytes, "{name}");
+        assert!(matches!(controller.apply_batch(0, &[(companion, SettingChange::Set(companion_value))]), Err(ConfigError::Conflict { expected: 0, current: 1 })), "{name}");
+        assert_eq!(controller.snapshot().unwrap().as_ref(), before.as_ref(), "{name}");
+        assert_eq!(fs::read(&path).unwrap(), bytes, "{name}");
+        assert_eq!(SettingsController::open(&path, registry.clone()).unwrap().snapshot().unwrap().as_ref(), before.as_ref(), "{name}");
+    }
+}
+
 #[test]
 fn concurrent_same_revision_writes_commit_exactly_once() {
     let directory = TestDirectory::new();
