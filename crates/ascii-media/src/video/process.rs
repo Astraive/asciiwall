@@ -835,6 +835,14 @@ impl Worker {
                     startup_deadline.saturating_duration_since(Instant::now()),
                     &private_security,
                 )?;
+                #[cfg(all(test, feature = "worker-boundary-probe"))]
+                tests::observe_suspended_handoff(
+                    process_handle,
+                    &channel,
+                    &job,
+                    handles,
+                    startup_deadline,
+                )?;
                 check_cancel(cancel)?;
                 check_deadlines(Some(startup_deadline), wall_clock_deadline)?;
                 if ResumeThread(raw(&thread_handle)) == u32::MAX {
@@ -1315,10 +1323,13 @@ pub(super) fn raw(handle: &OwnedHandle) -> HANDLE {
 
 #[cfg(all(test, feature = "worker-boundary-probe"))]
 mod tests {
-    use std::{thread, time::Duration};
+    use std::{cell::RefCell, sync::Arc, thread, time::Duration};
 
     use windows_sys::Win32::{
-        Foundation::{CompareObjectHandles, ERROR_ACCESS_DENIED},
+        Foundation::{
+            CompareObjectHandles, ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, GetHandleInformation,
+            HANDLE_FLAG_INHERIT,
+        },
         Security::{
             GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY,
             TOKEN_STATISTICS, TokenElevation, TokenStatistics,
@@ -1346,6 +1357,132 @@ mod tests {
     const ACL_TEST: &str = "video::process::tests::boundary_contract_worker_private_channel_denies_same_logon_process_access";
     const ACL_OBSERVED: u32 = 73;
     const OBSERVER_TIMEOUT_MS: u32 = 5_000;
+
+    type HandoffHook = Box<
+        dyn FnOnce(&OwnedHandle, &Channel, &OwnedHandle, [usize; 6], Instant) -> Result<(), Error>,
+    >;
+
+    thread_local! {
+        // Installed only in the requesting test thread and consumed at the launch point.
+        static HANDOFF_HOOK: RefCell<Option<HandoffHook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn observe_suspended_handoff(
+        process: &OwnedHandle,
+        channel: &Channel,
+        job: &OwnedHandle,
+        handles: [usize; 6],
+        startup_deadline: Instant,
+    ) -> Result<(), Error> {
+        // Drop the RefCell borrow before invoking external test code.
+        let hook = HANDOFF_HOOK.with(|slot| slot.borrow_mut().take());
+        if let Some(observe) = hook {
+            observe(process, channel, job, handles, startup_deadline)
+        } else {
+            Ok(())
+        }
+    }
+
+    struct HandoffRegistration;
+
+    impl HandoffRegistration {
+        fn install(hook: HandoffHook) -> Self {
+            HANDOFF_HOOK.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                assert!(slot.is_none());
+                *slot = Some(hook);
+            });
+        }
+    }
+
+    impl Drop for HandoffRegistration {
+        fn drop(&mut self) {
+            HANDOFF_HOOK.with(|slot| drop(slot.borrow_mut().take()));
+        }
+    }
+
+    struct InheritanceAudit {
+        process: OwnedHandle,
+        job: (usize, OwnedHandle),
+        process_slot: usize,
+        snapshot: Arc<Snapshot>,
+        // Pair each exact controller-side handle-table slot with a retained duplicate.
+        mailboxes: [(usize, OwnedHandle); 6],
+        child_handles: [usize; 6],
+        observer_job: OwnedHandle,
+    }
+
+    impl InheritanceAudit {
+        fn run(self, exe: &Path, deadline: Instant) {
+            assert_eq!(
+                unsafe { WaitForSingleObject(raw(&self.process), 0) },
+                WAIT_TIMEOUT
+            );
+            // Confirm that every installed child-local handle already names its expected
+            // mailbox object. The worker cannot run until this audit reports success.
+            for ((_, expected), value) in self.mailboxes.iter().zip(self.child_handles) {
+                let mut remote = ptr::null_mut();
+                assert_ne!(
+                    unsafe {
+                        DuplicateHandle(
+                            raw(&self.process),
+                            value as HANDLE,
+                            GetCurrentProcess(),
+                            &mut remote,
+                            0,
+                            0,
+                            DUPLICATE_SAME_ACCESS,
+                        )
+                    },
+                    0
+                );
+                let remote = own(remote).unwrap();
+                assert_ne!(
+                    unsafe { CompareObjectHandles(raw(expected), raw(&remote)) },
+                    0
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "pre-resume inheritance audit timed out"
+            );
+            let observer = BroadInheritanceChild::spawn(exe, &self.observer_job);
+            assert!(
+                observer.inherited(raw(&observer.sentinel), &observer.sentinel),
+                "observer did not inherit the positive control"
+            );
+            for (value, expected) in &self.mailboxes {
+                assert!(
+                    !observer.inherited(*value as HANDLE, expected),
+                    "observer inherited a private mailbox"
+                );
+            }
+            assert!(!observer.inherited(raw(&self.snapshot.mapping), &self.snapshot.mapping));
+            assert!(!observer.inherited(self.job.0 as HANDLE, &self.job.1));
+            assert!(!observer.inherited(self.process_slot as HANDLE, &self.process));
+            assert_eq!(
+                unsafe { WaitForSingleObject(raw(&self.process), 0) },
+                WAIT_TIMEOUT
+            );
+            // The observer is never resumed. Its normal return and assertion unwind both
+            // trigger bounded termination/reap in TestChild::drop.
+            drop(observer);
+            assert!(
+                Instant::now() < deadline,
+                "pre-resume inheritance audit did not finish in time"
+            );
+        }
+    }
+
+    fn assert_non_inheritable(handle: &OwnedHandle) {
+        let mut flags = 0;
+        assert_ne!(unsafe { GetHandleInformation(raw(handle), &mut flags) }, 0);
+        assert_eq!(
+            flags & HANDLE_FLAG_INHERIT,
+            0,
+            "private controller handle is inheritable"
+        );
+    }
 
     fn bootstrap(worker: &mut Worker, snapshot: &Snapshot) -> Result<(), Error> {
         let token = CancellationToken::new();
@@ -1376,35 +1513,134 @@ mod tests {
     fn boundary_contract_worker_bootstrap_never_inherits_through_concurrent_launch() {
         let exe = std::env::current_exe().unwrap();
         let worker_exe = exe.parent().unwrap().join(WORKER_EXE);
-        let snapshot = snapshot();
+        let snapshot = Arc::new(snapshot());
         let app_container = AppContainer::create().unwrap();
-        let mut worker = Worker::spawn_probe(
+        let launch = WorkerRuntimeLimits::default();
+        let deadline = Instant::now() + launch.startup;
+        let observer_job = own(unsafe { CreateJobObjectW(ptr::null(), ptr::null()) }).unwrap();
+        let mut observer_limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+        observer_limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        assert_ne!(
+            unsafe {
+                SetInformationJobObject(
+                    raw(&observer_job),
+                    JobObjectExtendedLimitInformation,
+                    (&raw const observer_limits).cast(),
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            },
+            0
+        );
+        let observer_job_for_hook = duplicate(&observer_job, 0, DUPLICATE_SAME_ACCESS).unwrap();
+        let (observe, request) = std::sync::mpsc::sync_channel::<(InheritanceAudit, Instant)>(1);
+        let (report, result) = std::sync::mpsc::sync_channel(1);
+        let (retain, retained) = std::sync::mpsc::sync_channel(1);
+        let (report_panic, observer_panic) = std::sync::mpsc::sync_channel(1);
+        thread::spawn(move || {
+            if let Ok((audit, handoff_deadline)) = request.recv_timeout(launch.startup) {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    audit.run(&exe, handoff_deadline)
+                }));
+                let _ = report.try_send(outcome);
+            }
+        });
+        let worker_snapshot = Arc::clone(&snapshot);
+        let hook = HandoffRegistration::install(Box::new(
+            move |process, channel, job, child_handles, worker_deadline| {
+                let deadline = deadline.min(worker_deadline);
+                retain
+                    .try_send(duplicate(process, 0, DUPLICATE_SAME_ACCESS)?)
+                    .map_err(|_| UNAVAILABLE)?;
+                // Return an error on any failed assertion, so the suspended worker is
+                // terminated before the test observes that panic.
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let audit_process = duplicate(process, 0, DUPLICATE_SAME_ACCESS)?;
+                    let audit_job = duplicate(job, 0, DUPLICATE_SAME_ACCESS)?;
+                    let mut mailboxes = Vec::new();
+                    for handle in channel.parent_handles() {
+                        assert_non_inheritable(handle);
+                        mailboxes.push((
+                            raw(handle) as usize,
+                            duplicate(handle, 0, DUPLICATE_SAME_ACCESS)?,
+                        ));
+                    }
+                    assert_non_inheritable(&worker_snapshot.mapping);
+                    assert_non_inheritable(process);
+                    assert_non_inheritable(job);
+                    observe
+                        .try_send((
+                            InheritanceAudit {
+                                process: audit_process,
+                                process_slot: raw(process) as usize,
+                                job: (raw(job) as usize, audit_job),
+                                snapshot: worker_snapshot,
+                                mailboxes: mailboxes.try_into().map_err(|_| UNAVAILABLE)?,
+                                child_handles,
+                                observer_job: observer_job_for_hook,
+                            },
+                            deadline,
+                        ))
+                        .map_err(|_| UNAVAILABLE)?;
+                    match result.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(
+                            Error::BudgetExceeded(ascii_core::BudgetKind::WorkerStartupTime),
+                        ),
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(UNAVAILABLE),
+                    }
+                }));
+                match outcome {
+                    Ok(result) => result,
+                    Err(panic) => {
+                        let _ = report_panic.try_send(panic);
+                        Err(UNAVAILABLE)
+                    }
+                }
+            },
+        ));
+        let started = Worker::spawn_probe(
             &worker_exe,
             CAP,
             &app_container,
             CodecProbeMode::StallCodec,
-            WorkerRuntimeLimits::default(),
+            launch,
             &CancellationToken::new(),
             None,
-        )
-        .unwrap();
-        let observer = BroadInheritanceChild::spawn(&exe);
-        assert!(
-            observer.inherited(&observer.sentinel),
-            "test child did not inherit the positive control"
         );
-        assert!(!observer.inherited(&snapshot.mapping));
-        for handle in worker.channel.parent_handles() {
-            assert!(!observer.inherited(handle));
+        drop(hook);
+        // Healthy completion implies the observer already exited. On timeout, terminate
+        // the observer job too. The audit owns a retained job handle through CreateProcessW,
+        // so if Windows returns late, its suspended child is still cleaned up by TestChild.
+        if started.is_err() {
+            unsafe {
+                windows_sys::Win32::System::JobObjects::TerminateJobObject(raw(&observer_job), 1)
+            };
         }
-        assert!(!observer.inherited(worker.job.as_ref().unwrap()));
-        assert_eq!(bootstrap(&mut worker, &snapshot), Ok(()));
-        let process = duplicate(worker.reaper.process(), 0, DUPLICATE_SAME_ACCESS).unwrap();
-        drop(worker);
-        // SAFETY: the process handle is a retained duplicate of the test's own worker.
+        let process = retained.try_recv().ok();
+        let panic = observer_panic.try_recv().ok();
+        if let Some(panic) = panic {
+            assert!(
+                started.is_err(),
+                "observer failure did not abort the worker launch"
+            );
+            assert_eq!(
+                unsafe { WaitForSingleObject(raw(process.as_ref().unwrap()), TIMEOUT_MS) },
+                WAIT_OBJECT_0
+            );
+            std::panic::resume_unwind(panic);
+        }
+        let Some(process) = process else {
+            panic!("worker launch did not reach the suspended handoff");
+        };
+        let bootstrap = started.map(|mut worker| bootstrap(&mut worker, &snapshot));
         assert_eq!(
             unsafe { WaitForSingleObject(raw(&process), TIMEOUT_MS) },
             WAIT_OBJECT_0
+        );
+        assert!(
+            matches!(bootstrap, Ok(Ok(()))),
+            "suspended handoff failed: {bootstrap:?}"
         );
     }
     #[test]
@@ -1719,7 +1955,7 @@ mod tests {
     }
 
     impl BroadInheritanceChild {
-        fn spawn(exe: &Path) -> Self {
+        fn spawn(exe: &Path, job: &OwnedHandle) -> Self {
             // This sole test intentionally uses broad inheritance, with a positive control
             // handle. The child stays suspended and never uses any inherited handle.
             let attributes = SECURITY_ATTRIBUTES {
@@ -1728,31 +1964,37 @@ mod tests {
                 bInheritHandle: 1,
             };
             let sentinel = own(unsafe { CreateEventW(&attributes, 1, 0, ptr::null()) }).unwrap();
-            let child = TestChild::spawn(
+            let child = TestChild::spawn_inner(
                 exe,
                 None,
                 &mut worker_environment().unwrap(),
                 true,
                 CREATE_SUSPENDED,
+                Some(job),
             );
             Self { child, sentinel }
         }
 
-        fn inherited(&self, original: &OwnedHandle) -> bool {
+        fn inherited(&self, value: HANDLE, original: &OwnedHandle) -> bool {
             let mut inherited = ptr::null_mut();
             // SAFETY: use the original handle number only in our own suspended test child.
             // Compare the duplicated object's kernel identity, not just its numeric value.
             unsafe {
-                if DuplicateHandle(
+                let duplicated = DuplicateHandle(
                     raw(&self.child.process),
-                    raw(original),
+                    value,
                     GetCurrentProcess(),
                     &mut inherited,
                     0,
                     0,
                     DUPLICATE_SAME_ACCESS,
-                ) == 0
-                {
+                );
+                if duplicated == 0 {
+                    assert_eq!(
+                        GetLastError(),
+                        ERROR_INVALID_HANDLE,
+                        "could not inspect inheritance"
+                    );
                     return false;
                 }
                 let inherited = own(inherited).unwrap();
@@ -1774,14 +2016,44 @@ mod tests {
             inherit: bool,
             flags: u32,
         ) -> Self {
+            Self::spawn_inner(exe, command, environment, inherit, flags, None)
+        }
+
+        fn spawn_inner(
+            exe: &Path,
+            command: Option<&str>,
+            environment: &mut [u16],
+            inherit: bool,
+            mut flags: u32,
+            job: Option<&OwnedHandle>,
+        ) -> Self {
             let exe: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
             let mut command =
                 command.map(|value| value.encode_utf16().chain([0]).collect::<Vec<_>>());
             let command = command.as_mut().map_or(ptr::null_mut(), Vec::as_mut_ptr);
             // SAFETY: this is the exact test executable, and all local inputs remain live.
             unsafe {
-                let mut startup: STARTUPINFOW = zeroed();
-                startup.cb = size_of::<STARTUPINFOW>() as u32;
+                let mut jobs = [job.map_or(ptr::null_mut(), raw)];
+                let mut attributes = if job.is_some() {
+                    let mut list = Attributes::new(1).unwrap();
+                    list.set(
+                        "test.observer_job",
+                        PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                        &mut jobs,
+                    )
+                    .unwrap();
+                    flags |= EXTENDED_STARTUPINFO_PRESENT;
+                    Some(list)
+                } else {
+                    None
+                };
+                let mut startup: STARTUPINFOEXW = zeroed();
+                if let Some(list) = attributes.as_mut() {
+                    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+                    startup.lpAttributeList = list.list();
+                } else {
+                    startup.StartupInfo.cb = size_of::<STARTUPINFOW>() as u32;
+                }
                 let mut info: PROCESS_INFORMATION = zeroed();
                 assert_ne!(
                     CreateProcessW(
@@ -1793,7 +2065,7 @@ mod tests {
                         flags | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
                         environment.as_mut_ptr().cast(),
                         ptr::null(),
-                        &startup,
+                        &startup.StartupInfo,
                         &mut info
                     ),
                     0

@@ -80,7 +80,7 @@ cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe
 
 The observer receives only the test-owned process and thread IDs, with handle inheritance disabled. The launcher requires the observer's explicit success status, then verifies the worker can still acknowledge the private channel and be reaped. Earlier wrong-PID named-pipe results are historical, not evidence for this transport.
 
-The following ignored launch tests use the staged GUI worker; the inheritance test also creates a suspended, test-owned console process as an inheritance control:
+The following launch tests use the staged GUI worker. The inheritance test pauses in test-only code after installing the child's mailbox handles and bootstrap page, before the worker's initial thread resumes. At that rendezvous a companion thread starts a separate suspended process with broad handle inheritance. It verifies that the worker's installed handles name the intended mailbox objects, and that the observer inherits the sentinel but none of the audited controller handle slots. The observer is never resumed.
 
 ```powershell
 cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
