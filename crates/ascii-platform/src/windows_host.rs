@@ -714,15 +714,8 @@ impl WindowsHost {
             let target = render_target(&active.hosted, None);
             self.renderer.present(overlay.unwrap_or(&base), &target)
         };
-        let outcome = match result {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                if error == ascii_render::Error::OutOfMemory {
-                    self.fail_device();
-                }
-                return Err(WindowsHostError::Renderer(error));
-            }
-        };
+        let _ = check_render_device(&result, || self.fail_device());
+        let outcome = result.map_err(WindowsHostError::Renderer)?;
         self.current_frame = base;
         match outcome {
             ascii_render::PresentOutcome::Recoverable(
@@ -734,9 +727,6 @@ impl WindowsHost {
                 self.renderer.invalidate();
                 self.schedule_recovery(true);
             }
-            ascii_render::PresentOutcome::Recoverable(
-                ascii_render::RecoverableReason::DeviceLost,
-            ) => self.fail_device(),
             _ => {}
         }
         Ok(outcome)
@@ -948,6 +938,7 @@ impl WindowsHost {
         )?;
         let first_target = render_target(&hosted, None);
         let first_outcome = self.renderer.present(&self.current_frame, &first_target);
+        self.check_attachment_device(&hosted.window, &first_outcome)?;
         if let Err(error) = check_cancellation(&self.cancellation) {
             hosted.window.hide();
             return Err(error);
@@ -1009,6 +1000,7 @@ impl WindowsHost {
         let visible_outcome = self
             .renderer
             .present(&self.current_frame, &render_target(&hosted, None));
+        self.check_attachment_device(&hosted.window, &visible_outcome)?;
         let session = checkpoint(self, &hosted.window, AttachmentCheckpoint::BeforePublish);
         if let Err(error) = session.and_then(|()| check_cancellation(&self.cancellation)) {
             hosted.window.hide();
@@ -1053,6 +1045,17 @@ impl WindowsHost {
             return Err(error);
         }
         Ok(lease)
+    }
+
+    fn check_attachment_device(
+        &mut self,
+        window: &native::Window,
+        outcome: &Result<ascii_render::PresentOutcome, ascii_render::Error>,
+    ) -> Result<(), WindowsHostError> {
+        check_render_device(outcome, || {
+            window.hide();
+            self.fail_device();
+        })
     }
 
     fn check_attachment_shell<T>(
@@ -1868,6 +1871,23 @@ fn retire_surface_lease(
     Some(HostEvent::SurfaceRetired { lease, reason })
 }
 
+fn check_render_device(
+    outcome: &Result<ascii_render::PresentOutcome, ascii_render::Error>,
+    fail_device: impl FnOnce(),
+) -> Result<(), WindowsHostError> {
+    use ascii_render::{Error, PresentOutcome, RecoverableReason};
+
+    let error = match outcome {
+        Err(Error::OutOfMemory) => WindowsHostError::Renderer(Error::OutOfMemory),
+        Ok(PresentOutcome::Recoverable(RecoverableReason::DeviceLost)) => {
+            WindowsHostError::DeviceLost
+        }
+        _ => return Ok(()),
+    };
+    fail_device();
+    Err(error)
+}
+
 fn require_attachment_frame(
     outcome: Result<ascii_render::PresentOutcome, ascii_render::Error>,
 ) -> Result<(), WindowsHostError> {
@@ -2087,6 +2107,35 @@ mod tests {
         error: None,
         win32_error: None,
     };
+
+    #[test]
+    fn an_attachment_device_fault_runs_terminal_cleanup_before_the_error_escapes() {
+        use ascii_render::{Error, PresentOutcome, RecoverableReason};
+
+        for (outcome, error) in [
+            (
+                Err(Error::OutOfMemory),
+                WindowsHostError::Renderer(Error::OutOfMemory),
+            ),
+            (
+                Ok(PresentOutcome::Recoverable(RecoverableReason::DeviceLost)),
+                WindowsHostError::DeviceLost,
+            ),
+        ] {
+            let mut terminal = false;
+            assert_eq!(
+                check_render_device(&outcome, || terminal = true),
+                Err(error)
+            );
+            assert!(terminal);
+        }
+        let timeout = Ok(PresentOutcome::Recoverable(RecoverableReason::SurfaceTimeout));
+        check_render_device(&timeout, || panic!("surface timeout is not a device fault")).unwrap();
+        assert_eq!(
+            require_attachment_frame(timeout),
+            Err(WindowsHostError::FirstFrameNotPresented)
+        );
+    }
 
     fn native_host() -> WindowsHost {
         let budget = Budget::new(32 * 1024 * 1024, 32 * 1024 * 1024, 20_000_000);

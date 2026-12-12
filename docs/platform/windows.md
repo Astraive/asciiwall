@@ -22,6 +22,8 @@ The host re-enumerates the full physical-pixel topology instead of trusting disp
 
 If Explorer changes wallpaper placement during presentation, the desktop app waits for the host's recovery instead of exiting. After the host exhausts shell recovery, **Retry Explorer** starts a fresh bounded attempt from an unlocked, connected session. It does not reset a fatal adapter fault or re-enable pointer observation. The control window supports Tab and Shift+Tab to move among controls and Space to activate the focused button.
 
+A device loss or GPU out-of-memory while presenting, including the hidden or revealed attachment frame, closes recovery for that host and hides its owned surfaces. A shell retry cannot repair that device.
+
 If no outputs are desired after a shell loss, a successful topology refresh and fresh session check return an unavailable host to degraded health, unless the recovery circuit is open or the device is lost. This permits a new attach attempt; it does not assert that the Explorer hierarchy is valid, which attach checks independently.
 
 ## Pointer and window feeds
