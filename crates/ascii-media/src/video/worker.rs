@@ -197,12 +197,6 @@ fn startup_failure(stage: u32) -> i32 {
     }
 }
 
-fn launch_args() -> Option<(u128, u32)> {
-    let mut args = std::env::args_os().skip(1);
-    let nonce = u128::from_str_radix(args.next()?.to_str()?, 16).ok()?;
-    let parent = args.next()?.to_str()?.parse().ok()?;
-    args.next().is_none().then_some((nonce, parent))
-}
 
 pub(super) fn run_session(
     snapshot: Snapshot,
