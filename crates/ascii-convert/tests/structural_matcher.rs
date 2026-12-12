@@ -2,15 +2,16 @@
 mod support;
 
 use ascii_convert::{
-    ConversionSettings, FitMode, GlyphConfig, GlyphRepertoire, GlyphTable, GridSizing, LinearRgb,
-    MAX_STRUCTURAL_CANDIDATES, NormalizedRasterResources, PatchDimensions, SamplingFilter,
-    SamplingIdentity, SamplingOptions, ShortlistOptions, StructuralDescriptor, StructuralScratch,
-    StructuralWeights, build_glyph_table, convert_density_detailed,
+    ConversionSettings, DensityConversion, FitMode, GlyphConfig, GlyphRepertoire, GlyphTable,
+    GridSizing, LinearRgb, MAX_STRUCTURAL_CANDIDATES, NormalizedRasterResources, PatchDimensions,
+    SamplingFilter, SamplingIdentity, SamplingOptions, ShortlistOptions, StructuralDescriptor,
+    StructuralScratch, StructuralWeights, build_glyph_table, convert_density_detailed,
 };
 use ascii_core::{
     AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, ColorPrimaries, Error,
     FrameMetadata, GlyphTableId, PixelFormat, RasterFrameView, RasterOrientation, TransferFunction,
 };
+use sha2::{Digest, Sha256};
 use support::synthetic_font::{
     diagonal_font, diagonal_orientation_font, equal_area_orientation_font, synthetic_font,
 };
@@ -43,9 +44,19 @@ fn build_table_with_geometry(
 }
 
 fn sampling_identity(table: &GlyphTable, dimensions: PatchDimensions) -> SamplingIdentity {
+    let pixels = [0_u8; (CELL_WIDTH * CELL_HEIGHT) as usize];
+    sampled_conversion(table, CELL_WIDTH, dimensions, &pixels).sampling_identity()
+}
+
+fn sampled_conversion(
+    table: &GlyphTable,
+    width: u32,
+    dimensions: PatchDimensions,
+    pixels: &[u8],
+) -> DensityConversion {
     let cancellation = CancellationToken::new();
     let settings = ConversionSettings::new(
-        GridSizing::fixed_pixel_surface(CELL_WIDTH, CELL_HEIGHT),
+        GridSizing::fixed_pixel_surface(width, CELL_HEIGHT),
         FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 0, 0, 1),
         &cancellation,
         LinearRgb::WHITE,
@@ -57,11 +68,10 @@ fn sampling_identity(table: &GlyphTable, dimensions: PatchDimensions) -> Samplin
         SamplingFilter::Box,
         Some(dimensions),
     ));
-    let pixels = [0_u8; (CELL_WIDTH * CELL_HEIGHT) as usize];
     let raster = RasterFrameView::new(
-        CELL_WIDTH,
+        width,
         CELL_HEIGHT,
-        CELL_WIDTH as usize,
+        width as usize,
         PixelFormat::gray8(),
         ColorDescription::new(
             ColorPrimaries::Srgb,
@@ -69,7 +79,7 @@ fn sampling_identity(table: &GlyphTable, dimensions: PatchDimensions) -> Samplin
             AlphaMode::Opaque,
         ),
         RasterOrientation::TopDown,
-        &pixels,
+        pixels,
     );
     convert_density_detailed(
         raster,
@@ -79,7 +89,6 @@ fn sampling_identity(table: &GlyphTable, dimensions: PatchDimensions) -> Samplin
         &NormalizedRasterResources::new(2_000_000),
     )
     .expect("bounded sampling conversion succeeds")
-    .sampling_identity()
 }
 
 fn luminance_for_coverage(coverage: &[f32], foreground: f64, background: f64) -> Vec<f32> {
@@ -172,6 +181,62 @@ fn equal_density_orientation_masks_survive_a_one_candidate_shortlist() {
         assert_eq!(shortlist.candidates().len(), 1);
         assert_eq!(shortlist.candidates()[0].character(), expected.character());
         assert!(shortlist.candidates()[0].score() <= 1.0e-6);
+    }
+}
+
+#[test]
+fn sampled_quality_patches_drive_a_one_candidate_shortlist_in_cell_order() {
+    const RASTER_WIDTH: u32 = 2 * CELL_WIDTH;
+    let font_bytes = equal_area_orientation_font();
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&font_bytes)),
+        "bdbd23704a0ace076b0ca5e1d2ebb9586e76dd12f95ff5a81710f293a4ce1458"
+    );
+    let table = build_table(&font_bytes, "BA");
+    let dimensions = PatchDimensions::new(CELL_WIDTH, CELL_HEIGHT).expect("valid patch dimensions");
+    let mut pixels = [0_u8; (RASTER_WIDTH * CELL_HEIGHT) as usize];
+    for x in 1..=6 {
+        pixels[(6 * RASTER_WIDTH + x) as usize] = 255;
+    }
+    for y in 3..=8 {
+        pixels[(y * RASTER_WIDTH + 12) as usize] = 255;
+    }
+    assert_eq!(
+        format!("{:x}", Sha256::digest(pixels)),
+        "094c294858e748b05cf699301f9bcf2bb3b8f00795ad9d702c6244a7f711e350"
+    );
+
+    let conversion = sampled_conversion(&table, RASTER_WIDTH, dimensions, &pixels);
+    let patches = conversion
+        .patches()
+        .expect("sampling retained the quality patches");
+    assert_eq!(patches.dimensions(), dimensions);
+    assert_eq!(patches.cell_count(), 2);
+    let weights = StructuralWeights::new(0.0, 0.0, 1.0).expect("edge-only weights are normalized");
+    let options = ShortlistOptions::new(1, weights).expect("one candidate is within the limit");
+    let mut scratch = StructuralScratch::default();
+    for (cell, expected) in ['A', 'B'].into_iter().enumerate() {
+        let luminance = patches.luminance_for_cell(cell).expect("sampled cell exists");
+        let target = descriptor(luminance, patches.dimensions(), 1.0, 0.0);
+        close(target.mean_coverage(), 6.0 / (CELL_WIDTH * CELL_HEIGHT) as f32);
+
+        let shortlist = scratch
+            .shortlist(
+                &target,
+                &table,
+                conversion.sampling_identity(),
+                options,
+                &BUDGET,
+                &CancellationToken::new(),
+            )
+            .expect("sampled cell completes its shortlist");
+        assert_eq!(shortlist.candidates().len(), 1);
+        let candidate = shortlist.candidates()[0];
+        assert_eq!(candidate.character(), expected);
+        assert_eq!(
+            table.glyphs()[candidate.table_position() as usize].character(),
+            expected
+        );
     }
 }
 
@@ -430,7 +495,7 @@ fn diagonal_orientation_bins_distinguish_a_competitor_at_k_one() {
 }
 
 #[test]
-fn normalized_features_are_contrast_and_resolution_bounded() {
+fn shortlist_features_are_contrast_and_resolution_bounded() {
     let dimensions_2 = PatchDimensions::new(2, 2).expect("valid 2x2 patch");
     let dimensions_4 = PatchDimensions::new(4, 4).expect("valid 4x4 patch");
     let coverage_2 = [0.0, 1.0, 0.0, 1.0];
@@ -545,7 +610,7 @@ fn equivalent_patch_geometry_has_resolution_stable_candidate_ranking() {
 }
 
 #[test]
-fn constant_patches_are_finite_and_candidate_ties_are_stable() {
+fn descriptor_limits_keep_constant_patches_finite_and_ties_stable() {
     let table = build_table(&synthetic_font(false), "BA");
     let dimensions = PatchDimensions::new(CELL_WIDTH, CELL_HEIGHT).expect("valid patch dimensions");
     let constant_luminance = [0.5; 8 * 12];
@@ -593,23 +658,18 @@ fn constant_patches_are_finite_and_candidate_ties_are_stable() {
 }
 
 #[test]
-fn semantic_identity_covers_masks_dimensions_features_and_candidate_controls() {
+fn descriptor_limits_semantic_identity_covers_masks_dimensions_features_and_controls() {
     let table = build_table(&synthetic_font(false), "BA");
     let dimensions_2 = PatchDimensions::new(2, 2).expect("valid 2x2 patch");
     let dimensions_4 = PatchDimensions::new(4, 4).expect("valid 4x4 patch");
     let coverage_2 = [0.0, 1.0, 0.0, 1.0];
     let coverage_2_horizontal = [0.0, 0.0, 1.0, 1.0];
-    let coverage_4 = [
-        0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0,
-    ];
     let luminance_2 = luminance_for_coverage(&coverage_2, 1.0, 0.0);
     let luminance_2_horizontal = luminance_for_coverage(&coverage_2_horizontal, 1.0, 0.0);
-    let luminance_4 = luminance_for_coverage(&coverage_4, 1.0, 0.0);
     let contrast_luminance = luminance_for_coverage(&coverage_2, 0.75, 0.25);
     let patch_2 = descriptor(&luminance_2, dimensions_2, 1.0, 0.0);
     let patch_2_same = descriptor(&luminance_2, dimensions_2, 1.0, 0.0);
     let patch_2_horizontal = descriptor(&luminance_2_horizontal, dimensions_2, 1.0, 0.0);
-    let patch_4 = descriptor(&luminance_4, dimensions_4, 1.0, 0.0);
     let contrast_patch = descriptor(&contrast_luminance, dimensions_2, 0.75, 0.25);
     let weights = StructuralWeights::new(0.5, 0.25, 0.25).expect("normalized weights");
     let options = ShortlistOptions::new(2, weights).expect("valid candidate count");
@@ -640,13 +700,24 @@ fn semantic_identity_covers_masks_dimensions_features_and_candidate_controls() {
         shortlist_identity(&table, &patch_2, sampling_2, weighted_options)
     );
     let sampling_4 = sampling_identity(&table, dimensions_4);
+    // Isolate sampling identity from the descriptor and each of the ranking controls.
     assert_ne!(
         same,
-        shortlist_identity(&table, &patch_4, sampling_4, options)
+        shortlist_identity(&table, &patch_2, sampling_4, options)
+    );
+    // Blank patches carry identical native and projected features; hold the sampling key
+    // fixed here so only descriptor dimensions can distinguish them.
+    let blank_2 = descriptor(&[0.0; 4], dimensions_2, 1.0, 0.0);
+    let blank_4 = descriptor(&[0.0; 16], dimensions_4, 1.0, 0.0);
+    assert_ne!(
+        shortlist_identity(&table, &blank_2, sampling_2, options),
+        shortlist_identity(&table, &blank_4, sampling_2, options)
     );
 
     let other_table = build_table(&synthetic_font(true), "BA");
     let other_sampling = sampling_identity(&other_table, dimensions_2);
+    assert_eq!(other_sampling, sampling_2);
+    assert_ne!(other_table.fingerprint(), table.fingerprint());
     assert_ne!(
         same,
         shortlist_identity(&other_table, &patch_2, other_sampling, options)
@@ -654,7 +725,7 @@ fn semantic_identity_covers_masks_dimensions_features_and_candidate_controls() {
 }
 
 #[test]
-fn shortlist_work_preflight_accepts_exact_combined_bound_and_rejects_one_less() {
+fn descriptor_limits_shortlist_work_accepts_exact_combined_bound_and_rejects_one_less() {
     let table = build_table(&synthetic_font(false), "BA");
     let dimensions = PatchDimensions::new(9, 17).expect("unequal nonintegral patch geometry");
     let target_luminance = vec![0.0; 9 * 17];
@@ -723,7 +794,7 @@ fn shortlist_work_preflight_accepts_exact_combined_bound_and_rejects_one_less() 
 }
 
 #[test]
-fn scratch_reuses_candidate_storage_with_exact_retained_byte_budget() {
+fn descriptor_limits_scratch_reuses_storage_with_exact_retained_byte_budget() {
     let candidate_limit = 2;
     let retained_bytes =
         u64::try_from(candidate_limit * std::mem::size_of::<ascii_convert::StructuralCandidate>())
@@ -812,7 +883,7 @@ fn scratch_reuses_candidate_storage_with_exact_retained_byte_budget() {
 }
 
 #[test]
-fn invalid_candidate_and_work_limits_return_typed_errors() {
+fn descriptor_limits_invalid_candidate_and_work_limits_return_typed_errors() {
     let weights = StructuralWeights::new(0.5, 0.25, 0.25).expect("normalized weights");
     assert_eq!(
         StructuralWeights::new(0.2, 0.2, 0.2).err(),
@@ -826,6 +897,7 @@ fn invalid_candidate_and_work_limits_return_typed_errors() {
             ascii_core::MalformedReason::InvalidConfiguration
         ))
     );
+    assert!(ShortlistOptions::new(MAX_STRUCTURAL_CANDIDATES, weights).is_ok());
     assert_eq!(
         ShortlistOptions::new(MAX_STRUCTURAL_CANDIDATES + 1, weights).err(),
         Some(Error::Malformed(
@@ -881,5 +953,46 @@ fn invalid_candidate_and_work_limits_return_typed_errors() {
         )
         .err(),
         Some(Error::BudgetExceeded(BudgetKind::WorkUnits))
+    );
+}
+
+#[test]
+fn descriptor_limits_reject_empty_nonfinite_and_cancelled_patches() {
+    let dimensions = PatchDimensions::new(2, 2).expect("valid patch dimensions");
+    let cancellation = CancellationToken::new();
+    for samples in [&[][..], &[f32::NAN; 4], &[1.1; 4]] {
+        assert_eq!(
+            StructuralDescriptor::from_luminance(
+                samples,
+                dimensions,
+                1.0,
+                0.0,
+                &BUDGET,
+                &cancellation,
+            )
+            .err(),
+            Some(Error::Malformed(
+                ascii_core::MalformedReason::InvalidConfiguration
+            ))
+        );
+    }
+
+    cancellation.cancel();
+    assert_eq!(
+        StructuralDescriptor::from_luminance(
+            &[0.0; 4],
+            dimensions,
+            1.0,
+            0.0,
+            &BUDGET,
+            &cancellation,
+        )
+        .err(),
+        Some(Error::Cancelled)
+    );
+    let recovered = descriptor(&[0.0; 4], dimensions, 1.0, 0.0);
+    assert_eq!(
+        recovered.edge_orientation(),
+        ascii_convert::EdgeOrientation::default()
     );
 }
