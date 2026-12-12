@@ -127,7 +127,7 @@ fn boundary_contract_appcontainer_denies_user_file_loopback_and_child_process() 
     let mut observed = None;
     let (finished_tx, finished_rx) = std::sync::mpsc::channel();
     let opened = thread::scope(|scope| {
-        let watchdog_token = token.clone();
+        let watchdog_token = &token;
         scope.spawn(move || {
             if finished_rx.recv_timeout(Duration::from_millis(u64::from(TIMEOUT_MS))).is_err() {
                 watchdog_token.cancel();
