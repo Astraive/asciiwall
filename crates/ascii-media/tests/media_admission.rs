@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ascii_core::{Budget, BudgetKind, CancellationToken, Error};
 use ascii_media::{DecodeLimits, DecodeResources, decode_animation, decode_image};
 use image::ImageEncoder;
+use sha2::{Digest, Sha256};
 
 const MUTATIONS_PER_FIXTURE: usize = 12;
 
@@ -587,10 +588,98 @@ fn run_concurrent_admission_scenario() {
     });
 }
 
+fn run_retained_output_pressure_scenario() {
+    const ENTRY_TIMEOUT: Duration = Duration::from_secs(5);
+
+    // Two legal JPEG COM segments enlarge the encoded snapshot without enlarging
+    // the 2x1 raster; all bytes and samples are generated locally.
+    let original_jpeg = jpeg();
+    assert_eq!(&original_jpeg[..2], &[0xff, 0xd8]);
+    let mut padded_jpeg = vec![0xff, 0xd8];
+    for _ in 0..2 {
+        padded_jpeg.extend_from_slice(&[0xff, 0xfe, 0xff, 0xff]);
+        padded_jpeg.extend_from_slice(&[0; 65_533]);
+    }
+    padded_jpeg.extend_from_slice(&original_jpeg[2..]);
+    let encoded_len = u64::try_from(padded_jpeg.len()).unwrap();
+    println!(
+        "retained-pressure jpeg_sha256={:x} settings=jpeg-2x1-quality100;two-com-65533-zero-bytes",
+        Sha256::digest(&padded_jpeg)
+    );
+
+    // Two snapshots fit without the seven retained raster bytes, but not with them.
+    // A single padded JPEG plus its workspace fits, so recovery does not depend on
+    // weakening any per-operation limit.
+    let resources = DecodeResources::new(2, encoded_len * 2 + 6);
+    let decode_limits = limits(resources.clone());
+    let token = CancellationToken::new();
+    let still = decode_image(&mut Cursor::new(png()), &decode_limits, &token).unwrap();
+    let animation = decode_animation(&mut Cursor::new(gif()), &decode_limits, &token).unwrap();
+    let still_pixels = still.pixels().to_vec();
+    let animation_pixels = animation.frames()[0].image().pixels().to_vec();
+    let retained = resources.cpu_bytes_in_use();
+    assert_eq!(retained, 7);
+    assert_eq!(resources.active_decodes(), 0);
+    let expected_jpeg = decode_image(&mut Cursor::new(&original_jpeg), &decode_limits, &token)
+        .unwrap()
+        .pixels()
+        .to_vec();
+    assert_eq!(resources.cpu_bytes_in_use(), retained);
+
+    thread::scope(|scope| {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let cancel = Arc::new(CancellationToken::new());
+        let worker_cancel = Arc::clone(&cancel);
+        let worker_limits = decode_limits.clone();
+        let worker_bytes = padded_jpeg.clone();
+        let worker = scope.spawn(move || {
+            let mut input = HeldReader {
+                cursor: Cursor::new(worker_bytes),
+                entered: entered_tx,
+                release: release_rx,
+                reads: 0,
+            };
+            decode_image(&mut input, &worker_limits, &worker_cancel).map(drop)
+        });
+        entered_rx
+            .recv_timeout(ENTRY_TIMEOUT)
+            .expect("JPEG reaches held snapshot read");
+        assert_eq!(resources.active_decodes(), 1);
+        assert_eq!(resources.cpu_bytes_in_use(), retained + encoded_len);
+
+        assert!(matches!(
+            decode_image(&mut Cursor::new(&padded_jpeg), &decode_limits, &token),
+            Err(Error::BudgetExceeded(BudgetKind::RasterBytes))
+        ));
+        assert_eq!(resources.active_decodes(), 1);
+        assert_eq!(resources.cpu_bytes_in_use(), retained + encoded_len);
+        assert_eq!(still.pixels(), still_pixels);
+        assert_eq!(animation.frames()[0].image().pixels(), animation_pixels);
+
+        cancel.cancel();
+        release_tx.send(()).expect("JPEG is still held");
+        assert!(matches!(worker.join().unwrap(), Err(Error::Cancelled)));
+        assert_eq!(resources.active_decodes(), 0);
+        assert_eq!(resources.cpu_bytes_in_use(), retained);
+
+        let recovered =
+            decode_image(&mut Cursor::new(&padded_jpeg), &decode_limits, &token).unwrap();
+        assert_eq!(recovered.pixels(), expected_jpeg);
+        drop(recovered);
+        assert_eq!(resources.active_decodes(), 0);
+        assert_eq!(resources.cpu_bytes_in_use(), retained);
+    });
+    drop(still);
+    drop(animation);
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+}
+
 #[test]
 fn overlapping_admissions_reclaim_cancelled_and_failed_reservations() {
     if is_helper_process() {
         run_concurrent_admission_scenario();
+        run_retained_output_pressure_scenario();
     } else {
         run_isolated_admission_scenario();
     }
