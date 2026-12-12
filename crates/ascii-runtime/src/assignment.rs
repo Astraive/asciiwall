@@ -184,7 +184,7 @@ pub struct AssignmentSnapshot {
 }
 
 /// Lightweight input carried to asynchronous preparation. The payload must not own prepared
-/// presentation resources; at most the newest validated input may be dispatched.
+/// presentation resources; only a current job may start preparation.
 pub struct ApplyInput<I> {
     pub assignment: AssignmentId,
     pub transition: SwitchTransition,
@@ -230,10 +230,23 @@ impl<I> PreparationJob<I> {
     }
 
     /// Attempts dispatch without blocking. `Busy` returns the same job for retry once the prior
-    /// completion is consumed or dropped. A cancelled job never calls the host.
+    /// completion is consumed or dropped. If cancellation wins the atomic start transition,
+    /// the host is not called. If start wins, the host may receive an already-cancelled token.
     pub fn try_execute<H>(
         self,
         host: &mut H,
+    ) -> Result<PreparationCompletion<H::Prepared>, PreparationDispatchError<I>>
+    where
+        H: AssignmentHost<Input = I>,
+    {
+        self.try_execute_with(host, || {}, || {})
+    }
+
+    fn try_execute_with<H>(
+        self,
+        host: &mut H,
+        before_start: impl FnOnce(),
+        after_start: impl FnOnce(),
     ) -> Result<PreparationCompletion<H::Prepared>, PreparationDispatchError<I>>
     where
         H: AssignmentHost<Input = I>,
@@ -249,9 +262,11 @@ impl<I> PreparationJob<I> {
             return Err(PreparationDispatchError::Busy(self));
         }
         let slot = PreparationSlot(Arc::clone(&self.slot));
-        if self.cancellation.is_cancelled() {
+        before_start();
+        if self.cancellation.commit_if_not_cancelled(|| ()).is_err() {
             return Err(PreparationDispatchError::Cancelled);
         }
+        after_start();
         let result = host.prepare(self.input.payload, &self.cancellation);
         Ok(PreparationCompletion {
             generation: self.generation,
@@ -329,9 +344,9 @@ pub trait AssignmentHost {
     /// Performs bounded, non-heavy validation before a preparation job is issued.
     fn validate(&mut self, input: &Self::Input) -> Result<(), ReasonCode>;
 
-    /// Heavy work on the caller-selected worker. Poll cancellation during bounded work, and
-    /// release intermediate resources before returning an error. The returned resource must own
-    /// every resource that remains live after this call.
+    /// Heavy work on the caller-selected worker. Cancellation may win after dispatch starts but
+    /// before this call, so check it on entry and poll during bounded work. Release intermediate
+    /// resources before returning an error; the returned resource must own all remaining resources.
     fn prepare(
         &mut self,
         input: Self::Input,
@@ -764,5 +779,126 @@ impl<A> AssignmentController<A> {
         self.state = AssignmentState::Unloaded;
         self.reason = reason_for(self.blockers);
         true
+    }
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+    use std::sync::{
+        Barrier,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct Prepared(Arc<AtomicUsize>);
+
+    impl Drop for Prepared {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Clone)]
+    struct Host {
+        calls: Arc<AtomicUsize>,
+        saw_cancelled: Arc<AtomicBool>,
+        drops: Arc<AtomicUsize>,
+    }
+
+    impl AssignmentHost for Host {
+        type Input = ();
+        type Prepared = Prepared;
+        type Attached = ();
+        type Active = ();
+
+        fn validate(&mut self, _: &()) -> Result<(), ReasonCode> {
+            Ok(())
+        }
+
+        fn prepare(
+            &mut self,
+            _: (),
+            cancellation: &CancellationToken,
+        ) -> Result<Prepared, ReasonCode> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.saw_cancelled
+                .store(cancellation.is_cancelled(), Ordering::SeqCst);
+            // Simulate late successful work even when cancellation is observed.
+            Ok(Prepared(Arc::clone(&self.drops)))
+        }
+
+        fn attach_hidden(&mut self, _: Prepared) -> Result<(), SwitchFailure> {
+            panic!("cancelled preparation must not attach")
+        }
+
+        fn switch(
+            &mut self,
+            _: Option<&()>,
+            _: (),
+            _: SwitchTransition,
+        ) -> Result<(), SwitchFailure> {
+            panic!("cancelled preparation must not switch")
+        }
+
+        fn reconcile_switch(&mut self, _: Option<&()>) -> SwitchResolution<()> {
+            panic!("no indeterminate switch")
+        }
+    }
+
+    #[test]
+    fn cancellation_and_dispatch_start_have_an_atomic_order() {
+        for cancel_before_start in [true, false] {
+            let mut host = Host {
+                calls: Arc::new(AtomicUsize::new(0)),
+                saw_cancelled: Arc::new(AtomicBool::new(false)),
+                drops: Arc::new(AtomicUsize::new(0)),
+            };
+            let mut controller = AssignmentController::<()>::new();
+            let job = controller
+                .request(
+                    ApplyInput {
+                        assignment: AssignmentId::new([1; 16]).unwrap(),
+                        transition: SwitchTransition::Immediate,
+                        payload: (),
+                    },
+                    &mut host,
+                )
+                .unwrap();
+            let reached = Arc::new(Barrier::new(2));
+            let resume = Arc::new(Barrier::new(2));
+            let worker_reached = Arc::clone(&reached);
+            let worker_resume = Arc::clone(&resume);
+            let mut worker_host = host.clone();
+            let worker = std::thread::spawn(move || {
+                let pause = || {
+                    worker_reached.wait();
+                    worker_resume.wait();
+                };
+                if cancel_before_start {
+                    job.try_execute_with(&mut worker_host, pause, || {})
+                } else {
+                    job.try_execute_with(&mut worker_host, || {}, pause)
+                }
+            });
+            reached.wait();
+            controller.begin_stop(StopKind::Forced);
+            resume.wait();
+            let result = worker.join().unwrap();
+            if cancel_before_start {
+                assert!(matches!(result, Err(PreparationDispatchError::Cancelled)));
+                assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+                assert_eq!(host.drops.load(Ordering::SeqCst), 0);
+            } else {
+                let completion = result.unwrap();
+                assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+                assert!(host.saw_cancelled.load(Ordering::SeqCst));
+                assert_eq!(
+                    controller.complete_preparation(completion, &mut host),
+                    CompletionOutcome::Stale
+                );
+                assert_eq!(host.drops.load(Ordering::SeqCst), 1);
+            }
+            assert_eq!(controller.snapshot().state, AssignmentState::Stopping);
+        }
     }
 }
