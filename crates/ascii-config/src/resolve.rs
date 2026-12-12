@@ -238,7 +238,12 @@ pub fn resolve_settings(
             EffectiveConstraint::Unavailable { fallback, .. } => (fallback, None),
             EffectiveConstraint::DisallowValue {
                 value, fallback, ..
-            } => (value, Some(fallback)),
+            } => {
+                if value == fallback {
+                    return Err(ResolveError::InvalidConstraint(key.clone()));
+                }
+                (value, Some(fallback))
+            }
         };
         for candidate in [Some(candidate), additional_candidate]
             .into_iter()
