@@ -9,11 +9,17 @@ function Get-DumpbinDependencies {
     $headers = [System.Collections.Generic.List[int]]::new()
     $seenSections = @{}
     for ($index = 0; $index -lt $OutputLines.Count; $index++) {
-        if ($OutputLines[$index] -cmatch '^  Image has the following (delay load )?dependencies:\z') {
-            $section = if ($matches[1]) { 'delay' } else { 'normal' }
+        $line = $OutputLines[$index]
+        $isNormalHeader = [string]::Equals($line, '  Image has the following dependencies:', [System.StringComparison]::Ordinal)
+        $isDelayHeader = [string]::Equals($line, '  Image has the following delay load dependencies:', [System.StringComparison]::Ordinal)
+        if ($isNormalHeader -or $isDelayHeader) {
+            $section = if ($isDelayHeader) { 'delay' } else { 'normal' }
             if ($seenSections.ContainsKey($section)) { throw "Duplicate dumpbin $section dependency section." }
             $seenSections[$section] = $true
             $headers.Add($index)
+        }
+        elseif ([regex]::IsMatch($line, 'Image\s+has\s+the\s+following\b', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)) {
+            throw "Malformed dumpbin dependency section header: '$line'"
         }
     }
     if ($headers.Count -eq 0) { throw 'Missing dumpbin dependency section.' }
@@ -24,9 +30,9 @@ function Get-DumpbinDependencies {
         $sectionDependencies = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         for ($index = $header + 1; $index -lt $OutputLines.Count; $index++) {
             $line = $OutputLines[$index]
-            if ($line -cmatch '^  Image has the following (delay load )?dependencies:\z' -or
-                $line -ceq '  Summary') { break }
-            if ($line -ceq '') { continue }
+            if ($headers.Contains($index) -or
+                [string]::Equals($line, '  Summary', [System.StringComparison]::Ordinal)) { break }
+            if ($line.Length -eq 0) { continue }
             # Dumpbin prefixes entries with four ASCII spaces. Extra ASCII
             # indentation is ambiguous with a name starting with whitespace.
             if (-not $line.StartsWith('    ', [System.StringComparison]::Ordinal) -or
