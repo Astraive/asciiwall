@@ -252,6 +252,7 @@ impl VideoDecoder {
                 work_left,
                 packets_left: limits.max_packets,
                 frames_left: limits.max_frames,
+                pending_record: None,
                 backpressure: BackpressureState::default(),
                 packet_offset: input::FILE_HEADER,
                 phase: Phase::Reading,
