@@ -101,6 +101,18 @@ compact, key-sorted UTF-8 JSON (no final newline), SHA-256
 {"background":0,"budget":[1000000,2000000,2000000],"candidate_count":1,"cell":[8,12],"filter":"box","fit":"contain","font_size":8,"foreground":1,"glyph_baseline":9,"patch":[8,12],"raster":[16,12],"raster_format":"gray8-srgb-linear-opaque-top-down","repertoire":"BA","surface":[16,12],"weights":[0,0,1]}
 ```
 
+`descriptor_limits_sampled_cells_share_raster_and_work_limits` uses the same sampling settings
+with an all-zero raster (SHA-256
+`5d89f056865052bcb89c910d2d62872e029fb273c3db03f8968a52a41593c1b5`) and tone-only weights.
+Its 452-byte `synthetic_font(false)` SHA-256 is
+`c90ae34f722cdf8d9bc9ee9242fe6c54961bf1e123a999f59290e433666dbef3`.
+The conversion uses a fixed black background and a two-color black/white fixed palette in
+linear RGB. The test ranks the second cell and charges both retained patches plus the palette:
+one patch-store owner, 192 `f32` values, two patch descriptors, two `LinearRgb` values, and one
+candidate record (also one byte less). The work bound is `2 × 96 × 9 + 2 × 4 + 2` units
+(also one unit less), with extra candidate space for the work-limit case so only work rejects it.
+The test reuses the same conversion after rejection and cancellation.
+
 Use `cargo test --locked -p ascii-convert --test structural_matcher` for the integration suite.
 The `shortlist` and `descriptor_limits` test filters select the orientation and limit regressions.
 The library unit suite also exercises deterministic mid-operation cancellation and scratch recovery.
