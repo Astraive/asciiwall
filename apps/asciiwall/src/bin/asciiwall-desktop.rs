@@ -34,14 +34,18 @@ mod desktop {
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{COLOR_WINDOW, HBRUSH},
         System::LibraryLoader::GetModuleHandleW,
-        UI::WindowsAndMessaging::{
-            AdjustWindowRectEx, BN_CLICKED, BS_PUSHBUTTON, CREATESTRUCTW, CreateWindowExW,
-            DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetWindowLongPtrW,
-            MB_ICONERROR, MB_OK, MSG, MessageBoxW, PM_REMOVE, PeekMessageW, RegisterClassExW,
-            SW_SHOW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE,
-            WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ENDSESSION, WM_NCCREATE, WM_NCDESTROY,
-            WM_QUERYENDSESSION, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
-            WS_EX_NOPARENTNOTIFY, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+        UI::{
+            Input::KeyboardAndMouse::{GetFocus, SetFocus},
+            WindowsAndMessaging::{
+                AdjustWindowRectEx, BN_CLICKED, BS_PUSHBUTTON, CREATESTRUCTW, CreateWindowExW,
+                DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetNextDlgTabItem,
+                GetWindowLongPtrW, IsDialogMessageW, MB_ICONERROR, MB_OK, MSG, MessageBoxW,
+                PM_REMOVE, PeekMessageW, RegisterClassExW, SW_HIDE, SW_SHOW, SW_SHOWNA,
+                SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE,
+                WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ENDSESSION, WM_NCCREATE, WM_NCDESTROY,
+                WM_QUERYENDSESSION, WM_SETFOCUS, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
+                WS_EX_NOPARENTNOTIFY, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+            },
         },
     };
 
@@ -54,11 +58,12 @@ mod desktop {
     const SCENE_ROWS: u32 = 68;
     const CONTROL_STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     const CONTROL_CLIENT_WIDTH: i32 = 452;
-    const CONTROL_CLIENT_HEIGHT: i32 = 212;
+    const CONTROL_CLIENT_HEIGHT: i32 = 250;
     const PAUSE_CONTROL_ID: u16 = 1001;
     const STOP_CONTROL_ID: u16 = 1002;
     const POINTER_CONTROL_ID: u16 = 1003;
     const PRIVACY_LABEL_ID: u16 = 1004;
+    const RETRY_CONTROL_ID: u16 = 1005;
     const DISPLAY_COVERAGE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
     // Follow the host's bounded ceiling when a display has not published its first lease.
     const MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS: u8 = 5;
@@ -981,12 +986,19 @@ mod desktop {
                 break;
             }
             let events = host.poll();
+            if controls.take_recovery_request() {
+                match host.retry_recovery() {
+                    Ok(()) => {}
+                    Err(WindowsHostError::SessionUnavailable | WindowsHostError::SecureDesktop) => {
+                        controls.update_status(PlaybackStatus::RetryOnInteractiveDesktop)?;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
             let health = host.capabilities().health();
-            if health == HostHealth::Faulted {
-                return Err(io::Error::other(
-                    "the Windows wallpaper host stopped after a device or recovery fault",
-                )
-                .into());
+            let recovery_required = host.recovery_retry_required();
+            if health == HostHealth::Faulted && !recovery_required {
+                return Err(WindowsHostError::RecoveryUnavailable.into());
             }
             let leases_changed = update_host_leases(host, leases, &events)?;
             let previous_topology = covered_topology;
@@ -1008,7 +1020,12 @@ mod desktop {
             }
             let wallpaper_available =
                 coverage.wallpaper_available(host.capabilities().health(), !leases.is_empty());
-            controls.update_status(wallpaper_available)?;
+            controls.update_status(PlaybackStatus::for_host(
+                recovery_required,
+                controls.status == PlaybackStatus::RetryOnInteractiveDesktop,
+                wallpaper_available,
+                controls.is_paused(),
+            ))?;
 
             let topology_lifecycle_changed = topology_refresh_required(
                 leases_changed,
@@ -1173,6 +1190,7 @@ mod desktop {
         paused: bool,
         stopped: bool,
         pointer_observation_enabled: bool,
+        recovery_requested: bool,
     }
 
     impl PlaybackState {
@@ -1190,9 +1208,18 @@ mod desktop {
             self.pointer_observation_enabled
         }
 
+        fn request_recovery(&mut self, available: bool) {
+            self.recovery_requested |= available && !self.stopped;
+        }
+
+        fn take_recovery_request(&mut self) -> bool {
+            std::mem::take(&mut self.recovery_requested)
+        }
+
         fn request_stop(&mut self) {
             self.stopped = true;
             self.pointer_observation_enabled = false;
+            self.recovery_requested = false;
         }
     }
 
@@ -1261,14 +1288,43 @@ mod desktop {
     #[derive(Clone, Copy, Eq, PartialEq)]
     enum PlaybackStatus {
         WaitingForHost,
+        RecoveryRequired,
+        RetryOnInteractiveDesktop,
         Playing,
         Paused,
     }
 
     impl PlaybackStatus {
+        fn for_host(
+            recovery_required: bool,
+            retry_blocked: bool,
+            wallpaper_available: bool,
+            paused: bool,
+        ) -> Self {
+            if recovery_required {
+                if retry_blocked {
+                    Self::RetryOnInteractiveDesktop
+                } else {
+                    Self::RecoveryRequired
+                }
+            } else if !wallpaper_available {
+                Self::WaitingForHost
+            } else if paused {
+                Self::Paused
+            } else {
+                Self::Playing
+            }
+        }
+
+        fn offers_retry(self) -> bool {
+            matches!(self, Self::RecoveryRequired | Self::RetryOnInteractiveDesktop)
+        }
+
         fn label(self) -> &'static str {
             match self {
                 Self::WaitingForHost => "Waiting for Windows wallpaper surfaces.",
+                Self::RecoveryRequired => "Explorer recovery stopped. Select Retry Explorer.",
+                Self::RetryOnInteractiveDesktop => "Return to your unlocked desktop, then retry.",
                 Self::Playing => "Playback enabled.",
                 Self::Paused => "Playback paused.",
             }
@@ -1280,6 +1336,8 @@ mod desktop {
         status_label: HWND,
         pause_button: HWND,
         pointer_button: HWND,
+        retry_button: HWND,
+        retry_available: bool,
         privacy_label: HWND,
         notice: ObserverNoticeState,
         alive: bool,
@@ -1376,6 +1434,8 @@ mod desktop {
                 status_label: null_mut(),
                 pause_button: null_mut(),
                 pointer_button: null_mut(),
+                retry_button: null_mut(),
+                retry_available: false,
                 privacy_label: null_mut(),
                 notice: ObserverNoticeState::default(),
                 alive: false,
@@ -1410,7 +1470,12 @@ mod desktop {
                 return Err(io::Error::last_os_error());
             }
             unsafe { ShowWindow(hwnd, SW_SHOW) };
-            Ok(Self { class, hwnd, state, status: PlaybackStatus::WaitingForHost })
+            Ok(Self {
+                class,
+                hwnd,
+                state,
+                status: PlaybackStatus::WaitingForHost,
+            })
         }
 
         fn is_paused(&self) -> bool {
@@ -1419,6 +1484,10 @@ mod desktop {
 
         fn is_stopped(&self) -> bool {
             self.state.playback.stopped
+        }
+
+        fn take_recovery_request(&mut self) -> bool {
+            self.state.playback.take_recovery_request()
         }
 
         fn pointer_observation_enabled(&self) -> bool {
@@ -1450,20 +1519,26 @@ mod desktop {
             unsafe { SetWindowTextW(self.state.privacy_label, text.as_ptr()) };
         }
 
-        fn update_status(&mut self, wallpaper_available: bool) -> io::Result<()> {
-            let status = if !wallpaper_available {
-                PlaybackStatus::WaitingForHost
-            } else if self.is_paused() {
-                PlaybackStatus::Paused
-            } else {
-                PlaybackStatus::Playing
-            };
+        fn update_status(&mut self, status: PlaybackStatus) -> io::Result<()> {
             if self.status != status {
                 let label = wide(status.label());
                 if unsafe { SetWindowTextW(self.state.status_label, label.as_ptr()) } == 0 {
                     return Err(io::Error::last_os_error());
                 }
                 self.status = status;
+                let retry_available = status.offers_retry();
+                if self.state.retry_available != retry_available {
+                    self.state.retry_available = retry_available;
+                    unsafe {
+                        if !retry_available && GetFocus() == self.state.retry_button {
+                            SetFocus(self.state.pointer_button);
+                        }
+                        ShowWindow(
+                            self.state.retry_button,
+                            if retry_available { SW_SHOWNA } else { SW_HIDE },
+                        );
+                    }
+                }
             }
             Ok(())
         }
@@ -1477,6 +1552,11 @@ mod desktop {
                 }
                 remaining -= 1;
                 unsafe {
+                    // Standard dialog navigation for this modeless window's controls. A handled
+                    // message has already been translated and dispatched by User32.
+                    if IsDialogMessageW(self.hwnd, &message) != 0 {
+                        continue;
+                    }
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
                 }
@@ -1531,6 +1611,7 @@ mod desktop {
                 let pause_text = wide("Pause");
                 let stop_text = wide("Stop and exit");
                 let pointer_text = wide(pointer_observation_label(false));
+                let retry_text = wide("Retry Explorer");
                 let status_label = unsafe {
                     CreateWindowExW(
                         WS_EX_NOPARENTNOTIFY, label_class.as_ptr(), status.as_ptr(),
@@ -1602,11 +1683,28 @@ mod desktop {
                         null_mut(),
                     )
                 };
+                let retry_button = unsafe {
+                    CreateWindowExW(
+                        WS_EX_NOPARENTNOTIFY,
+                        button_class.as_ptr(),
+                        retry_text.as_ptr(),
+                        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                        16,
+                        204,
+                        160,
+                        32,
+                        hwnd,
+                        RETRY_CONTROL_ID as usize as _,
+                        instance,
+                        null_mut(),
+                    )
+                };
                 if status_label.is_null()
                     || privacy_label.is_null()
                     || pointer_button.is_null()
                     || pause_button.is_null()
                     || stop_button.is_null()
+                    || retry_button.is_null()
                 {
                     return -1;
                 }
@@ -1614,7 +1712,15 @@ mod desktop {
                     (*state_pointer).status_label = status_label;
                     (*state_pointer).pause_button = pause_button;
                     (*state_pointer).pointer_button = pointer_button;
+                    (*state_pointer).retry_button = retry_button;
                     (*state_pointer).privacy_label = privacy_label;
+                }
+                0
+            }
+            WM_SETFOCUS => {
+                let first = unsafe { GetNextDlgTabItem(hwnd, null_mut(), 0) };
+                if !first.is_null() {
+                    unsafe { SetFocus(first) };
                 }
                 0
             }
@@ -1639,6 +1745,15 @@ mod desktop {
                             (*state_pointer).notice.reset();
                             SetWindowTextW(pointer_button, text.as_ptr());
                             SetWindowTextW(privacy_label, default_label.as_ptr());
+                        }
+                        0
+                    }
+                    RETRY_CONTROL_ID => {
+                        unsafe {
+                            let state = &mut *state_pointer;
+                            if lparam as HWND == state.retry_button {
+                                state.playback.request_recovery(state.retry_available);
+                            }
                         }
                         0
                     }
@@ -1696,9 +1811,9 @@ mod desktop {
         use super::{
             Coverage, CursorHalo, DISPLAY_COVERAGE_CHECK_INTERVAL,
             MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS, NewOutputAttachRetry, ObserverNoticeState,
-            ParticleFieldGenerator, PlaybackState, SCENE_COLUMNS, SCENE_ROWS, SceneDimensions,
-            SceneGlyphs, SceneParameters, SceneResourceBudget, SceneRuntime, detach_all,
-            new_lease_set, observer_session_suspended, observer_suspension_message,
+            ParticleFieldGenerator, PlaybackState, PlaybackStatus, SCENE_COLUMNS, SCENE_ROWS,
+            SceneDimensions, SceneGlyphs, SceneParameters, SceneResourceBudget, SceneRuntime,
+            detach_all, new_lease_set, observer_session_suspended, observer_suspension_message,
             playback_elapsed, present_leases, privacy_label_text, reduce_lease_events,
             replace_leases_from_snapshot, styled_cells,
         };
@@ -2135,6 +2250,31 @@ mod desktop {
                 active, unchanged,
                 "behind snapshots must not mutate active leases"
             );
+        }
+
+        #[test]
+        fn recovery_requires_an_explicit_request_without_altering_playback_or_consent() {
+            let status = PlaybackStatus::for_host(true, false, false, true);
+            assert!(status.offers_retry());
+            assert!(matches!(status, PlaybackStatus::RecoveryRequired));
+            assert!(PlaybackStatus::for_host(true, true, false, true).offers_retry());
+            assert!(!PlaybackStatus::for_host(false, true, false, true).offers_retry());
+
+            let mut state = PlaybackState::default();
+            assert!(state.toggle_pause());
+            state.request_recovery(false);
+            assert!(!state.take_recovery_request());
+            state.request_recovery(status.offers_retry());
+            state.request_recovery(status.offers_retry());
+            assert!(state.take_recovery_request());
+            assert!(!state.take_recovery_request());
+            assert!(state.paused);
+            assert!(!state.pointer_observation_enabled);
+            state.request_recovery(true);
+            state.request_stop();
+            assert!(!state.take_recovery_request());
+            state.request_recovery(true);
+            assert!(!state.take_recovery_request());
         }
 
         #[test]

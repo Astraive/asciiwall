@@ -204,6 +204,7 @@ pub enum WindowsHostError {
     SurfaceUnsupported,
     FirstFrameNotPresented,
     RecoveryCircuitOpen,
+    RecoveryUnavailable,
     RevisionExhausted,
     Win32 {
         operation: &'static str,
@@ -337,6 +338,9 @@ impl std::fmt::Display for WindowsHostError {
             Self::RecoveryCircuitOpen => formatter.write_str(
                 "bounded Explorer recovery is exhausted; call retry_recovery explicitly",
             ),
+            Self::RecoveryUnavailable => formatter.write_str(
+                "the Windows wallpaper host cannot recover from this fault; restart the app",
+            ),
             Self::RevisionExhausted => {
                 formatter.write_str("host revision space is exhausted; the adapter failed closed")
             }
@@ -437,6 +441,13 @@ enum AttachmentCheckpoint {
     BeforePublish,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RecoveryCircuit {
+    Closed,
+    RetryRequired,
+    Terminal,
+}
+
 /// Experimental Windows adapter for a bounded Explorer wallpaper-surface lifecycle.
 ///
 /// Construction creates only a hidden controller window. Wallpaper HWNDs are created as hidden,
@@ -476,7 +487,7 @@ pub struct WindowsHost {
     recovery_pending: bool,
     recovery_attempts: u8,
     next_recovery_at: Instant,
-    recovery_circuit_open: bool,
+    recovery_circuit: RecoveryCircuit,
     _not_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -611,7 +622,7 @@ impl WindowsHost {
             recovery_pending: false,
             recovery_attempts: 0,
             next_recovery_at: now,
-            recovery_circuit_open: false,
+            recovery_circuit: RecoveryCircuit::Closed,
             _not_send_or_sync: PhantomData,
         };
         host.set_health(HostHealth::Starting);
@@ -743,12 +754,30 @@ impl WindowsHost {
         Ok(())
     }
 
+    /// Whether bounded shell recovery is exhausted and requires an explicit controller action.
+    /// A terminal device/adapter fault is not eligible for retry in the existing host.
+    #[must_use]
+    pub fn recovery_retry_required(&self) -> bool {
+        self.recovery_circuit == RecoveryCircuit::RetryRequired
+    }
+
     /// Resets the bounded Explorer recovery circuit breaker after an explicit controller action.
     pub fn retry_recovery(&mut self) -> Result<(), WindowsHostError> {
         self.ensure_owner_thread()?;
+        match self.recovery_circuit {
+            RecoveryCircuit::Closed => return Ok(()),
+            RecoveryCircuit::Terminal => return Err(WindowsHostError::RecoveryUnavailable),
+            RecoveryCircuit::RetryRequired => {}
+        }
         self.check_session(SessionCheck::Fresh)?;
+        if self.recovery_circuit == RecoveryCircuit::Terminal || self.device_status.is_lost() {
+            self.fail_device();
+            return Err(WindowsHostError::RecoveryUnavailable);
+        }
+        self.set_wallpaper_capability(CapabilityAvailability::TemporarilyUnavailable)?;
         self.recovery_attempts = 0;
-        self.recovery_circuit_open = false;
+        self.recovery_circuit = RecoveryCircuit::Closed;
+        self.set_health(HostHealth::Unavailable);
         self.schedule_recovery(true);
         Ok(())
     }
@@ -785,7 +814,7 @@ impl WindowsHost {
         if !self.topology_available {
             return Err(WindowsHostError::DisplayEnumerationFailed);
         }
-        if self.recovery_circuit_open {
+        if self.recovery_circuit != RecoveryCircuit::Closed {
             return Err(WindowsHostError::RecoveryCircuitOpen);
         }
         if self.device_status.is_lost() {
@@ -1099,7 +1128,7 @@ impl WindowsHost {
                     } else if idle_topology_can_restore_health(
                         self.leases.capabilities().health(),
                         has_desired,
-                        self.recovery_circuit_open,
+                        self.recovery_circuit != RecoveryCircuit::Closed,
                     ) {
                         self.set_health(HostHealth::Degraded);
                     }
@@ -1234,7 +1263,7 @@ impl WindowsHost {
             self.retire_for_recovery(index, SurfaceRetirementReason::HostLost);
         }
         self.renderer.invalidate();
-        if self.recovery_circuit_open {
+        if self.recovery_circuit != RecoveryCircuit::Closed {
             return;
         }
         let _ = self.set_wallpaper_capability(CapabilityAvailability::TemporarilyUnavailable);
@@ -1246,7 +1275,7 @@ impl WindowsHost {
 
     fn fail_device(&mut self) {
         self.recovery_pending = false;
-        self.recovery_circuit_open = true;
+        self.recovery_circuit = RecoveryCircuit::Terminal;
         self.shell_process = None;
         for index in 0..MAX_WINDOWS_HOST_DISPLAYS {
             self.retire_for_recovery(index, SurfaceRetirementReason::AdapterShutdown);
@@ -1256,7 +1285,7 @@ impl WindowsHost {
     }
     fn open_recovery_circuit(&mut self) {
         self.recovery_pending = false;
-        self.recovery_circuit_open = true;
+        self.recovery_circuit = RecoveryCircuit::RetryRequired;
         self.shell_process = None;
         for index in 0..MAX_WINDOWS_HOST_DISPLAYS {
             self.retire_for_recovery(index, SurfaceRetirementReason::HostLost);
@@ -1267,7 +1296,7 @@ impl WindowsHost {
 
     fn schedule_recovery(&mut self, immediate: bool) {
         if self.session_blocked
-            || self.recovery_circuit_open
+            || self.recovery_circuit != RecoveryCircuit::Closed
             || !self.desired.iter().any(Option::is_some)
         {
             return;
@@ -1314,7 +1343,7 @@ impl WindowsHost {
                 continue;
             }
             if attach(self, &output.info).is_err() {
-                if self.session_blocked || self.recovery_circuit_open {
+                if self.session_blocked || self.recovery_circuit != RecoveryCircuit::Closed {
                     return;
                 }
                 failed = true;
@@ -1332,7 +1361,7 @@ impl WindowsHost {
         } else {
             self.recovery_attempts = 0;
             self.recovery_pending = false;
-            self.recovery_circuit_open = false;
+            self.recovery_circuit = RecoveryCircuit::Closed;
             self.set_health(HostHealth::Healthy);
         }
     }
@@ -1414,7 +1443,7 @@ impl WindowsHost {
             self.topology_available = false;
             self.renderer.invalidate();
             self.shell_process = None;
-            if !self.recovery_circuit_open {
+            if self.recovery_circuit == RecoveryCircuit::Closed {
                 let _ =
                     self.set_wallpaper_capability(CapabilityAvailability::TemporarilyUnavailable);
                 self.set_health(HostHealth::Unavailable);
