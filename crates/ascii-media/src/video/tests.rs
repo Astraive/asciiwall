@@ -348,6 +348,81 @@ fn session_cancellation_releases_pending_decode_ownership() {
     assert_eq!(resources.cpu_bytes_in_use(), 0);
 }
 
+fn backpressure_fixture() -> Cursor<Vec<u8>> {
+    const PACKETS: u32 = 16;
+    let original = fixture().into_inner();
+    let packet = &original[FILE_HEADER + 12..];
+    let mut bytes = original[..FILE_HEADER].to_vec();
+    bytes[24..28].copy_from_slice(&PACKETS.to_le_bytes());
+    for pts in 0..PACKETS {
+        bytes.extend_from_slice(&(packet.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&u64::from(pts).to_le_bytes());
+        bytes.extend_from_slice(packet);
+    }
+    Cursor::new(bytes)
+}
+
+// Drive the real worker protocol out of Session's usual receive-before-send order.
+// Record exactly the accounting and pending state that Session would have after EAGAIN.
+fn fill_native_until_backpressure(decoder: &mut VideoDecoder, cancel: &CancellationToken) -> i64 {
+    let session = decoder.state.as_mut().unwrap();
+    for _ in 0..16 {
+        let record = session.native.record(session.packet_offset).unwrap().unwrap();
+        session.packets_left = session.packets_left.checked_sub(1).unwrap();
+        super::charge(&mut session.work_left, record.work).unwrap();
+        session.pending_record = Some(record);
+        let accepted = session.native.send(record, cancel).unwrap();
+        session.backpressure.on_send(accepted);
+        if !accepted {
+            assert!(record.pts > 0);
+            return record.pts;
+        }
+        session.packet_offset = record.end;
+        session.pending_record = None;
+    }
+    panic!("bounded native sends did not reach EAGAIN");
+}
+
+#[test]
+fn native_worker_pending_packet_survives_drain_and_is_discarded_by_reset_and_cancel() {
+    let cancel = CancellationToken::new();
+    let mut limits = limits();
+    limits.max_packets = 64;
+    limits.max_frames = 64;
+    let mut decoder = VideoDecoder::open(&mut backpressure_fixture(), &limits, &cancel).unwrap();
+    let pending_pts = fill_native_until_backpressure(&mut decoder, &cancel);
+
+    // Drain must return every accepted packet and the rejected packet exactly once,
+    // and must not read the later records after the pending packet is accepted.
+    let mut pts = Vec::new();
+    for _ in 0..=16 {
+        match decoder.drain(&cancel).unwrap() {
+            Some(frame) => pts.push(frame.video_metadata().unwrap().pts.unwrap()),
+            None => break,
+        }
+    }
+    assert_eq!(pts, (0..=pending_pts).collect::<Vec<_>>());
+    assert!(decoder.drain(&cancel).unwrap().is_none());
+    assert!(decoder.next_frame(&cancel).unwrap().is_none());
+
+    decoder.reset(&cancel).unwrap();
+    let reset_pending = fill_native_until_backpressure(&mut decoder, &cancel);
+    assert_eq!(reset_pending, pending_pts);
+    decoder.reset(&cancel).unwrap();
+    for pts in 0..3 {
+        let frame = decoder.next_frame(&cancel).unwrap().unwrap();
+        assert_eq!(frame.video_metadata().unwrap().pts, Some(pts));
+    }
+
+    decoder.reset(&cancel).unwrap();
+    fill_native_until_backpressure(&mut decoder, &cancel);
+    cancel.cancel();
+    assert_eq!(decoder.next_frame(&cancel).err(), Some(Error::Cancelled));
+    assert_eq!(limits.decode.resources.active_decodes(), 0);
+    assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
+    assert_eq!(decoder.next_frame(&CancellationToken::new()).err(), Some(Error::Cancelled));
+}
+
 fn open_probe(
     limits: &VideoDecodeLimits,
     token: &CancellationToken,
