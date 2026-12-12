@@ -15,13 +15,14 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 Set-StrictMode -Version Latest
 
-$tag = 'n9.1'
-$commit = '74e4393595cf2b5857f0da925c4e0dd74ea306e5'
+$releaseVersion = '9.1'
+$releaseDirectory = "ffmpeg-$releaseVersion"
+$archiveName = "$releaseDirectory.tar.xz"
 $sourceArchiveSha256 = '1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433'
-$signerFingerprint = 'DD1EC9E8DE085C629B3E1846B18E8928B3948D64'
-$sourceUrl = 'https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz'
-$gitUrl = 'https://git.ffmpeg.org/ffmpeg.git'
-$publicKeyUrl = 'https://ffmpeg.org/git-tag-key.asc'
+$signerFingerprint = 'FCF986EA15E6E293A5644F10B4322F04D67658D8'
+$sourceUrl = "https://ffmpeg.org/releases/$archiveName"
+$signatureUrl = "$sourceUrl.asc"
+$publicKeyUrl = 'https://ffmpeg.org/ffmpeg-devel.asc'
  Import-Module (Join-Path $PSScriptRoot 'GpgStatus.psm1') -Force
  Import-Module (Join-Path $PSScriptRoot 'DumpbinImports.psm1') -Force
 
@@ -70,7 +71,6 @@ function Assert-EmptyOrAbsent([string] $Path) {
  $link = Get-RequiredCommand 'link.exe'
  $lib = Get-RequiredCommand 'lib.exe'
  $dumpbin = Get-RequiredCommand 'dumpbin.exe'
- $git = Get-RequiredCommand 'git.exe'
  $gpg = Get-RequiredCommand 'gpg.exe'
 Assert-EmptyOrAbsent $BuildRoot
 Assert-EmptyOrAbsent $InstallRoot
@@ -79,7 +79,8 @@ New-Item -ItemType Directory -Force -Path $CacheRoot | Out-Null
  $bash = Join-Path $Msys2Root 'usr\bin\bash.exe'
  $make = Join-Path $Msys2Root 'usr\bin\make.exe'
  $pacman = Join-Path $Msys2Root 'usr\bin\pacman.exe'
- $msysTools = @('bash.exe', 'sh.exe', 'make.exe', 'pacman.exe', 'cygpath.exe', 'awk.exe', 'cmp.exe', 'grep.exe', 'install.exe', 'sed.exe')
+ $tar = Join-Path $Msys2Root 'usr\bin\tar.exe'
+ $msysTools = @('bash.exe', 'sh.exe', 'make.exe', 'pacman.exe', 'tar.exe', 'cygpath.exe', 'awk.exe', 'cmp.exe', 'grep.exe', 'install.exe', 'sed.exe')
  foreach ($tool in $msysTools) {
      if (-not (Test-Path -LiteralPath (Join-Path $Msys2Root "usr\bin\$tool") -PathType Leaf)) { throw "Missing isolated MSYS2 tool: $tool" }
  }
@@ -120,33 +121,36 @@ if ($env:VCToolsVersion -ne '14.44.35207') {
      dumpbinPath = $dumpbin
      windowsSdkManifestToolPath = $manifestTool
      clFileVersion = $compilerFileVersion
-     git = (Invoke-Checked $git @('--version') | Select-Object -First 1)
-     gitPath = $git
      gpg = (Invoke-Checked $gpg @('--version') | Select-Object -First 1)
      gpgPath = $gpg
-     msys2Packages = Invoke-Checked $pacman @('-Q', 'bash', 'coreutils', 'diffutils', 'gawk', 'grep', 'make', 'msys2-runtime', 'sed')
+     msys2Packages = Invoke-Checked $pacman @('-Q', 'bash', 'coreutils', 'diffutils', 'gawk', 'grep', 'make', 'msys2-runtime', 'sed', 'tar')
      make = (Invoke-Checked $make @('--version') | Select-Object -First 1)
  }
 
-$archive = Join-Path $CacheRoot 'ffmpeg-9.1.tar.xz'
-if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
-    Invoke-WebRequest -Uri $sourceUrl -OutFile "$archive.partial"
-    $downloadHash = (Get-FileHash -LiteralPath "$archive.partial" -Algorithm SHA256).Hash.ToLowerInvariant()
+$cachedArchive = Join-Path $CacheRoot $archiveName
+if (-not (Test-Path -LiteralPath $cachedArchive -PathType Leaf)) {
+    Invoke-WebRequest -Uri $sourceUrl -OutFile "$cachedArchive.partial"
+    $downloadHash = (Get-FileHash -LiteralPath "$cachedArchive.partial" -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($downloadHash -ne $sourceArchiveSha256) {
-        Remove-Item -LiteralPath "$archive.partial" -Force
+        Remove-Item -LiteralPath "$cachedArchive.partial" -Force
         throw "FFmpeg source archive SHA-256 mismatch: $downloadHash"
     }
-    Move-Item -LiteralPath "$archive.partial" -Destination $archive
+    Move-Item -LiteralPath "$cachedArchive.partial" -Destination $cachedArchive
 }
+# Verify and extract the same build-local copy, not a mutable shared-cache entry.
+$archive = Join-Path $BuildRoot $archiveName
+Copy-Item -LiteralPath $cachedArchive -Destination $archive
 $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($archiveHash -ne $sourceArchiveSha256) { throw "Cached FFmpeg source archive SHA-256 mismatch: $archiveHash" }
 
 $keyHome = Join-Path $BuildRoot 'gnupg'
-$tagSource = Join-Path $BuildRoot 'tag-source'
-New-Item -ItemType Directory -Path $keyHome, $tagSource | Out-Null
-$keyFile = Join-Path $BuildRoot 'git-tag-key.asc'
+$keyFile = Join-Path $BuildRoot 'ffmpeg-devel.asc'
+$signatureFile = Join-Path $BuildRoot "$archiveName.asc"
+New-Item -ItemType Directory -Path $keyHome | Out-Null
 $gpgHome = $keyHome
 $gpgKeyFile = $keyFile
+$gpgSignatureFile = $signatureFile
+$gpgArchive = $archive
 $gpgDirectory = Split-Path -Parent $gpg
 if (Test-Path -LiteralPath (Join-Path $gpgDirectory 'msys-2.0.dll') -PathType Leaf) {
     # Convert with GPG's own MSYS mount table, not the separate build MSYS2 installation.
@@ -154,33 +158,34 @@ if (Test-Path -LiteralPath (Join-Path $gpgDirectory 'msys-2.0.dll') -PathType Le
     if (-not (Test-Path -LiteralPath $gpgCygpath -PathType Leaf)) { throw "MSYS GnuPG requires its companion cygpath.exe: $gpgCygpath" }
     $gpgHome = (Invoke-Checked $gpgCygpath @('-u', $keyHome) | Select-Object -First 1).Trim()
     $gpgKeyFile = (Invoke-Checked $gpgCygpath @('-u', $keyFile) | Select-Object -First 1).Trim()
+    $gpgSignatureFile = (Invoke-Checked $gpgCygpath @('-u', $signatureFile) | Select-Object -First 1).Trim()
+    $gpgArchive = (Invoke-Checked $gpgCygpath @('-u', $archive) | Select-Object -First 1).Trim()
 }
 Invoke-WebRequest -Uri $publicKeyUrl -OutFile $keyFile
-Invoke-Checked $gpg @('--batch', '--homedir', $gpgHome, '--import', $gpgKeyFile) | Out-Null
-$keyListing = Invoke-Checked $gpg @('--batch', '--homedir', $gpgHome, '--with-colons', '--fingerprint', '--list-keys')
-$fingerprints = @($keyListing | Where-Object { $_ -match '^fpr:' } | ForEach-Object { ($_ -split ':')[9] })
-if ($fingerprints -cnotcontains $signerFingerprint) { throw 'FFmpeg Git-tag signing key fingerprint did not match the pinned upstream key.' }
-
-Invoke-Checked $git @('-C', $tagSource, 'init', '--quiet') | Out-Null
-Invoke-Checked $git @('-C', $tagSource, 'remote', 'add', 'origin', $gitUrl) | Out-Null
-Invoke-Checked $git @('-C', $tagSource, 'fetch', '--depth=1', 'origin', "refs/tags/$tag`:refs/tags/$tag") | Out-Null
-$tagCommit = (Invoke-Checked $git @('-C', $tagSource, 'rev-parse', "refs/tags/$tag^{commit}") | Select-Object -First 1).Trim()
-if ($tagCommit -ne $commit) { throw "Signed FFmpeg tag resolved to unexpected commit $tagCommit" }
- $previousGnupgHome = $env:GNUPGHOME
- try {
-    $env:GNUPGHOME = $gpgHome
-     $verification = Invoke-Checked $git @('-C', $tagSource, '-c', "gpg.program=$gpg", 'verify-tag', '--raw', "refs/tags/$tag")
- } finally {
-     if ($null -eq $previousGnupgHome) { Remove-Item Env:GNUPGHOME -ErrorAction SilentlyContinue } else { $env:GNUPGHOME = $previousGnupgHome }
- }
- Assert-PinnedSignatureStatus -OutputLines $verification -PinnedFingerprint $signerFingerprint
-Invoke-Checked $git @('-C', $tagSource, 'checkout', '--detach', $commit) | Out-Null
-
- # Check the release archive checksum separately; build only from the verified
- # signed Git tag checkout, never from the archive.
- $source = $tagSource
+Invoke-WebRequest -Uri $signatureUrl -OutFile $signatureFile
+$gpgOptions = @('--no-options', '--batch', '--homedir', $gpgHome, '--no-auto-key-retrieve')
+Invoke-Checked $gpg ($gpgOptions + @('--import', $gpgKeyFile)) | Out-Null
+$verification = Invoke-Checked $gpg ($gpgOptions + @('--status-fd', '1', '--verify', $gpgSignatureFile, $gpgArchive))
+if ($verification -cmatch '^\[GNUPG:\] (?:BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG|KEYEXPIRED|SIGEXPIRED)(?:\s|$)') {
+    throw "GnuPG reported an invalid, expired, or revoked FFmpeg release signature:`n$($verification -join "`n")"
+}
+Assert-PinnedSignatureStatus -OutputLines $verification -PinnedFingerprint $signerFingerprint
 
  $cygpath = Join-Path $Msys2Root 'usr\bin\cygpath.exe'
+ $extractRoot = Join-Path $BuildRoot 'source'
+ New-Item -ItemType Directory -Path $extractRoot | Out-Null
+ $tarArchive = (Invoke-Checked $cygpath @('-u', $archive) | Select-Object -First 1).Trim()
+ $tarDestination = (Invoke-Checked $cygpath @('-u', $extractRoot) | Select-Object -First 1).Trim()
+ $previousTarOptions = $env:TAR_OPTIONS
+ try {
+     Remove-Item Env:TAR_OPTIONS -ErrorAction SilentlyContinue
+     # Keep tar's default path protections and extract only the pinned release directory.
+     Invoke-Checked $tar @('--extract', '--xz', '--no-same-owner', '--no-same-permissions',
+         '--file', $tarArchive, '--directory', $tarDestination, '--', $releaseDirectory) | Out-Null
+ } finally {
+     if ($null -eq $previousTarOptions) { Remove-Item Env:TAR_OPTIONS -ErrorAction SilentlyContinue } else { $env:TAR_OPTIONS = $previousTarOptions }
+ }
+ $source = Join-Path $extractRoot $releaseDirectory
  $bashSource = (Invoke-Checked $cygpath @('-u', $source) | Select-Object -First 1).Trim()
  $bashPrefix = (Invoke-Checked $cygpath @('-u', $InstallRoot) | Select-Object -First 1).Trim()
  $vsToolsDirectory = Split-Path -Parent $cl
@@ -222,8 +227,8 @@ Invoke-Checked $git @('-C', $tagSource, 'checkout', '--detach', $commit) | Out-N
      if ($null -eq $previousBashEnv) { Remove-Item Env:BASH_ENV -ErrorAction SilentlyContinue } else { $env:BASH_ENV = $previousBashEnv }
      if ($null -eq $previousArgConvExcl) { Remove-Item Env:MSYS2_ARG_CONV_EXCL -ErrorAction SilentlyContinue } else { $env:MSYS2_ARG_CONV_EXCL = $previousArgConvExcl }
  }
- $componentsPath = Join-Path $tagSource 'config_components.h'
- $configPath = Join-Path $tagSource 'config.h'
+ $componentsPath = Join-Path $source 'config_components.h'
+ $configPath = Join-Path $source 'config.h'
  $componentsText = Get-Content -LiteralPath $componentsPath -Raw
  $configText = Get-Content -LiteralPath $configPath -Raw
  $enabledComponents = @([regex]::Matches($componentsText, '(?m)^#define CONFIG_([A-Z0-9_]+) 1$') | ForEach-Object { $_.Groups[1].Value })
@@ -308,16 +313,16 @@ foreach ($name in $expectedNames) {
      $nativeDependencyClosure += [ordered]@{ dll = $dll.Name; ffmpegDependencies = $ffmpegDependencies; windowsSystemDependencies = $systemDependencies; dumpbinOutput = $dumpbinOutput }
  }
 
- Copy-Item -LiteralPath (Join-Path $tagSource 'COPYING.LGPLv2.1') -Destination (Join-Path $InstallRoot 'COPYING.LGPLv2.1')
+ Copy-Item -LiteralPath (Join-Path $source 'COPYING.LGPLv2.1') -Destination (Join-Path $InstallRoot 'COPYING.LGPLv2.1')
  $artifactFiles = @($imports + $dlls + (Get-ChildItem -LiteralPath (Join-Path $InstallRoot 'include') -File -Recurse) + (Get-Item -LiteralPath (Join-Path $InstallRoot 'COPYING.LGPLv2.1')))
  $manifest = [ordered]@{
-     source = [ordered]@{ tag = $tag; commit = $commit; tagSignerFingerprint = $signerFingerprint; tagSignerKeyUrl = $publicKeyUrl; archiveUrl = $sourceUrl; archiveSha256 = $archiveHash; archiveBytes = (Get-Item -LiteralPath $archive).Length }
+     source = [ordered]@{ version = $releaseVersion; archiveUrl = $sourceUrl; archiveSha256 = $archiveHash; archiveBytes = (Get-Item -LiteralPath $archive).Length; archiveSignatureUrl = $signatureUrl; archiveSignerFingerprint = $signerFingerprint; archiveSignerKeyUrl = $publicKeyUrl }
      license = 'FFmpeg LGPL-2.1-or-later; GPL/nonfree disabled; preserve upstream COPYING.LGPLv2.1'
      target = 'x86_64-pc-windows-msvc'
      compiler = [ordered]@{ msvcToolsetDirectory = '14.44.35207'; clFileVersion = $compilerFileVersion; windowsSdk = '10.0.26100.0'; windowsSdkManifestToolPath = $manifestTool; clVersionOutput = $compilerInfo; buildTools = $toolVersions }
      configure = [ordered]@{ arguments = $configure; enabledComponents = $profileComponents; configH = (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash.ToLowerInvariant(); configComponentsH = (Get-FileHash -LiteralPath $componentsPath -Algorithm SHA256).Hash.ToLowerInvariant(); windowsSystemDllAllowlist = $windowsSystemDllAllowlist; nativeDependencyClosure = $nativeDependencyClosure }
      profile = [ordered]@{ abiVersions = $nativeVersions; demuxer = @('ivf'); decoders = @('vp8', 'vp9'); explicitParser = @('vp9'); explicitBitstreamFilter = @('vp9_superframe_split'); protocols = @(); threads = @() }
-     notes = @('Build input is the independently signed upstream Git tag checkout.', 'IVF is the only enabled demuxer; MOV is unsupported.', 'This manifest does not claim process memory or filesystem/network confinement.')
+     notes = @('Build input is the pinned and signature-verified upstream release archive.', 'IVF is the only enabled demuxer; MOV is unsupported.', 'This manifest does not claim process memory or filesystem/network confinement.')
      artifacts = @($artifactFiles | ForEach-Object {
          [ordered]@{ path = $_.FullName.Substring($InstallRoot.TrimEnd('\').Length + 1).Replace('\', '/'); bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
      })
@@ -328,4 +333,4 @@ foreach ($name in $expectedNames) {
 Write-Output "FFmpeg headers/import libs: $InstallRoot"
 Write-Output "FFmpeg runtime DLLs (copy beside worker executable, not PATH): $(Join-Path $InstallRoot 'bin')"
 Write-Output "Source archive SHA-256: $archiveHash"
-Write-Output "Signed tag: $tag ($commit), signer $signerFingerprint"
+Write-Output "Verified FFmpeg $releaseVersion release archive signature, signer $signerFingerprint"
