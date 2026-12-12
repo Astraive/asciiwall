@@ -1,0 +1,95 @@
+# Windows restricted media-worker evidence
+
+This is a native, ignored test recipe, not evidence that Windows confinement has passed. The worker launch requests an AppContainer with zero capabilities, a broker pipe ACL for the current logon SID and exact AppContainer SID, child-process denial, and the existing bounded Job Object. Parent-side peer-PID verification occurs before any shared handles or media data are sent. The feature-gated access probe runs in the GUI-subsystem worker executable, not the console test harness. No unrestricted fallback is permitted. Read [SEC-002's restriction decision](../../docs/security/untrusted-media-and-packages.md#platform-restriction-plan) and the VID-001 Windows FFmpeg build recipe in [dependency selection](../../docs/tech-stack/dependency-selection-and-version-policy.md#vid-001-windows-ffmpeg-source-build) first.
+
+## Prerequisites
+
+- A clean Windows host/build tuple supported by the planned release; this recipe does not promote Windows support.
+- The pinned FFmpeg 9.1 runtime/provenance produced by the VID-001 recipe, with `$env:FFMPEG_DIR` set.
+- The `ascii-media-video-worker.exe` and the `ascii-media` library test executables built for the same target with `--features video-ffmpeg,worker-boundary-probe`.
+- The test executable's directory must be included in `RuntimeDirectories`. The staging script adds a non-inheriting `Traverse` ACE for `ALL APPLICATION PACKAGES` on each runtime directory and non-inheriting `ReadAndExecute` ACEs only on the named worker, three pinned DLLs, and optional test executable. These runtime binaries are readable by all AppContainer packages (the ACL is not profile-specific); no user-media path is granted, and PATH is unchanged.
+
+The Unicode environment block is explicit and minimal: it contains the current user's `LOCALAPPDATA` (required for AppContainer profile resolution) and the Windows directory as `SystemRoot`; the test-only GUI worker probe receives its bounded mode in the command line and its self-owned sentinel path/loopback port through the PID-checked bootstrap pipe. No other parent variables (including `PATH`) are inherited. If either required value cannot be queried within the fixed buffer, launch fails closed.
+
+The full-trust broker and AppContainer worker use the same unqualified host pipe name (`\\.\pipe\<nonce-name>`). The former `LOCAL\` name returned `ERROR_FILE_NOT_FOUND` from the AppContainer client; Windows documents `LOCAL\` for packaged-app pipes and full-trust cross-boundary IPC separately in [the pipe guidance](https://learn.microsoft.com/en-us/windows/apps/develop/communication/interprocess-communication#pipes). The DACL grants only the current logon SID and this worker's exact AppContainer SID—never `ALL APPLICATION PACKAGES` or `Everyone`. These ACEs are an allow union, not an intersection: a same-logon process can open the endpoint, and the nonce is visible in the worker command line. Parent-side client-PID verification rejects that peer before duplicating handles or writing snapshot/probe data, preserving bootstrap confidentiality, but a competing same-logon client can consume the single pipe instance and cause startup denial. This denial-of-service exposure remains unresolved; this pipe is not an authenticated secret channel against same-logon attackers.
+
+Follow the build setup in the VID-001 recipe. Build the library unit-test and integration-test executables with the opt-in diagnostics feature:
+
+```powershell
+cargo test --no-run --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target --message-format=json
+cargo test --no-run --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --test video_decode --target $target --message-format=json
+```
+
+Build the GUI-subsystem worker with the same feature and target, then point staging at that exact artifact:
+
+```powershell
+cargo build --locked -p ascii-media --bin ascii-media-video-worker --features video-ffmpeg,worker-boundary-probe --target $target
+$workerExe = Join-Path (Join-Path (Join-Path $PWD 'target') $target) 'debug\ascii-media-video-worker.exe'
+```
+
+For a native scenario, set `$testExe` to the exact Cargo artifact being run (the library-test executable or `video_decode` integration executable), and stage the runtime beside it:
+
+```powershell
+$testExe = 'C:\path\from\cargo\ascii_media-<hash>.exe'
+$runtimeDirectory = Split-Path -Parent $testExe
+pwsh -File tools/ffmpeg/stage-test-runtime.ps1 `
+  -InstallRoot $env:FFMPEG_DIR `
+  -WorkerExe $workerExe `
+  -RuntimeDirectories $runtimeDirectory `
+  -TestExecutable $testExe
+```
+
+The user-provided path above is a placeholder for the actual Cargo artifact, not a script default. The AppContainer must be able to traverse the full path to the test executable on the chosen host; the staging helper adds a traverse ACE only to the runtime directory, so an inaccessible ancestor is a staging/environment failure, not a denial pass.
+
+## Deterministic native scenarios
+
+Run the AppContainer denial scenario explicitly; it is ignored by default and intentionally uses only a self-owned temporary sentinel, a loopback listener owned by the test, and the staged GUI-subsystem worker as the only possible child-process sentinel. If child creation is unexpectedly allowed, that worker sentinel is killed and reaped within its bounded lifetime:
+
+```powershell
+cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
+  video::tests::boundary_contract_appcontainer_denies_user_file_loopback_and_child_process `
+  -- --ignored --exact --nocapture
+```
+
+Pass requires all four denial bits: file read/write must report Win32 permission denial, loopback must report explicit WSAEACCES, and child creation must report Win32 error 367; a pending connect timeout is not a pass. The test first establishes that the unrestricted parent reaches its own listener, then requires no worker connection, unchanged sentinel bytes, worker process reaped, and resource leases released. Any allowed access, unrelated error, setup failure, or unavailable capability is a failure/unsupported result, never a pass. No desktop interaction, external network, user media, or unrelated process is used.
+
+The pipe peer-authentication scenario documents the same-logon reachability limitation and proves PID mismatch rejection before bootstrap data:
+
+```powershell
+cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
+  video::process::tests::boundary_contract_worker_pipe_rejects_same_logon_peer_before_bootstrap_data `
+  -- --ignored --exact --nocapture
+```
+
+No test claims that the DACL denies same-logon clients; it verifies that an accepted but wrong-PID connection receives no bootstrap bytes.
+
+The following existing launch tests are also ignored because the spawned test harness must be AppContainer-readable; run them on the same staged host when checking bootstrap and lifecycle behavior:
+
+```powershell
+cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
+  video::process::tests::boundary_contract_worker_bootstrap_never_inherits_through_concurrent_launch `
+  -- --ignored --exact --nocapture
+cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
+  video::process::tests::boundary_contract_worker_bootstrap_reports_early_exit `
+  -- --ignored --exact --nocapture
+```
+
+The production-library integration path is separate from unit-test `cfg(test)` instrumentation. Run it with the opt-in feature to capture the same bounded launch/bootstrap/exit diagnostics from the dependency library:
+
+```powershell
+cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --test video_decode --target $target `
+  boundary_contract_decodes_owned_strided_vp8_and_vp9_frames `
+  -- --exact --nocapture
+```
+### Failure diagnostics
+
+`bootstrap.child_exit exit_code=0xC0000142` is `STATUS_DLL_INIT_FAILED`: the child failed during DLL initialization before the pipe handshake, so no confinement-denial assertion ran. This was observed with the console-subsystem library-test child; it does not identify a module or prove a missing ACL. The restricted-access denial scenario now uses the separate GUI-subsystem worker executable, with its probe mode gated behind `worker-boundary-probe`; no successful native denial result is claimed here. Other test-harness startup cases still require explicit host execution. Enable `worker-diagnostics` first; if a child still reports this status, use a loader trace in the disposable staged runtime. Do not broaden ACLs or change desktop/session policy based on this status alone.
+
+With the feature enabled in both worker and parent, fixed exit prefixes distinguish argument parsing (`0xE1xxxxxx`), private-pipe `CreateFileW` (`0xE2xxxxxx`, low 24 bits are the exact Win32 error), snapshot receive/map (`0xE3xxxxxx`), session startup/runtime (`0xE4xxxxxx`), peer PID mismatch (`0xE5xxxxxx`), unexpected handle validation (`0xE6xxxxxx`), and server-PID query (`0xE7xxxxxx`, low 24 bits are the Win32 error). Parent diagnostics translate these into fixed stages; raw PIDs and pipe names are never returned. Other exits remain unclassified.
+
+The gated access probe returns a bounded numeric status record to the parent, which emits fixed `boundary_probe.*` stage names. `result=0` means the operation succeeded (access was allowed); non-success records include a fixed `win32_*` or `wsa_*` `std::io::ErrorKind` category and the exact raw OS error code (`0xFFFFFFFF` if unavailable). Stages distinguish file read-open, file write-open, loopback connect, and child spawn; no file path, port, or sentinel contents are logged. These diagnostics do not change the denial assertion.
+
+Status tags preserve native result categories for non-success results: `wsa_timed_out`, `wsa_would_block`, and `wsa_connect_pending_timeout` are diagnostic failures, never network-denial evidence or a pass. The probe uses a nonblocking WinSock connect and accepts only an explicit `WSAEACCES` (`wsa_permission_denied`, raw code 10013) as network-denial evidence. A pending connect that does not resolve within 500 ms is reported separately and does not set the denial bit; the strict `0x0f` assertion therefore fails rather than treating timeout as proof. Before launching the restricted worker, the test positively verifies that its own loopback listener is reachable from the test process, and all probes target only that listener. This control distinguishes an absent/unreachable endpoint from an AppContainer denial, but does not itself prove a Windows policy denial. Microsoft documents that packaged-app loopback is blocked by default and requires explicit loopback exemptions/capabilities ([IPC loopback guidance](https://learn.microsoft.com/en-us/windows/apps/develop/communication/interprocess-communication#loopback)); WFP can silently drop packets, so timeout remains inconclusive ([Windows Firewall/WFP troubleshooting](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/troubleshooting-uwp-firewall)). Child creation also recognizes exact Win32 error 367 (`ERROR_CHILD_PROCESS_BLOCKED`, “The process creation has been blocked.”) as OS-enforced child denial even when Rust classifies the I/O error as `Other`; this value is defined in Microsoft's [Win32 SDK `winerror.h`](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/shared/winerror.h) and [system error codes](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-). No other child-spawn error is accepted as denial.
+
+
+Do not run the native probe against a non-self-owned file or non-loopback endpoint. Keep the PR draft until the exact Windows tuple, ACL staging, and all denial results are recorded. The current code has no autonomous startup/CPU/wall-clock deadline, no installer ACL policy, and no integration with SEC-001's draft session/lease contract; successful probe output alone would not close those blockers or establish a general sandbox claim.

@@ -1,14 +1,23 @@
 use std::{
+    fs::{self, OpenOptions},
     io::{Cursor, Write},
+    net::{Ipv4Addr, TcpListener, TcpStream},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    ptr, thread,
+    path::PathBuf,
+    ptr,
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use ascii_core::{Budget, CancellationToken, Error};
+
 use windows_sys::Win32::{
     Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
-        Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree},
+        Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        },
         Threading::{CreateEventW, GetCurrentProcess, SetEvent, WaitForSingleObject},
     },
 };
@@ -24,6 +33,41 @@ use super::{
 
 const WORKER_BYTES: u64 = 32 * 1024 * 1024;
 const TIMEOUT_MS: u32 = 10_000;
+const ACCESS_SENTINEL_BYTES: &[u8] = b"asciiwall-sec005-private-sentinel";
+static NEXT_SENTINEL: AtomicU64 = AtomicU64::new(0);
+
+struct SentinelFile(PathBuf);
+
+impl SentinelFile {
+    fn create() -> Self {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock precedes the Unix epoch")
+            .as_nanos();
+        for _ in 0..64 {
+            let id = NEXT_SENTINEL.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "asciiwall-sec005-{}-{stamp}-{id}.bin",
+                std::process::id(),
+            ));
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    file.write_all(ACCESS_SENTINEL_BYTES).unwrap();
+                    return Self(path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("could not create self-owned sentinel: {error}"),
+            }
+        }
+        panic!("could not allocate a unique self-owned sentinel path");
+    }
+}
+
+impl Drop for SentinelFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
 
 fn fixture() -> Cursor<Vec<u8>> {
     // First keyframe of the synthetic monochrome VP8 IVF fixture in tests/video_decode.rs.
@@ -67,6 +111,73 @@ fn open_probe(
     }).unwrap();
     (decoder, ready, process.unwrap())
 }
+fn assert_loopback_positive_control(listener: &TcpListener, port: u16) {
+    let address = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let client = TcpStream::connect_timeout(&address, Duration::from_millis(500))
+        .expect("unrestricted positive-control client could not reach its own listener");
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let accepted = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("loopback positive control was not accepted: {error}"),
+        }
+    };
+    drop(accepted);
+    drop(client);
+}
+
+#[test]
+#[ignore = "Windows native AppContainer probe; requires the staged worker built with worker-boundary-probe"]
+#[cfg(feature = "worker-boundary-probe")]
+fn boundary_contract_appcontainer_denies_user_file_loopback_and_child_process() {
+    let sentinel = SentinelFile::create();
+    let before = fs::read(&sentinel.0).unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    assert_loopback_positive_control(&listener, port);
+    let token = CancellationToken::new();
+    let limits = limits();
+    let mut probe_worker = None;
+    let mut process = None;
+    let mut observed = None;
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+    let opened = thread::scope(|scope| {
+        let watchdog_token = &token;
+        scope.spawn(move || {
+            if finished_rx.recv_timeout(Duration::from_millis(u64::from(TIMEOUT_MS))).is_err() {
+                watchdog_token.cancel();
+            }
+        });
+        let opened = VideoDecoder::open_with(&mut fixture(), &limits, &token, |snapshot, cap, cancel| {
+            let (worker, process_handle, denied) =
+                Worker::launch_access_probe(snapshot, cap, cancel, &sentinel.0, port)?;
+            probe_worker = Some(worker);
+            process = Some(process_handle);
+            observed = Some(denied);
+            Err(UNAVAILABLE)
+        });
+        let _ = finished_tx.send(());
+        opened
+    });
+    assert_eq!(opened.err(), Some(UNAVAILABLE), "probe must not open a decoder");
+    assert_eq!(
+        observed,
+        Some(0x0f),
+        "worker must observe actual access denials for file read/write, loopback, and child creation"
+    );
+    drop(probe_worker);
+    assert_reaped(&process.unwrap(), &limits);
+    assert_eq!(fs::read(&sentinel.0).unwrap(), before);
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "the worker connected to a controller-owned loopback sentinel"
+    );
+}
+
 
 fn wait(handle: &OwnedHandle, milliseconds: u32) -> u32 {
     // SAFETY: the owned event or process stays open for the duration of the wait.
@@ -80,6 +191,7 @@ fn assert_reaped(process: &OwnedHandle, limits: &VideoDecodeLimits) {
 }
 
 #[test]
+#[ignore = "requires an AppContainer-readable test binary and staged Windows FFmpeg worker runtime; run explicitly"]
 fn boundary_contract_cancelled_native_codec_reaps_worker() {
     let token = CancellationToken::new();
     let limits = limits();
@@ -101,6 +213,7 @@ fn boundary_contract_cancelled_native_codec_reaps_worker() {
 }
 
 #[test]
+#[ignore = "requires an AppContainer-readable test binary and staged Windows FFmpeg worker runtime; run explicitly"]
 fn boundary_contract_private_job_commit_denial_reaps_worker() {
     let result = private_job_commit_denial();
     eprintln!("Private job commit denial reported as {result:?}");
@@ -130,6 +243,7 @@ fn private_job_commit_denial() -> Error {
     assert_reaped(&process, &limits);
     error
 }
+
 
 pub(super) struct CodecProbe {
     ready: OwnedHandle,
@@ -170,7 +284,6 @@ impl CodecProbe {
         Err(UNAVAILABLE)
     }
 }
-
 #[test]
 #[ignore = "launched by the test-owned capped worker process"]
 fn codec_probe_child() {
@@ -188,3 +301,6 @@ fn codec_probe_child() {
         (&pipe).write_all(&[encode_error(error)]).unwrap();
     }
 }
+
+
+
