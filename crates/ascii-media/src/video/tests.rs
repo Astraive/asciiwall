@@ -1,6 +1,5 @@
 use std::{
-    fs::File,
-    io::{self, Cursor, Write},
+    io::{Cursor, Write},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr, thread,
 };
@@ -19,7 +18,7 @@ use crate::{DecodeLimits, DecodeResources};
 use super::{
     RASTER_LIMIT, VideoDecodeLimits, VideoDecoder,
     native::encode_error,
-    process::{UNAVAILABLE, Worker, duplicate_probe_handle, inherited_snapshot, page_bytes},
+    process::{UNAVAILABLE, Worker, connect_to_parent, page_bytes, receive_probe, receive_snapshot},
     worker::run_session,
 };
 
@@ -61,8 +60,8 @@ fn open_probe(
     assert!(!ready.is_null());
     let ready = unsafe { OwnedHandle::from_raw_handle(ready) };
     let mut process = None;
-    let decoder = VideoDecoder::open_with(&mut fixture(), limits, token, |snapshot, cap| {
-        let (worker, handle) = Worker::launch_probe(snapshot, cap, &ready, deny_commit)?;
+    let decoder = VideoDecoder::open_with(&mut fixture(), limits, token, |snapshot, cap, cancel| {
+        let (worker, handle) = Worker::launch_probe(snapshot, cap, cancel, &ready, deny_commit)?;
         process = Some(handle);
         Ok(worker)
     }).unwrap();
@@ -176,18 +175,16 @@ impl CodecProbe {
 #[ignore = "launched by the test-owned capped worker process"]
 fn codec_probe_child() {
     let args = std::env::var("ASCII_MEDIA_CODEC_PROBE").unwrap();
-    let mut args = args.split_ascii_whitespace().map(|arg| arg.parse::<usize>().unwrap());
-    let handle = args.next().unwrap();
-    let len = args.next().unwrap();
-    let mut output = File::from(duplicate_probe_handle(args.next().unwrap()).unwrap());
-    let ready = duplicate_probe_handle(args.next().unwrap()).unwrap();
-    let cap = args.next().unwrap();
+    let mut args = args.split_ascii_whitespace();
+    let nonce = u128::from_str_radix(args.next().unwrap(), 16).unwrap();
+    let parent = args.next().unwrap().parse().unwrap();
     assert!(args.next().is_none());
-    // SAFETY: the test launcher supplies its immutable read-only snapshot and the private job.
-    let snapshot = unsafe { inherited_snapshot(handle, len) }.unwrap();
+    let pipe = connect_to_parent(nonce, parent).unwrap();
+    // SAFETY: the probe launcher supplies its immutable read-only snapshot and private job.
+    let snapshot = unsafe { receive_snapshot(&pipe) }.unwrap();
+    let (ready, cap) = receive_probe(&pipe).unwrap();
     let probe = CodecProbe { ready, cap };
-    if let Err(error) = run_session(snapshot, io::stdin().lock(), &mut output, Some(probe)) {
-        output.write_all(&[encode_error(error)]).unwrap();
-        output.flush().unwrap();
+    if let Err(error) = run_session(snapshot, &pipe, &pipe, Some(probe)) {
+        (&pipe).write_all(&[encode_error(error)]).unwrap();
     }
 }

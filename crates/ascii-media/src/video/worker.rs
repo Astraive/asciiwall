@@ -1,7 +1,7 @@
 use std::{
     cell::Cell,
     ffi::{CStr, c_char, c_int, c_void},
-    io::{self, Read, Write},
+    io::{Read, Write},
     ptr,
     slice,
 };
@@ -15,7 +15,7 @@ use super::{
     VideoSourceColor, VideoStreamMetadata,
     input::{FILE_HEADER, Record, header_metadata, pixel_count, record},
     native::{COPY, END_INPUT, INIT_LEN, RECEIVE, REWIND, SEND, encode_error, encode_metadata},
-    process::{Snapshot, UNAVAILABLE, inherited_snapshot},
+    process::{Snapshot, UNAVAILABLE, connect_to_parent, receive_snapshot},
 };
 
 const NO_DATA: c_int = av::AVERROR(libc::EAGAIN);
@@ -29,31 +29,29 @@ const COLOR: Error = Error::Unsupported(UnsupportedReason::ColorDescription);
 /// Private process protocol entry point, used only by the packaged companion executable.
 ///
 /// # Safety
-/// The arguments and inherited section must be supplied by the trusted worker launcher.
+/// The worker must be invoked by the trusted packaged launcher, which supplies the
+/// private connection and duplicates its published, immutable section into this process.
 #[doc(hidden)]
 pub unsafe fn run_worker() -> std::process::ExitCode {
-    // SAFETY: the caller establishes the media section and launch protocol.
-    let result = unsafe { run() };
+    let Some((nonce, parent)) = launch_args() else { return std::process::ExitCode::FAILURE };
+    let Ok(pipe) = connect_to_parent(nonce, parent) else { return std::process::ExitCode::FAILURE };
+    // SAFETY: the caller establishes the launcher trust contract and this pipe was
+    // checked against its reported PID before accepting a section handle.
+    let result = unsafe { receive_snapshot(&pipe) }.and_then(|snapshot| {
+        run_session(snapshot, &pipe, &pipe, #[cfg(test)] None)
+    });
     if let Err(error) = result {
-        let mut output = io::stdout().lock();
-        let _ = output.write_all(&[encode_error(error)]).and_then(|()| output.flush());
+        let _ = (&pipe).write_all(&[encode_error(error)]);
         return std::process::ExitCode::FAILURE;
     }
     std::process::ExitCode::SUCCESS
 }
 
-unsafe fn run() -> Result<(), Error> {
+fn launch_args() -> Option<(u128, u32)> {
     let mut args = std::env::args_os().skip(1);
-    let handle = args.next().as_deref().and_then(|arg| arg.to_str())
-        .and_then(|arg| arg.parse::<usize>().ok()).ok_or(UNAVAILABLE)?;
-    let len = args.next().as_deref().and_then(|arg| arg.to_str())
-        .and_then(|arg| arg.parse::<usize>().ok()).ok_or(UNAVAILABLE)?;
-    if args.next().is_some() || len < FILE_HEADER {
-        return Err(UNAVAILABLE);
-    }
-    // SAFETY: the worker launcher supplies an immutable, inherited section handle.
-    let snapshot = unsafe { inherited_snapshot(handle, len) }?;
-    run_session(snapshot, io::stdin().lock(), io::stdout().lock(), #[cfg(test)] None)
+    let nonce = u128::from_str_radix(args.next()?.to_str()?, 16).ok()?;
+    let parent = args.next()?.to_str()?.parse().ok()?;
+    args.next().is_none().then_some((nonce, parent))
 }
 
 pub(super) fn run_session(

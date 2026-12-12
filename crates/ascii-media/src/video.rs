@@ -178,7 +178,7 @@ impl VideoDecoder {
         input: &mut dyn ReadSeek,
         limits: &VideoDecodeLimits,
         cancel: &CancellationToken,
-        launch: impl FnOnce(&process::Snapshot, usize) -> Result<process::Worker, Error>,
+        launch: impl FnOnce(&process::Snapshot, usize, &CancellationToken) -> Result<process::Worker, Error>,
     ) -> Result<Self, Error> {
         check_cancel(cancel)?;
         let decode = &limits.decode;

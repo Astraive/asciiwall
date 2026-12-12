@@ -37,13 +37,13 @@ impl Native {
         input: IvpInput,
         limits: &VideoDecodeLimits,
         cancel: &CancellationToken,
-        launch: impl FnOnce(&Snapshot, usize) -> Result<Worker, Error>,
+        launch: impl FnOnce(&Snapshot, usize, &CancellationToken) -> Result<Worker, Error>,
     ) -> Result<Self, Error> {
         check_cancel(cancel)?;
         let cap = worker_bytes(limits)?;
         let permit = limits.decode.resources.try_reserve_memory(cap)?;
         let memory_limit = usize::try_from(cap - CONTROL_BYTES).map_err(|_| Error::SizeOverflow)?;
-        let mut worker = launch(&input.snapshot, memory_limit)?;
+        let mut worker = launch(&input.snapshot, memory_limit, cancel)?;
         let mut init = [0; INIT_LEN];
         init[..4].copy_from_slice(b"AV01");
         init[4..8].copy_from_slice(&limits.decode.max_width.to_le_bytes());
