@@ -87,18 +87,47 @@ The deterministic fixture uses a source-generated synthetic font, repertoire `BA
 
 **Historical v1 benchmark only:** the timing and working-set tables below were recorded before the v2 coordinate correction and are not measurements of the current implementation. Current v2 performance and memory acceptance remain unverified.
 
-For a future v2 run, preserve the complete output of each ignored benchmark, together with `rustc -Vv`, the exact git commit, Windows version/build, CPU model, available RAM, power mode, target and build profile, and competing workload. The harness records OS/architecture, algorithm, debug assertions, seed, simulation rate and duration; the timing run also prints descriptor limits. Capture any unrecorded machine details alongside the results rather than inferring them. On Windows, after choosing an idle measurement window, these PowerShell commands capture raw output (the two benchmark runs are separate and can take substantial CPU time):
+For a future v2 run, preserve the complete output of each ignored benchmark, together with `rustc -Vv`, the exact git commit, Windows version/build, CPU model, available RAM, power mode, target and build profile, and competing workload. The harness records OS/architecture, algorithm, debug assertions, seed, simulation rate and duration; the timing run also prints descriptor limits. Capture any unrecorded machine details, relevant Cargo configuration and environment overrides alongside the results rather than inferring them. On Windows, choose an idle measurement window and do not edit the checkout or its build inputs during the run. From the repository root, this PowerShell 7 procedure creates a fresh output directory outside the checkout, rejects tracked changes, untracked files and ignored files under source/build-configuration paths, and checks each native command. Both benchmark runs can take substantial CPU time. A `COMPLETE.txt` marker means only that the commands and checkout checks succeeded; inspect the output and independently review the evidence before acceptance.
 
 ```powershell
-git rev-parse HEAD | Out-File noise-environment.txt
-rustc +1.100.0 -Vv | Out-File noise-environment.txt -Append
-Get-ComputerInfo | Select-Object WindowsProductName, WindowsVersion, OsBuildNumber, CsProcessors, CsTotalPhysicalMemory | Format-List | Out-File noise-environment.txt -Append
-powercfg /getactivescheme | Out-File noise-environment.txt -Append
-cargo +1.100.0 test --release --offline --locked --target x86_64-pc-windows-msvc -p ascii-scene --test noise_field benchmark_noise_field_27_sixty_second_timelines -- --exact --ignored --nocapture *> noise-timings.txt
-cargo +1.100.0 test --release --offline --locked --target x86_64-pc-windows-msvc -p ascii-scene --test noise_field benchmark_noise_field_process_working_set_27_sixty_second_timelines -- --exact --ignored --nocapture *> noise-working-set.txt
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$out = Join-Path ([IO.Path]::GetTempPath()) ("scn005-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $out | Out-Null
+Write-Host "Evidence directory: $out"
+function Assert-CleanCheckout {
+    $status = @(git status --porcelain=v1 --untracked-files=all)
+    if ($LASTEXITCODE -ne 0) { throw 'git status failed' }
+    if ($status.Count -ne 0) { throw 'Checkout has tracked changes or untracked files' }
+    $ignoredInputs = @(git ls-files --others --ignored --exclude-standard -- crates .cargo)
+    if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
+    if ($ignoredInputs.Count -ne 0) { throw 'Ignored files exist under crates/ or .cargo/' }
+}
+Assert-CleanCheckout
+$head = git rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0) { throw 'git rev-parse failed' }
+$head | Out-File (Join-Path $out 'noise-environment.txt')
+rustc +1.100.0 -Vv *>> (Join-Path $out 'noise-environment.txt')
+if ($LASTEXITCODE -ne 0) { throw 'rustc failed' }
+Get-ComputerInfo | Select-Object WindowsProductName, WindowsVersion, OsBuildNumber, CsProcessors, CsTotalPhysicalMemory | Format-List | Out-File (Join-Path $out 'noise-environment.txt') -Append
+powercfg /getactivescheme *>> (Join-Path $out 'noise-environment.txt')
+if ($LASTEXITCODE -ne 0) { throw 'powercfg failed' }
+Assert-CleanCheckout
+cargo +1.100.0 test --release --offline --locked --target x86_64-pc-windows-msvc -p ascii-scene --test noise_field benchmark_noise_field_27_sixty_second_timelines -- --exact --ignored --nocapture *> (Join-Path $out 'noise-timings.txt')
+if ($LASTEXITCODE -ne 0) { throw 'Timing benchmark failed; output is incomplete' }
+Assert-CleanCheckout
+cargo +1.100.0 test --release --offline --locked --target x86_64-pc-windows-msvc -p ascii-scene --test noise_field benchmark_noise_field_process_working_set_27_sixty_second_timelines -- --exact --ignored --nocapture *> (Join-Path $out 'noise-working-set.txt')
+if ($LASTEXITCODE -ne 0) { throw 'Working-set benchmark failed; output is incomplete' }
+Assert-CleanCheckout
+$endHead = git rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Final git rev-parse failed' }
+if ($endHead -ne $head) { throw 'HEAD changed during measurement' }
+"Both commands and checkout checks succeeded for $head; evidence review is still required." | Out-File (Join-Path $out 'COMPLETE.txt')
 ```
 
 The timing output includes one `timing_sample,preset,columns,rows,fps,frame,elapsed_ns` record per advance in original frame order and summaries using sorted index `floor((n-1)*p/100)`. Each case uses exactly 60 simulated seconds, not a real-time 60-second run, at a fixed 60 Hz simulation rate. Timing excludes initial setup and measures `advance`, not native presentation; static terrain measures its no-op advances, not initial rendering. The reported requested state is the runtime's logical resource estimate, not a measured allocation peak. The separate Windows run records `working_set_sample,preset,columns,rows,fps,simulated_second,bytes` at setup and each simulated second; its maximum is a sampled process-wide working set, not a scene-only allocation or true physical high-water mark. Samples and test-harness allocations affect that process measurement, and sequential cases may retain earlier allocations. Neither run establishes native visual or performance support. Results remain unmeasured for v2 until captured and reviewed.
+
+The checkout checks cannot detect changes made and reverted between checks, or changes to external toolchains, Cargo configuration, dependencies or environment; keep those inputs stable and record them separately. A scene-attributable allocation peak requires additional instrumentation that tracks the actual live allocations owned by the scene, including transient allocations and the measurement boundary from setup through the full timeline, with an explicit policy for shared allocations and allocator overhead. Neither the logical estimate nor the sampled process-wide working set supplies that measurement.
 
 The opt-in ignored harness command was `cargo +1.100.0 test --release --offline --locked --target x86_64-pc-windows-msvc -p ascii-scene --test noise_field benchmark_noise_field_27_sixty_second_timelines -- --exact --ignored --nocapture`. It completed all 27 cases in 63.55 seconds on Windows 11 build 26300, Intel Core i7-13650HX, x86_64-pc-windows-msvc, rustc 1.100.0. Each case supplied exactly 60 seconds of simulation at the requested presentation FPS. Timings are p50/p95/p99 nanoseconds around `SceneRuntime::advance`; state is the checked logical requested allocation estimate, not measured physical peak memory, allocator overhead, or RSS. This is CPU-only generator/runtime evidence, not a native-renderer or presentation measurement. The run occurred immediately before removing a needless `&preset` borrow for Clippy; that single lint fix is semantically identical and did not alter benchmark behavior.
 
