@@ -1469,6 +1469,34 @@ fn disabling_flashes_replaces_only_glitch_transition_requests() {
 }
 
 #[test]
+fn disallowed_value_rejects_forbidden_fallback_regardless_of_request() {
+    let registry = effects_registry();
+    let setting_key = key("transition.in");
+    let mut constraints = Constraints::default();
+    constraints.set(
+        setting_key.clone(),
+        EffectiveConstraint::DisallowValue {
+            value: SettingValue::text("glitch"),
+            fallback: SettingValue::text("glitch"),
+            reason: ConstraintReason::AccessibilityPolicy,
+        },
+    );
+
+    for request in ["glitch", "cascade"] {
+        let mut layers = SettingLayers::default();
+        layers.set(
+            SettingSource::Package,
+            setting_key.clone(),
+            SettingValue::text(request),
+        );
+        assert_eq!(
+            resolve_settings(&registry, &layers, &constraints).unwrap_err(),
+            ResolveError::InvalidConstraint(setting_key.clone()),
+            "{request}"
+        );
+    }
+}
+#[test]
 fn assignment_snapshot_composes_over_distinct_package_value_and_reset_reveals_it() {
     let directory = TestDirectory::new();
     let registry = effects_registry();
