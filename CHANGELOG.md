@@ -116,6 +116,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Reject package manifest assets whose MIME type or path extension falls outside the explicit v1 data, image, video, font, and ASCII-clip allowlist, including executable native/Wasm/script declarations even when inventory hashes and sizes match; this is metadata policy, not byte-content validation (`[SEC-007]`).
 
 
+- Preserve clap help and argument parsing before Windows offline path checks, while retaining UNC rejection for conversion paths ([CLI-001]).
 - Apply time scale once to Matrix Rain and budget exact exports by column updates and actual render passes rather than charging a full live refresh for every offline step ([SCN-002]).
 
 - [COR-003] Preserve a security or forced assignment stop and its detach acknowledgement when later stop requests arrive.

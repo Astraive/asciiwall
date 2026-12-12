@@ -737,6 +737,46 @@ fn unavailable_configuration_is_explicit() {
 
 #[cfg(windows)]
 #[test]
+fn offline_help_and_argument_terminator_follow_clap_semantics() {
+    for args in [
+        vec![
+            "--offline",
+            "--help",
+            "--config",
+            r"\\offline.invalid\share\settings.toml",
+        ],
+        vec![
+            "--offline",
+            "convert",
+            "--charset",
+            r"\\offline.invalid\share\not-a-path",
+            "--help",
+        ],
+    ] {
+        let output = run(&args);
+        assert_eq!(status(&output), 0, "args: {args:?}");
+        assert!(String::from_utf8(output.stdout).unwrap().contains("Usage:"));
+        assert!(output.stderr.is_empty());
+    }
+
+    // After the terminator, --offline is the image operand, not the global flag.
+    // A UNC-looking charset is not a filesystem path.
+    let output = run([
+        "convert",
+        "--charset",
+        r"\\offline.invalid\share\not-a-path",
+        "--output",
+        "-",
+        "--",
+        "--offline",
+    ]);
+    assert_eq!(status(&output), 3);
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8(output.stderr).unwrap().contains("charset"));
+}
+
+#[cfg(windows)]
+#[test]
 fn offline_unc_paths_are_rejected_before_destination_metadata() {
     let dir = offline_test_tempdir();
     let existing_output = dir.path().join("existing output.txt");
@@ -792,11 +832,11 @@ fn offline_unc_paths_are_rejected_before_destination_metadata() {
         OsStr::new("--output"),
         OsStr::new("//offline.invalid/share/output.txt"),
     ]));
-    // The raw-argv veto also runs before Clap rejects an empty positional value.
+    // The parsed output path is rejected before any destination access.
     assert_rejected(run([
         OsStr::new("--offline"),
         OsStr::new("convert"),
-        OsStr::new(""),
+        OsStr::new("missing source.png"),
         OsStr::new("--output=//offline.invalid/share/output.txt"),
     ]));
     assert_eq!(fs::read(existing_output).unwrap(), b"preserve this output");

@@ -86,20 +86,6 @@ fn run_with_cancellation_to(
         .take_while(|arg| arg.as_os_str() != OsStr::new("--"))
         .any(|arg| arg.as_os_str() == OsStr::new("--json"));
     let command = parse_error_command(&args);
-    #[cfg(windows)]
-    if args.iter().skip(1).any(|argument| {
-        argument.as_os_str() == OsStr::new("--offline")
-            && args.iter().skip(1).any(|argument| {
-                let argument = argument.as_os_str();
-                let value = argument
-                    .to_str()
-                    .and_then(|argument| argument.split_once('='))
-                    .map_or(argument, |(_, value)| OsStr::new(value));
-                is_unc_path(Path::new(value))
-            })
-    }) {
-        return report_error(&offline_path_error(), json_requested, command, stdout);
-    }
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(error)
