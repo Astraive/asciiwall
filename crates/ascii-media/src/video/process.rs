@@ -839,8 +839,11 @@ fn worker_pipe(app_container: &AppContainer) -> Result<(OwnedHandle, u128), Erro
     Ok((pipe, nonce))
 }
 
+// This broker is full-trust while the client is an AppContainer. The `LOCAL\` form can be
+// translated to the client's package namespace and was observed as ERROR_FILE_NOT_FOUND;
+// use the host pipe namespace and constrain it with the package/logon SIDs and peer-PID check.
 fn pipe_name(nonce: u128) -> Vec<u16> {
-    format!(r"\\.\pipe\LOCAL\asciiwall-video-{nonce:032x}").encode_utf16().chain([0]).collect()
+    format!(r"\\.\pipe\asciiwall-video-{nonce:032x}").encode_utf16().chain([0]).collect()
 }
 
 pub(super) fn connect_to_parent(nonce: u128, expected_parent: u32) -> Result<File, Error> {

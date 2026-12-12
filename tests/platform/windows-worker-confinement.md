@@ -1,6 +1,6 @@
 # Windows restricted media-worker evidence
 
-This is a native, ignored test recipe, not evidence that Windows confinement has passed. The worker launch requests an AppContainer with zero capabilities, a private package-SID named-pipe ACL, child-process denial, and the existing bounded Job Object. No unrestricted fallback is permitted. Read [SEC-002's restriction decision](../../docs/security/untrusted-media-and-packages.md#platform-restriction-plan) and the VID-001 Windows FFmpeg build recipe in [dependency selection](../../docs/tech-stack/dependency-selection-and-version-policy.md#vid-001-windows-ffmpeg-source-build) first.
+This is a native, ignored test recipe, not evidence that Windows confinement has passed. The worker launch requests an AppContainer with zero capabilities, a broker pipe ACL for the current logon SID and exact AppContainer SID, child-process denial, and the existing bounded Job Object. Parent-side peer-PID verification occurs before any shared handles or media data are sent. No unrestricted fallback is permitted. Read [SEC-002's restriction decision](../../docs/security/untrusted-media-and-packages.md#platform-restriction-plan) and the VID-001 Windows FFmpeg build recipe in [dependency selection](../../docs/tech-stack/dependency-selection-and-version-policy.md#vid-001-windows-ffmpeg-source-build) first.
 
 ## Prerequisites
 
@@ -10,6 +10,8 @@ This is a native, ignored test recipe, not evidence that Windows confinement has
 - The test executable's directory must be included in `RuntimeDirectories`. The staging script adds a non-inheriting `Traverse` ACE for `ALL APPLICATION PACKAGES` on each runtime directory and non-inheriting `ReadAndExecute` ACEs only on the named worker, three pinned DLLs, and optional test executable. These runtime binaries are readable by all AppContainer packages (the ACL is not profile-specific); no user-media path is granted, and PATH is unchanged.
 
 The Unicode environment block is explicit and minimal: it contains the current user's `LOCALAPPDATA` (required for AppContainer profile resolution) and the Windows directory as `SystemRoot`; the test-only worker probe adds its single nonce/PID marker. No other parent variables (including `PATH`) are inherited. If either required value cannot be queried within the fixed buffer, launch fails closed.
+
+The full-trust broker and AppContainer worker use the same unqualified host pipe name (`\\.\pipe\<nonce-name>`). The former `LOCAL\` name returned `ERROR_FILE_NOT_FOUND` from the AppContainer client; Windows documents `LOCAL\` for packaged-app pipes and full-trust cross-boundary IPC separately in [the pipe guidance](https://learn.microsoft.com/en-us/windows/apps/develop/communication/interprocess-communication#pipes). The DACL grants only the current logon SID and this worker's exact AppContainer SID—never `ALL APPLICATION PACKAGES` or `Everyone`. A same-logon process may reach the endpoint, but the parent authenticates the client PID before sending handles or media bytes; an unexpected client can at most cause startup denial, not read bootstrap secrets.
 
 Follow the build setup in the VID-001 recipe. Build the library unit-test and integration-test executables with the opt-in diagnostics feature:
 
