@@ -314,8 +314,8 @@ impl StructuralIdentity {
 
 /// Reusable bounded storage for structural shortlist ranking.
 ///
-/// The buffer retains at most `max_candidates` scored records (never more than 4096). A returned
-/// shortlist borrows this scratch and remains valid only until the next mutable scratch operation.
+/// A successful shortlist borrows up to `max_candidates` scored records. Successful calls reuse
+/// capacity within the supplied byte budget; a failed or cancelled call releases it.
 #[derive(Debug, Default)]
 pub struct StructuralScratch {
     candidates: Vec<StructuralCandidate>,
@@ -325,8 +325,8 @@ impl StructuralScratch {
     /// Returns the ranked candidates and semantic identity, or a typed error with no partial list.
     ///
     /// `budget.max_raster_bytes()` bounds retained shortlist scratch bytes and
-    /// `budget.max_work_units()` bounds scoring and heap operations. Results are ordered by score,
-    /// then font glyph index, Unicode scalar, and glyph-table position.
+    /// `budget.max_work_units()` bounds area integration, scoring, and heap operations. Results
+    /// are ordered by score, then font glyph index, Unicode scalar, and glyph-table position.
     pub fn shortlist<'a>(
         &'a mut self,
         descriptor: &StructuralDescriptor<'_>,
@@ -370,7 +370,7 @@ impl StructuralScratch {
                 candidates: &self.candidates,
             }),
             Err(error) => {
-                self.candidates.clear();
+                self.candidates = Vec::new();
                 Err(error)
             }
         }
@@ -438,7 +438,6 @@ impl StructuralScratch {
             )
             .ok_or(Error::SizeOverflow)?;
         if allocated_bytes > budget.max_raster_bytes() {
-            self.candidates = Vec::new();
             return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
         }
         if is_cancelled() {
@@ -1018,7 +1017,7 @@ fn structural_identity(
     StructuralIdentity(hash.finalize().into())
 }
 
-/// Verifies that cancellation clears ranked scratch before returning an error.
+/// Verifies descriptor limits and resource cleanup on failed shortlist jobs.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1144,26 +1143,65 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_clears_partial_ranked_scratch() {
+    fn failed_shortlists_release_scratch_and_allow_recovery() {
         let table = table();
         let descriptor = descriptor();
         let sampling_identity = sampling_identity(&table);
         let weights = StructuralWeights::new(1.0, 0.0, 0.0).expect("normalized weights");
         let options = ShortlistOptions::new(2, weights).expect("valid shortlist options");
+        let budget = Budget::new(1024, 1_000_000, 1_000_000);
         let mut scratch = StructuralScratch::default();
-        let mut polls = 0;
-        let result = scratch.shortlist_with_poll(
-            &descriptor,
-            &table,
-            sampling_identity,
-            options,
-            &Budget::new(1024, 1_000_000, 1_000_000),
-            || {
-                polls += 1;
-                polls == 8
-            },
+        let mut total_polls = 0;
+        let expected_identity = scratch
+            .shortlist_with_poll(&descriptor, &table, sampling_identity, options, &budget, || {
+                total_polls += 1;
+                false
+            })
+            .expect("uncancelled shortlist succeeds")
+            .identity();
+        assert!(scratch.candidates.capacity() >= 2);
+
+        // Reject with an already-populated buffer, not just an unallocated owner.
+        assert_eq!(
+            scratch
+                .shortlist_with_poll(
+                    &descriptor,
+                    &table,
+                    sampling_identity,
+                    options,
+                    &Budget::new(1024, 0, 1_000_000),
+                    || false,
+                )
+                .err(),
+            Some(Error::BudgetExceeded(BudgetKind::RasterBytes))
         );
-        assert_eq!(result.err(), Some(Error::Cancelled));
-        assert!(scratch.candidates.is_empty());
+        assert_eq!(scratch.candidates.capacity(), 0);
+
+        // The fifth poll occurs in the area-overlap gradient scan, and the last one
+        // occurs after ranking and heap sort, before any shortlist can be returned.
+        assert!(total_polls > 5);
+        for cancel_at in [5, total_polls] {
+            let mut polls = 0;
+            let result = scratch.shortlist_with_poll(
+                &descriptor,
+                &table,
+                sampling_identity,
+                options,
+                &budget,
+                || {
+                    polls += 1;
+                    polls == cancel_at
+                },
+            );
+            assert_eq!(result.err(), Some(Error::Cancelled));
+            assert_eq!(scratch.candidates.capacity(), 0);
+            let recovered = scratch
+                .shortlist_with_poll(&descriptor, &table, sampling_identity, options, &budget, || {
+                    false
+                })
+                .expect("same scratch recovers after a failed job");
+            assert_eq!(recovered.identity(), expected_identity);
+            assert_eq!(recovered.candidates().len(), 2);
+        }
     }
 }

@@ -26,9 +26,9 @@ Optional quality patches contain validated row-major per-cell linear-luminance s
 CNV-007 exposes `StructuralDescriptor::from_luminance` and `StructuralScratch::shortlist` for
 deterministic structural ranking over caller-owned quality-patch samples. The shortlist preserves
 the conversion's `SamplingIdentity`, bounds area-integration/feature/scoring work and retained
-scratch by the supplied budget, and clears partial candidates on cancellation. It area-integrates
-the already-sampled patch onto glyph-cell geometry without invoking the sampling pipeline again or
-allocating a second patch.
+scratch by the supplied budget, and releases shortlist scratch storage on errors or cancellation
+without publishing partial candidates. It area-integrates the already-sampled patch onto glyph-cell
+geometry without invoking the sampling pipeline again or allocating a second patch.
 
 `ascii_convert::preflight_sampling` returns the resolved grid, fit transform, and sampling identity
 before conversion, so a caller can include the identity in a prospective cache lookup. It shares

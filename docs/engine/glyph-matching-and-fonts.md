@@ -58,18 +58,52 @@ score(g) = w_pixel * mean_squared_error(P, R_g)
 First shortlist candidates by coverage and rough orientation; then evaluate the detailed score. Solve or choose foreground/background before comparing candidates consistently. Weights are normalized and benchmarked, not arbitrary magic quality constants. Per-channel least-squares color fitting is a later quality option, with clamping and degenerate-mask handling.
 
 CNV-007 implements bounded structural patch description and deterministic shortlisting. A
-`StructuralDescriptor` borrows an already-sampled row-major linear-luminance patch and
-area-integrates its samples onto glyph-cell pixels using checked overlap geometry, without a second
-sampling pass or patch copy. It derives foreground/background-normalized coverage, X/Y total
-variation, and four-bin edge orientation.
-`StructuralScratch` ranks at most 4096 candidates, ordered by weighted score, glyph index, Unicode
-scalar, and table position. Candidate count and weights are validated; retained scratch and work are
-budgeted, cancellation yields no partial result, and the semantic identity includes sampling,
-glyph-table, descriptor, weight, and shortlist inputs. This is a shortlist API, not detailed pixel
-reconstruction or color fitting.
+`StructuralDescriptor` borrows an already-sampled row-major linear-luminance patch. It converts
+each sample `L` to foreground coverage `clamp((L - B) / (F - B), 0, 1)`; equal foreground and
+background luminances are rejected. Shortlisting integrates that coverage over the glyph-cell
+pixels by area overlap, without a second source-sampling pass or a patch copy. Both patch and
+glyph descriptors use mean coverage, clamped X/Y total variation averaged over rows/columns,
+and the same zero-padded central-difference orientation bins. Each feature is in `[0, 1]`: the
+four edge bins are fractions of total gradient energy, and all four are zero if there is no
+edge energy. A constant nonblank patch can still have energy at the cell boundary.
 
-The structural semantic descriptor version is 3; its identity distinguishes area-integrated patch
-features from the earlier nearest-center projection.
+`StructuralScratch` uses absolute coverage difference for tone, half the L1 distance between
+the two variation components for shape, and half the L1 distance between the four bins for edge.
+Each distance and the weighted score are in `[0, 1]`. Weights must individually be in `[0, 1]`
+and sum to one within `1e-9`; the matcher divides by their sum. The candidate count is in
+`1..=min(4096, glyph_count)`. Ties are ordered by glyph index, Unicode scalar, then table position.
+Successful calls reuse budgeted capacity; errors and cancellation release that storage and
+return no partial list. This API is for shortlisting, not detailed reconstruction or color fitting.
+
+The structural semantic descriptor version is 3; its identity distinguishes area-integrated
+patch features from the earlier nearest-center projection. The identity covers the sampling key,
+source patch dimensions, glyph mask-table fingerprint, normalized candidate controls,
+foreground/background luminances, and native and glyph-cell feature values. It identifies the
+shortlist, not raw patch content for a later reconstruction cache.
+
+### Shortlist fixture provenance
+
+The public consumer regression `sampled_quality_patches_drive_a_one_candidate_shortlist_in_cell_order`
+uses two synthetic equal-density cells from CNV-003's retained quality patches, not a desktop
+capture or a handoff fabricated from the expected glyph. Its 16×12 row-major Gray8 raster is
+zero except for pixels at `y=6, x=1..=6` and `x=12, y=3..=8` set to 255 (zero-based coordinates).
+The raster SHA-256 is `094c294858e748b05cf699301f9bcf2bb3b8f00795ad9d702c6244a7f711e350`.
+[`equal_area_orientation_font`](../../crates/ascii-convert/tests/support/synthetic_font.rs)
+generates a rights-cleared font from 500×250 (`A`) and 250×500 (`B`) rectangular outlines;
+the 452-byte font SHA-256 is `bdbd23704a0ace076b0ca5e1d2ebb9586e76dd12f95ff5a81710f293a4ce1458`.
+The test checks both hashes and expects the candidates `A`, `B` in cell order. It uses
+`fontdue 0.9.3` (`hashbrown`, default features disabled), `ttf-parser 0.21.1` and `sha2 0.10.9`
+as pinned by the converter, with no extra crate features. The fixture settings below are
+compact, key-sorted UTF-8 JSON (no final newline), SHA-256
+`0d575acc79c3eec7d3eb1068e39622b65f7f77030340ffaf826d7d380287b626`:
+
+```json
+{"background":0,"budget":[1000000,2000000,2000000],"candidate_count":1,"cell":[8,12],"filter":"box","fit":"contain","font_size":8,"foreground":1,"glyph_baseline":9,"patch":[8,12],"raster":[16,12],"raster_format":"gray8-srgb-linear-opaque-top-down","repertoire":"BA","surface":[16,12],"weights":[0,0,1]}
+```
+
+Use `cargo test --locked -p ascii-convert --test structural_matcher` for the integration suite.
+The `shortlist` and `descriptor_limits` test filters select the orientation and limit regressions.
+The library unit suite also exercises deterministic mid-operation cancellation and scratch recovery.
 
 ## Temporal stabilization
 
