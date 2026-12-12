@@ -13,7 +13,7 @@ use ascii_config::{
     EffectiveConstraint, InvalidationClass, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, Registry,
     ResolveError, SemanticValidator, SettingChange, SettingDescriptor, SettingKey, SettingLayers,
     SettingPhase, SettingScope, SettingSource, SettingType, SettingValue, SettingsController,
-    TypeViolation, resolve_settings,
+    TypeViolation, effects_descriptors, effects_policy_constraints, resolve_settings,
 };
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -1181,4 +1181,479 @@ fn oversized_registered_string_is_rejected_without_publishing_snapshot() {
     assert_eq!(controller.snapshot().unwrap().as_ref(), before.as_ref());
     assert_eq!(changes, original_changes);
     assert_eq!(fs::read(path).unwrap().as_slice(), &original[..]);
+}
+#[test]
+fn every_effect_setting_persists_reopens_resets_and_rejects_stale_revisions() {
+    for (name, default, requested) in effects_cases() {
+        let directory = TestDirectory::new();
+        let path = directory.config();
+        let setting_key = key(name);
+        let registry = effects_registry();
+        let controller = SettingsController::open(&path, registry.clone()).unwrap();
+
+        let written = controller
+            .apply_batch(
+                0,
+                &[(setting_key.clone(), SettingChange::Set(requested.clone()))],
+            )
+            .unwrap();
+        assert_eq!(written.revision(), 1, "{name}");
+        let resolved = written.effective().get_str(name).unwrap();
+        assert_eq!(resolved.requested(), &requested, "{name}");
+        assert_eq!(resolved.effective(), &requested, "{name}");
+        assert_eq!(resolved.source(), Some(SettingSource::Assignment), "{name}");
+
+        let mut layered = SettingLayers::default();
+        layered.set(SettingSource::Package, setting_key.clone(), default.clone());
+        layered.set(
+            SettingSource::Assignment,
+            setting_key.clone(),
+            requested.clone(),
+        );
+        let before_reset = resolve_settings(&registry, &layered, &Constraints::default()).unwrap();
+        let before_reset = before_reset.get(&setting_key).unwrap();
+        assert_eq!(before_reset.requested(), &requested, "{name}");
+        assert_eq!(before_reset.effective(), &requested, "{name}");
+        assert_eq!(before_reset.source(), Some(SettingSource::Assignment), "{name}");
+
+        assert!(matches!(
+            controller.apply_batch(
+                0,
+                &[(setting_key.clone(), SettingChange::Set(default.clone()))],
+            ),
+            Err(ConfigError::Conflict {
+                expected: 0,
+                current: 1
+            })
+        ));
+        assert_eq!(controller.snapshot().unwrap().as_ref(), written.as_ref(), "{name}");
+        drop(controller);
+
+        let reopened = SettingsController::open(&path, registry.clone()).unwrap();
+        let persisted = reopened.snapshot().unwrap();
+        assert_eq!(persisted.revision(), 1, "{name}");
+        assert_eq!(persisted.overrides().get(&setting_key), Some(&requested), "{name}");
+        let persisted_value = persisted.effective().get_str(name).unwrap();
+        assert_eq!(persisted_value.requested(), &requested, "{name}");
+        assert_eq!(
+            persisted_value.source(),
+            Some(SettingSource::Assignment),
+            "{name}"
+        );
+        let reset = reopened
+            .apply_batch(1, &[(setting_key.clone(), SettingChange::Reset)])
+            .unwrap();
+        assert_eq!(reset.revision(), 2, "{name}");
+        assert!(!reset.overrides().contains_key(&setting_key), "{name}");
+        let reset_value = reset.effective().get_str(name).unwrap();
+        assert_eq!(reset_value.requested(), &default, "{name}");
+        assert_eq!(reset_value.effective(), &default, "{name}");
+        assert_eq!(reset_value.source(), None, "{name}");
+
+        let mut package_only = SettingLayers::default();
+        package_only.set(SettingSource::Package, setting_key.clone(), default.clone());
+        let after_reset =
+            resolve_settings(&registry, &package_only, &Constraints::default()).unwrap();
+        let after_reset = after_reset.get(&setting_key).unwrap();
+        assert_eq!(after_reset.requested(), &default, "{name}");
+        assert_eq!(after_reset.effective(), &default, "{name}");
+        assert_eq!(after_reset.source(), Some(SettingSource::Package), "{name}");
+        drop(reopened);
+
+        let reset_reopened = SettingsController::open(&path, registry).unwrap();
+        let reset_persisted = reset_reopened.snapshot().unwrap();
+        assert_eq!(reset_persisted.revision(), 2, "{name}");
+        assert!(!reset_persisted.overrides().contains_key(&setting_key), "{name}");
+        let reset_value = reset_persisted.effective().get_str(name).unwrap();
+        assert_eq!(reset_value.requested(), &default, "{name}");
+        assert_eq!(reset_value.source(), None, "{name}");
+    }
+}
+
+#[test]
+fn effects_invalid_mixed_batch_preserves_existing_file() {
+    let directory = TestDirectory::new();
+    let path = directory.config();
+    let registry = effects_registry();
+    let controller = SettingsController::open(&path, registry.clone()).unwrap();
+    let seeded = controller
+        .apply_batch(
+            0,
+            &[(
+                key("effects.scanlines.enabled"),
+                SettingChange::Set(SettingValue::Boolean(true)),
+            )],
+        )
+        .unwrap();
+    let original_bytes = fs::read(&path).unwrap();
+    let changes = [
+        (
+            key("effects.glitch.enabled"),
+            SettingChange::Set(SettingValue::Boolean(true)),
+        ),
+        (
+            key("effects.trails.decay"),
+            SettingChange::Set(SettingValue::Number(1.0)),
+        ),
+    ];
+
+    assert!(matches!(
+        controller.apply_batch(seeded.revision(), &changes),
+        Err(ConfigError::InvalidPersistentValue {
+            key: invalid_key,
+            violation: TypeViolation::OutOfRange,
+        }) if invalid_key == key("effects.trails.decay")
+    ));
+    let unchanged = controller.snapshot().unwrap();
+    assert_eq!(unchanged.as_ref(), seeded.as_ref());
+    assert!(unchanged.overrides().contains_key(&key("effects.scanlines.enabled")));
+    assert!(!unchanged.overrides().contains_key(&key("effects.glitch.enabled")));
+    assert_eq!(fs::read(&path).unwrap().as_slice(), original_bytes.as_slice());
+    drop(controller);
+
+    let reopened = SettingsController::open(&path, registry).unwrap();
+    assert_eq!(reopened.snapshot().unwrap().as_ref(), seeded.as_ref());
+    assert_eq!(fs::read(&path).unwrap().as_slice(), original_bytes.as_slice());
+}
+
+#[test]
+fn synthetic_v1_migration_preserves_every_effect_override_and_absence() {
+    for (name, _, requested) in effects_cases() {
+        let directory = TestDirectory::new();
+        let path = directory.config();
+        let legacy = format!(
+            "schema_version = 1\nrevision = 8\nsettings = {{ {name:?} = {} }}\n",
+            legacy_scalar(&requested)
+        );
+        fs::write(&path, legacy.as_bytes()).unwrap();
+
+        let migrated = SettingsController::open(&path, effects_registry()).unwrap();
+        let snapshot = migrated.snapshot().unwrap();
+        assert_eq!(snapshot.revision(), 9, "{name}");
+        assert_eq!(
+            fs::read(path.with_file_name("settings.toml.bak"))
+                .unwrap()
+                .as_slice(),
+            legacy.as_bytes()
+        );
+        assert_eq!(snapshot.overrides().get(&key(name)), Some(&requested), "{name}");
+        let resolved = snapshot.effective().get_str(name).unwrap();
+        assert_eq!(resolved.requested(), &requested, "{name}");
+        assert_eq!(resolved.source(), Some(SettingSource::Assignment), "{name}");
+    }
+
+    let directory = TestDirectory::new();
+    let path = directory.config();
+    let legacy = b"schema_version = 1\nrevision = 3\nsettings = {}\n";
+    fs::write(&path, legacy).unwrap();
+    let migrated = SettingsController::open(&path, effects_registry()).unwrap();
+    let snapshot = migrated.snapshot().unwrap();
+    assert_eq!(snapshot.revision(), 4);
+    assert!(snapshot.overrides().is_empty());
+    for (name, default, _) in effects_cases() {
+        let resolved = snapshot.effective().get_str(name).unwrap();
+        assert_eq!(resolved.requested(), &default, "{name}");
+        assert_eq!(resolved.effective(), &default, "{name}");
+        assert_eq!(resolved.source(), None, "{name}");
+    }
+}
+
+#[test]
+fn package_effect_requests_keep_provenance_through_capability_and_motion_fallbacks() {
+    let registry = effects_registry();
+    let cases = effects_cases();
+    let mut layers = SettingLayers::default();
+    for (name, _, requested) in &cases {
+        layers.set(
+            SettingSource::Package,
+            key(name),
+            requested.clone(),
+        );
+    }
+
+    let unconstrained = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+    let constrained = resolve_settings(
+        &registry,
+        &layers,
+        &effects_policy_constraints(false, true, false),
+    )
+    .unwrap();
+    for (name, _, requested) in cases {
+        let plain = unconstrained.get_str(name).unwrap();
+        assert_eq!(plain.requested(), &requested, "{name}");
+        assert_eq!(plain.effective(), &requested, "{name}");
+        assert_eq!(plain.source(), Some(SettingSource::Package), "{name}");
+        assert_eq!(plain.constraint_reason(), None, "{name}");
+
+        let (effective, reason) = match name {
+            "effects.bloom.enabled" => (
+                SettingValue::Boolean(false),
+                Some(ConstraintReason::CapabilityUnavailable),
+            ),
+            "effects.glitch.enabled" => (
+                SettingValue::Boolean(false),
+                Some(ConstraintReason::AccessibilityPolicy),
+            ),
+            "transition.in" | "transition.out" => (
+                SettingValue::text("none"),
+                Some(ConstraintReason::AccessibilityPolicy),
+            ),
+            "transition.duration-ms" => (
+                SettingValue::Integer(0),
+                Some(ConstraintReason::AccessibilityPolicy),
+            ),
+            "transition.on-resume" => (
+                SettingValue::Boolean(false),
+                Some(ConstraintReason::AccessibilityPolicy),
+            ),
+            _ => (requested.clone(), None),
+        };
+        let policy_resolved = constrained.get_str(name).unwrap();
+        assert_eq!(policy_resolved.requested(), &requested, "{name}");
+        assert_eq!(policy_resolved.effective(), &effective, "{name}");
+        assert_eq!(policy_resolved.source(), Some(SettingSource::Package), "{name}");
+        assert_eq!(policy_resolved.constraint_reason(), reason, "{name}");
+    }
+}
+
+#[test]
+fn disabling_flashes_replaces_only_glitch_transition_requests() {
+    let registry = effects_registry();
+    for (incoming, outgoing, effective_in, effective_out, reason_in, reason_out) in [
+        (
+            "glitch",
+            "radial",
+            "fade",
+            "radial",
+            Some(ConstraintReason::AccessibilityPolicy),
+            None,
+        ),
+        (
+            "cascade",
+            "glitch",
+            "cascade",
+            "fade",
+            None,
+            Some(ConstraintReason::AccessibilityPolicy),
+        ),
+    ] {
+        let mut layers = SettingLayers::default();
+        layers.set(
+            SettingSource::Package,
+            key("transition.in"),
+            SettingValue::text(incoming),
+        );
+        layers.set(
+            SettingSource::Package,
+            key("transition.out"),
+            SettingValue::text(outgoing),
+        );
+        let settings = resolve_settings(
+            &registry,
+            &layers,
+            &effects_policy_constraints(true, false, true),
+        )
+        .unwrap();
+
+        for (setting, requested, effective, reason) in [
+            ("transition.in", incoming, effective_in, reason_in),
+            ("transition.out", outgoing, effective_out, reason_out),
+        ] {
+            let resolved = settings.get_str(setting).unwrap();
+            assert_eq!(resolved.requested(), &SettingValue::text(requested), "{setting}");
+            assert_eq!(resolved.effective(), &SettingValue::text(effective), "{setting}");
+            assert_eq!(resolved.source(), Some(SettingSource::Package), "{setting}");
+            assert_eq!(resolved.constraint_reason(), reason, "{setting}");
+        }
+    }
+}
+
+#[test]
+fn disallowed_value_rejects_forbidden_fallback_regardless_of_request() {
+    let registry = effects_registry();
+    let setting_key = key("transition.in");
+    let mut constraints = Constraints::default();
+    constraints.set(
+        setting_key.clone(),
+        EffectiveConstraint::DisallowValue {
+            value: SettingValue::text("glitch"),
+            fallback: SettingValue::text("glitch"),
+            reason: ConstraintReason::AccessibilityPolicy,
+        },
+    );
+
+    for request in ["glitch", "cascade"] {
+        let mut layers = SettingLayers::default();
+        layers.set(
+            SettingSource::Package,
+            setting_key.clone(),
+            SettingValue::text(request),
+        );
+        assert_eq!(
+            resolve_settings(&registry, &layers, &constraints).unwrap_err(),
+            ResolveError::InvalidConstraint(setting_key.clone()),
+            "{request}"
+        );
+    }
+}
+#[test]
+fn assignment_snapshot_composes_over_distinct_package_value_and_reset_reveals_it() {
+    let directory = TestDirectory::new();
+    let registry = effects_registry();
+    let setting_key = key("transition.duration-ms");
+    let package_value = SettingValue::Integer(1800);
+    let controller = SettingsController::open(directory.config(), registry.clone()).unwrap();
+    let assigned = controller
+        .apply_batch(
+            0,
+            &[(
+                setting_key.clone(),
+                SettingChange::Set(SettingValue::Integer(1200)),
+            )],
+        )
+        .unwrap();
+
+    // The consumer composes controller-owned assignment overrides with the
+    // separately supplied package layer; SettingsController does not load packages.
+    let mut active_layers = SettingLayers::default();
+    active_layers.set(
+        SettingSource::Package,
+        setting_key.clone(),
+        package_value.clone(),
+    );
+    for (key, value) in assigned.overrides() {
+        active_layers.set(SettingSource::Assignment, key.clone(), value.clone());
+    }
+    let active = resolve_settings(&registry, &active_layers, &Constraints::default()).unwrap();
+    let active_value = active.get(&setting_key).unwrap();
+    assert_eq!(active_value.requested(), &SettingValue::Integer(1200));
+    assert_eq!(active_value.source(), Some(SettingSource::Assignment));
+
+    let reset = controller
+        .apply_batch(assigned.revision(), &[(setting_key.clone(), SettingChange::Reset)])
+        .unwrap();
+    let mut reset_layers = SettingLayers::default();
+    reset_layers.set(
+        SettingSource::Package,
+        setting_key.clone(),
+        package_value.clone(),
+    );
+    for (key, value) in reset.overrides() {
+        reset_layers.set(SettingSource::Assignment, key.clone(), value.clone());
+    }
+    let after_reset =
+        resolve_settings(&registry, &reset_layers, &Constraints::default()).unwrap();
+    let reset_value = after_reset.get(&setting_key).unwrap();
+    assert_eq!(reset_value.requested(), &package_value);
+    assert_eq!(reset_value.effective(), &package_value);
+    assert_eq!(reset_value.source(), Some(SettingSource::Package));
+    assert_eq!(
+        registry.get(&setting_key).unwrap().default(),
+        &SettingValue::Integer(350)
+    );
+}
+fn effects_registry() -> Arc<Registry> {
+    Arc::new(
+        Registry::new(effects_descriptors().expect("CFG-007 descriptors"))
+            .expect("valid CFG-007 registry"),
+    )
+}
+
+fn effects_cases() -> Vec<(&'static str, SettingValue, SettingValue)> {
+    vec![
+        (
+            "effects.glitch.enabled",
+            SettingValue::Boolean(false),
+            SettingValue::Boolean(true),
+        ),
+        (
+            "effects.glitch.strength",
+            SettingValue::Number(0.1),
+            SettingValue::Number(0.75),
+        ),
+        (
+            "effects.glitch.interval-ms",
+            SettingValue::Integer(3000),
+            SettingValue::Integer(250),
+        ),
+        (
+            "effects.scanlines.enabled",
+            SettingValue::Boolean(false),
+            SettingValue::Boolean(true),
+        ),
+        (
+            "effects.scanlines.strength",
+            SettingValue::Number(0.1),
+            SettingValue::Number(0.4),
+        ),
+        (
+            "effects.bloom.enabled",
+            SettingValue::Boolean(false),
+            SettingValue::Boolean(true),
+        ),
+        (
+            "effects.bloom.strength",
+            SettingValue::Number(0.2),
+            SettingValue::Number(1.25),
+        ),
+        (
+            "effects.trails.enabled",
+            SettingValue::Boolean(false),
+            SettingValue::Boolean(true),
+        ),
+        (
+            "effects.trails.decay",
+            SettingValue::Number(0.8),
+            SettingValue::Number(0.4),
+        ),
+        (
+            "effects.vignette",
+            SettingValue::Number(0.0),
+            SettingValue::Number(0.7),
+        ),
+        (
+            "effects.noise",
+            SettingValue::Number(0.0),
+            SettingValue::Number(0.2),
+        ),
+        (
+            "transition.in",
+            SettingValue::text("fade"),
+            SettingValue::text("cascade"),
+        ),
+        (
+            "transition.out",
+            SettingValue::text("fade"),
+            SettingValue::text("radial"),
+        ),
+        (
+            "transition.duration-ms",
+            SettingValue::Integer(350),
+            SettingValue::Integer(0),
+        ),
+        (
+            "transition.easing",
+            SettingValue::text("ease-in-out"),
+            SettingValue::text("linear"),
+        ),
+        (
+            "transition.direction",
+            SettingValue::text("left-to-right"),
+            SettingValue::text("bottom-to-top"),
+        ),
+        (
+            "transition.on-resume",
+            SettingValue::Boolean(false),
+            SettingValue::Boolean(true),
+        ),
+    ]
+}
+
+fn legacy_scalar(value: &SettingValue) -> String {
+    match value {
+        SettingValue::Boolean(value) => value.to_string(),
+        SettingValue::Integer(value) => value.to_string(),
+        SettingValue::Number(value) => format!("{value:?}"),
+        SettingValue::Text(value) => format!("{value:?}"),
+    }
 }

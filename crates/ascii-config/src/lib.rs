@@ -8,6 +8,7 @@
 //! validated immutable [`SettingsSnapshot`].
 #![deny(unsafe_code)]
 
+mod effects;
 mod controller;
 mod document;
 mod error;
@@ -25,6 +26,7 @@ mod windows_acl;
 mod property_tests;
 
 pub use controller::{ControllerStatus, SettingChange, SettingsController, SettingsSnapshot};
+pub use effects::{descriptors as effects_descriptors, policy_constraints as effects_policy_constraints};
 pub use document::{
     CURRENT_SCHEMA_VERSION, DocumentError, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, MAX_SETTING_ENTRIES,
 };

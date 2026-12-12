@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Added CFG-007's exact 17 portable effects and transition descriptors and resolver constraints that retain requested values while applying caller-supplied bloom capability and accessibility fallbacks. Flash suppression now replaces only requested `glitch` transitions with `fade` and retains request provenance. Added controller persistence/reopen/reset, synthetic v1 migration, atomic-invalid-batch rollback, stale-revision, package provenance, and distinct package/assignment composition regressions. Production registry, renderer, transition, and UI consumers remain unintegrated.
+
 - Added a bounded, read-only Windows desktop hierarchy probe in `ascii-platform`. The feasibility report records the failed clear-color attempt without promoting Windows support ([WND-001](tests/platform/host-probe.md)).
 - Defined the portable WPH-001 v1.2 capability, event, fallback and surface-lease contract with bounded reconciliation, canonical host health and generation-checked retirement. No production host or platform support claim is added.
 - Added generation-checked coordinate transforms, bounded event ordering, clock mapping, and stale-input policies to `ascii-core` ([COR-007](docs/architecture/event-model-and-coordinate-spaces.md)).
