@@ -15,7 +15,7 @@ use std::{
 use ascii_core::{CancellationToken, Error};
 use windows_sys::Win32::{
     Foundation::{
-        DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ,
+        DuplicateHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ,
         GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG},
@@ -570,7 +570,7 @@ mod tests {
     use std::{thread, time::Duration};
 
     use windows_sys::Win32::{
-        Foundation::CompareObjectHandles,
+        Foundation::{CompareObjectHandles, DUPLICATE_SAME_ACCESS},
         Security::SECURITY_ATTRIBUTES,
         System::{Pipes::PeekNamedPipe, Threading::{CREATE_SUSPENDED, STARTUPINFOW, TerminateProcess}},
     };
