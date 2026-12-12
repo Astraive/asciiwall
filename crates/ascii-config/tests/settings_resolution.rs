@@ -472,6 +472,37 @@ fn batch_validation_is_atomic_and_stale_revision_returns_current_revision() {
 }
 
 #[test]
+fn invalid_custom_glyph_batch_preserves_snapshot_and_disk() {
+    let directory = TestDirectory::new();
+    let path = directory.config();
+    let registry = Arc::new(Registry::new(ascii_config::grid_font_descriptors().unwrap()).unwrap());
+    let controller = SettingsController::open(&path, registry.clone()).unwrap();
+    let before = controller.snapshot().unwrap();
+    let changes = [
+        (key("grid.columns"), SettingChange::Set(SettingValue::Integer(300))),
+        (key("charset.custom"), SettingChange::Set(SettingValue::text("\n"))),
+    ];
+
+    assert!(matches!(
+        controller.apply_batch(before.revision(), &changes),
+        Err(ConfigError::Resolution(ResolveError::SemanticViolation { key: rejected, .. }))
+            if rejected == key("charset.custom")
+    ));
+    assert_eq!(controller.snapshot().unwrap().as_ref(), before.as_ref());
+    assert!(!path.exists());
+
+    let valid = [
+        (key("grid.columns"), SettingChange::Set(SettingValue::Integer(300))),
+        (key("charset.custom"), SettingChange::Set(SettingValue::text("#."))),
+    ];
+    let committed = controller.apply_batch(before.revision(), &valid).unwrap();
+    assert_eq!(committed.revision(), before.revision() + 1);
+    let reopened = SettingsController::open(&path, registry).unwrap().snapshot().unwrap();
+    assert_eq!(reopened.effective().get_str("charset.custom").unwrap().requested(), &SettingValue::text("#."));
+    assert_eq!(reopened.effective().get_str("grid.columns").unwrap().requested(), &SettingValue::Integer(300));
+}
+
+#[test]
 fn concurrent_same_revision_writes_commit_exactly_once() {
     let directory = TestDirectory::new();
     let controller = Arc::new(SettingsController::open(directory.config(), registry()).unwrap());
