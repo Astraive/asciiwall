@@ -10,8 +10,8 @@ use ascii_core::{
     MalformedReason,
 };
 use ascii_render::{
-    DeviceStatus, Error, PresentOutcome, RecoverableReason, RenderTarget, Renderer,
-    SHADER_REVISION, SkippedReason,
+    AtlasCache, AtlasSamplingMode, DeviceStatus, Error, PresentOutcome, RecoverableReason,
+    RenderTarget, Renderer, SHADER_REVISION, SkippedReason,
 };
 use sha2::{Digest, Sha256};
 
@@ -52,19 +52,24 @@ fn native_device() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
 }
 
 fn fixtures() -> (Arc<GlyphTable>, Budget, Arc<CancellationToken>) {
-    let font = synthetic_font::synthetic_font(false);
     let budget = Budget::new(32 * 1024 * 1024, 32 * 1024 * 1024, 20_000_000);
     let token = Arc::new(CancellationToken::new());
+    let table = synthetic_table(false, &budget, &token);
+    (table, budget, token)
+}
+
+fn synthetic_table(narrow_b: bool, budget: &Budget, token: &CancellationToken) -> Arc<GlyphTable> {
+    let font = synthetic_font::synthetic_font(narrow_b);
     let config = GlyphConfig::new(8.0, 8, 12, 9).unwrap();
     let repertoire = GlyphRepertoire::new(" AB").unwrap();
-    let table = build_glyph_table(&font, &repertoire, &config, &budget, &token)
+    let table = build_glyph_table(&font, &repertoire, &config, budget, token)
         .expect("pinned synthetic font builds");
     println!(
         "font_sha256={:x}; table_fingerprint={:02x?}; raster=8 cell=8x12 baseline=9 repertoire=space,A,B",
         Sha256::digest(&font),
         table.fingerprint()
     );
-    (Arc::new(table), budget, token)
+    Arc::new(table)
 }
 
 fn frame(
@@ -185,11 +190,22 @@ fn unorm(x: f32) -> u8 {
     (x.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
+fn pixel_candidates(value: f32, extent: usize) -> ([usize; 2], usize) {
+    let value = value.clamp(0.0, extent as f32 - 1.0e-6);
+    let lower = value.floor() as usize;
+    let rounded = value.round() as usize;
+    if rounded > 0 && rounded < extent && (value - rounded as f32).abs() < 1.0e-4 {
+        ([rounded - 1, rounded], 2)
+    } else {
+        ([lower, lower], 1)
+    }
+}
+
 // Reference includes quantization between the background and glyph passes in the sRGB target.
-fn reference_pixel(cell: AsciiCell, coverage: u8) -> [u8; 4] {
+fn reference_pixel(cell: AsciiCell, coverage: f32) -> [u8; 4] {
     let fg = cell.fg_srgba8();
     let bg = cell.bg_srgba8();
-    let fa = f32::from(fg[3]) / 255.0 * f32::from(coverage) / 255.0;
+    let fa = f32::from(fg[3]) / 255.0 * coverage;
     let ba = f32::from(bg[3]) / 255.0;
     let mut out = [0; 4];
     for c in 0..3 {
@@ -214,7 +230,7 @@ fn compare_golden(frame: &AsciiFrame, table: &GlyphTable, pixels: &[u8], stride:
             let index = (y / 12) * frame.size().columns() as usize + x / 8;
             let cell = frame.cells()[index];
             let coverage = table.glyphs()[cell.glyph() as usize].mask()[(y % 12) * 8 + x % 8];
-            let expected = reference_pixel(cell, coverage);
+            let expected = reference_pixel(cell, f32::from(coverage) / 255.0);
             let actual = &pixels[y * stride + x * 4..y * stride + x * 4 + 4];
             let delta = |channel: usize| f64::from(actual[channel].abs_diff(expected[channel]));
             let weighted =
@@ -310,6 +326,86 @@ fn pinned_golden_and_static_invalidation() {
     let stats = renderer.stats();
     assert_eq!(stats.atlas_textures, 1);
     println!("presenter_stats={stats:?}; presenter-owned full-resolution/effect targets=0");
+}
+
+fn pixel_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("native aspect-fit evidence target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter for proportional-fit pixel readback"]
+fn glyph_aspect_fit_preserves_background_and_updates_for_each_output() {
+    let (device, queue) = native_device();
+    let (table, budget, token) = fixtures();
+    let size = GridSize::new(1, 1);
+    let cell = AsciiCell::new(1, [255, 255, 255, 255], [16, 32, 64, 255]);
+    let frame = AsciiFrame::try_new(
+        size,
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+        vec![cell],
+        table.glyphs().len() as u32,
+        &budget,
+        &token,
+    )
+    .unwrap();
+    let mut renderer = Renderer::new(
+        device.clone(),
+        queue.clone(),
+        table,
+        budget,
+        token,
+        DeviceStatus::new(),
+    );
+    let natural = texture(&device, size);
+    renderer
+        .present(&frame, &RenderTarget::texture(&natural, 1, 1))
+        .unwrap();
+    let (natural_pixels, natural_stride) = read_pixels(&device, &queue, &natural);
+    let background = reference_pixel(cell, 0.0);
+    assert!(natural_pixels.as_chunks::<4>().0.contains(&[255; 4]));
+
+    for (identity, width, height, left, top) in [(2, 24, 12, 8, 0), (3, 8, 36, 0, 12)] {
+        let output = pixel_texture(&device, width, height);
+        let stretched = RenderTarget::texture(&output, identity, 1);
+        assert_eq!(
+            renderer.present(&frame, &stretched).unwrap(),
+            PresentOutcome::Presented { suboptimal: false }
+        );
+        let fitted = stretched.with_preserved_glyph_aspect();
+        assert_eq!(
+            renderer.present(&frame, &fitted).unwrap(),
+            PresentOutcome::Presented { suboptimal: false }
+        );
+        let (pixels, stride) = read_pixels(&device, &queue, &output);
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let expected = if (left..left + 8).contains(&x) && (top..top + 12).contains(&y) {
+                    let offset = (y - top) * natural_stride + (x - left) * 4;
+                    &natural_pixels[offset..offset + 4]
+                } else {
+                    &background
+                };
+                assert_eq!(
+                    &pixels[y * stride + x * 4..y * stride + x * 4 + 4],
+                    expected,
+                    "target {identity}, pixel {x},{y}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -460,8 +556,9 @@ fn narrow_atlas_budget_boundary_and_gpu_copy() {
     let frame = frame(&table, size, &budget, &token);
     let output = texture(&device, size);
     let target = RenderTarget::texture(&output, 1, 1);
-    let width = table.glyphs().len() as u64 * u64::from(table.cell_width());
-    let height = u64::from(table.cell_height());
+    let padding = 2u64;
+    let width = table.glyphs().len() as u64 * (u64::from(table.cell_width()) + padding);
+    let height = u64::from(table.cell_height()) + padding;
     let alignment = u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let staging_bytes = width.div_ceil(alignment) * alignment * height;
     let raster_bytes = width * height + staging_bytes;
@@ -524,6 +621,571 @@ fn narrow_atlas_budget_boundary_and_gpu_copy() {
     );
     let (pixels, stride) = read_pixels(&device, &queue, &output);
     compare_golden(&frame, &table, &pixels, stride);
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter for shared-atlas resource lifetime"]
+fn same_device_cache_reuses_fingerprints_and_rejects_generation_without_replacement() {
+    let (device, queue) = native_device();
+    let (table, budget, token) = fixtures();
+    let cache_bytes = table.glyphs().len() as u64
+        * u64::from(table.cell_width() + 2)
+        * u64::from(table.cell_height() + 2);
+    let cache = Arc::new(AtlasCache::new(device.clone(), queue.clone(), cache_bytes));
+    let size = GridSize::new(4, 4);
+    let original_frame = frame(&table, size, &budget, &token);
+    let first_texture = texture(&device, size);
+    let second_texture = texture(&device, size);
+    let first_target = RenderTarget::texture(&first_texture, 1, 1);
+    let second_target = RenderTarget::texture(&second_texture, 2, 1);
+
+    let mut first = Renderer::new_with_cache(
+        cache.clone(),
+        table.clone(),
+        budget,
+        token.clone(),
+        DeviceStatus::new(),
+    );
+    assert_eq!(
+        first.present(&original_frame, &first_target),
+        Ok(PresentOutcome::Presented { suboptimal: false })
+    );
+    assert_eq!(first.stats().atlas_textures, 1);
+    assert_eq!(cache.resident_bytes(), cache_bytes);
+
+    let mut second = Renderer::new_with_cache(
+        cache.clone(),
+        table.clone(),
+        budget,
+        token.clone(),
+        DeviceStatus::new(),
+    );
+    assert_eq!(
+        second.present(&original_frame, &second_target),
+        Ok(PresentOutcome::Presented { suboptimal: false })
+    );
+    assert_eq!(second.stats().atlas_cache_hits, 1);
+    assert_eq!(second.stats().atlas_textures, 0);
+    assert_eq!(cache.resident_bytes(), cache_bytes);
+    let pressure = Err(Error::Core(ascii_core::Error::BudgetExceeded(
+        ascii_core::BudgetKind::RasterBytes,
+    )));
+
+    let mut filtered = Renderer::new_with_cache_and_sampling(
+        cache.clone(),
+        table.clone(),
+        budget,
+        token.clone(),
+        DeviceStatus::new(),
+        AtlasSamplingMode::Linear,
+    );
+    assert_eq!(filtered.present(&original_frame, &second_target), pressure);
+    assert_eq!(cache.resident_bytes(), cache_bytes);
+
+    let alternate = Arc::new(
+        build_glyph_table(
+            &synthetic_font::synthetic_font(false),
+            &GlyphRepertoire::new(" AB").unwrap(),
+            &GlyphConfig::new(9.0, 8, 12, 9).unwrap(),
+            &budget,
+            &token,
+        )
+        .unwrap(),
+    );
+    assert_ne!(table.fingerprint(), alternate.fingerprint());
+    let alternate_frame = frame(&alternate, size, &budget, &token);
+    let third_texture = texture(&device, size);
+    let third_target = RenderTarget::texture(&third_texture, 3, 1);
+    let mut third = Renderer::new_with_cache(
+        cache.clone(),
+        alternate,
+        budget,
+        token.clone(),
+        DeviceStatus::new(),
+    );
+    let before_pressure = third.stats();
+    assert_eq!(third.present(&alternate_frame, &third_target), pressure);
+    assert_eq!(cache.resident_bytes(), cache_bytes);
+    drop(second);
+    assert_eq!(cache.resident_bytes(), cache_bytes);
+    first.invalidate();
+    assert_eq!(
+        first.present(&original_frame, &first_target),
+        Ok(PresentOutcome::Presented { suboptimal: false })
+    );
+
+    drop(first);
+    let _ = device.poll(wgpu::Maintain::Wait);
+    // Now the old atlas is idle, but only explicit reclamation may free it.
+    assert_eq!(third.present(&alternate_frame, &third_target), pressure);
+    assert_eq!(third.stats(), before_pressure);
+    assert_eq!(cache.resident_bytes(), cache_bytes);
+    assert_eq!(cache.reclaim_unused(), cache_bytes);
+    assert_eq!(cache.resident_bytes(), 0);
+
+    assert_eq!(
+        third.present(&alternate_frame, &third_target),
+        Ok(PresentOutcome::Presented { suboptimal: false })
+    );
+    assert_eq!(third.stats().atlas_textures, 1);
+    assert_eq!(cache.resident_bytes(), cache_bytes);
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter for offscreen font rotation"]
+fn same_device_font_rotation_reuses_idle_atlases() {
+    let (device, queue) = native_device();
+    let (table_a, budget, token) = fixtures();
+    let table_b = synthetic_table(true, &budget, &token);
+    assert_ne!(table_a.fingerprint(), table_b.fingerprint());
+    let atlas_bytes = |table: &GlyphTable| {
+        table.glyphs().len() as u64
+            * u64::from(table.cell_width() + 2)
+            * u64::from(table.cell_height() + 2)
+    };
+    let bytes_a = atlas_bytes(&table_a);
+    let cache_bytes = bytes_a + atlas_bytes(&table_b);
+    let cache = Arc::new(AtlasCache::new(device.clone(), queue.clone(), cache_bytes));
+    let size = GridSize::new(2, 2);
+    let output = texture(&device, size);
+    let frame_a = frame(&table_a, size, &budget, &token);
+    let frame_b = frame(&table_b, size, &budget, &token);
+    assert_eq!(frame_a.cells(), frame_b.cells());
+
+    for (table, frame, revision, is_hit) in [
+        (&table_a, &frame_a, 1, false),
+        (&table_b, &frame_b, 2, false),
+        (&table_a, &frame_a, 3, true),
+    ] {
+        let mut renderer = Renderer::new_with_cache(
+            cache.clone(),
+            table.clone(),
+            budget,
+            token.clone(),
+            DeviceStatus::new(),
+        );
+        let target = RenderTarget::texture(&output, 1, revision);
+        assert_eq!(
+            renderer.present(frame, &target),
+            Ok(PresentOutcome::Presented { suboptimal: false })
+        );
+        assert_eq!(renderer.stats().atlas_textures, u64::from(!is_hit));
+        assert_eq!(renderer.stats().atlas_cache_hits, u64::from(is_hit));
+        let (pixels, stride) = read_pixels(&device, &queue, &output);
+        compare_golden(frame, table, &pixels, stride);
+        assert_eq!(
+            cache.resident_bytes(),
+            if revision == 1 { bytes_a } else { cache_bytes }
+        );
+    }
+
+    let _ = device.poll(wgpu::Maintain::Wait);
+    assert_eq!(cache.reclaim_unused(), cache_bytes);
+    assert_eq!(cache.resident_bytes(), 0);
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter for queued atlas retirement"]
+fn queued_atlas_work_pins_cache_entry_after_renderer_drop_until_poll() {
+    let (device, queue) = native_device();
+    let (table, budget, token) = fixtures();
+    let cache_bytes = table.glyphs().len() as u64
+        * u64::from(table.cell_width() + 2)
+        * u64::from(table.cell_height() + 2);
+    let cache = Arc::new(AtlasCache::new(device.clone(), queue, cache_bytes));
+    let size = GridSize::new(1, 1);
+    let frame = frame(&table, size, &budget, &token);
+    let target_texture = texture(&device, size);
+    let target = RenderTarget::texture(&target_texture, 1, 1);
+    let mut renderer =
+        Renderer::new_with_cache(cache.clone(), table, budget, token, DeviceStatus::new());
+
+    assert_eq!(
+        renderer.present(&frame, &target),
+        Ok(PresentOutcome::Presented { suboptimal: false })
+    );
+    drop(renderer);
+
+    // No submission or poll occurred after the completion callback was registered.
+    assert_eq!(cache.reclaim_unused(), 0);
+    assert_eq!(cache.resident_bytes(), cache_bytes);
+    let _ = device.poll(wgpu::Maintain::Wait);
+    assert_eq!(cache.reclaim_unused(), cache_bytes);
+    assert_eq!(cache.resident_bytes(), 0);
+}
+
+#[test]
+#[ignore = "requires two real wgpu devices for offscreen atlas isolation and retirement"]
+fn two_device_font_switch_rejects_stale_frames_and_reclaims_retired_atlases() {
+    let (device_a, queue_a) = native_device();
+    let (device_b, queue_b) = native_device();
+    let (table_a, budget, token) = fixtures();
+    let table_b = synthetic_table(true, &budget, &token);
+    assert_ne!(table_a.fingerprint(), table_b.fingerprint());
+
+    let size = GridSize::new(1, 1);
+    // Tables sort by mean coverage. Narrowing B moves it ahead of A, so the same slot
+    // addresses wide A in the original table and narrow B in the replacement table.
+    let glyph_index = table_b
+        .glyphs()
+        .iter()
+        .position(|glyph| glyph.character() == 'B')
+        .unwrap();
+    assert_eq!(table_a.glyphs()[glyph_index].character(), 'A');
+    let make_frame = |table: &GlyphTable| {
+        AsciiFrame::try_new(
+            size,
+            FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+            vec![AsciiCell::new(glyph_index as u32, [255; 4], [0; 4])],
+            table.glyphs().len() as u32,
+            &budget,
+            &token,
+        )
+        .unwrap()
+    };
+    // The frames contain identical cells and differ only in which table defines their glyph.
+    let frame_a = make_frame(&table_a);
+    let frame_b = make_frame(&table_b);
+    let mask_a = table_a.glyphs()[glyph_index].mask();
+    let mask_b = table_b.glyphs()[glyph_index].mask();
+    let distinct_pixel = mask_a
+        .iter()
+        .zip(mask_b)
+        .position(|(&a, &b)| a.abs_diff(b) > 8)
+        .expect("the alpha goldens must differ by more than both tolerances");
+
+    let atlas_bytes = |table: &GlyphTable| {
+        table.glyphs().len() as u64
+            * u64::from(table.cell_width() + 2)
+            * u64::from(table.cell_height() + 2)
+    };
+    let bytes_a = atlas_bytes(&table_a);
+    let bytes_b = atlas_bytes(&table_b);
+    let cache_a = Arc::new(AtlasCache::new(device_a.clone(), queue_a.clone(), bytes_a));
+    let cache_b = Arc::new(AtlasCache::new(
+        device_b.clone(),
+        queue_b.clone(),
+        bytes_a + bytes_b,
+    ));
+    let renderer = |cache: &Arc<AtlasCache>, table: &Arc<GlyphTable>| {
+        Renderer::new_with_cache(
+            cache.clone(),
+            table.clone(),
+            budget,
+            token.clone(),
+            DeviceStatus::new(),
+        )
+    };
+    let draw = |renderer: &mut Renderer, frame: &AsciiFrame, target: &RenderTarget<'_>| {
+        assert_eq!(
+            renderer.present(frame, target),
+            Ok(PresentOutcome::Presented { suboptimal: false })
+        );
+    };
+    let reject_stale = |renderer: &mut Renderer,
+                        stale: &AsciiFrame,
+                        current: &AsciiFrame,
+                        target: &RenderTarget<'_>| {
+        let before = renderer.stats();
+        assert_eq!(
+            renderer.present(stale, target),
+            Err(Error::Core(ascii_core::Error::Malformed(
+                MalformedReason::GlyphTableMismatch
+            )))
+        );
+        assert_eq!(
+            renderer.present(current, target),
+            Ok(PresentOutcome::Skipped(SkippedReason::Unchanged))
+        );
+        assert_eq!(renderer.stats(), before);
+    };
+
+    let output_a = texture(&device_a, size);
+    let output_b = texture(&device_b, size);
+    let target_a = RenderTarget::texture(&output_a, 1, 1);
+    let mut renderer_a = renderer(&cache_a, &table_a);
+    draw(&mut renderer_a, &frame_a, &target_a);
+    assert_eq!(renderer_a.stats().atlas_textures, 1);
+    let (pixels_a, stride_a) = read_pixels(&device_a, &queue_a, &output_a);
+    compare_golden(&frame_a, &table_a, &pixels_a, stride_a);
+
+    // The same table on B must allocate a B-local atlas, not hit A's live cache.
+    let mut control_b = renderer(&cache_b, &table_a);
+    let target_b = RenderTarget::texture(&output_b, 2, 1);
+    draw(&mut control_b, &frame_a, &target_b);
+    assert_eq!(control_b.stats().atlas_textures, 1);
+    assert_eq!(control_b.stats().atlas_cache_hits, 0);
+    let (pixels, stride) = read_pixels(&device_b, &queue_b, &output_b);
+    compare_golden(&frame_a, &table_a, &pixels, stride);
+
+    let mut renderer_b = renderer(&cache_b, &table_b);
+    let target_b = RenderTarget::texture(&output_b, 2, 2);
+    draw(&mut renderer_b, &frame_b, &target_b);
+    reject_stale(&mut renderer_b, &frame_a, &frame_b, &target_b);
+    assert_eq!(cache_b.resident_bytes(), bytes_a + bytes_b);
+    assert_eq!(cache_b.reclaim_unused(), 0);
+    drop(control_b);
+    // Queue completion is explicit; B's live renderer still pins only its own generation.
+    let _ = device_b.poll(wgpu::Maintain::Wait);
+    assert_eq!(cache_b.reclaim_unused(), bytes_a);
+    assert_eq!(cache_b.resident_bytes(), bytes_b);
+
+    let (pixels_b, stride_b) = read_pixels(&device_b, &queue_b, &output_b);
+    compare_golden(&frame_b, &table_b, &pixels_b, stride_b);
+    let alpha_offset = |stride| (distinct_pixel / 8) * stride + (distinct_pixel % 8) * 4 + 3;
+    assert_ne!(
+        pixels_a[alpha_offset(stride_a)],
+        pixels_b[alpha_offset(stride_b)]
+    );
+    drop(renderer_b);
+    assert_eq!(cache_b.reclaim_unused(), bytes_b);
+    assert_eq!(cache_b.resident_bytes(), 0);
+
+    // Returning to A leaves the earlier live image and renderer-owned atlas intact.
+    assert_eq!(cache_a.reclaim_unused(), 0);
+    assert_eq!(cache_a.resident_bytes(), bytes_a);
+    reject_stale(&mut renderer_a, &frame_b, &frame_a, &target_a);
+    let (pixels, stride) = read_pixels(&device_a, &queue_a, &output_a);
+    assert_eq!((pixels, stride), (pixels_a, stride_a));
+    renderer_a.invalidate();
+    draw(&mut renderer_a, &frame_a, &target_a);
+    assert_eq!(renderer_a.stats().atlas_textures, 1);
+    let (pixels, stride) = read_pixels(&device_a, &queue_a, &output_a);
+    compare_golden(&frame_a, &table_a, &pixels, stride);
+    drop(renderer_a);
+    assert_eq!(cache_a.reclaim_unused(), bytes_a);
+    assert_eq!(cache_a.resident_bytes(), 0);
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter for integer/fractional-scale atlas goldens"]
+fn adjacent_glyph_masks_have_no_bleed_at_integer_and_fractional_target_scales() {
+    let (device, queue) = native_device();
+    let (table, budget, token) = fixtures();
+    let glyph_a = table
+        .glyphs()
+        .iter()
+        .position(|glyph| glyph.character() == 'A')
+        .unwrap() as u32;
+    let glyph_b = table
+        .glyphs()
+        .iter()
+        .position(|glyph| glyph.character() == 'B')
+        .unwrap() as u32;
+    let cells = vec![
+        AsciiCell::new(glyph_a, [255, 24, 16, 255], [0, 0, 0, 255]),
+        AsciiCell::new(glyph_b, [16, 48, 255, 255], [0, 0, 0, 255]),
+    ];
+    let size = GridSize::new(2, 1);
+    let glyph_frame = AsciiFrame::try_new(
+        size,
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+        cells.clone(),
+        table.glyphs().len() as u32,
+        &budget,
+        &token,
+    )
+    .unwrap();
+    let mut renderer = Renderer::new(
+        device.clone(),
+        queue.clone(),
+        table.clone(),
+        budget,
+        token,
+        DeviceStatus::new(),
+    );
+
+    for (width, height) in [(16, 12), (20, 15), (24, 18), (32, 24)] {
+        let output = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scaled adjacent-glyph atlas golden"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target = RenderTarget::texture(&output, u64::from(width), 1);
+        assert_eq!(
+            renderer.present(&glyph_frame, &target),
+            Ok(PresentOutcome::Presented { suboptimal: false })
+        );
+        let (pixels, stride) = read_pixels(&device, &queue, &output);
+        for y in 0..height as usize {
+            let source_y = (y as f32 + 0.5) / height as f32 * 12.0;
+            let (mask_ys, mask_y_count) = pixel_candidates(source_y, 12);
+            for x in 0..width as usize {
+                let source_x = (x as f32 + 0.5) / width as f32 * 2.0;
+                let column = source_x.floor().min(1.0) as usize;
+                let local_x = source_x - column as f32;
+                let (mask_xs, mask_x_count) = pixel_candidates(local_x * 8.0, 8);
+                let actual = &pixels[y * stride + x * 4..y * stride + x * 4 + 4];
+                let close_to_reference = (0..mask_y_count).any(|mask_y| {
+                    (0..mask_x_count).any(|mask_x| {
+                        let coverage = table.glyphs()[cells[column].glyph() as usize].mask()
+                            [mask_ys[mask_y] * 8 + mask_xs[mask_x]];
+                        let expected = reference_pixel(cells[column], f32::from(coverage) / 255.0);
+                        (0..4).all(|channel| actual[channel].abs_diff(expected[channel]) <= 4)
+                    })
+                });
+                assert!(
+                    close_to_reference,
+                    "adjacent-mask bleed at {width}x{height}, ({x}, {y})"
+                );
+            }
+        }
+    }
+    assert_eq!(renderer.stats().atlas_textures, 1);
+}
+
+// Evaluate the four neighboring samples against the original mask, never a packed atlas.
+// The glyph cell starts at (0, 0), with texel centers at (column + 0.5, row + 0.5).
+fn bilinear_mask(mask: &[u8], width: usize, height: usize, x: f32, y: f32) -> f32 {
+    let left = (x - 0.5).floor() as isize;
+    let top = (y - 0.5).floor() as isize;
+    let mut coverage = 0.0;
+    for row in top..=top + 1 {
+        for column in left..=left + 1 {
+            if row >= 0 && column >= 0 && (row as usize) < height && (column as usize) < width {
+                let wx = 1.0 - (x - (column as f32 + 0.5)).abs();
+                let wy = 1.0 - (y - (row as f32 + 0.5)).abs();
+                coverage += wx * wy * f32::from(mask[row as usize * width + column as usize]);
+            }
+        }
+    }
+    coverage / 255.0
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter for the filtered sampling golden"]
+fn linear_sampling_matches_bilinear_reference_without_adjacent_glyph_bleed() {
+    let (device, queue) = native_device();
+    let budget = Budget::new(32 * 1024 * 1024, 32 * 1024 * 1024, 20_000_000);
+    let token = Arc::new(CancellationToken::new());
+    let (mask_width, mask_height) = (8, 12);
+    // Rasterize a diagonal and a rectangle large enough to clip at the cell edges.
+    let font = synthetic_font::diagonal_font(false);
+    let table = Arc::new(
+        build_glyph_table(
+            &font,
+            &GlyphRepertoire::new("AB").unwrap(),
+            &GlyphConfig::new(19.0, mask_width, mask_height, 11).unwrap(),
+            &budget,
+            &token,
+        )
+        .unwrap(),
+    );
+    println!(
+        "sampling=linear; font_sha256={:x}; table_fingerprint={:02x?}; raster=19 cell=8x12 baseline=11 repertoire=A,B",
+        Sha256::digest(&font),
+        table.fingerprint()
+    );
+    let (mw, mh) = (mask_width as usize, mask_height as usize);
+    let a = table.glyphs()[0].mask();
+    let b = table.glyphs()[1].mask();
+    assert_ne!(a, b);
+    for mask in [a, b] {
+        let rows = mask.chunks_exact(mw);
+        assert!(rows.clone().any(|row| !row.iter().eq(row.iter().rev())));
+        assert!(!rows.clone().eq(rows.rev()));
+    }
+    assert!(b[..mw].contains(&255));
+    assert!(
+        b.chunks_exact(mw)
+            .any(|row| row[0] != 0 && row[mw - 1] != 0)
+    );
+
+    let red = AsciiCell::new(0, [255, 24, 16, 255], [16, 32, 16, 80]);
+    let blue = AsciiCell::new(1, [16, 48, 255, 255], [32, 16, 16, 80]);
+    let frame = AsciiFrame::try_new(
+        GridSize::new(2, 2),
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+        vec![red, blue, blue, red],
+        2,
+        &budget,
+        &token,
+    )
+    .unwrap();
+    let cache = Arc::new(AtlasCache::new(
+        device.clone(),
+        queue.clone(),
+        budget.max_raster_bytes(),
+    ));
+    let mut renderer = Renderer::new_with_cache_and_sampling(
+        cache,
+        table.clone(),
+        budget,
+        token,
+        DeviceStatus::new(),
+        AtlasSamplingMode::Linear,
+    );
+    for (cell_width, cell_height) in [(8, 12), (10, 15), (12, 18), (16, 24)] {
+        let (width, height) = (2 * cell_width, 2 * cell_height);
+        let output = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("filtered adjacent-glyph atlas golden"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target = RenderTarget::texture(&output, u64::from(width), 1);
+        assert_eq!(
+            renderer.present(&frame, &target),
+            Ok(PresentOutcome::Presented { suboptimal: false })
+        );
+        let (pixels, stride) = read_pixels(&device, &queue, &output);
+        let mut max_delta = 0;
+        let mut distinguishes_integer_load = false;
+        for y in 0..height {
+            for x in 0..width {
+                let row = y / cell_height;
+                let column = x / cell_width;
+                let cell = frame.cells()[(row * 2 + column) as usize];
+                let mask = table.glyphs()[cell.glyph() as usize].mask();
+                let sx = (x % cell_width) as f32 + 0.5;
+                let sy = (y % cell_height) as f32 + 0.5;
+                let sx = sx * mask_width as f32 / cell_width as f32;
+                let sy = sy * mask_height as f32 / cell_height as f32;
+                let coverage = bilinear_mask(mask, mw, mh, sx, sy);
+                let expected = reference_pixel(cell, coverage);
+                // Ignore exact integer-load texel boundaries when establishing that the
+                // filtered oracle is detectably different from the unfiltered one.
+                if sx.fract() != 0.0 && sy.fract() != 0.0 {
+                    let integer = f32::from(mask[sy as usize * mw + sx as usize]) / 255.0;
+                    let unfiltered = reference_pixel(cell, integer);
+                    distinguishes_integer_load |= expected
+                        .iter()
+                        .zip(unfiltered)
+                        .any(|(&linear, integer)| linear.abs_diff(integer) > 8);
+                }
+                let start = y as usize * stride + x as usize * 4;
+                let actual = &pixels[start..start + 4];
+                for (&actual, expected) in actual.iter().zip(expected) {
+                    let delta = actual.abs_diff(expected);
+                    max_delta = max_delta.max(delta);
+                    assert!(
+                        delta <= 4,
+                        "filtered golden at {width}x{height}, ({x}, {y}): {actual} vs {expected}"
+                    );
+                }
+            }
+        }
+        assert_eq!(distinguishes_integer_load, cell_width != mask_width);
+        println!("filtered_golden={width}x{height} max_channel_delta={max_delta}");
+    }
+    assert_eq!(renderer.stats().atlas_textures, 1);
 }
 
 #[test]

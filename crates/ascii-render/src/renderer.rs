@@ -1,14 +1,16 @@
 //! Validated, bounded wgpu glyph-atlas presentation.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-
 use ascii_convert::GlyphTable;
 use ascii_core::{
     AsciiCell, AsciiFrame, Budget, BudgetKind, CancellationToken, GlyphTableId, GridSize,
     MalformedReason, validate_frame,
+};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use crate::surface::{
@@ -17,9 +19,10 @@ use crate::surface::{
 };
 
 /// Revision of the engine-owned shader, for evidence records.
-pub const SHADER_REVISION: &str = "ascii-presenter-1";
+pub const SHADER_REVISION: &str = "ascii-presenter-4";
 const CELL_BYTES: u64 = 16;
-const PARAM_BYTES: u64 = 32;
+const PARAM_BYTES: u64 = 40;
+const ATLAS_PADDING: u32 = 1;
 const POLL_INTERVAL: usize = 1024;
 
 /// Presenter failures, preserving portable core failures and explicit GPU boundary failures.
@@ -74,10 +77,11 @@ impl DeviceStatus {
     }
 }
 
-/// Counts API-level resource creation and submitted work, not driver allocations or timings.
+/// Counts atlas-cache hits, API-level resource creation and submitted work, not driver allocations or timings.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PresenterStats {
     pub atlas_textures: u64,
+    pub atlas_cache_hits: u64,
     pub cell_buffers: u64,
     pub pipelines: u64,
     pub uploads: u64,
@@ -122,6 +126,8 @@ struct Plan {
     atlas_width: u32,
     atlas_height: u32,
     atlas_columns: u32,
+    atlas_tile_width: u32,
+    atlas_tile_height: u32,
     atlas_bytes: u64,
     atlas_row_pitch: u32,
     atlas_staging_bytes: u64,
@@ -134,6 +140,7 @@ struct PlanInput {
     glyph_width: u32,
     glyph_height: u32,
     target_size: (u32, u32),
+    sampling_mode: AtlasSamplingMode,
 }
 
 fn plan(input: PlanInput, limits: &wgpu::Limits, budget: &Budget) -> Result<Plan, Error> {
@@ -143,18 +150,21 @@ fn plan(input: PlanInput, limits: &wgpu::Limits, budget: &Budget) -> Result<Plan
         glyph_width,
         glyph_height,
         target_size,
+        sampling_mode,
     } = input;
     let count = u32::try_from(size.cell_count()).map_err(|_| ascii_core::Error::SizeOverflow)?;
     let cell_bytes = u64::from(count)
         .checked_mul(CELL_BYTES)
         .ok_or(ascii_core::Error::SizeOverflow)?;
     let _ = isize::try_from(cell_bytes).map_err(|_| ascii_core::Error::SizeOverflow)?;
+    let sampler_count = u32::from(sampling_mode == AtlasSamplingMode::Linear);
     if limits.max_bind_groups < 1
-        || limits.max_bindings_per_bind_group < 3
+        || limits.max_bindings_per_bind_group < 3 + sampler_count
         || limits.max_non_sampler_bindings < 3
         || limits.max_storage_buffers_per_shader_stage < 1
         || limits.max_uniform_buffers_per_shader_stage < 1
         || limits.max_sampled_textures_per_shader_stage < 1
+        || limits.max_samplers_per_shader_stage < sampler_count
         || limits.max_inter_stage_shader_components < 3
         || u64::from(limits.max_uniform_buffer_binding_size) < PARAM_BYTES
         || limits.max_buffer_size < PARAM_BYTES
@@ -170,23 +180,28 @@ fn plan(input: PlanInput, limits: &wgpu::Limits, budget: &Budget) -> Result<Plan
         return Err(ascii_core::Error::Malformed(MalformedReason::InvalidConfiguration).into());
     }
     let max_dim = limits.max_texture_dimension_2d;
-    if target_size.0 > max_dim
-        || target_size.1 > max_dim
-        || glyph_width > max_dim
-        || glyph_height > max_dim
-    {
+    let atlas_tile_width = glyph_width
+        .checked_add(ATLAS_PADDING * 2)
+        .ok_or(ascii_core::Error::SizeOverflow)?;
+    let atlas_tile_height = glyph_height
+        .checked_add(ATLAS_PADDING * 2)
+        .ok_or(ascii_core::Error::SizeOverflow)?;
+    if target_size.0 > max_dim || target_size.1 > max_dim {
         return Err(Error::DeviceLimit("2D texture dimensions"));
     }
-    let atlas_columns = (max_dim / glyph_width).min(glyph_count);
+    if atlas_tile_width > max_dim || atlas_tile_height > max_dim {
+        return Err(Error::DeviceLimit("padded glyph dimensions"));
+    }
+    let atlas_columns = (max_dim / atlas_tile_width).min(glyph_count);
     if atlas_columns == 0 {
         return Err(Error::DeviceLimit("atlas width"));
     }
     let atlas_rows = glyph_count.div_ceil(atlas_columns);
     let atlas_width = atlas_columns
-        .checked_mul(glyph_width)
+        .checked_mul(atlas_tile_width)
         .ok_or(ascii_core::Error::SizeOverflow)?;
     let atlas_height = atlas_rows
-        .checked_mul(glyph_height)
+        .checked_mul(atlas_tile_height)
         .ok_or(ascii_core::Error::SizeOverflow)?;
     if atlas_height > max_dim {
         return Err(Error::DeviceLimit("atlas height"));
@@ -249,6 +264,8 @@ fn plan(input: PlanInput, limits: &wgpu::Limits, budget: &Budget) -> Result<Plan
         atlas_width,
         atlas_height,
         atlas_columns,
+        atlas_tile_width,
+        atlas_tile_height,
         atlas_bytes: atlas_len,
         atlas_row_pitch,
         atlas_staging_bytes,
@@ -289,6 +306,226 @@ fn ensure_frame_budget(
 struct Atlas {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    sampler: Option<wgpu::Sampler>,
+    bytes: u64,
+}
+
+/// Sampling policy fixed for the lifetime of a renderer and included in its atlas cache key.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum AtlasSamplingMode {
+    /// Load the mask texel covering each fragment, without filtering.
+    IntegerTextureLoad,
+    /// Bilinearly sample mip level zero, allowing the one-texel zero guard at glyph edges.
+    Linear,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum AtlasFormat {
+    R8Unorm,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct AtlasKey {
+    fingerprint: [u8; 32],
+    atlas_width: u32,
+    atlas_height: u32,
+    atlas_columns: u32,
+    atlas_tile_width: u32,
+    atlas_tile_height: u32,
+    cell_width: u32,
+    cell_height: u32,
+    padding: u32,
+    sampling_mode: AtlasSamplingMode,
+    format: AtlasFormat,
+}
+
+struct AtlasCacheEntries {
+    atlases: HashMap<AtlasKey, Arc<Atlas>>,
+    bytes: u64,
+}
+
+impl AtlasCacheEntries {
+    fn reclaim_unused(&mut self) -> u64 {
+        let previous_bytes = self.bytes;
+        self.atlases.retain(|_, atlas| {
+            if Arc::strong_count(atlas) > 1 {
+                return true;
+            }
+            self.bytes -= atlas.bytes;
+            false
+        });
+        previous_bytes - self.bytes
+    }
+}
+
+/// Same-device owner of immutable glyph atlases. Construct one per host device and share its
+/// `Arc` between renderers for preview and wallpaper targets.
+pub struct AtlasCache {
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    max_bytes: u64,
+    entries: Mutex<AtlasCacheEntries>,
+}
+
+impl AtlasCache {
+    /// Creates an empty cache bounded by the host's atlas byte budget.
+    #[must_use]
+    pub fn new(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, max_bytes: u64) -> Self {
+        Self {
+            device,
+            queue,
+            max_bytes,
+            entries: Mutex::new(AtlasCacheEntries {
+                atlases: HashMap::new(),
+                bytes: 0,
+            }),
+        }
+    }
+
+    /// Returns retained immutable texture bytes, excluding staging and backend allocations.
+    #[must_use]
+    pub fn resident_bytes(&self) -> u64 {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .bytes
+    }
+
+    /// Drops cache-only atlases and returns their logical texture bytes.
+    ///
+    /// Atlases referenced by renderers or submitted work remain resident. This does not poll
+    /// the device or wait for the GPU; retire unneeded renderers and drive queue completion
+    /// before reclaiming their entries.
+    ///
+    /// Presentation never evicts implicitly. A miss that cannot fit alongside resident atlases
+    /// fails with a raster-byte budget error even if some of those atlases are idle.
+    pub fn reclaim_unused(&self) -> u64 {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reclaim_unused()
+    }
+
+    fn acquire(
+        &self,
+        table: &GlyphTable,
+        plan: Plan,
+        sampling_mode: AtlasSamplingMode,
+        cancellation: &CancellationToken,
+    ) -> Result<(Arc<Atlas>, bool), Error> {
+        let key = AtlasKey {
+            fingerprint: *table.fingerprint(),
+            atlas_width: plan.atlas_width,
+            atlas_height: plan.atlas_height,
+            atlas_columns: plan.atlas_columns,
+            atlas_tile_width: plan.atlas_tile_width,
+            atlas_tile_height: plan.atlas_tile_height,
+            cell_width: table.cell_width(),
+            cell_height: table.cell_height(),
+            padding: ATLAS_PADDING,
+            sampling_mode,
+            format: AtlasFormat::R8Unorm,
+        };
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cancellation.is_cancelled() {
+            return Err(ascii_core::Error::Cancelled.into());
+        }
+        if let Some(atlas) = entries.atlases.get(&key) {
+            return Ok((atlas.clone(), false));
+        }
+
+        // Admission cannot free the old texture and still preserve it if the replacement
+        // is cancelled. Keep reclamation separate from this cancellable operation.
+        let resident_bytes = entries
+            .bytes
+            .checked_add(plan.atlas_bytes)
+            .filter(|&bytes| bytes <= self.max_bytes)
+            .ok_or(ascii_core::Error::BudgetExceeded(BudgetKind::RasterBytes))?;
+        entries
+            .atlases
+            .try_reserve(1)
+            .map_err(|_| ascii_core::Error::AllocationFailed)?;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ascii glyph atlas staging"),
+            size: plan.atlas_staging_bytes,
+            usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        {
+            let mut data = staging.slice(..).get_mapped_range_mut();
+            Renderer::fill_atlas_data(table, cancellation, plan, &mut data)?;
+        }
+        staging.unmap();
+        if cancellation.is_cancelled() {
+            return Err(ascii_core::Error::Cancelled.into());
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ascii glyph masks"),
+            size: wgpu::Extent3d {
+                width: plan.atlas_width,
+                height: plan.atlas_height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = (sampling_mode == AtlasSamplingMode::Linear).then(|| {
+            self.device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("ascii linear glyph atlas sampler"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            })
+        });
+        let atlas = Arc::new(Atlas {
+            texture,
+            view,
+            sampler,
+            bytes: plan.atlas_bytes,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ascii glyph atlas upload"),
+            });
+        encoder.copy_buffer_to_texture(
+            wgpu::ImageCopyBuffer {
+                buffer: &staging,
+                layout: wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(plan.atlas_row_pitch),
+                    rows_per_image: Some(plan.atlas_height),
+                },
+            },
+            atlas.texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: plan.atlas_width,
+                height: plan.atlas_height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let upload = encoder.finish();
+        if cancellation.is_cancelled() {
+            return Err(ascii_core::Error::Cancelled.into());
+        }
+        self.queue.submit(Some(upload));
+        let queued_atlas = atlas.clone();
+        self.queue.on_submitted_work_done(move || {
+            drop(staging);
+            drop(queued_atlas);
+        });
+        entries.bytes = resident_bytes;
+        entries.atlases.insert(key, atlas.clone());
+        Ok((atlas, true))
+    }
 }
 struct GpuResources {
     layout: wgpu::BindGroupLayout,
@@ -303,34 +540,33 @@ struct GpuResources {
 
 struct InFlight {
     submission: wgpu::SubmissionIndex,
-    // The atlas copy buffer must remain owned until the submission has finished.
-    _atlas_staging: Option<wgpu::Buffer>,
 }
 
-/// A renderer bound to one host-provided device, queue, immutable font table and budget.
+/// A renderer bound to one host device, immutable font table, atlas cache and budget.
 ///
-/// No device, surface, full-resolution intermediate target or readback is created here. At most
-/// one submission from this renderer is in flight: a subsequent changed scene waits for it before
-/// replacing resources or enqueueing more writes. The host must use the matching device/queue.
+/// No device, queue, surface, full-resolution intermediate target or readback is created here.
+/// Share one `AtlasCache` between compatible targets and create one for each device.
 pub struct Renderer {
+    atlas_cache: Arc<AtlasCache>,
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     table: Arc<GlyphTable>,
     budget: Budget,
     cancellation: Arc<CancellationToken>,
     status: DeviceStatus,
-    atlas: Option<Atlas>,
+    sampling_mode: AtlasSamplingMode,
+    atlas: Option<Arc<Atlas>>,
     resources: Option<GpuResources>,
     packed: Vec<u8>,
     packed_valid: bool,
-    uniform_size: Option<GridSize>,
+    uniform_key: Option<(GridSize, [u32; 2])>,
     last: Option<(TargetKey, GridSize)>,
     in_flight: Option<InFlight>,
     stats: PresenterStats,
 }
 
 impl Renderer {
-    /// Creates a lazy renderer. Glyph tables and the device remain owned/shared by the host.
+    /// Creates a lazy renderer with a renderer-local atlas cache.
     #[must_use]
     pub fn new(
         device: Arc<wgpu::Device>,
@@ -340,18 +576,53 @@ impl Renderer {
         cancellation: Arc<CancellationToken>,
         status: DeviceStatus,
     ) -> Self {
-        Self {
-            device,
-            queue,
+        let cache = Arc::new(AtlasCache::new(device, queue, budget.max_raster_bytes()));
+        Self::new_with_cache(cache, table, budget, cancellation, status)
+    }
+
+    /// Creates a lazy renderer using a host-shared same-device atlas cache and integer loads.
+    #[must_use]
+    pub fn new_with_cache(
+        atlas_cache: Arc<AtlasCache>,
+        table: Arc<GlyphTable>,
+        budget: Budget,
+        cancellation: Arc<CancellationToken>,
+        status: DeviceStatus,
+    ) -> Self {
+        Self::new_with_cache_and_sampling(
+            atlas_cache,
             table,
             budget,
             cancellation,
             status,
+            AtlasSamplingMode::IntegerTextureLoad,
+        )
+    }
+
+    /// Creates a lazy renderer using a host-shared same-device atlas cache and explicit sampling.
+    #[must_use]
+    pub fn new_with_cache_and_sampling(
+        atlas_cache: Arc<AtlasCache>,
+        table: Arc<GlyphTable>,
+        budget: Budget,
+        cancellation: Arc<CancellationToken>,
+        status: DeviceStatus,
+        sampling_mode: AtlasSamplingMode,
+    ) -> Self {
+        Self {
+            device: atlas_cache.device.clone(),
+            queue: atlas_cache.queue.clone(),
+            atlas_cache,
+            table,
+            budget,
+            cancellation,
+            status,
+            sampling_mode,
             atlas: None,
             resources: None,
             packed: Vec::new(),
             packed_valid: false,
-            uniform_size: None,
+            uniform_key: None,
             last: None,
             in_flight: None,
             stats: PresenterStats::default(),
@@ -404,6 +675,7 @@ impl Renderer {
                 glyph_width: self.table.cell_width(),
                 glyph_height: self.table.cell_height(),
                 target_size: (target.width, target.height),
+                sampling_mode: self.sampling_mode,
             },
             &self.device.limits(),
             &self.budget,
@@ -481,11 +753,7 @@ impl Renderer {
                     .extend_from_slice(&GpuCell::from_cell(*cell).bytes());
             }
         }
-        if let Some(InFlight {
-            submission,
-            _atlas_staging,
-        }) = self.in_flight.take()
-        {
+        if let Some(InFlight { submission }) = self.in_flight.take() {
             let _ = self
                 .device
                 .poll(wgpu::Maintain::WaitForSubmissionIndex(submission));
@@ -497,22 +765,23 @@ impl Renderer {
             self.last = None;
             return Ok(PresentOutcome::Recoverable(RecoverableReason::DeviceLost));
         }
-        let atlas_staging = if self.atlas.is_none() {
-            let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("ascii glyph atlas staging"),
-                size: plan.atlas_staging_bytes,
-                usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: true,
-            });
-            {
-                let mut data = staging.slice(..).get_mapped_range_mut();
-                Self::fill_atlas_data(&self.table, &self.cancellation, plan, &mut data)?;
+        if self.atlas.is_none() {
+            let (atlas, created) = self.atlas_cache.acquire(
+                &self.table,
+                plan,
+                self.sampling_mode,
+                &self.cancellation,
+            )?;
+            self.atlas = Some(atlas);
+            if created {
+                self.stats.atlas_textures += 1;
+                self.stats.uploads += 1;
+                self.stats.uploaded_bytes += plan.atlas_bytes;
+                self.stats.submissions += 1;
+            } else {
+                self.stats.atlas_cache_hits += 1;
             }
-            staging.unmap();
-            Some(staging)
-        } else {
-            None
-        };
+        }
         if self.cancellation.is_cancelled() {
             return Err(ascii_core::Error::Cancelled.into());
         }
@@ -542,34 +811,9 @@ impl Renderer {
             TargetKind::Texture(_) => None,
         };
 
-        if self.atlas.is_none() {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("ascii glyph masks"),
-                size: wgpu::Extent3d {
-                    width: plan.atlas_width,
-                    height: plan.atlas_height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            self.atlas = Some(Atlas { texture, view });
-            self.stats.atlas_textures += 1;
-        }
         self.ensure_resources(plan.cell_bytes, target.format);
-        // Resource creation can take time; do not enqueue any writes after a cancellation or
-        // known device loss. An unuploaded new atlas is discarded so a later retry rebuilds it.
+        // Resource creation can take time; do not enqueue writes after cancellation or known loss.
         if self.cancellation.is_cancelled() || self.status.is_lost() {
-            if atlas_staging.is_some() {
-                self.resources = None;
-                self.atlas = None;
-                self.uniform_size = None;
-            }
             self.last = None;
             if self.cancellation.is_cancelled() {
                 return Err(ascii_core::Error::Cancelled.into());
@@ -582,14 +826,31 @@ impl Renderer {
             self.stats.uploads += 1;
             self.stats.uploaded_bytes += plan.cell_bytes;
         }
-        if self.uniform_size != Some(frame.size()) {
-            let mut params = [0u8; 32];
+        let glyph_scale = if target.preserve_glyph_aspect {
+            let horizontal = f64::from(target.width)
+                / (f64::from(frame.size().columns()) * f64::from(self.table.cell_width()));
+            let vertical = f64::from(target.height)
+                / (f64::from(frame.size().rows()) * f64::from(self.table.cell_height()));
+            let fit = horizontal.min(vertical);
+            [(horizontal / fit) as f32, (vertical / fit) as f32]
+        } else {
+            [1.0; 2]
+        }
+        .map(f32::to_bits);
+        let uniform_key = (frame.size(), glyph_scale);
+        if self.uniform_key != Some(uniform_key) {
+            let mut params = [0u8; 40];
             for (index, value) in [
                 frame.size().columns(),
                 frame.size().rows(),
                 plan.atlas_columns,
                 self.table.cell_width(),
                 self.table.cell_height(),
+                plan.atlas_tile_width,
+                plan.atlas_tile_height,
+                ATLAS_PADDING,
+                glyph_scale[0],
+                glyph_scale[1],
             ]
             .into_iter()
             .enumerate()
@@ -599,7 +860,7 @@ impl Renderer {
             self.queue.write_buffer(&resources.uniform, 0, &params);
             self.stats.uploads += 1;
             self.stats.uploaded_bytes += PARAM_BYTES;
-            self.uniform_size = Some(frame.size());
+            self.uniform_key = Some(uniform_key);
         }
         let texture = match (&target.kind, &surface_frame) {
             (TargetKind::Texture(texture), _) => *texture,
@@ -612,30 +873,7 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("ascii presentation"),
             });
-        if let Some(staging) = &atlas_staging {
-            encoder.copy_buffer_to_texture(
-                wgpu::ImageCopyBuffer {
-                    buffer: staging,
-                    layout: wgpu::ImageDataLayout {
-                        offset: 0,
-                        bytes_per_row: Some(plan.atlas_row_pitch),
-                        rows_per_image: Some(plan.atlas_height),
-                    },
-                },
-                self.atlas
-                    .as_ref()
-                    .expect("atlas just created")
-                    .texture
-                    .as_image_copy(),
-                wgpu::Extent3d {
-                    width: plan.atlas_width,
-                    height: plan.atlas_height,
-                    depth_or_array_layers: 1,
-                },
-            );
-            self.stats.uploads += 1;
-            self.stats.uploaded_bytes += plan.atlas_bytes;
-        }
+
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ascii background and glyphs"),
@@ -657,10 +895,11 @@ impl Renderer {
             pass.set_pipeline(&resources.glyph);
             pass.draw(0..6, 0..plan.count);
         }
-        self.in_flight = Some(InFlight {
-            submission: self.queue.submit(Some(encoder.finish())),
-            _atlas_staging: atlas_staging,
-        });
+        let submission = self.queue.submit(Some(encoder.finish()));
+        let queued_atlas = self.atlas.as_ref().expect("atlas exists").clone();
+        self.queue
+            .on_submitted_work_done(move || drop(queued_atlas));
+        self.in_flight = Some(InFlight { submission });
         self.stats.submissions += 1;
         self.stats.draw_calls += 2;
         let suboptimal = surface_frame.as_ref().is_some_and(|frame| frame.suboptimal);
@@ -681,6 +920,9 @@ impl Renderer {
         let width = table.cell_width() as usize;
         let height = table.cell_height() as usize;
         let stride = plan.atlas_row_pitch as usize;
+        let tile_width = plan.atlas_tile_width as usize;
+        let tile_height = plan.atlas_tile_height as usize;
+        let padding = ATLAS_PADDING as usize;
         for (index, glyph) in table.glyphs().iter().enumerate() {
             if cancellation.is_cancelled() {
                 return Err(ascii_core::Error::Cancelled.into());
@@ -694,8 +936,8 @@ impl Renderer {
                     ascii_core::Error::Malformed(MalformedReason::InvalidConfiguration).into(),
                 );
             }
-            let x = index % plan.atlas_columns as usize * width;
-            let y = index / plan.atlas_columns as usize * height;
+            let x = index % plan.atlas_columns as usize * tile_width + padding;
+            let y = index / plan.atlas_columns as usize * tile_height + padding;
             for row in 0..height {
                 if row.is_multiple_of(POLL_INTERVAL) && cancellation.is_cancelled() {
                     return Err(ascii_core::Error::Cancelled.into());
@@ -711,6 +953,7 @@ impl Renderer {
     fn ensure_resources(&mut self, cell_bytes: u64, format: wgpu::TextureFormat) {
         let atlas = self.atlas.as_ref().expect("atlas exists");
         if self.resources.is_none() {
+            let filterable = atlas.sampler.is_some();
             let layout = self
                 .device
                 .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -740,13 +983,19 @@ impl Renderer {
                             binding: 2,
                             visibility: wgpu::ShaderStages::FRAGMENT,
                             ty: wgpu::BindingType::Texture {
-                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                                sample_type: wgpu::TextureSampleType::Float { filterable },
                                 view_dimension: wgpu::TextureViewDimension::D2,
                                 multisampled: false,
                             },
                             count: None,
                         },
-                    ],
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 3,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                    ][..3 + usize::from(filterable)],
                 });
             let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ascii geometry"),
@@ -755,8 +1004,9 @@ impl Renderer {
                 mapped_at_creation: false,
             });
             let cells = create_cell_buffer(&self.device, cell_bytes);
-            let group = create_group(&self.device, &layout, &uniform, &cells, &atlas.view);
-            let (background, glyph) = create_pipelines(&self.device, &layout, format);
+            let group = create_group(&self.device, &layout, &uniform, &cells, atlas);
+            let (background, glyph) =
+                create_pipelines(&self.device, &layout, format, self.sampling_mode);
             self.stats.cell_buffers += 1;
             self.stats.pipelines += 2;
             self.resources = Some(GpuResources {
@@ -769,7 +1019,7 @@ impl Renderer {
                 glyph,
                 format,
             });
-            self.uniform_size = None;
+            self.uniform_key = None;
         } else if let Some(resources) = self.resources.as_mut() {
             if resources.capacity < cell_bytes {
                 resources.cells = create_cell_buffer(&self.device, cell_bytes);
@@ -779,13 +1029,13 @@ impl Renderer {
                     &resources.layout,
                     &resources.uniform,
                     &resources.cells,
-                    &atlas.view,
+                    atlas,
                 );
                 self.stats.cell_buffers += 1;
             }
             if resources.format != format {
                 (resources.background, resources.glyph) =
-                    create_pipelines(&self.device, &resources.layout, format);
+                    create_pipelines(&self.device, &resources.layout, format, self.sampling_mode);
                 resources.format = format;
                 self.stats.pipelines += 2;
             }
@@ -806,31 +1056,46 @@ fn create_group(
     layout: &wgpu::BindGroupLayout,
     uniform: &wgpu::Buffer,
     cells: &wgpu::Buffer,
-    atlas: &wgpu::TextureView,
+    atlas: &Atlas,
 ) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("ascii resources"),
-        layout,
-        entries: &[
+    let create = |entries: &[wgpu::BindGroupEntry<'_>]| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ascii resources"),
+            layout,
+            entries,
+        })
+    };
+    let uniform = wgpu::BindGroupEntry {
+        binding: 0,
+        resource: uniform.as_entire_binding(),
+    };
+    let cells = wgpu::BindGroupEntry {
+        binding: 1,
+        resource: cells.as_entire_binding(),
+    };
+    let texture = wgpu::BindGroupEntry {
+        binding: 2,
+        resource: wgpu::BindingResource::TextureView(&atlas.view),
+    };
+    if let Some(sampler) = &atlas.sampler {
+        create(&[
+            uniform,
+            cells,
+            texture,
             wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(sampler),
             },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: cells.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(atlas),
-            },
-        ],
-    })
+        ])
+    } else {
+        create(&[uniform, cells, texture])
+    }
 }
 fn create_pipelines(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
+    sampling_mode: AtlasSamplingMode,
 ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(SHADER_REVISION),
@@ -868,7 +1133,10 @@ fn create_pipelines(
     (
         create("background_main", None),
         create(
-            "glyph_main",
+            match sampling_mode {
+                AtlasSamplingMode::IntegerTextureLoad => "glyph_main",
+                AtlasSamplingMode::Linear => "glyph_linear_main",
+            },
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         ),
     )
@@ -880,6 +1148,89 @@ mod tests {
 
     mod synthetic_font {
         include!("../../ascii-convert/tests/support/synthetic_font.rs");
+    }
+
+    fn offscreen_device(label: &str) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+        let instance = wgpu::Instance::default();
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .expect("offscreen presenter test requires an adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(
+            &wgpu::DeviceDescriptor {
+                label: Some(label),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::downlevel_defaults(),
+            },
+            None,
+        ))
+        .expect("offscreen presenter test requires a compatible device");
+        (Arc::new(device), Arc::new(queue))
+    }
+
+    #[test]
+    #[ignore = "requires an offscreen wgpu adapter"]
+    fn cancelled_admission_preserves_idle_atlas_under_budget_pressure() {
+        let budget = Budget::new(32 * 1024 * 1024, 32 * 1024 * 1024, 20_000_000);
+        let active = CancellationToken::new();
+        let table = ascii_convert::build_glyph_table(
+            &synthetic_font::synthetic_font(false),
+            &ascii_convert::GlyphRepertoire::new(" AB").unwrap(),
+            &ascii_convert::GlyphConfig::new(8.0, 8, 12, 9).unwrap(),
+            &budget,
+            &active,
+        )
+        .unwrap();
+        let (device, queue) = offscreen_device("atlas cancellation test");
+        let integer = AtlasSamplingMode::IntegerTextureLoad;
+        let plans = |sampling_mode| {
+            plan(
+                PlanInput {
+                    size: GridSize::new(1, 1),
+                    glyph_count: table.glyphs().len() as u32,
+                    glyph_width: table.cell_width(),
+                    glyph_height: table.cell_height(),
+                    target_size: (8, 12),
+                    sampling_mode,
+                },
+                &device.limits(),
+                &budget,
+            )
+            .unwrap()
+        };
+        let original = plans(integer);
+        let cache = AtlasCache::new(device.clone(), queue, original.atlas_bytes);
+        assert!(cache.acquire(&table, original, integer, &active).unwrap().1);
+        let _ = device.poll(wgpu::Maintain::Wait);
+
+        let filtered = AtlasSamplingMode::Linear;
+        let replacement = plans(filtered);
+        assert_eq!(
+            cache.acquire(&table, replacement, filtered, &active).err(),
+            Some(Error::Core(ascii_core::Error::BudgetExceeded(
+                BudgetKind::RasterBytes
+            )))
+        );
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert_eq!(
+            cache
+                .acquire(&table, replacement, filtered, &cancelled)
+                .err(),
+            Some(Error::Core(ascii_core::Error::Cancelled))
+        );
+        assert_eq!(cache.resident_bytes(), original.atlas_bytes);
+        assert!(!cache.acquire(&table, original, integer, &active).unwrap().1);
+        assert_eq!(cache.reclaim_unused(), original.atlas_bytes);
+        // Host reclamation is independent of the candidate: having capacity on retry
+        // must not resurrect a cancelled admission.
+        assert_eq!(
+            cache
+                .acquire(&table, replacement, filtered, &cancelled)
+                .err(),
+            Some(Error::Core(ascii_core::Error::Cancelled))
+        );
+        assert_eq!(cache.resident_bytes(), 0);
     }
 
     #[test]
@@ -970,6 +1321,7 @@ mod tests {
             glyph_width: 8,
             glyph_height: 12,
             target_size: (32, 48),
+            sampling_mode: AtlasSamplingMode::IntegerTextureLoad,
         };
         assert!(matches!(
             plan(input, &limits, &generous),
@@ -981,6 +1333,18 @@ mod tests {
             plan(input, &limits, &small).unwrap_err(),
             Error::Core(ascii_core::Error::BudgetExceeded(BudgetKind::RasterBytes))
         );
+        limits.max_samplers_per_shader_stage = 0;
+        assert!(plan(input, &limits, &generous).is_ok());
+        let filtered = PlanInput {
+            sampling_mode: AtlasSamplingMode::Linear,
+            ..input
+        };
+        assert!(matches!(
+            plan(filtered, &limits, &generous),
+            Err(Error::DeviceLimit("required shader bindings"))
+        ));
+        limits.max_samplers_per_shader_stage = 1;
+        assert!(plan(filtered, &limits, &generous).is_ok());
     }
 
     #[test]
@@ -1032,23 +1396,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            ..Default::default()
-        });
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .expect("offscreen presenter boundary test requires an adapter");
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("presenter frame-budget boundary"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_defaults(),
-            },
-            None,
-        ))
-        .expect("offscreen presenter boundary test requires a compatible device");
-        let device = Arc::new(device);
-        let queue = Arc::new(queue);
+        let (device, queue) = offscreen_device("presenter frame-budget boundary");
         let table_id = GlyphTableId::new(*table.fingerprint());
         let frame_budget = Budget::new(128, 32 * 1024 * 1024, 20_000_000);
         let one_cell = AsciiFrame::try_new(
@@ -1144,6 +1492,7 @@ mod tests {
             glyph_width: 1,
             glyph_height: 2,
             target_size: (1, 1),
+            sampling_mode: AtlasSamplingMode::IntegerTextureLoad,
         };
         let mut limits = wgpu::Limits::downlevel_defaults();
         let too_small = Budget::new(10_000, 513, 10_000);
@@ -1151,11 +1500,11 @@ mod tests {
             plan(input, &limits, &too_small).unwrap_err(),
             Error::Core(ascii_core::Error::BudgetExceeded(BudgetKind::RasterBytes))
         );
-        let exact = Budget::new(10_000, 514, 10_000);
+        let exact = Budget::new(10_000, 1036, 10_000);
         let narrow = plan(input, &limits, &exact).unwrap();
-        assert_eq!(narrow.atlas_bytes, 2);
+        assert_eq!(narrow.atlas_bytes, 12);
         assert_eq!(narrow.atlas_row_pitch, 256);
-        assert_eq!(narrow.atlas_staging_bytes, 512);
+        assert_eq!(narrow.atlas_staging_bytes, 1024);
 
         limits.max_buffer_size = 511;
         assert!(matches!(
@@ -1172,20 +1521,21 @@ mod tests {
             glyph_width: 1,
             glyph_height: 2,
             target_size: (1, 1),
+            sampling_mode: AtlasSamplingMode::IntegerTextureLoad,
         };
         let mut limits = wgpu::Limits::downlevel_defaults();
-        // Two target passes + two atlas copies + 512 padded bytes + three cell traversals.
-        let too_little_work = Budget::new(10_000, 10_000, 520);
+        // Two target passes + two padded-atlas copies + 1024 staging bytes + three cell traversals.
+        let too_little_work = Budget::new(10_000, 10_000, 1052);
         assert_eq!(
             plan(input, &limits, &too_little_work).unwrap_err(),
             Error::Core(ascii_core::Error::BudgetExceeded(BudgetKind::WorkUnits))
         );
-        let exact_work = Budget::new(10_000, 10_000, 521);
+        let exact_work = Budget::new(10_000, 10_000, 1053);
         assert_eq!(
             plan(input, &limits, &exact_work)
                 .unwrap()
                 .atlas_staging_bytes,
-            512
+            1024
         );
 
         input.target_size = (u32::MAX, u32::MAX);
@@ -1205,19 +1555,20 @@ mod tests {
             glyph_width: 256,
             glyph_height: 2,
             target_size: (1, 1),
+            sampling_mode: AtlasSamplingMode::IntegerTextureLoad,
         };
         let generous = Budget::new(10_000, 10_000, 10_000);
         let mut limits = wgpu::Limits::downlevel_defaults();
         let aligned = plan(input, &limits, &generous).unwrap();
         assert_eq!(
             (aligned.atlas_row_pitch, aligned.atlas_staging_bytes),
-            (256, 512)
+            (512, 2048)
         );
         input.glyph_width = 257;
         let padded = plan(input, &limits, &generous).unwrap();
         assert_eq!(
             (padded.atlas_row_pitch, padded.atlas_staging_bytes),
-            (512, 1024)
+            (512, 2048)
         );
 
         input.glyph_width = u32::MAX;
@@ -1258,7 +1609,7 @@ mod tests {
         );
         let fingerprint = *table.fingerprint();
         let mut limits = wgpu::Limits::downlevel_defaults();
-        limits.max_texture_dimension_2d = 16;
+        limits.max_texture_dimension_2d = 24;
         let planned = plan(
             PlanInput {
                 size: GridSize::new(1, 1),
@@ -1266,30 +1617,41 @@ mod tests {
                 glyph_width: table.cell_width(),
                 glyph_height: table.cell_height(),
                 target_size: (1, 1),
+                sampling_mode: AtlasSamplingMode::IntegerTextureLoad,
             },
             &limits,
             &budget,
         )
         .unwrap();
-        assert_eq!((planned.atlas_columns, planned.atlas_height), (2, 8));
+        assert_eq!((planned.atlas_columns, planned.atlas_height), (2, 12));
         assert_eq!(planned.atlas_row_pitch, 256);
         let mut data = vec![0; planned.atlas_staging_bytes as usize];
         Renderer::fill_atlas_data(&table, &cancellation, planned, &mut data).unwrap();
         for (index, glyph) in table.glyphs().iter().enumerate() {
-            for row in 0..4 {
-                let start = (index / 2 * 4 + row) * 256 + index % 2 * 8;
-                assert_eq!(&data[start..start + 8], &glyph.mask()[row * 8..row * 8 + 8]);
+            let tile_x = index % 2 * planned.atlas_tile_width as usize;
+            let tile_y = index / 2 * planned.atlas_tile_height as usize;
+            for row in 0..table.cell_height() as usize {
+                let start =
+                    (tile_y + row + ATLAS_PADDING as usize) * 256 + tile_x + ATLAS_PADDING as usize;
+                assert_eq!(
+                    &data[start..start + table.cell_width() as usize],
+                    &glyph.mask()[row * table.cell_width() as usize
+                        ..(row + 1) * table.cell_width() as usize]
+                );
             }
-        }
-        for row in data.as_chunks::<256>().0 {
-            assert!(row[16..].iter().all(|&byte| byte == 0));
-        }
-        for row in 4..8 {
-            assert!(
-                data[row * 256 + 8..row * 256 + 16]
-                    .iter()
-                    .all(|&byte| byte == 0)
-            );
+            for row in 0..planned.atlas_tile_height as usize {
+                for col in 0..planned.atlas_tile_width as usize {
+                    let is_glyph = (ATLAS_PADDING as usize
+                        ..ATLAS_PADDING as usize + table.cell_width() as usize)
+                        .contains(&col)
+                        && (ATLAS_PADDING as usize
+                            ..ATLAS_PADDING as usize + table.cell_height() as usize)
+                            .contains(&row);
+                    if !is_glyph {
+                        assert_eq!(data[(tile_y + row) * 256 + tile_x + col], 0);
+                    }
+                }
+            }
         }
         assert_eq!(*table.fingerprint(), fingerprint);
         cancellation.cancel();
