@@ -266,7 +266,7 @@ fn probe_loopback_connect(port: u16) -> (u8, u32) {
         }
         started = true;
 
-        probe_socket = unsafe { socket(AF_INET, SOCK_STREAM, IPPROTO_TCP) };
+        probe_socket = unsafe { socket(AF_INET as i32, SOCK_STREAM, IPPROTO_TCP) };
         if probe_socket == INVALID_SOCKET {
             let code = unsafe { WSAGetLastError() };
             return (probe_wsa_error_kind(code), code as u32);
