@@ -13,8 +13,12 @@ use windows_sys::Win32::{
     },
     Security::Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName},
 };
+#[cfg(test)]
+use windows_sys::Win32::Foundation::GetLastError;
 
 use super::process::UNAVAILABLE;
+#[cfg(test)]
+use super::process::diagnostic;
 
 // The worker has no declared AppContainer capabilities: in particular it receives no
 // internetClient, privateNetworkClientServer, broadFileSystemAccess, or device capability.
@@ -51,13 +55,20 @@ impl AppContainer {
         };
         if result == HRESULT_ALREADY_EXISTS {
             // SAFETY: the static, NUL-terminated profile name is valid and the output is writable.
-            if unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) } < 0 {
+            let derive = unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
+            if derive < 0 {
+                #[cfg(test)]
+                diagnostic("profile.derive_sid", "hresult", derive as u32);
                 return Err(UNAVAILABLE);
             }
         } else if result < 0 {
+            #[cfg(test)]
+            diagnostic("profile.create", "hresult", result as u32);
             return Err(UNAVAILABLE);
         }
         if sid.is_null() {
+            #[cfg(test)]
+            diagnostic("profile.null_sid", "result", 0);
             return Err(UNAVAILABLE);
         }
         Ok(Self { sid })
@@ -94,11 +105,13 @@ impl PipeSecurity {
     fn new(app_container_sid: PSID) -> Result<Self, Error> {
         // The client pipe handle is the worker's only bootstrap channel. Grant the package
         // SID only; never reuse the controller's broader default DACL for this endpoint.
-        let sid_bytes = usize::try_from(unsafe { GetLengthSid(app_container_sid) })
-            .map_err(|_| UNAVAILABLE)?;
-        if sid_bytes == 0 {
+        let sid_length = unsafe { GetLengthSid(app_container_sid) };
+        if sid_length == 0 {
+            #[cfg(test)]
+            diagnostic("pipe.sid_length", "result", 0);
             return Err(UNAVAILABLE);
         }
+        let sid_bytes = usize::try_from(sid_length).map_err(|_| UNAVAILABLE)?;
         let ace_bytes = size_of::<windows_sys::Win32::Security::ACCESS_ALLOWED_ACE>()
             .checked_sub(size_of::<u32>())
             .and_then(|header| header.checked_add(sid_bytes))
@@ -114,16 +127,22 @@ impl PipeSecurity {
         let acl_ptr = acl.as_mut_ptr().cast::<ACL>();
 
         // SAFETY: `acl` is aligned, zeroed, and large enough for the single package-SID ACE.
-        if unsafe { InitializeAcl(acl_ptr, acl_bytes as u32, ACL_REVISION) } == 0
-            || unsafe {
-                AddAccessAllowedAce(
-                    acl_ptr,
-                    ACL_REVISION,
-                    GENERIC_READ | GENERIC_WRITE,
-                    app_container_sid,
-                )
-            } == 0
+        if unsafe { InitializeAcl(acl_ptr, acl_bytes as u32, ACL_REVISION) } == 0 {
+            #[cfg(test)]
+            diagnostic("pipe.initialize_acl", "win32", unsafe { GetLastError() });
+            return Err(UNAVAILABLE);
+        }
+        if unsafe {
+            AddAccessAllowedAce(
+                acl_ptr,
+                ACL_REVISION,
+                GENERIC_READ | GENERIC_WRITE,
+                app_container_sid,
+            )
+        } == 0
         {
+            #[cfg(test)]
+            diagnostic("pipe.add_package_ace", "win32", unsafe { GetLastError() });
             return Err(UNAVAILABLE);
         }
 
@@ -136,15 +155,22 @@ impl PipeSecurity {
                 SECURITY_DESCRIPTOR_REVISION,
             )
         } == 0
-            || unsafe {
-                SetSecurityDescriptorDacl(
-                    (&mut descriptor as *mut SECURITY_DESCRIPTOR).cast(),
-                    1,
-                    acl_ptr,
-                    0,
-                )
-            } == 0
         {
+            #[cfg(test)]
+            diagnostic("pipe.initialize_security_descriptor", "win32", unsafe { GetLastError() });
+            return Err(UNAVAILABLE);
+        }
+        if unsafe {
+            SetSecurityDescriptorDacl(
+                (&mut descriptor as *mut SECURITY_DESCRIPTOR).cast(),
+                1,
+                acl_ptr,
+                0,
+            )
+        } == 0
+        {
+            #[cfg(test)]
+            diagnostic("pipe.set_security_descriptor_dacl", "win32", unsafe { GetLastError() });
             return Err(UNAVAILABLE);
         }
         Ok(Self { descriptor, acl })
