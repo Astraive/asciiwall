@@ -6,7 +6,7 @@ use std::sync::{
 use ascii_core::{AssignmentId, Generation};
 use ascii_runtime::{
     ApplyInput, AssignmentController, AssignmentHost, AssignmentState, Blocker, CompletionOutcome,
-    ReasonCode, StopKind, SwitchTransition,
+    ReasonCode, ReconciliationOutcome, StopKind, SwitchFailure, SwitchResolution, SwitchTransition,
 };
 
 fn assignment(value: u8) -> AssignmentId {
@@ -64,6 +64,10 @@ struct Host {
     prepare_fails: bool,
     attach_fails: bool,
     switch_fails: bool,
+    attach_failure: Option<SwitchFailure>,
+    switch_failure: Option<SwitchFailure>,
+    pending: Option<Attached>,
+    resolution: u8,
     validate_count: usize,
     attach_count: usize,
     switch_count: usize,
@@ -95,15 +99,21 @@ impl AssignmentHost for Host {
         }
     }
 
-    fn attach_hidden(&mut self, prepared: Prepared) -> Result<Attached, ReasonCode> {
+    fn attach_hidden(&mut self, prepared: Prepared) -> Result<Attached, SwitchFailure> {
         self.attach_count += 1;
-        if self.attach_fails {
-            Err(ReasonCode::AttachmentFailed)
+        let attached = Attached {
+            id: prepared.id,
+            resource: prepared.resource,
+        };
+        if let Some(failure) = self.attach_failure {
+            if matches!(failure, SwitchFailure::Indeterminate(_)) {
+                self.pending = Some(attached);
+            }
+            Err(failure)
+        } else if self.attach_fails {
+            Err(SwitchFailure::NotSwitched(ReasonCode::AttachmentFailed))
         } else {
-            Ok(Attached {
-                id: prepared.id,
-                resource: prepared.resource,
-            })
+            Ok(attached)
         }
     }
 
@@ -112,16 +122,43 @@ impl AssignmentHost for Host {
         _previous: Option<&Active>,
         attached: Attached,
         transition: SwitchTransition,
-    ) -> Result<Active, ReasonCode> {
+    ) -> Result<Active, SwitchFailure> {
         self.switch_count += 1;
-        if self.switch_fails {
-            Err(ReasonCode::SwitchFailed)
+        if let Some(failure) = self.switch_failure {
+            if matches!(failure, SwitchFailure::Indeterminate(_)) {
+                self.pending = Some(attached);
+            }
+            Err(failure)
+        } else if self.switch_fails {
+            Err(SwitchFailure::NotSwitched(ReasonCode::SwitchFailed))
         } else {
             Ok(Active {
                 id: attached.id,
                 transition,
                 _resource: attached.resource,
             })
+        }
+    }
+
+    fn reconcile_switch(&mut self, _previous: Option<&Active>) -> SwitchResolution<Active> {
+        match self.resolution {
+            1 => {
+                self.pending = None;
+                SwitchResolution::Previous
+            }
+            2 => {
+                let attached = self.pending.take().expect("pending candidate");
+                SwitchResolution::Candidate(Active {
+                    id: attached.id,
+                    transition: SwitchTransition::Immediate,
+                    _resource: attached.resource,
+                })
+            }
+            3 => {
+                self.pending = None;
+                SwitchResolution::Neither
+            }
+            _ => SwitchResolution::Indeterminate,
         }
     }
 }
@@ -308,6 +345,208 @@ fn switch_failure_keeps_the_previous_assignment_and_resource() {
     assert_eq!(controller.snapshot().active_assignment, Some(assignment(1)));
     assert_eq!(controller.snapshot().state, AssignmentState::Failed);
     assert_eq!(host.drops.count(), before + 1);
+}
+
+#[test]
+fn host_loss_during_attachment_or_switch_retires_previous_resource() {
+    for during_attach in [true, false] {
+        let mut controller = AssignmentController::<Active>::new();
+        let mut host = Host::default();
+        install_initial(&mut controller, &mut host);
+        let failure = SwitchFailure::PreviousInvalidated(ReasonCode::HostUnavailable);
+        if during_attach {
+            host.attach_failure = Some(failure);
+        } else {
+            host.switch_failure = Some(failure);
+        }
+        let job = controller.request(input(2), &mut host).unwrap();
+        assert_eq!(
+            controller.complete_preparation(job.execute(&mut host), &mut host),
+            CompletionOutcome::PreviousInvalidated(ReasonCode::HostUnavailable)
+        );
+        assert_eq!(controller.snapshot().state, AssignmentState::Failed);
+        assert_eq!(controller.snapshot().active_assignment, None);
+        assert_eq!(controller.snapshot().pending_assignment, None);
+        assert!(controller.active_resource().is_none());
+        assert_eq!(host.drops.count(), 2);
+    }
+}
+
+#[test]
+fn uncertain_replacement_blocks_apply_until_authoritative_resolution() {
+    for during_attach in [true, false] {
+        for resolution in [1, 2, 3] {
+            let mut controller = AssignmentController::<Active>::new();
+            let mut host = Host::default();
+            install_initial(&mut controller, &mut host);
+            let failure = SwitchFailure::Indeterminate(ReasonCode::SwitchFailed);
+            if during_attach {
+                host.attach_failure = Some(failure);
+            } else {
+                host.switch_failure = Some(failure);
+            }
+            let job = controller.request(input(2), &mut host).unwrap();
+            assert_eq!(
+                controller.complete_preparation(job.execute(&mut host), &mut host),
+                CompletionOutcome::Indeterminate(ReasonCode::SwitchFailed)
+            );
+            let snapshot = controller.snapshot();
+            assert_eq!(snapshot.state, AssignmentState::Reconciling);
+            assert_eq!(snapshot.active_assignment, None);
+            assert_eq!(snapshot.pending_assignment, Some(assignment(2)));
+            assert!(controller.active_resource().is_none());
+            assert_eq!(host.drops.count(), 0);
+            assert_eq!(
+                controller.request(input(3), &mut host).map(|_| ()),
+                Err(ReasonCode::ReconciliationRequired)
+            );
+            assert_eq!(
+                controller.reconcile_switch(&mut host),
+                ReconciliationOutcome::StillIndeterminate
+            );
+            assert_eq!(controller.snapshot(), snapshot);
+            controller.set_blocker(Blocker::SessionLocked, true);
+            assert_eq!(controller.snapshot().state, AssignmentState::Reconciling);
+            host.resolution = resolution;
+            assert_eq!(
+                controller.reconcile_switch(&mut host),
+                match resolution {
+                    1 => ReconciliationOutcome::Previous,
+                    2 => ReconciliationOutcome::Candidate,
+                    _ => ReconciliationOutcome::Neither,
+                }
+            );
+            let expected = match resolution {
+                1 => Some(assignment(1)),
+                2 => Some(assignment(2)),
+                _ => None,
+            };
+            assert_eq!(controller.snapshot().active_assignment, expected);
+            assert_eq!(controller.snapshot().pending_assignment, None);
+            assert_eq!(
+                controller.snapshot().state,
+                if resolution == 3 {
+                    AssignmentState::Failed
+                } else {
+                    AssignmentState::Suspended
+                }
+            );
+            assert_eq!(host.drops.count(), if resolution == 3 { 2 } else { 1 });
+            assert_eq!(
+                controller.reconcile_switch(&mut host),
+                ReconciliationOutcome::NoPending
+            );
+        }
+    }
+}
+
+#[test]
+fn stop_keeps_token_and_reason_while_reconciling_uncertain_switch() {
+    let mut controller = AssignmentController::<Active>::new();
+    let mut host = Host::default();
+    install_initial(&mut controller, &mut host);
+    host.switch_failure = Some(SwitchFailure::Indeterminate(ReasonCode::SwitchFailed));
+    let job = controller.request(input(2), &mut host).unwrap();
+    assert_eq!(
+        controller.complete_preparation(job.execute(&mut host), &mut host),
+        CompletionOutcome::Indeterminate(ReasonCode::SwitchFailed)
+    );
+    let token = controller.begin_stop(StopKind::Security);
+    host.resolution = 2;
+    assert_eq!(
+        controller.reconcile_switch(&mut host),
+        ReconciliationOutcome::Candidate
+    );
+    assert_eq!(controller.snapshot().state, AssignmentState::Stopping);
+    assert_eq!(controller.snapshot().reason, Some(ReasonCode::SecurityStop));
+    assert!(controller.complete_stop(token));
+    assert_eq!(host.drops.count(), 2);
+    assert_eq!(controller.snapshot().active_assignment, None);
+}
+
+#[test]
+fn authoritative_retirement_cancels_outstanding_preparation() {
+    let mut controller = AssignmentController::<Active>::new();
+    let mut host = Host::default();
+    install_initial(&mut controller, &mut host);
+    let active_generation = controller.snapshot().active_generation.unwrap();
+    let job = controller.request(input(2), &mut host).unwrap();
+    let completion = job.execute(&mut host);
+    assert!(controller.invalidate_active(active_generation));
+    assert_eq!(controller.snapshot().active_assignment, None);
+    assert_eq!(controller.snapshot().reason, Some(ReasonCode::HostUnavailable));
+    assert!(controller.active_resource().is_none());
+    assert_eq!(
+        controller.complete_preparation(completion, &mut host),
+        CompletionOutcome::Stale
+    );
+    assert_eq!(host.drops.count(), 2);
+}
+
+#[test]
+fn late_retirement_cannot_invalidate_a_new_assignment() {
+    let mut controller = AssignmentController::<Active>::new();
+    let mut host = Host::default();
+    install_initial(&mut controller, &mut host);
+    let old_generation = controller.snapshot().active_generation.unwrap();
+    let job = controller.request(input(2), &mut host).unwrap();
+    let new_generation = job.generation();
+    assert_eq!(
+        controller.complete_preparation(job.execute(&mut host), &mut host),
+        CompletionOutcome::Committed
+    );
+    assert!(!controller.invalidate_active(old_generation));
+    assert_eq!(controller.snapshot().active_generation, Some(new_generation));
+    assert_eq!(controller.snapshot().active_assignment, Some(assignment(2)));
+    assert!(controller.invalidate_active(new_generation));
+    assert!(controller.active_resource().is_none());
+}
+
+#[test]
+fn pending_reconciliation_does_not_revive_retired_prior_generation() {
+    let mut controller = AssignmentController::<Active>::new();
+    let mut host = Host::default();
+    install_initial(&mut controller, &mut host);
+    let prior = controller.snapshot().active_generation.unwrap();
+    host.switch_failure = Some(SwitchFailure::Indeterminate(ReasonCode::SwitchFailed));
+    let job = controller.request(input(2), &mut host).unwrap();
+    let candidate = job.generation();
+    assert_eq!(
+        controller.complete_preparation(job.execute(&mut host), &mut host),
+        CompletionOutcome::Indeterminate(ReasonCode::SwitchFailed)
+    );
+    assert_eq!(controller.snapshot().pending_generation, Some(candidate));
+    assert!(controller.invalidate_active(prior));
+    host.resolution = 1;
+    assert_eq!(
+        controller.reconcile_switch(&mut host),
+        ReconciliationOutcome::Neither
+    );
+    assert_eq!(controller.snapshot().active_assignment, None);
+    assert_eq!(host.drops.count(), 2);
+}
+
+#[test]
+fn acknowledged_stop_can_release_an_unresolved_initial_candidate() {
+    let mut controller = AssignmentController::<Active>::new();
+    let mut host = Host::default();
+    host.attach_failure = Some(SwitchFailure::Indeterminate(ReasonCode::AttachmentFailed));
+    let job = controller.request(input(1), &mut host).unwrap();
+    assert_eq!(
+        controller.complete_preparation(job.execute(&mut host), &mut host),
+        CompletionOutcome::Indeterminate(ReasonCode::AttachmentFailed)
+    );
+    let token = controller.begin_stop(StopKind::Forced);
+    // The host owner acknowledges stop only after releasing its retained candidate.
+    host.pending = None;
+    assert!(controller.complete_stop(token));
+    assert_eq!(host.drops.count(), 1);
+    assert_eq!(controller.snapshot().pending_assignment, None);
+    assert_eq!(
+        controller.reconcile_switch(&mut host),
+        ReconciliationOutcome::NoPending
+    );
+    assert!(!controller.complete_stop(token));
 }
 
 #[test]

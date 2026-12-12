@@ -44,8 +44,8 @@ pub mod storage;
 
 pub use assignment::{
     ApplyInput, AssignmentController, AssignmentHost, AssignmentSnapshot, AssignmentState, Blocker,
-    Blockers, CompletionOutcome, PreparationCompletion, PreparationJob, ReasonCode, StopKind,
-    StopToken, SwitchTransition,
+    Blockers, CompletionOutcome, PreparationCompletion, PreparationJob, ReasonCode,
+    ReconciliationOutcome, StopKind, StopToken, SwitchFailure, SwitchResolution, SwitchTransition,
 };
 
 pub use buffer_pool::{
