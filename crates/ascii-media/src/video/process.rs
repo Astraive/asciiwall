@@ -26,11 +26,10 @@ use ascii_core::{CancellationToken, Error};
 #[cfg(all(test, feature = "worker-boundary-probe"))]
 use windows_sys::Win32::Foundation::DUPLICATE_SAME_ACCESS;
 #[cfg(any(test, feature = "worker-diagnostics"))]
-use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+use windows_sys::Win32::{Foundation::GetLastError, System::Threading::GetExitCodeProcess};
 use windows_sys::Win32::{
     Foundation::{
-        DuplicateHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0,
-        WAIT_TIMEOUT,
+        DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
     Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
@@ -169,7 +168,6 @@ pub(super) fn diagnostic(stage: &'static str, kind: &'static str, code: u32) {
 }
 // Exit codes report only fixed startup stages, never command-line or user data.
 
-pub(super) const WORKER_EXIT_STAGE_MASK: u32 = 0xFF00_0000;
 pub(super) const WORKER_EXIT_ARGUMENTS: u32 = 0xE100_0000;
 pub(super) const WORKER_EXIT_CHANNEL: u32 = 0xE200_0000;
 pub(super) const WORKER_EXIT_SNAPSHOT: u32 = 0xE300_0000;
@@ -177,6 +175,7 @@ pub(super) const WORKER_EXIT_SESSION: u32 = 0xE400_0000;
 
 #[cfg(any(test, feature = "worker-diagnostics"))]
 fn diagnostic_child_exit(exit_code: u32) {
+    const WORKER_EXIT_STAGE_MASK: u32 = 0xFF00_0000;
     let stage_code = exit_code & WORKER_EXIT_STAGE_MASK;
     let stage = match stage_code {
         WORKER_EXIT_ARGUMENTS => "worker.startup_arguments",
