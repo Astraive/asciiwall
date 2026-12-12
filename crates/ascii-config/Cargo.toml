@@ -10,6 +10,7 @@ publish = false
 fs2 = "=0.4.3"
 toml = "=0.8.23"
 toml_edit = "=0.22.27"
+unicode-general-category = "=1.1.0"
 
 [dev-dependencies]
 proptest = { version = "=1.9.0", default-features = false, features = ["std"] }
