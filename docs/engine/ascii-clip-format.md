@@ -38,7 +38,11 @@ Each raw cell is 12 bytes: `glyph_index:u32`, four foreground RGBA bytes, four b
 
 Require positive dimensions and durations, increasing presentation timestamps, valid glyph references, bounded frame/glyph counts, nonoverlapping header, glyph-table, index, and payload regions, and every offset/length inside the file. Reject integer overflow, unsupported flags/codecs/frame kinds, truncated data, invalid CRC-32, and index/payload overlap. Bound total decoded memory independently of input size.
 
-The portable reader currently accepts only `codec=0` complete frames with zero flags. The optional zstd codec is rejected until a clip feature declares and implements it. The reader caps one frame at 1,048,576 cells, the glyph table at 4096 entries, total frames at 65,536, and decoded frame payloads at 64 MiB. These parser bounds do not replace a caller's whole-job playback memory admission.
+The portable reader currently accepts only `codec=0` complete frames with zero flags. The optional zstd codec is rejected until a clip feature declares and implements it. The reader caps one frame at 1,048,576 cells, the glyph table at 4096 entries, total frames at 65,536, and decoded frame payloads at 64 MiB. `parse_ascii_clip_with_limits` can lower the frame and decoded-byte ceilings and independently limit the combined requested capacity of glyphs, frames, cells, and both index scratch vectors. The default working limit is 128 MiB. Preflight occurs before these allocations, but does not include the borrowed input, allocator overhead, or excess allocator capacity, and does not reserve a shared whole-job ledger. Callers must still admit and account for the complete job and retained result; a structurally valid clip is not automatically admitted for playback.
+
+For uncompressed clips, the reader checks CRCs, region overlap and every frame's glyph references before allocating any decoded frame or cell vectors. Glyph-table and index scratch allocations still occur during validation, after local preflight.
+
+The hand-authored `clip_conformance` golden uses a 1×1 uncompressed frame and contains no external assets. Its SHA-256 and frame settings are recorded alongside its literal bytes. Its tests and the existing reader and glyph tests are conformance candidates, not evidence that the draft is stable; shared budget integration and broader cross-platform test evidence remain outstanding.
 
 ## Seeking and export
 

@@ -14,7 +14,8 @@ mod image;
 mod resources;
 pub use clip::{ClipGlyphTable, ClipGlyphTableError, MAX_CLIP_GLYPH_COUNT, parse_clip_glyph_table};
 pub use clip_reader::{
-    AsciiClip, ClipCell, ClipFrame, ClipFrameError, ClipReadError, parse_ascii_clip,
+    AsciiClip, ClipCell, ClipFrame, ClipFrameError, ClipReadError, ClipReadLimits,
+    parse_ascii_clip, parse_ascii_clip_with_limits,
 };
 pub use decoded_frame::DecodedFrame;
 pub use image::{DecodeLimits, ReadSeek, decode_image};
