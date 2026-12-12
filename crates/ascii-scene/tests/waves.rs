@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use ascii_convert::{GlyphConfig, GlyphRepertoire, build_glyph_table};
 use ascii_core::{Budget, CancellationToken};
 use ascii_scene::{
-    ApprovedSnapshots, NormalizedPoint, SceneDimensions, SceneParameters, SceneResourceBudget,
-    SceneRuntime, SnapshotCandidates, SnapshotCapabilities, WAVE_FIELD_DESCRIPTOR,
-    WAVE_FIELD_PRESETS, WaveFieldConfig, WaveFieldGenerator,
+    ApprovedSnapshots, NormalizedButtonEvent, NormalizedPoint, SceneDimensions, SceneParameters,
+    SceneResourceBudget, SceneRuntime, SnapshotCandidates, SnapshotCapabilities,
+    WAVE_FIELD_DESCRIPTOR, WAVE_FIELD_PRESETS, WaveFieldConfig, WaveFieldGenerator,
 };
 
 fn table() -> ascii_convert::GlyphTable {
@@ -288,6 +288,30 @@ fn deterministic_seed_and_unsupported_inputs_do_not_create_ripples() {
             .unwrap();
     }
     assert_eq!(hash(first.frame()), hash(second.frame()));
+}
+
+#[test]
+fn approved_button_batches_do_not_become_wave_impulses() {
+    let glyphs = table();
+    let mut observed = runtime(WaveFieldConfig::contour(), &glyphs, 32, 16, 60);
+    let mut idle = runtime(WaveFieldConfig::contour(), &glyphs, 32, 16, 60);
+    let events = [
+        NormalizedButtonEvent::new(1, true),
+        NormalizedButtonEvent::new(1, false),
+    ];
+    let snapshots = ApprovedSnapshots::filter(
+        SnapshotCapabilities::new(true, true, false, false),
+        SnapshotCandidates::new(Some(NormalizedPoint::new(32_768, 32_768)), Some(&events), None, None),
+    );
+    assert_eq!(snapshots.pointer_buttons(), Some(events.as_slice()));
+    for frame in 0..60 {
+        let elapsed = elapsed_for_frame(frame, 60);
+        observed.advance(elapsed, &snapshots).unwrap();
+        idle.advance(elapsed, &ApprovedSnapshots::empty()).unwrap();
+        assert_eq!(observed.frame(), idle.frame());
+        assert_eq!(observed.simulation_step_count(), idle.simulation_step_count());
+    }
+    assert_eq!(observed.simulation_step_count(), 60);
 }
 
 #[test]

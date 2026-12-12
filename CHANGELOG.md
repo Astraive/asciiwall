@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added SCN-004's bounded deterministic wave-field generator with validated amplitude/frequency/speed/RGBA values, immutable borrowed glyph mapping, fixed-point phase, exact calm/contour/still presets, and a 27-case benchmark harness. Ripple impulses, draft-v1 schema validation, rendered color, generic export, native/app integration, and accepted FNT mapping remain blocked and are documented with SCN-001 limitations in [procedural-scene documentation](docs/engine/procedural-scenes.md#scn-004-deterministic-wave-field-partial-issue-remains-blocked).
 - Reject signed wave-field color strings and avoid simulation and frame refresh for zero-amplitude waves (`[SCN-004]`).
 - Wave-field scalar samples now use the shared nearest-measured-coverage matcher, with bounded matching work accounted for by the scene runtime (`[SCN-004]`).
+- Documented the missing effect execution and qualified click-feed contracts blocking SCN-004 ripples, and added a fail-closed approved-button regression.
 
 ### Changed
 
