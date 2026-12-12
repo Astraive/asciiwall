@@ -591,25 +591,26 @@ fn run_concurrent_admission_scenario() {
 fn run_retained_output_pressure_scenario() {
     const ENTRY_TIMEOUT: Duration = Duration::from_secs(5);
 
-    // Two legal JPEG COM segments enlarge the encoded snapshot without enlarging
+    // Three legal JPEG COM segments enlarge the encoded snapshot without enlarging
     // the 2x1 raster; all bytes and samples are generated locally.
     let original_jpeg = jpeg();
     assert_eq!(&original_jpeg[..2], &[0xff, 0xd8]);
     let mut padded_jpeg = vec![0xff, 0xd8];
-    for _ in 0..2 {
+    for _ in 0..3 {
         padded_jpeg.extend_from_slice(&[0xff, 0xfe, 0xff, 0xff]);
         padded_jpeg.extend_from_slice(&[0; 65_533]);
     }
     padded_jpeg.extend_from_slice(&original_jpeg[2..]);
     let encoded_len = u64::try_from(padded_jpeg.len()).unwrap();
     println!(
-        "retained-pressure jpeg_sha256={:x} settings=jpeg-2x1-quality100;two-com-65533-zero-bytes",
+        "retained-pressure jpeg_sha256={:x} settings=jpeg-2x1-quality100;three-com-65533-zero-bytes",
         Sha256::digest(&padded_jpeg)
     );
 
     // Two snapshots fit without the seven retained raster bytes, but not with them.
-    // A single padded JPEG plus its workspace fits, so recovery does not depend on
-    // weakening any per-operation limit.
+    // Three segments make the snapshot larger than JPEG's two 64 KiB fixed
+    // scratch allowances and row scratch, so one complete decode can recover
+    // under the same shared and per-operation limits.
     let resources = DecodeResources::new(2, encoded_len * 2 + 6);
     let decode_limits = limits(resources.clone());
     let token = CancellationToken::new();
