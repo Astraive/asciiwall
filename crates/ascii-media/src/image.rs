@@ -2104,6 +2104,7 @@ fn inspect_webp_container_with_poller(
 
     let mut info = WebpContainerInfo { animated: false };
     let mut saw_vp8x = false;
+    let mut canvas = None;
     let mut saw_anim = false;
     let mut saw_frame = false;
     let mut saw_still_image = false;
@@ -2143,6 +2144,10 @@ fn inspect_webp_container_with_poller(
                     return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
                 }
                 saw_vp8x = true;
+                canvas = Some((
+                    u32::from_le_bytes([data[4], data[5], data[6], 0]) + 1,
+                    u32::from_le_bytes([data[7], data[8], data[9], 0]) + 1,
+                ));
                 info.animated = data[0] & 0x02 != 0;
             }
             b"ANIM" => {
@@ -2170,6 +2175,11 @@ fn inspect_webp_container_with_poller(
                     || !valid_webp_image_header(fourcc, data)
                 {
                     return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+                }
+                if let Some(canvas) = canvas {
+                    if webp_image_dimensions(fourcc, data) != canvas {
+                        return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+                    }
                 }
                 saw_still_image = true;
             }
@@ -2235,6 +2245,19 @@ fn valid_webp_frame_data(
         offset = padded_end;
     }
     Ok(saw_image && offset == chunks.len())
+}
+
+// Called only after the corresponding image header has been validated.
+fn webp_image_dimensions(fourcc: &[u8], data: &[u8]) -> (u32, u32) {
+    if fourcc == b"VP8 " {
+        (
+            u32::from(u16::from_le_bytes([data[6], data[7]]) & 0x3fff),
+            u32::from(u16::from_le_bytes([data[8], data[9]]) & 0x3fff),
+        )
+    } else {
+        let bits = u32::from_le_bytes([data[1], data[2], data[3], data[4]]);
+        ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1)
+    }
 }
 
 // Check only the uncompressed headers. Classification does not validate compressed pixels.

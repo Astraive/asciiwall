@@ -44,6 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Preserve ISO-looking JSON text and exact protected ledger timestamp strings through repeated reads and atomic writes; the real filesystem regression now exercises lossless reloads.
 - Reject size-consistent empty WebP RIFF containers as malformed encoded data (`[IMG-002]`).
 - Distinguish disabled still WebP and animated input from unknown image formats; reject truncated WebP image headers and invalid alpha placement before reporting a capability error (`[IMG-002]`).
+- Reject extended still WebP containers whose canvas dimensions disagree with their VP8/VP8L headers before reporting disabled decoding (`[IMG-002]`).
 
 - Hardened FNT-001 cancellation through parser preflight, glyph description, rasterization, and final sorting; prevented implicit deep clones of budgeted tables, validated legacy cmap format 2 beside Unicode maps, fixed one-pixel edge descriptors, expanded fingerprint invalidation coverage, and documented the checked parser-allocation envelope.
 - Bounded in-flight PNG/JPEG cancellation to each 128-byte compressed-input refill, preserving codec errors and releasing reservations without publishing partial frames. Work on the currently buffered compressed input is not preempted (`[IMG-001]`).

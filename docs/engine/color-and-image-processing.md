@@ -150,7 +150,8 @@ APNG and all WebP pixel-decoding variants are disabled. For recognized still Web
 reports `Unsupported(StillWebp)` and recommends PNG or JPEG instead of treating it as an unknown
 format. APNG and animated WebP are not decoded as static images; their animation markers can
 produce `Unsupported(AnimatedImage)`. WebP classification checks RIFF extents, chunk bounds and
-padding, alpha placement, and fixed VP8/VP8L headers, not the compressed pixels.
+padding, alpha placement, and fixed VP8/VP8L headers. Extended still images must have matching
+VP8X canvas and image-header dimensions; this does not validate compressed pixels.
 
 `Cargo.lock` has no WebP pixel codec. The previously pinned `image-webp` 0.2.4 derives the VP8L
 Huffman group count from the maximum untrusted 16-bit meta-code rather than the number of
@@ -159,6 +160,16 @@ that VP8L decoder. The VP8 path allocates declared token partition sizes before 
 the bytes exist within the chunk. `set_memory_limit` does not constrain those allocations, and
 the library has no operation work counter or cancellation hook inside buffered decoding. This
 build does not rely on its memory limit or a canvas-only estimate to enable any WebP variant.
+
+The current build matrix is: PNG still and JPEG baseline/progressive decode; APNG is unsupported
+animation; WebP lossy, lossless, lossy-alpha and lossless-alpha stills are classified but not
+decoded; WebP animation is classified but neither routed nor composed. No WebP capability flag
+is enabled. The separate VID-001 video branch uses a Windows-only isolated FFmpeg worker for
+VP8/VP9 in IVF, not a WebP decoder in this build. Its process memory cap alone would not establish
+WebP work limits, pixel/color semantics, animation rejection, or the worker's attack surface.
+Reusing it requires a reviewed WebP-specific worker protocol, codec build and configuration,
+bounded work/cancellation, shared-ledger accounting, and exact-build pixel fixtures before any
+variant can be enabled.
 
 JPEG display orientation is applied once while producing the normalized top-down raster. The
 returned `RasterFrameView` carries `RasterOrientation::TopDown`; consumers must use that pixel

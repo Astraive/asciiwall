@@ -171,6 +171,29 @@ fn still_webp_requires_one_image_chunk_with_a_complete_header() {
 }
 
 #[test]
+fn extended_still_webp_canvas_must_match_image_dimensions() {
+    let canvas = *b"\0\0\0\0\x02\0\0\x01\0\0"; // 3x2
+    for (fourcc, fixture) in [
+        (b"VP8 ", WEBP_LOSSY_RGB_HEX),
+        (b"VP8L", WEBP_LOSSLESS_RGB_HEX),
+    ] {
+        let image = bytes_from_hex(fixture);
+        let size = u32::from_le_bytes(image[16..20].try_into().unwrap()) as usize;
+        let payload = &image[20..20 + size];
+        let matching = webp_with_chunks(&[(b"VP8X", &canvas), (fourcc, payload)]);
+        assert!(matches!(
+            decode(&matching),
+            Err(Error::Unsupported(UnsupportedReason::StillWebp))
+        ));
+        for byte in [4, 7] {
+            let mut mismatch = canvas;
+            mismatch[byte] += 1;
+            assert_malformed_webp_chunks(&[(b"VP8X", &mismatch), (fourcc, payload)]);
+        }
+    }
+}
+
+#[test]
 fn still_webp_alpha_must_precede_the_lossy_image_chunk() {
     let lossy = bytes_from_hex(WEBP_LOSSY_RGB_HEX);
     let payload = &lossy[20..];
