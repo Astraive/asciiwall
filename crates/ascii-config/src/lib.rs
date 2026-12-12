@@ -8,6 +8,7 @@
 //! validated immutable [`SettingsSnapshot`].
 #![deny(unsafe_code)]
 
+mod conversion;
 mod controller;
 mod document;
 mod error;
@@ -25,13 +26,15 @@ mod windows_acl;
 mod property_tests;
 
 pub use controller::{ControllerStatus, SettingChange, SettingsController, SettingsSnapshot};
+pub use conversion::descriptors as conversion_descriptors;
 pub use document::{
     CURRENT_SCHEMA_VERSION, DocumentError, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, MAX_SETTING_ENTRIES,
 };
 pub use error::ConfigError;
 pub use model::{
-    DescriptorError, InvalidationClass, KeyError, SemanticValidator, SettingDescriptor, SettingKey,
-    SettingPhase, SettingScope, SettingType, SettingValue, TypeViolation, ValueError, ValueKind,
+    DescriptorError, InvalidationClass, KeyError, Rgba8, RgbaError, SemanticValidator,
+    SettingDescriptor, SettingKey, SettingPhase, SettingScope, SettingType, SettingValue,
+    TypeViolation, ValueError, ValueKind, parse_rgba8,
 };
 pub use registry::{Registry, RegistryError};
 pub use resolve::{
