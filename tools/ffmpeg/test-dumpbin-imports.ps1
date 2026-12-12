@@ -48,7 +48,8 @@ $oddNames = @(
     "${nbsp}kernel32.dll", "kernel32.dll${nbsp}", "${emSpace}kernel32.dll",
     "kernel32.dll${emSpace}", "kernel${softHyphen}32.dll",
     'runtime+helper.dll', 'runtime helper.dll', 'runtime.dll ', 'runtime.dll.', 'x',
-    'Image has the following.dll', 'C:\Image has the following.dll'
+    'Image has the following.dll', 'C:\Image has the following.dll',
+    'Image has the following dependencies', 'Image has the following delay load dependencies'
 )
 foreach ($name in $oddNames) {
     $parsed = @(Get-DumpbinDependencies -OutputLines @($header, "    $name"))
@@ -95,6 +96,8 @@ $invalidSections = @(
     @{ name = 'malformed first delay header hiding import'; lines = @(" $delayHeader", '    unexpected.dll', $header, '    kernel32.dll') },
     @{ name = 'malformed first normal header hiding import'; lines = @("`t$header", '    unexpected.dll', $delayHeader, '    kernel32.dll') },
     @{ name = 'malformed header after summary'; lines = @($header, '    kernel32.dll', '  Summary', " $delayHeader", '    unexpected.dll') },
+    @{ name = 'colon-bearing header with entry indentation'; lines = @('    Image has the following dependencies:', '    unexpected.dll', $header, '    kernel32.dll') },
+    @{ name = 'colonless non-entry header'; lines = @('  Image has the following delay load dependencies', '    unexpected.dll', $header, '    kernel32.dll') },
     @{ name = 'culture-ignorable unindented entry'; lines = @($header, '    kernel32.dll', $softHyphen) },
     @{ name = 'culture-ignorable malformed summary'; lines = @($header, '    kernel32.dll', "  Summary${softHyphen}") },
     @{ name = 'ambiguous five-space indentation'; lines = @($header, '     kernel32.dll') },
