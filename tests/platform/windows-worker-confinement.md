@@ -70,7 +70,7 @@ At commit `0a28532887`, the staged native scenario still returned a pending loop
 
 On the same host at `04b675fdda`, the unrestricted listener control succeeded but the exclusively bound, non-listening port was still pending after the probe's 500 ms wait; its expected `WSAECONNREFUSED` assertion failed. This is not a refusal result or network-denial evidence. Windows can retransmit connection attempts before reporting a refusal ([analysis of WinSock behavior](https://stackoverflow.com/questions/63676682/windows-sockets-how-to-immediately-detect-tcp-rst-on-nonblocking-connect)); Microsoft documents per-socket control of [initial TCP retransmissions](https://learn.microsoft.com/en-us/windows/win32/winsock/sio-tcp-initial-rto). The negative control now waits up to 10 seconds for the actual refusal without changing TCP configuration; timeout and every other outcome still fail the assertion. This longer control has not yet been run on the host and is not guaranteed to produce a refusal under every local policy. The restricted-worker probe retains its 500 ms limit and strict denial requirement.
 
-Run the private-channel ACL probe under an unelevated token. It requests rights using new opens against only its self-owned worker, then checks that the retained broker handle still works:
+Run the private-channel ACL probe under an unelevated token. The launcher starts a separate observer and a suspended control process, both owned by the test. The observer verifies its logon and process relationships, then requests fresh process and thread access against the control and against the restricted worker. Each tested right must be allowed for the control and denied for the worker.
 
 ```powershell
 cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
@@ -78,7 +78,7 @@ cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe
   -- --ignored --exact --nocapture
 ```
 
-The ACL test uses the launching token; a separate same-logon process exercising the same opens is additional native coverage. Earlier wrong-PID named-pipe results are historical, not evidence for this transport.
+The observer receives only the test-owned process and thread IDs, with handle inheritance disabled. The launcher requires the observer's explicit success status, then verifies the worker can still acknowledge the private channel and be reaped. Earlier wrong-PID named-pipe results are historical, not evidence for this transport.
 
 The following ignored launch tests use the staged GUI worker; the inheritance test also creates a suspended, test-owned console process as an inheritance control:
 

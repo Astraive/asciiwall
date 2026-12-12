@@ -448,7 +448,7 @@ pub(super) struct Worker {
     wall_timer: Option<WallClockTimer>,
     bootstrapped: bool,
     #[cfg(all(test, feature = "worker-boundary-probe"))]
-    main_thread_id: u32,
+    test_main_thread: OwnedHandle,
     // Drops last, so parent-side IPC handles close before leases can be released.
     reaper: Reaper,
 }
@@ -860,7 +860,7 @@ impl Worker {
                 startup_timer: Some(startup_timer),
                 bootstrapped: false,
                 #[cfg(all(test, feature = "worker-boundary-probe"))]
-                main_thread_id: process.dwThreadId,
+                test_main_thread: thread_handle,
                 reaper,
             })
         }
@@ -1319,11 +1319,20 @@ mod tests {
 
     use windows_sys::Win32::{
         Foundation::{CompareObjectHandles, ERROR_ACCESS_DENIED},
-        Security::SECURITY_ATTRIBUTES,
+        Security::{
+            GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY,
+            TOKEN_STATISTICS, TokenElevation, TokenStatistics,
+        },
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+        },
         System::Threading::{
-            CreateEventW, GetProcessId, OpenProcess, OpenThread, PROCESS_DUP_HANDLE,
-            PROCESS_VM_READ, PROCESS_VM_WRITE, STARTUPINFOW, THREAD_SET_CONTEXT,
-            THREAD_SUSPEND_RESUME, TerminateProcess,
+            CreateEventW, GetProcessId, GetThreadId, OpenProcess, OpenProcessToken, OpenThread,
+            PROCESS_CREATE_THREAD, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE, PROCESS_VM_OPERATION, PROCESS_VM_READ,
+            PROCESS_VM_WRITE, STARTUPINFOW, THREAD_GET_CONTEXT, THREAD_SET_CONTEXT,
+            THREAD_SUSPEND_RESUME, THREAD_TERMINATE, TerminateProcess,
         },
     };
 
@@ -1333,6 +1342,10 @@ mod tests {
     const EXIT: &str = "--worker-test-early-exit";
     const TIMEOUT_MS: u32 = 10_000;
     const WRITE_DAC: u32 = 0x0004_0000;
+    const ACL_OBSERVER_ENV: &str = "ASCIIWALL_TEST_ACL_OBSERVER";
+    const ACL_TEST: &str = "video::process::tests::boundary_contract_worker_private_channel_denies_same_logon_process_access";
+    const ACL_OBSERVED: u32 = 73;
+    const OBSERVER_TIMEOUT_MS: u32 = 5_000;
 
     fn bootstrap(worker: &mut Worker, snapshot: &Snapshot) -> Result<(), Error> {
         let token = CancellationToken::new();
@@ -1398,6 +1411,13 @@ mod tests {
     #[ignore = "Windows native worker ACL probe; run as a non-elevated user with the staged worker"]
     #[cfg(feature = "worker-boundary-probe")]
     fn boundary_contract_worker_private_channel_denies_same_logon_process_access() {
+        if let Ok(ids) = std::env::var(ACL_OBSERVER_ENV) {
+            observe_worker_acl(&ids);
+            // A wrong filter or skipped libtest exits zero, not this exact success status.
+            std::process::exit(ACL_OBSERVED as i32);
+        }
+        let owner_pid = std::process::id();
+        let _ = unelevated_logon(unsafe { GetCurrentProcess() });
         let exe = std::env::current_exe().unwrap();
         let worker_exe = exe.parent().unwrap().join(WORKER_EXE);
         let app_container = AppContainer::create().unwrap();
@@ -1411,34 +1431,233 @@ mod tests {
             None,
         )
         .unwrap();
-        // A new process/thread open gets no authority from the retained launch handles.
-        // Inspect only our self-owned test worker, under the ordinary launching token.
-        let pid = unsafe { GetProcessId(raw(worker.reaper.process())) };
-        assert_ne!(pid, 0);
+        let worker_pid = unsafe { GetProcessId(raw(worker.reaper.process())) };
+        let control = TestChild::spawn(
+            &exe,
+            None,
+            &mut worker_environment().unwrap(),
+            false,
+            CREATE_SUSPENDED,
+        );
+        let control_pid = unsafe { GetProcessId(raw(&control.process)) };
+        assert_ne!(worker_pid, 0);
+        assert_ne!(control_pid, 0);
+        // Pin the thread's kernel object as well as the process for the duration of the
+        // observer. The test never reopens an ID that can be reused underneath it.
+        let worker_thread = &worker.test_main_thread;
+        assert_eq!(
+            unsafe { WaitForSingleObject(raw(worker_thread), 0) },
+            WAIT_TIMEOUT
+        );
+        let command = format!("ascii-media-test --ignored --exact {ACL_TEST} --nocapture");
+        // The fresh process receives IDs only, with handle inheritance off. Its explicit
+        // environment is sorted and contains no worker address candidates or capabilities.
+        let thread_id = |handle: &OwnedHandle| {
+            // SAFETY: the retained creation handle identifies this test-owned thread.
+            unsafe { GetThreadId(raw(handle)) }
+        };
+        let ids = format!(
+            "{ACL_OBSERVER_ENV}={owner_pid} {worker_pid} {} {control_pid} {}",
+            thread_id(worker_thread),
+            thread_id(&control.main_thread),
+        );
+        let mut environment: Vec<_> = ids.encode_utf16().chain([0]).collect();
+        environment.extend(worker_environment().unwrap());
+        let observer = TestChild::spawn(&exe, Some(&command), &mut environment, false, 0);
+        assert_eq!(
+            observer.wait(OBSERVER_TIMEOUT_MS),
+            WAIT_OBJECT_0,
+            "ACL observer timed out"
+        );
+        let mut code = 0;
+        assert_ne!(
+            unsafe { GetExitCodeProcess(raw(&observer.process), &mut code) },
+            0
+        );
+        assert_eq!(
+            code, ACL_OBSERVED,
+            "separate process did not confirm the denied and allowed opens"
+        );
+        assert_eq!(
+            unsafe { WaitForSingleObject(raw(worker.reaper.process()), 0) },
+            WAIT_TIMEOUT
+        );
+        assert_eq!(
+            unsafe { WaitForSingleObject(raw(worker_thread), 0) },
+            WAIT_TIMEOUT
+        );
+        assert_eq!(bootstrap(&mut worker, &snapshot()), Ok(()));
+        let process = duplicate(worker.reaper.process(), 0, DUPLICATE_SAME_ACCESS).unwrap();
+        drop(worker);
+        assert_eq!(
+            unsafe { WaitForSingleObject(raw(&process), TIMEOUT_MS) },
+            WAIT_OBJECT_0
+        );
+    }
+
+    fn observe_worker_acl(ids: &str) {
+        let mut ids = ids.split_ascii_whitespace();
+        let [owner_pid, worker_pid, worker_tid, control_pid, control_tid]: [u32; 5] =
+            std::array::from_fn(|_| ids.next().unwrap().parse().unwrap());
+        assert!(ids.next().is_none());
+        let observer_pid = std::process::id();
+        assert!(
+            [owner_pid, worker_pid, worker_tid, control_pid, control_tid]
+                .iter()
+                .all(|id| *id != 0)
+        );
+        assert!(![observer_pid, owner_pid, control_pid].contains(&worker_pid));
+        assert!(![observer_pid, owner_pid].contains(&control_pid));
+        assert_ne!(worker_tid, control_tid);
+
+        // Verify ancestry and thread ownership before doing any of the sensitive opens:
+        // both targets must be children of our own test launcher.
+        let listing =
+            own(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS | TH32CS_SNAPTHREAD, 0) })
+                .unwrap();
+        let mut process = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = unsafe { Process32FirstW(raw(&listing), &mut process) };
+        let mut related = [false; 3];
+        for _ in 0..65_536 {
+            if more == 0 || related.iter().all(|seen| *seen) {
+                break;
+            }
+            if process.th32ParentProcessID == owner_pid {
+                for (seen, id) in related
+                    .iter_mut()
+                    .zip([observer_pid, worker_pid, control_pid])
+                {
+                    *seen |= process.th32ProcessID == id;
+                }
+            }
+            more = unsafe { Process32NextW(raw(&listing), &mut process) };
+        }
+        assert_eq!(
+            related, [true; 3],
+            "targets must be sibling processes of this observer"
+        );
+        // THREADENTRY32 permits short entries; only inspect an entry with its owner field.
+        const THREAD_OWNER_END: u32 =
+            (std::mem::offset_of!(THREADENTRY32, th32OwnerProcessID) + size_of::<u32>()) as u32;
+        let mut thread = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        let mut more = unsafe { Thread32First(raw(&listing), &mut thread) };
+        let mut related = [false; 2];
+        for _ in 0..65_536 {
+            if more == 0 || related.iter().all(|seen| *seen) {
+                break;
+            }
+            if thread.dwSize >= THREAD_OWNER_END {
+                for (seen, (pid, tid)) in related
+                    .iter_mut()
+                    .zip([(worker_pid, worker_tid), (control_pid, control_tid)])
+                {
+                    *seen |= (thread.th32OwnerProcessID, thread.th32ThreadID) == (pid, tid);
+                }
+            }
+            thread.dwSize = size_of::<THREADENTRY32>() as u32;
+            more = unsafe { Thread32Next(raw(&listing), &mut thread) };
+        }
+        assert_eq!(
+            related, [true; 2],
+            "probe threads must belong to those sibling processes"
+        );
+
+        let launcher =
+            own(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, owner_pid) }).unwrap();
+        assert_eq!(
+            unelevated_logon(unsafe { GetCurrentProcess() }),
+            unelevated_logon(raw(&launcher))
+        );
         for access in [
             PROCESS_DUP_HANDLE,
             PROCESS_VM_READ,
             PROCESS_VM_WRITE,
+            PROCESS_VM_OPERATION,
+            PROCESS_CREATE_THREAD,
+            PROCESS_SUSPEND_RESUME,
+            PROCESS_TERMINATE,
             WRITE_DAC,
         ] {
-            let result = unsafe { OpenProcess(access, 0, pid) };
-            let status = unsafe { GetLastError() };
+            // Open and immediately close the matching unrestricted test control; never
+            // exercise any of the requested capabilities on either target.
             assert!(
-                own(result).is_err(),
-                "same-logon process access 0x{access:x} was granted"
+                own(unsafe { OpenProcess(access, 0, control_pid) }).is_ok(),
+                "unrestricted process control did not grant 0x{access:x}"
             );
-            assert_eq!(status, ERROR_ACCESS_DENIED);
+            assert_access_denied(unsafe { OpenProcess(access, 0, worker_pid) }, access);
         }
-        for access in [THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME, WRITE_DAC] {
-            let result = unsafe { OpenThread(access, 0, worker.main_thread_id) };
-            let status = unsafe { GetLastError() };
+        for access in [
+            THREAD_GET_CONTEXT,
+            THREAD_SET_CONTEXT,
+            THREAD_SUSPEND_RESUME,
+            THREAD_TERMINATE,
+            WRITE_DAC,
+        ] {
             assert!(
-                own(result).is_err(),
-                "same-logon thread access 0x{access:x} was granted"
+                own(unsafe { OpenThread(access, 0, control_tid) }).is_ok(),
+                "unrestricted thread control did not grant 0x{access:x}"
             );
-            assert_eq!(status, ERROR_ACCESS_DENIED);
+            assert_access_denied(unsafe { OpenThread(access, 0, worker_tid) }, access);
         }
-        assert_eq!(bootstrap(&mut worker, &snapshot()), Ok(()));
+    }
+
+    fn assert_access_denied(handle: HANDLE, access: u32) {
+        let status = unsafe { GetLastError() };
+        assert!(
+            own(handle).is_err(),
+            "sensitive access 0x{access:x} was granted"
+        );
+        assert_eq!(status, ERROR_ACCESS_DENIED);
+    }
+
+    fn unelevated_logon(process: HANDLE) -> (i32, u32) {
+        let mut token = ptr::null_mut();
+        assert_ne!(
+            unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) },
+            0
+        );
+        let token = own(token).unwrap();
+        let mut size = 0;
+        let mut elevation = TOKEN_ELEVATION::default();
+        assert_ne!(
+            unsafe {
+                GetTokenInformation(
+                    raw(&token),
+                    TokenElevation,
+                    (&raw mut elevation).cast(),
+                    size_of::<TOKEN_ELEVATION>() as u32,
+                    &mut size,
+                )
+            },
+            0
+        );
+        assert_eq!(
+            elevation.TokenIsElevated, 0,
+            "run the ACL probe without elevation"
+        );
+        let mut stats = TOKEN_STATISTICS::default();
+        assert_ne!(
+            unsafe {
+                GetTokenInformation(
+                    raw(&token),
+                    TokenStatistics,
+                    (&raw mut stats).cast(),
+                    size_of::<TOKEN_STATISTICS>() as u32,
+                    &mut size,
+                )
+            },
+            0
+        );
+        (
+            stats.AuthenticationId.HighPart,
+            stats.AuthenticationId.LowPart,
+        )
     }
     #[test]
     #[ignore = "requires an AppContainer-readable test executable; run explicitly on a staged Windows host"]
@@ -1495,45 +1714,28 @@ mod tests {
     }
 
     struct BroadInheritanceChild {
-        process: OwnedHandle,
+        child: TestChild,
         sentinel: OwnedHandle,
     }
 
     impl BroadInheritanceChild {
         fn spawn(exe: &Path) -> Self {
-            let exe: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
-            let mut environment = worker_environment().unwrap();
-            // SAFETY: all buffers are local. The separate process is the exact test executable
-            // and is never resumed. The kernel applies handle inheritance when creating it.
-            unsafe {
-                let attributes = SECURITY_ATTRIBUTES {
-                    nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-                    lpSecurityDescriptor: ptr::null_mut(),
-                    bInheritHandle: 1,
-                };
-                let sentinel = own(CreateEventW(&attributes, 1, 0, ptr::null())).unwrap();
-                let mut startup: STARTUPINFOW = zeroed();
-                startup.cb = size_of::<STARTUPINFOW>() as u32;
-                let mut info: PROCESS_INFORMATION = zeroed();
-                assert_ne!(
-                    CreateProcessW(
-                        exe.as_ptr(),
-                        ptr::null_mut(),
-                        ptr::null(),
-                        ptr::null(),
-                        1,
-                        CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                        environment.as_mut_ptr().cast(),
-                        ptr::null(),
-                        &startup,
-                        &mut info
-                    ),
-                    0
-                );
-                let process = OwnedHandle::from_raw_handle(info.hProcess);
-                drop(OwnedHandle::from_raw_handle(info.hThread));
-                Self { process, sentinel }
-            }
+            // This sole test intentionally uses broad inheritance, with a positive control
+            // handle. The child stays suspended and never uses any inherited handle.
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: ptr::null_mut(),
+                bInheritHandle: 1,
+            };
+            let sentinel = own(unsafe { CreateEventW(&attributes, 1, 0, ptr::null()) }).unwrap();
+            let child = TestChild::spawn(
+                exe,
+                None,
+                &mut worker_environment().unwrap(),
+                true,
+                CREATE_SUSPENDED,
+            );
+            Self { child, sentinel }
         }
 
         fn inherited(&self, original: &OwnedHandle) -> bool {
@@ -1542,7 +1744,7 @@ mod tests {
             // Compare the duplicated object's kernel identity, not just its numeric value.
             unsafe {
                 if DuplicateHandle(
-                    raw(&self.process),
+                    raw(&self.child.process),
                     raw(original),
                     GetCurrentProcess(),
                     &mut inherited,
@@ -1559,12 +1761,64 @@ mod tests {
         }
     }
 
-    impl Drop for BroadInheritanceChild {
-        fn drop(&mut self) {
-            // SAFETY: only the test-owned, never-resumed child is terminated and reaped.
+    struct TestChild {
+        process: OwnedHandle,
+        main_thread: OwnedHandle,
+    }
+
+    impl TestChild {
+        fn spawn(
+            exe: &Path,
+            command: Option<&str>,
+            environment: &mut [u16],
+            inherit: bool,
+            flags: u32,
+        ) -> Self {
+            let exe: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
+            let mut command =
+                command.map(|value| value.encode_utf16().chain([0]).collect::<Vec<_>>());
+            let command = command.as_mut().map_or(ptr::null_mut(), Vec::as_mut_ptr);
+            // SAFETY: this is the exact test executable, and all local inputs remain live.
             unsafe {
-                TerminateProcess(raw(&self.process), 1);
-                WaitForSingleObject(raw(&self.process), TIMEOUT_MS);
+                let mut startup: STARTUPINFOW = zeroed();
+                startup.cb = size_of::<STARTUPINFOW>() as u32;
+                let mut info: PROCESS_INFORMATION = zeroed();
+                assert_ne!(
+                    CreateProcessW(
+                        exe.as_ptr(),
+                        command,
+                        ptr::null(),
+                        ptr::null(),
+                        i32::from(inherit),
+                        flags | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                        environment.as_mut_ptr().cast(),
+                        ptr::null(),
+                        &startup,
+                        &mut info
+                    ),
+                    0
+                );
+                Self {
+                    process: OwnedHandle::from_raw_handle(info.hProcess),
+                    main_thread: OwnedHandle::from_raw_handle(info.hThread),
+                }
+            }
+        }
+
+        fn wait(&self, timeout: u32) -> u32 {
+            unsafe { WaitForSingleObject(raw(&self.process), timeout) }
+        }
+    }
+
+    impl Drop for TestChild {
+        fn drop(&mut self) {
+            if self.wait(0) != WAIT_OBJECT_0 {
+                // SAFETY: use only the retained handle to our own test child.
+                unsafe { TerminateProcess(raw(&self.process), 1) };
+                let result = self.wait(TIMEOUT_MS);
+                if !std::thread::panicking() {
+                    assert_eq!(result, WAIT_OBJECT_0, "test child was not reaped");
+                }
             }
         }
     }

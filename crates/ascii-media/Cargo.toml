@@ -10,7 +10,7 @@ license = "MIT"
 video-ffmpeg = ["dep:ffmpeg-sys-next", "dep:libc", "dep:windows-sys"]
 # Opt-in fixed-stage and numeric native launch diagnostics; does not relax worker policy.
 worker-diagnostics = ["video-ffmpeg"]
-worker-boundary-probe = ["worker-diagnostics"]
+worker-boundary-probe = ["worker-diagnostics", "windows-sys/Win32_System_Diagnostics_ToolHelp"]
 
 [[bin]]
 name = "ascii-media-video-worker"
