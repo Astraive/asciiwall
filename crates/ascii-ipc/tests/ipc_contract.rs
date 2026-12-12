@@ -395,6 +395,7 @@ mod windows {
         mode: CancellationMode,
         started: mpsc::SyncSender<()>,
         cancel_seen: mpsc::SyncSender<()>,
+        cancel_notified: AtomicBool,
         release: std::sync::Mutex<mpsc::Receiver<()>>,
         executions: AtomicU32,
         cleaned: AtomicBool,
@@ -405,7 +406,9 @@ mod windows {
             match operation {
                 Operation::PackageImport => Ok(()),
                 Operation::JobCancel => {
-                    self.cancel_seen.send(()).unwrap();
+                    if !self.cancel_notified.swap(true, Ordering::AcqRel) {
+                        self.cancel_seen.send(()).unwrap();
+                    }
                     if self.mode == CancellationMode::DenyCancel {
                         Err(Rejection::Unauthorized)
                     } else {
@@ -478,6 +481,7 @@ mod windows {
             mode,
             started,
             cancel_seen,
+            cancel_notified: AtomicBool::new(false),
             release: std::sync::Mutex::new(wait_release),
             executions: AtomicU32::new(0),
             cleaned: AtomicBool::new(false),
@@ -831,6 +835,8 @@ mod windows {
                 let mut connection = controller.accept().unwrap();
                 connection.serve_next(server_handler).unwrap();
                 connection.serve_next(server_handler).unwrap();
+                // Keep the server instance until the child consumes the replay final and closes its pipe.
+                assert!(connection.serve_next(server_handler).is_err());
             });
             assert_host_succeeded(&child, &report);
             server.join().unwrap();
@@ -906,6 +912,8 @@ mod windows {
             let server = scope.spawn(move || {
                 let mut connection = controller.accept().unwrap();
                 connection.serve_next(server_handler).unwrap();
+                // Do not disconnect before the child reads its rejection acknowledgement.
+                assert!(connection.serve_next(server_handler).is_err());
             });
             assert_host_succeeded(&child, &report);
             server.join().unwrap();
