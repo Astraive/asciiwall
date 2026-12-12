@@ -7,7 +7,7 @@ $realisticOutput = @(
     'Microsoft (R) COFF/PE Dumper Version 14.00.23506.0',
     'Copyright (C) Microsoft Corporation.  All rights reserved.',
     '',
-    'Dump of file sample.dll',
+    'Dump of file C:\Image has the following.dll',
     '',
     'File Type: DLL',
     '',
@@ -47,7 +47,8 @@ $softHyphen = [string][char]0x00ad
 $oddNames = @(
     "${nbsp}kernel32.dll", "kernel32.dll${nbsp}", "${emSpace}kernel32.dll",
     "kernel32.dll${emSpace}", "kernel${softHyphen}32.dll",
-    'runtime+helper.dll', 'runtime helper.dll', 'runtime.dll ', 'runtime.dll.', 'x'
+    'runtime+helper.dll', 'runtime helper.dll', 'runtime.dll ', 'runtime.dll.', 'x',
+    'Image has the following.dll', 'C:\Image has the following.dll'
 )
 foreach ($name in $oddNames) {
     $parsed = @(Get-DumpbinDependencies -OutputLines @($header, "    $name"))

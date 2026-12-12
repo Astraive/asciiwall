@@ -18,7 +18,7 @@ function Get-DumpbinDependencies {
             $seenSections[$section] = $true
             $headers.Add($index)
         }
-        elseif ([regex]::IsMatch($line, 'Image\s+has\s+the\s+following\b', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)) {
+        elseif ([regex]::IsMatch($line, '\A\s*Image\s+has\s+the\s+following\s+(?:delay\s+load\s+)?dependencies\s*:?\s*\z', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)) {
             throw "Malformed dumpbin dependency section header: '$line'"
         }
     }
