@@ -1201,12 +1201,12 @@ fn every_effect_setting_persists_reopens_resets_and_rejects_stale_revisions() {
         let resolved = written.effective().get_str(name).unwrap();
         assert_eq!(resolved.requested(), &requested, "{name}");
         assert_eq!(resolved.effective(), &requested, "{name}");
-        assert_eq!(resolved.source(), Some(SettingSource::Application), "{name}");
+        assert_eq!(resolved.source(), Some(SettingSource::Assignment), "{name}");
 
         let mut layered = SettingLayers::default();
         layered.set(SettingSource::Package, setting_key.clone(), default.clone());
         layered.set(
-            SettingSource::Application,
+            SettingSource::Assignment,
             setting_key.clone(),
             requested.clone(),
         );
@@ -1214,7 +1214,7 @@ fn every_effect_setting_persists_reopens_resets_and_rejects_stale_revisions() {
         let before_reset = before_reset.get(&setting_key).unwrap();
         assert_eq!(before_reset.requested(), &requested, "{name}");
         assert_eq!(before_reset.effective(), &requested, "{name}");
-        assert_eq!(before_reset.source(), Some(SettingSource::Application), "{name}");
+        assert_eq!(before_reset.source(), Some(SettingSource::Assignment), "{name}");
 
         assert!(matches!(
             controller.apply_batch(
@@ -1237,7 +1237,7 @@ fn every_effect_setting_persists_reopens_resets_and_rejects_stale_revisions() {
         assert_eq!(persisted_value.requested(), &requested, "{name}");
         assert_eq!(
             persisted_value.source(),
-            Some(SettingSource::Application),
+            Some(SettingSource::Assignment),
             "{name}"
         );
         let reset = reopened
@@ -1322,7 +1322,7 @@ fn synthetic_v1_migration_preserves_every_effect_override_and_absence() {
         assert_eq!(snapshot.overrides().get(&key(name)), Some(&requested), "{name}");
         let resolved = snapshot.effective().get_str(name).unwrap();
         assert_eq!(resolved.requested(), &requested, "{name}");
-        assert_eq!(resolved.source(), Some(SettingSource::Application), "{name}");
+        assert_eq!(resolved.source(), Some(SettingSource::Assignment), "{name}");
     }
 
     let directory = TestDirectory::new();
