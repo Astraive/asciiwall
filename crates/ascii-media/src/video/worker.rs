@@ -8,10 +8,17 @@ use std::{
 #[cfg(feature = "worker-boundary-probe")]
 use std::{
     ffi::OsString,
-    net::{Ipv4Addr, TcpStream},
     os::windows::ffi::OsStringExt,
     process::Command,
     time::Duration,
+};
+#[cfg(feature = "worker-boundary-probe")]
+use windows_sys::Win32::Networking::WinSock::{
+    AF_INET, FIONBIO, FD_SET, IN_ADDR, IN_ADDR_0, INVALID_SOCKET, IPPROTO_TCP, SO_ERROR, SOCK_STREAM,
+    SOCKADDR_IN, SOL_SOCKET, TIMEVAL, WSAEACCES, WSAEALREADY, WSAECONNREFUSED, WSAEINPROGRESS,
+    WSAETIMEDOUT, WSAEWOULDBLOCK,
+    WSAStartup, WSACleanup, WSADATA, WSAGetLastError, closesocket, connect, getsockopt, ioctlsocket,
+    select, socket,
 };
 
 use ascii_core::{ColorPrimaries, Error, TransferFunction, UnsupportedReason};
@@ -172,13 +179,8 @@ fn run_boundary_access_probe(mut pipe: impl Read) -> Result<[u8; 24], Error> {
             if record_probe_status(&mut reply, 1, Some(&error), false) { denied |= 2; }
         }
     }
-    let address = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    match TcpStream::connect_timeout(&address, Duration::from_millis(500)) {
-        Ok(stream) => drop(stream),
-        Err(error) => {
-            if record_probe_status(&mut reply, 2, Some(&error), false) { denied |= 4; }
-        }
-    }
+    let (status, code) = probe_loopback_connect(port);
+    if record_probe_value(&mut reply, 2, status, code) { denied |= 4; }
     let executable = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
     match Command::new(executable).arg("--worker-test-child-sentinel").spawn() {
         Err(error) => {
@@ -203,7 +205,6 @@ fn record_probe_status(
     error: Option<&std::io::Error>,
     child_process: bool,
 ) -> bool {
-    let offset = 4 + index * 5;
     let (kind, code) = match error {
         None => (0, 0),
         Some(error) => {
@@ -218,6 +219,12 @@ fn record_probe_status(
             (kind, raw_code.map_or(u32::MAX, |code| code as u32))
         }
     };
+    record_probe_value(reply, index, kind, code)
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn record_probe_value(reply: &mut [u8; 24], index: usize, kind: u8, code: u32) -> bool {
+    let offset = 4 + index * 5;
     reply[offset] = kind;
     reply[offset + 1..offset + 5].copy_from_slice(&code.to_le_bytes());
     kind == 1 || kind == 20
@@ -247,6 +254,131 @@ fn probe_error_kind(kind: std::io::ErrorKind) -> u8 {
         _ => 19,
     }
 }
+#[cfg(feature = "worker-boundary-probe")]
+fn probe_loopback_connect(port: u16) -> (u8, u32) {
+    let mut started = false;
+    let mut probe_socket = INVALID_SOCKET;
+    let result = (|| {
+        let mut data: WSADATA = unsafe { std::mem::zeroed() };
+        let startup = unsafe { WSAStartup(0x0202, &mut data) };
+        if startup != 0 {
+            return (probe_wsa_error_kind(startup), startup as u32);
+        }
+        started = true;
+
+        probe_socket = unsafe { socket(AF_INET, SOCK_STREAM, IPPROTO_TCP) };
+        if probe_socket == INVALID_SOCKET {
+            let code = unsafe { WSAGetLastError() };
+            return (probe_wsa_error_kind(code), code as u32);
+        }
+
+        let mut nonblocking = 1;
+        if unsafe { ioctlsocket(probe_socket, FIONBIO, &mut nonblocking) } == -1 {
+            let code = unsafe { WSAGetLastError() };
+            return (probe_wsa_error_kind(code), code as u32);
+        }
+
+        let address = SOCKADDR_IN {
+            sin_family: AF_INET as u16,
+            sin_port: port.to_be(),
+            sin_addr: IN_ADDR {
+                S_un: IN_ADDR_0 {
+                    S_addr: u32::from_ne_bytes([127, 0, 0, 1]),
+                },
+            },
+            sin_zero: [0; 8],
+        };
+        let connect_result = unsafe {
+            connect(
+                probe_socket,
+                (&address as *const SOCKADDR_IN).cast(),
+                std::mem::size_of::<SOCKADDR_IN>() as i32,
+            )
+        };
+        if connect_result == 0 {
+            return (0, 0);
+        }
+        let initial_error = unsafe { WSAGetLastError() };
+        if initial_error != WSAEWOULDBLOCK
+            && initial_error != WSAEINPROGRESS
+            && initial_error != WSAEALREADY
+        {
+            return (probe_wsa_error_kind(initial_error), initial_error as u32);
+        }
+
+        let mut writable = FD_SET {
+            fd_count: 1,
+            fd_array: [probe_socket; 64],
+        };
+        let timeout = TIMEVAL {
+            tv_sec: 0,
+            tv_usec: 500_000,
+        };
+        let selected = unsafe {
+            select(
+                0,
+                std::ptr::null_mut(),
+                &mut writable,
+                std::ptr::null_mut(),
+                &timeout,
+            )
+        };
+        if selected == 0 {
+            // Pending until timeout is deliberately not counted as an OS denial.
+            return (21, initial_error as u32);
+        }
+        if selected == -1 {
+            let code = unsafe { WSAGetLastError() };
+            return (probe_wsa_error_kind(code), code as u32);
+        }
+
+        let mut socket_error = 0i32;
+        let mut socket_error_size = std::mem::size_of::<i32>() as i32;
+        let option_result = unsafe {
+            getsockopt(
+                probe_socket,
+                SOL_SOCKET,
+                SO_ERROR,
+                (&mut socket_error as *mut i32).cast(),
+                &mut socket_error_size,
+            )
+        };
+        if option_result == -1 {
+            let code = unsafe { WSAGetLastError() };
+            return (probe_wsa_error_kind(code), code as u32);
+        }
+        if socket_error == 0 {
+            (0, 0)
+        } else {
+            (
+                probe_wsa_error_kind(socket_error),
+                socket_error as u32,
+            )
+        }
+    })();
+
+    if probe_socket != INVALID_SOCKET {
+        unsafe { closesocket(probe_socket); }
+    }
+    if started {
+        unsafe { WSACleanup(); }
+    }
+    result
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn probe_wsa_error_kind(code: i32) -> u8 {
+    match code {
+        WSAEACCES => 1,
+        WSAETIMEDOUT => 2,
+        WSAEWOULDBLOCK => 3,
+        WSAECONNREFUSED => 5,
+        WSAEINPROGRESS => 22,
+        WSAEALREADY => 23,
+        _ => 19,
+    }
+}
+
 
 fn startup_failure(stage: u32) -> i32 {
     #[cfg(feature = "worker-diagnostics")]

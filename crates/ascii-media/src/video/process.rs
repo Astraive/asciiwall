@@ -453,6 +453,7 @@ impl Worker {
             let expected_denied = denied & (1 << index) != 0;
             let os_denial = status == 1 || status == 20;
             if os_denial != expected_denied || (status == 0 && code != 0)
+                || (status == 1 && platform == "wsa" && code != 10013)
                 || (status == 20 && (platform != "win32" || code != 367))
             {
                 return Err(UNAVAILABLE);
@@ -836,6 +837,9 @@ fn probe_status_name(status: u8, platform: &str) -> Option<&'static str> {
         (19, "wsa") => "wsa_other_error",
         (19, _) => "win32_other_error",
         (20, "win32") => "win32_child_process_blocked",
+        (21, "wsa") => "wsa_connect_pending_timeout",
+        (22, "wsa") => "wsa_connect_in_progress",
+        (23, "wsa") => "wsa_connect_already",
         _ => return None,
     })
 }

@@ -1,13 +1,13 @@
 use std::{
     fs::{self, OpenOptions},
     io::{Cursor, Write},
-    net::{Ipv4Addr, TcpListener},
+    net::{Ipv4Addr, TcpListener, TcpStream},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::PathBuf,
     ptr,
     sync::atomic::{AtomicU64, Ordering},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use ascii_core::{Budget, CancellationToken, Error};
@@ -111,6 +111,24 @@ fn open_probe(
     }).unwrap();
     (decoder, ready, process.unwrap())
 }
+fn assert_loopback_positive_control(listener: &TcpListener, port: u16) {
+    let address = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let client = TcpStream::connect_timeout(&address, Duration::from_millis(500))
+        .expect("unrestricted positive-control client could not reach its own listener");
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let accepted = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("loopback positive control was not accepted: {error}"),
+        }
+    };
+    drop(accepted);
+    drop(client);
+}
+
 #[test]
 #[ignore = "Windows native AppContainer probe; requires the staged worker built with worker-boundary-probe"]
 #[cfg(feature = "worker-boundary-probe")]
@@ -120,6 +138,7 @@ fn boundary_contract_appcontainer_denies_user_file_loopback_and_child_process() 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
+    assert_loopback_positive_control(&listener, port);
     let token = CancellationToken::new();
     let limits = limits();
     let mut probe_worker = None;
