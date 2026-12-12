@@ -148,6 +148,44 @@ fn simulation_hash_matches_at_20_30_and_60_presentations() {
 }
 
 #[test]
+fn nontrivial_wave_has_a_pinned_cell_hash() {
+    let glyphs = table();
+    let config = WaveFieldConfig::new(10.0, 1.0, 0.25, 0xffff_ffff).unwrap();
+    let mut wave = runtime(config, &glyphs, 8, 1, 60);
+    for frame in 0..20 {
+        wave.advance(elapsed_for_frame(frame, 20), &ApprovedSnapshots::empty())
+            .unwrap();
+    }
+    assert_eq!(wave.simulation_step_count(), 60);
+    assert_eq!(wave.frame(), &['B', 'B', 'A', ' ', ' ', ' ', 'A', 'B']);
+    assert_eq!(hash(wave.frame()), 0x4e90_685e_cdfe_8867);
+}
+
+#[test]
+fn zero_amplitude_even_repertoire_uses_upper_middle_glyph() {
+    let font = synthetic_font::synthetic_font(false);
+    let repertoire = GlyphRepertoire::new(" A").unwrap();
+    let geometry = GlyphConfig::new(8.0, 8, 12, 9).unwrap();
+    let glyphs = build_glyph_table(
+        &font,
+        &repertoire,
+        &geometry,
+        &Budget::new(1_000_000, 1_000_000, 1_000_000),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(glyphs.glyphs()[0].character(), ' ');
+    assert_eq!(glyphs.glyphs()[1].character(), 'A');
+    let config = WaveFieldConfig::new(0.0, 20.0, 10.0, 0).unwrap();
+    let mut wave = runtime(config, &glyphs, 8, 4, 60);
+    assert!(wave.frame().iter().all(|cell| *cell == 'A'));
+    let report = wave.advance(Duration::from_secs(1), &ApprovedSnapshots::empty()).unwrap();
+    assert_eq!(wave.simulation_step_count(), 0);
+    assert!(!report.output_refreshed());
+    assert!(wave.frame().iter().all(|cell| *cell == 'A'));
+}
+
+#[test]
 fn full_amplitude_reaches_both_extrema_at_equal_simulation_times() {
     let glyphs = table();
     let config = WaveFieldConfig::new(10.0, 0.0, 0.25, 0xffff_ffff).unwrap();
@@ -284,6 +322,7 @@ fn still_and_reduced_motion_do_not_evolve() {
 }
 
 #[test]
+#[ignore = "performance benchmark; run explicitly on an isolated measurement host"]
 fn benchmark_27_sixty_second_timelines() {
     let glyphs = table();
     let cases = [
