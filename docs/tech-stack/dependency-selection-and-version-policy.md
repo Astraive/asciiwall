@@ -69,14 +69,20 @@ FFmpeg build and LLVM provisioning require PowerShell 7 or later (`pwsh`), not W
  Set-Item 'Env:BINDGEN_EXTRA_CLANG_ARGS_x86_64-pc-windows-msvc' $bindgenArgs
  Set-Item 'Env:BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc' $bindgenArgs
  pwsh -File tools/ffmpeg/build.ps1 -BuildRoot D:\ffmpeg-build\9.1 -InstallRoot D:\ffmpeg-stage\9.1 -Msys2Root D:\ffmpeg-tools\msys64
+ if ($LASTEXITCODE -ne 0) { throw 'FFmpeg build failed; do not use its install root.' }
  $env:FFMPEG_DIR = 'D:\ffmpeg-stage\9.1'
  $env:CARGO_TARGET_DIR = 'D:\ffmpeg-target'
  $target = 'x86_64-pc-windows-msvc'
  cargo build --locked -p ascii-media --features video-ffmpeg --bin ascii-media-video-worker --target $target
+ if ($LASTEXITCODE -ne 0) { throw 'Video worker build failed.' }
  cargo test --no-run --locked -p ascii-media --features video-ffmpeg --test video_decode --target $target
+ if ($LASTEXITCODE -ne 0) { throw 'Video test compilation failed.' }
  pwsh -File tools/ffmpeg/stage-test-runtime.ps1 -InstallRoot D:\ffmpeg-stage\9.1 -WorkerExe "$env:CARGO_TARGET_DIR\$target\debug\ascii-media-video-worker.exe" -RuntimeDirectories "$env:CARGO_TARGET_DIR\$target\debug\deps"
+ if ($LASTEXITCODE -ne 0) { throw 'Video test runtime staging failed.' }
  cargo test --locked -p ascii-media --features video-ffmpeg --test video_decode --target $target
+ if ($LASTEXITCODE -ne 0) { throw 'Video decoder tests failed.' }
  pwsh -File tools/ffmpeg/stage-worker.ps1 -WorkerExe "$env:CARGO_TARGET_DIR\$target\debug\ascii-media-video-worker.exe" -InstallRoot D:\ffmpeg-stage\9.1 -OutputDirectory D:\ffmpeg-package\video-worker
+ if ($LASTEXITCODE -ne 0) { throw 'Video worker staging failed.' }
  ```
 
 The build script emits exact artifact byte counts and hashes rather than relying on estimates. The LLVM download is approximately 896 MB compressed (as reported on its upstream release); extracted bindgen resources and all generated FFmpeg artifacts are measured in their manifests. No native build or decode test result is implied by this recipe.
