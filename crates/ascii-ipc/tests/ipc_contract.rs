@@ -397,6 +397,7 @@ mod windows {
         cancel_seen: mpsc::SyncSender<()>,
         cancel_notified: AtomicBool,
         release: std::sync::Mutex<mpsc::Receiver<()>>,
+        _release_guard: mpsc::SyncSender<()>,
         executions: AtomicU32,
         cleaned: AtomicBool,
     }
@@ -482,6 +483,7 @@ mod windows {
             started,
             cancel_seen,
             cancel_notified: AtomicBool::new(false),
+            _release_guard: release.clone(),
             release: std::sync::Mutex::new(wait_release),
             executions: AtomicU32::new(0),
             cleaned: AtomicBool::new(false),
