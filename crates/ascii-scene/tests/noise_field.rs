@@ -440,7 +440,22 @@ fn benchmark_noise_field_27_sixty_second_timelines() {
     let glyph_fingerprint = fixture_hash(&glyphs);
     let limits = NOISE_FIELD_DESCRIPTOR.limits;
     eprintln!(
-        "preset,columns,rows,fps,fixture_hash,settings_hash,sim_p50_ns,sim_p95_ns,sim_p99_ns,peak_requested_state_bytes,sim_steps"
+        "environment,os={},arch={},algorithm={NOISE_ALGORITHM},debug_assertions={},seed=1,simulation_hz=60,simulated_seconds=60",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        cfg!(debug_assertions),
+    );
+    eprintln!(
+        "limits,max_columns={},max_rows={},max_cells={},max_runtime_resource_bytes={},max_work_units_per_advance={},max_catch_up_steps={}",
+        limits.max_columns,
+        limits.max_rows,
+        limits.max_cells,
+        limits.max_runtime_resource_bytes,
+        limits.max_work_units_per_advance,
+        limits.max_catch_up_steps,
+    );
+    eprintln!(
+        "preset,columns,rows,fps,fixture_hash,settings_hash,sim_p50_ns,sim_p95_ns,sim_p99_ns,requested_state_bytes,sim_steps"
     );
 
     for preset in NOISE_FIELD_PRESETS {
@@ -490,6 +505,12 @@ fn benchmark_noise_field_27_sixty_second_timelines() {
                     assert!(report.simulation_steps() <= limits.max_catch_up_steps);
                 }
                 assert_eq!(runtime.simulation_step_count(), expected_steps);
+                for (frame, timing) in timings.iter().enumerate() {
+                    eprintln!(
+                        "timing_sample,{},{columns},{rows},{fps},{frame},{timing}",
+                        preset.name,
+                    );
+                }
 
                 timings.sort_unstable();
                 let percentile = |p: usize| timings[(timings.len() - 1) * p / 100];
@@ -575,6 +596,12 @@ fn benchmark_noise_field_process_working_set_27_sixty_second_timelines() {
 
     let glyphs = fixture();
     let limits = NOISE_FIELD_DESCRIPTOR.limits;
+    eprintln!(
+        "environment,os={},arch={},algorithm={NOISE_ALGORITHM},debug_assertions={},seed=1,simulation_hz=60,simulated_seconds=60",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        cfg!(debug_assertions),
+    );
     for preset in NOISE_FIELD_PRESETS {
         for columns in [160_u32, 240, 320] {
             for fps in [20_u32, 30, 60] {
@@ -611,6 +638,8 @@ fn benchmark_noise_field_process_working_set_27_sixty_second_timelines() {
                 let extra_ns = elapsed_ns % u64::from(frame_count);
                 let snapshots = ApprovedSnapshots::empty();
                 let mut peak_sampled_bytes = process_working_set_bytes();
+                let mut samples = Vec::with_capacity(61);
+                samples.push(peak_sampled_bytes);
                 for frame in 0..frame_count {
                     let elapsed =
                         Duration::from_nanos(base_ns + u64::from(u64::from(frame) < extra_ns));
@@ -619,11 +648,18 @@ fn benchmark_noise_field_process_working_set_27_sixty_second_timelines() {
                     assert!(report.simulation_steps() <= limits.max_catch_up_steps);
 
                     if (frame + 1) % (fps * SAMPLE_EVERY_SIMULATED_SECONDS) == 0 {
-                        peak_sampled_bytes = peak_sampled_bytes.max(process_working_set_bytes());
+                        samples.push(process_working_set_bytes());
+                        peak_sampled_bytes = peak_sampled_bytes.max(*samples.last().unwrap());
                     }
                 }
                 let expected_steps = if is_static { 0 } else { 60 * 60 };
                 assert_eq!(runtime.simulation_step_count(), expected_steps);
+                for (second, sample) in samples.iter().enumerate() {
+                    eprintln!(
+                        "working_set_sample,{},{columns},{rows},{fps},{second},{sample}",
+                        preset.name,
+                    );
+                }
                 eprintln!(
                     "{},{columns},{rows},{fps},{baseline_bytes},{peak_sampled_bytes},{SAMPLE_EVERY_SIMULATED_SECONDS},{expected_steps}",
                     preset.name,
