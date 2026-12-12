@@ -130,6 +130,10 @@ fn is_probe_sentinel() -> bool {
 }
 
 #[cfg(feature = "worker-boundary-probe")]
+// Microsoft Win32 header: `ERROR_CHILD_PROCESS_BLOCKED` (367), “The process creation has been blocked.”
+const ERROR_CHILD_PROCESS_BLOCKED: i32 = 367;
+
+#[cfg(feature = "worker-boundary-probe")]
 fn run_boundary_access_probe(mut pipe: impl Read) -> Result<[u8; 24], Error> {
     const HEADER: usize = 14;
     const MAX_UNITS: usize = (4096 - HEADER) / 2;
@@ -159,29 +163,29 @@ fn run_boundary_access_probe(mut pipe: impl Read) -> Result<[u8; 24], Error> {
     match std::fs::File::open(&path) {
         Ok(file) => drop(file),
         Err(error) => {
-            if record_probe_status(&mut reply, 0, Some(&error)) { denied |= 1; }
+            if record_probe_status(&mut reply, 0, Some(&error), false) { denied |= 1; }
         }
     }
     match std::fs::OpenOptions::new().write(true).open(&path) {
         Ok(file) => drop(file),
         Err(error) => {
-            if record_probe_status(&mut reply, 1, Some(&error)) { denied |= 2; }
+            if record_probe_status(&mut reply, 1, Some(&error), false) { denied |= 2; }
         }
     }
     let address = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     match TcpStream::connect_timeout(&address, Duration::from_millis(500)) {
         Ok(stream) => drop(stream),
         Err(error) => {
-            if record_probe_status(&mut reply, 2, Some(&error)) { denied |= 4; }
+            if record_probe_status(&mut reply, 2, Some(&error), false) { denied |= 4; }
         }
     }
     let executable = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
     match Command::new(executable).arg("--worker-test-child-sentinel").spawn() {
         Err(error) => {
-            if record_probe_status(&mut reply, 3, Some(&error)) { denied |= 8; }
+            if record_probe_status(&mut reply, 3, Some(&error), true) { denied |= 8; }
         }
         Ok(mut child) => {
-            record_probe_status(&mut reply, 3, None);
+            record_probe_status(&mut reply, 3, None, true);
             // Only this probe executable is spawned. Its sentinel mode is bounded and
             // immediately killed/reaped if process creation is permitted.
             child.kill().map_err(|_| UNAVAILABLE)?;
@@ -193,18 +197,55 @@ fn run_boundary_access_probe(mut pipe: impl Read) -> Result<[u8; 24], Error> {
 }
 
 #[cfg(feature = "worker-boundary-probe")]
-fn record_probe_status(reply: &mut [u8; 24], index: usize, error: Option<&std::io::Error>) -> bool {
+fn record_probe_status(
+    reply: &mut [u8; 24],
+    index: usize,
+    error: Option<&std::io::Error>,
+    child_process: bool,
+) -> bool {
     let offset = 4 + index * 5;
     let (kind, code) = match error {
         None => (0, 0),
-        Some(error) => (
-            if error.kind() == std::io::ErrorKind::PermissionDenied { 1 } else { 2 },
-            error.raw_os_error().map_or(u32::MAX, |code| code as u32),
-        ),
+        Some(error) => {
+            let raw_code = error.raw_os_error();
+            let kind = if error.kind() == std::io::ErrorKind::PermissionDenied {
+                1
+            } else if child_process && raw_code == Some(ERROR_CHILD_PROCESS_BLOCKED) {
+                20
+            } else {
+                probe_error_kind(error.kind())
+            };
+            (kind, raw_code.map_or(u32::MAX, |code| code as u32))
+        }
     };
     reply[offset] = kind;
     reply[offset + 1..offset + 5].copy_from_slice(&code.to_le_bytes());
-    kind == 1
+    kind == 1 || kind == 20
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn probe_error_kind(kind: std::io::ErrorKind) -> u8 {
+    use std::io::ErrorKind;
+    match kind {
+        ErrorKind::TimedOut => 2,
+        ErrorKind::WouldBlock => 3,
+        ErrorKind::NotFound => 4,
+        ErrorKind::ConnectionRefused => 5,
+        ErrorKind::ConnectionReset => 6,
+        ErrorKind::ConnectionAborted => 7,
+        ErrorKind::NotConnected => 8,
+        ErrorKind::AddrInUse => 9,
+        ErrorKind::AddrNotAvailable => 10,
+        ErrorKind::BrokenPipe => 11,
+        ErrorKind::AlreadyExists => 12,
+        ErrorKind::InvalidInput => 13,
+        ErrorKind::InvalidData => 14,
+        ErrorKind::WriteZero => 15,
+        ErrorKind::Interrupted => 16,
+        ErrorKind::UnexpectedEof => 17,
+        ErrorKind::OutOfMemory => 18,
+        _ => 19,
+    }
 }
 
 fn startup_failure(stage: u32) -> i32 {

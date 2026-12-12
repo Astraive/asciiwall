@@ -451,14 +451,13 @@ impl Worker {
                 response[offset + 1..offset + 5].try_into().map_err(|_| UNAVAILABLE)?,
             );
             let expected_denied = denied & (1 << index) != 0;
-            let kind = match (status, platform) {
-                (0, _) if code == 0 && !expected_denied => "result",
-                (1, "wsa") if expected_denied => "wsa_permission_denied",
-                (1, _) if expected_denied => "win32_permission_denied",
-                (2, "wsa") if !expected_denied => "wsa_error",
-                (2, _) if !expected_denied => "win32_error",
-                _ => return Err(UNAVAILABLE),
-            };
+            let os_denial = status == 1 || status == 20;
+            if os_denial != expected_denied || (status == 0 && code != 0)
+                || (status == 20 && (platform != "win32" || code != 367))
+            {
+                return Err(UNAVAILABLE);
+            }
+            let kind = probe_status_name(status, platform).ok_or(UNAVAILABLE)?;
             diagnostic(stage, kind, code);
         }
         Ok((worker, process, denied as u8))
@@ -793,6 +792,52 @@ impl Worker {
         }
         UNAVAILABLE
     }
+}
+
+fn probe_status_name(status: u8, platform: &str) -> Option<&'static str> {
+    Some(match (status, platform) {
+        (0, _) => "result",
+        (1, "wsa") => "wsa_permission_denied",
+        (1, _) => "win32_permission_denied",
+        (2, "wsa") => "wsa_timed_out",
+        (2, _) => "win32_timed_out",
+        (3, "wsa") => "wsa_would_block",
+        (3, _) => "win32_would_block",
+        (4, "wsa") => "wsa_not_found",
+        (4, _) => "win32_not_found",
+        (5, "wsa") => "wsa_connection_refused",
+        (5, _) => "win32_connection_refused",
+        (6, "wsa") => "wsa_connection_reset",
+        (6, _) => "win32_connection_reset",
+        (7, "wsa") => "wsa_connection_aborted",
+        (7, _) => "win32_connection_aborted",
+        (8, "wsa") => "wsa_not_connected",
+        (8, _) => "win32_not_connected",
+        (9, "wsa") => "wsa_addr_in_use",
+        (9, _) => "win32_addr_in_use",
+        (10, "wsa") => "wsa_addr_not_available",
+        (10, _) => "win32_addr_not_available",
+        (11, "wsa") => "wsa_broken_pipe",
+        (11, _) => "win32_broken_pipe",
+        (12, "wsa") => "wsa_already_exists",
+        (12, _) => "win32_already_exists",
+        (13, "wsa") => "wsa_invalid_input",
+        (13, _) => "win32_invalid_input",
+        (14, "wsa") => "wsa_invalid_data",
+        (14, _) => "win32_invalid_data",
+        (15, "wsa") => "wsa_write_zero",
+        (15, _) => "win32_write_zero",
+        (16, "wsa") => "wsa_interrupted",
+        (16, _) => "win32_interrupted",
+        (17, "wsa") => "wsa_unexpected_eof",
+        (17, _) => "win32_unexpected_eof",
+        (18, "wsa") => "wsa_out_of_memory",
+        (18, _) => "win32_out_of_memory",
+        (19, "wsa") => "wsa_other_error",
+        (19, _) => "win32_other_error",
+        (20, "win32") => "win32_child_process_blocked",
+        _ => return None,
+    })
 }
 
 impl Drop for Worker {
