@@ -19,9 +19,10 @@ mod desktop {
     };
     use ascii_platform::{
         CapabilityFeature, CapabilityScope, Confidence, FeedEvent, HostAdapter, HostEvent,
-        HostEventBatch, HostStateSnapshot, MAX_POINTER_TRANSITIONS, MAX_WINDOWS_HOST_DISPLAYS,
-        PointerInputSource, PointerInteraction, PointerStep, SurfaceLease, WindowsDisplayError,
-        WindowsHost, WindowsHostConfig, WindowsObserver, WindowsObserverConsent,
+        HostEventBatch, HostHealth, HostStateSnapshot, MAX_POINTER_TRANSITIONS,
+        MAX_WINDOWS_HOST_DISPLAYS, ObservationReason, PointerInputSource, PointerInteraction,
+        PointerStep, ProbeStatus, SurfaceLease, SurfaceLeaseError, WindowsDisplayError, WindowsHost,
+        WindowsHostConfig, WindowsHostError, WindowsObserver, WindowsObserverConsent,
         WindowsOutputBounds, WindowsOutputDescriptor, build_windows_topology,
     };
     use ascii_scene::{
@@ -53,11 +54,15 @@ mod desktop {
     const SCENE_ROWS: u32 = 68;
     const CONTROL_STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     const CONTROL_CLIENT_WIDTH: i32 = 452;
-    const CONTROL_CLIENT_HEIGHT: i32 = 184;
+    const CONTROL_CLIENT_HEIGHT: i32 = 212;
     const PAUSE_CONTROL_ID: u16 = 1001;
     const STOP_CONTROL_ID: u16 = 1002;
     const POINTER_CONTROL_ID: u16 = 1003;
     const PRIVACY_LABEL_ID: u16 = 1004;
+    const DISPLAY_COVERAGE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+    // Follow the host's bounded ceiling when a display has not published its first lease.
+    const MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS: u8 = 5;
+
     pub fn run() -> Result<(), Box<dyn Error>> {
         let font_path = match std::env::args_os().nth(1) {
             Some(path) if std::env::args_os().nth(2).is_none() => PathBuf::from(path),
@@ -112,32 +117,23 @@ mod desktop {
             scene.simulation_step_count(),
         )?;
 
-        let mut controls = ControlWindow::new()?;
-        unsafe { ShowWindow(controls.hwnd, SW_SHOW) };
         let mut host = pollster::block_on(WindowsHost::new(WindowsHostConfig::new(
             Arc::clone(&glyph_table),
             Arc::clone(&initial_frame),
             frame_budget,
             Arc::clone(&cancellation),
         )))?;
-        let displays = host.displays()?;
-        if displays.iter().next().is_none() {
-            return Err(
-                io::Error::new(io::ErrorKind::NotFound, "Windows reported no displays").into(),
-            );
-        }
-        let leases = attach_displays(&mut host, &displays)?;
-        let topology = build_pointer_topology(&displays)?;
+        let mut controls = ControlWindow::new()?;
         let mut frames = DesktopFrameState {
             context: frame_context,
             next_frame_id,
             current_frame: initial_frame,
-            leases,
+            leases: new_lease_set()?,
         };
         let mut pointer = PointerRuntime {
             interaction: PointerInteraction::new(),
             observer: None,
-            topology,
+            topology: None,
         };
 
         let run_result = animate(
@@ -147,7 +143,7 @@ mod desktop {
             &mut frames,
             &mut pointer,
         );
-        let detach_result = detach_all(&mut frames.leases, |lease| host.detach(lease));
+        let detach_result = detach_current_leases(&mut host, &mut frames.leases);
         run_result?;
         detach_result?;
         Ok(())
@@ -313,7 +309,7 @@ mod desktop {
     struct PointerRuntime {
         interaction: PointerInteraction,
         observer: Option<WindowsObserver>,
-        topology: TopologySnapshot<MAX_WINDOWS_HOST_DISPLAYS>,
+        topology: Option<TopologySnapshot<MAX_WINDOWS_HOST_DISPLAYS>>,
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -445,24 +441,144 @@ mod desktop {
         Ok(false)
     }
 
-    fn attach_displays(
-        host: &mut WindowsHost,
-        displays: &ascii_platform::DisplaySnapshot,
-    ) -> Result<Vec<SurfaceLease>, Box<dyn Error>> {
-        let mut leases = new_lease_set()?;
-        let attached = (|| -> Result<(), ascii_platform::WindowsHostError> {
-            for display in displays.iter() {
-                let lease = host.attach(display)?;
-                leases.push(lease);
-            }
-            Ok(())
-        })();
-        if let Err(error) = attached {
-            let _ = detach_all(&mut leases, |lease| host.detach(lease));
-            return Err(error.into());
-        }
-        Ok(leases)
+    #[derive(Default)]
+    struct NewOutputAttachRetry {
+        shell_failures: u8,
+        retry_at: Option<Instant>,
     }
+
+    impl NewOutputAttachRetry {
+        fn waiting_at(&self, now: Instant) -> bool {
+            self.retry_at.is_some_and(|deadline| now < deadline)
+        }
+
+        fn waiting_coverage_at(&self, now: Instant) -> Option<Coverage> {
+            self.waiting_at(now).then_some(Coverage::Retry)
+        }
+
+        fn attach_failure(
+            &mut self,
+            error: &WindowsHostError,
+            interrupted: bool,
+            now: Instant,
+        ) -> Option<Coverage> {
+            if interrupted {
+                Some(Coverage::Interrupted)
+            } else if self.defer_if_shell_absent(error, now) {
+                Some(Coverage::Retry)
+            } else {
+                None
+            }
+        }
+
+        fn defer_if_shell_absent(&mut self, error: &WindowsHostError, now: Instant) -> bool {
+            if !matches!(
+                error,
+                WindowsHostError::ShellUnavailable
+                    | WindowsHostError::ProbeRejectedHierarchy {
+                        status: ProbeStatus::Unavailable,
+                        reason: ObservationReason::ShellWindowUnavailable
+                            | ObservationReason::DesktopViewNotFound,
+                        ..
+                    }
+            ) {
+                return false;
+            }
+            self.shell_failures += 1;
+            if self.shell_failures >= MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS {
+                return false;
+            }
+            self.retry_at = Some(now + DISPLAY_COVERAGE_CHECK_INTERVAL);
+            true
+        }
+
+        fn clear(&mut self) {
+            *self = Self::default();
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Coverage {
+        Complete,
+        Retry,
+        Interrupted,
+    }
+
+    impl Coverage {
+        fn wallpaper_available(self, health: HostHealth, has_leases: bool) -> bool {
+            self != Self::Interrupted
+                && matches!(health, HostHealth::Healthy | HostHealth::Degraded)
+                && has_leases
+        }
+    }
+
+    fn playback_elapsed(
+        last_update: &mut Option<Instant>,
+        now: Instant,
+        paused: bool,
+        wallpaper_available: bool,
+        leases_changed: bool,
+        topology_changed: bool,
+    ) -> Option<Duration> {
+        if paused || !wallpaper_available {
+            *last_update = None;
+            return None;
+        }
+        let previous = last_update.replace(now)?;
+        if leases_changed || topology_changed {
+            return None;
+        }
+        Some(now.saturating_duration_since(previous))
+    }
+
+    fn cover_connected_displays(
+        host: &mut WindowsHost,
+        controls: &mut ControlWindow,
+        leases: &mut Vec<SurfaceLease>,
+        covered_topology: &mut Option<u64>,
+        attach_retry: &mut NewOutputAttachRetry,
+    ) -> Result<Coverage, Box<dyn Error>> {
+        if let Some(coverage) = attach_retry.waiting_coverage_at(Instant::now()) {
+            return Ok(coverage);
+        }
+        let displays = host.display_snapshot();
+        if *covered_topology == Some(displays.revision()) {
+            return Ok(Coverage::Complete);
+        }
+        // This app has one shared scene, not persistent per-monitor assignments.
+        // Use the adapter's current identities; do not guess which monitor was replugged.
+        for display in displays.iter() {
+            if leases
+                .iter()
+                .any(|lease| lease.display() == display.identity())
+            {
+                continue;
+            }
+            controls.pump_messages();
+            if controls.is_stopped() {
+                return Ok(Coverage::Interrupted);
+            }
+            let lease = match host.attach(display) {
+                Ok(lease) => lease,
+                Err(error) => {
+                    if let Some(coverage) = attach_retry.attach_failure(
+                        &error,
+                        host_interrupted(host, &error),
+                        Instant::now(),
+                    ) {
+                        // A retry leaves existing leases usable; an interruption does not.
+                        return Ok(coverage);
+                    }
+                    return Err(error.into());
+                }
+            };
+            upsert_lease(leases, lease)?;
+        }
+        *covered_topology = Some(displays.revision());
+        attach_retry.clear();
+        Ok(Coverage::Complete)
+    }
+
     fn new_lease_set() -> io::Result<Vec<SurfaceLease>> {
         let mut leases = Vec::new();
         leases
@@ -495,7 +611,7 @@ mod desktop {
             })
         }
 
-        fn contains(self, lease: SurfaceLease) -> bool {
+        fn contains(&self, lease: SurfaceLease) -> bool {
             self.leases[..self.length].contains(&Some(lease))
         }
     }
@@ -528,14 +644,12 @@ mod desktop {
     }
 
     fn upsert_lease(leases: &mut Vec<SurfaceLease>, lease: SurfaceLease) -> io::Result<()> {
-        if let Some(index) = leases
-            .iter()
-            .position(|active| active.display() == lease.display())
+        if let Some(active) = leases
+            .iter_mut()
+            .find(|active| active.display() == lease.display())
         {
-            if leases[index] == lease {
-                return Ok(());
-            }
-            leases.remove(index);
+            *active = lease;
+            return Ok(());
         }
         if leases.len() == MAX_WINDOWS_HOST_DISPLAYS || leases.len() == leases.capacity() {
             return Err(io::Error::new(
@@ -596,25 +710,75 @@ mod desktop {
     }
 
     fn update_host_leases(
-        host: &mut WindowsHost,
+        host: &WindowsHost,
         leases: &mut Vec<SurfaceLease>,
         batch: &HostEventBatch,
-        current_frame: &Arc<AsciiFrame>,
-    ) -> Result<(), Box<dyn Error>> {
+    ) -> Result<bool, Box<dyn Error>> {
         let baseline = if let Some(minimum_revision) = batch.reconciliation_revision() {
             let snapshot = host.reconcile(minimum_revision).map_err(|error| {
                 io::Error::other(format!("host lease reconciliation failed: {error:?}"))
             })?;
             replace_leases_from_snapshot(leases, &snapshot, minimum_revision)?
-        } else {
+        } else if batch.iter().any(|event| {
+            matches!(
+                event,
+                HostEvent::SurfaceAttached(_) | HostEvent::SurfaceRetired { .. }
+            )
+        }) {
             reduce_lease_events(leases, batch)?
+        } else {
+            return Ok(false);
         };
-        for &lease in leases.iter() {
-            if !baseline.contains(lease) {
-                host.present(lease, Arc::clone(current_frame))?;
+        Ok(leases.len() != baseline.length || leases.iter().any(|&lease| !baseline.contains(lease)))
+    }
+
+    fn present_frame(
+        host: &mut WindowsHost,
+        leases: &[SurfaceLease],
+        frame: &Arc<AsciiFrame>,
+    ) -> Result<bool, WindowsHostError> {
+        present_leases(leases, |lease| {
+            host.present(lease, Arc::clone(frame))
+                .map(|_| ())
+                .map_err(|error| (error, host.capabilities().health()))
+        })
+    }
+
+    fn present_leases(
+        leases: &[SurfaceLease],
+        mut present: impl FnMut(SurfaceLease) -> Result<(), (WindowsHostError, HostHealth)>,
+    ) -> Result<bool, WindowsHostError> {
+        let mut submitted = false;
+        for &lease in leases {
+            match present(lease) {
+                Ok(()) => submitted = true,
+                Err((error, health)) if interrupted_at_health(&error, health) => {
+                    // The adapter invalidated presentation and owns bounded recovery.
+                    // Leave any other leases alone until the next event batch.
+                    break;
+                }
+                Err((error, _)) => return Err(error),
             }
         }
-        Ok(())
+        Ok(submitted)
+    }
+
+    fn host_interrupted(host: &WindowsHost, error: &WindowsHostError) -> bool {
+        interrupted_at_health(error, host.capabilities().health())
+    }
+
+    fn interrupted_at_health(error: &WindowsHostError, health: HostHealth) -> bool {
+        matches!(
+            error,
+            WindowsHostError::SessionUnavailable | WindowsHostError::SecureDesktop
+        ) || (matches!(
+            error,
+            WindowsHostError::PlacementVerificationFailed
+                | WindowsHostError::Win32 { .. }
+                | WindowsHostError::Lease(
+                    SurfaceLeaseError::RetiredLease | SurfaceLeaseError::HostNotPresentable
+                )
+        ) && health == HostHealth::Unavailable)
     }
 
     const POINTER_SAMPLE_MAX_AGE_MS: u64 = 2_000;
@@ -784,8 +948,7 @@ mod desktop {
     ) -> Result<(), Box<dyn Error>> {
         let result = animate_loop(host, controls, scene, frames, pointer);
         let revoke_result = if let Some(mut active) = pointer.observer.take() {
-            let barrier = active.now_ms();
-            pointer.interaction.set_global_enabled(false, barrier);
+            pointer.interaction.set_global_enabled(false, active.now_ms());
             active.revoke().map_err(observer_error_to_io)
         } else {
             Ok(())
@@ -802,20 +965,98 @@ mod desktop {
         frames: &mut DesktopFrameState<'_>,
         pointer_runtime: &mut PointerRuntime,
     ) -> Result<(), Box<dyn Error>> {
-        let context = &frames.context;
-        let next_frame_id = &mut frames.next_frame_id;
-        let current_frame = &mut frames.current_frame;
-        let leases = &mut frames.leases;
-        let pointer = &mut pointer_runtime.interaction;
-        let observer = &mut pointer_runtime.observer;
-        let topology = &mut pointer_runtime.topology;
-        let mut last_update = Instant::now();
-        let mut last_topology_check = Instant::now();
-        let mut current_generation = topology.generation();
+        let DesktopFrameState { context, next_frame_id, current_frame, leases } = frames;
+        let PointerRuntime { interaction: pointer, observer, topology } = pointer_runtime;
+        let mut last_update = None;
+        let mut covered_topology = None;
+        let mut last_topology_check = None;
+        let mut attach_retry = NewOutputAttachRetry::default();
+        let mut pointer_revision = None;
+        let mut last_pointer_topology_check = None;
         let mut last_paused = controls.is_paused();
         let mut presented_halo = None;
         while !controls.is_stopped() {
             controls.pump_messages();
+            if controls.is_stopped() {
+                break;
+            }
+            let events = host.poll();
+            let health = host.capabilities().health();
+            if health == HostHealth::Faulted {
+                return Err(io::Error::other(
+                    "the Windows wallpaper host stopped after a device or recovery fault",
+                )
+                .into());
+            }
+            let leases_changed = update_host_leases(host, leases, &events)?;
+            let previous_topology = covered_topology;
+            let mut coverage = Coverage::Complete;
+            if !matches!(health, HostHealth::Healthy | HostHealth::Degraded) {
+                last_topology_check = None;
+            } else if leases_changed
+                || last_topology_check.is_none_or(|last: Instant| {
+                    last.elapsed() >= DISPLAY_COVERAGE_CHECK_INTERVAL
+                })
+            {
+                coverage = cover_connected_displays(
+                    host, controls, leases, &mut covered_topology, &mut attach_retry,
+                )?;
+                last_topology_check = (coverage == Coverage::Complete).then(Instant::now);
+            }
+            if controls.is_stopped() {
+                break;
+            }
+            let wallpaper_available =
+                coverage.wallpaper_available(host.capabilities().health(), !leases.is_empty());
+            controls.update_status(wallpaper_available)?;
+
+            let topology_lifecycle_changed = topology_refresh_required(
+                leases_changed,
+                events.reconciliation_revision().is_some(),
+            );
+            let now = Instant::now();
+            let mut topology_changed = false;
+            if topology_lifecycle_changed || covered_topology != previous_topology
+                || last_pointer_topology_check.is_none_or(|last: Instant| {
+                    now.saturating_duration_since(last) >= DISPLAY_COVERAGE_CHECK_INTERVAL
+                })
+            {
+                let displays = host.display_snapshot();
+                last_pointer_topology_check = Some(now);
+                topology_changed = pointer_revision.is_none_or(|generation| {
+                    topology_revision_changed(generation, displays.revision())
+                });
+                if topology_changed {
+                    *topology = if displays.iter().next().is_some() {
+                        Some(build_pointer_topology(&displays)?)
+                    } else {
+                        None
+                    };
+                    pointer_revision = Some(Generation::from_value(displays.revision()));
+                }
+            }
+            if topology_changed || topology_lifecycle_changed || !wallpaper_available {
+                let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
+                pointer.unavailable(barrier, PointerInputSource::GlobalObserver);
+            }
+
+            let mut last_session_lock_state = None;
+            let mut session_locked = false;
+            for event in events.iter() {
+                if let HostEvent::Feed(FeedEvent::SessionLock { state, .. }) = event {
+                    last_session_lock_state = Some(*state);
+                    session_locked |= *state == ascii_platform::SessionLockState::Locked;
+                }
+            }
+            if session_locked {
+                let was_enabled = controls.pointer_observation_enabled() || observer.is_some();
+                controls.set_pointer_observation_enabled(false);
+                controls.set_session_lock_notice(true, last_session_lock_state, was_enabled);
+            } else if last_session_lock_state == Some(ascii_platform::SessionLockState::Unlocked) {
+                controls.set_session_lock_notice(false, last_session_lock_state, false);
+                let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
+                pointer.unavailable(barrier, PointerInputSource::GlobalObserver);
+            }
             if controls.pointer_observation_enabled() != observer.is_some() {
                 if controls.pointer_observation_enabled() {
                     let started = WindowsObserver::start(
@@ -825,162 +1066,91 @@ mod desktop {
                     pointer.set_global_enabled(true, started.now_ms());
                     *observer = Some(started);
                 } else if let Some(mut active) = observer.take() {
-                    let barrier = active.now_ms();
-                    pointer.set_global_enabled(false, barrier);
+                    pointer.set_global_enabled(false, active.now_ms());
                     active.revoke().map_err(observer_error_to_io)?;
-                } else {
-                    pointer.set_global_enabled(false, 0);
                 }
-            }
-            let events = host.poll();
-            let surface_lifecycle_changed = events.iter().any(|event| {
-                matches!(
-                    event,
-                    HostEvent::SurfaceRetired { .. } | HostEvent::SurfaceAttached(_)
-                )
-            });
-            let topology_lifecycle_changed = topology_refresh_required(
-                surface_lifecycle_changed,
-                events.reconciliation_revision().is_some(),
-            );
-            let last_session_lock_state = events
-                .iter()
-                .filter_map(|event| match event {
-                    HostEvent::Feed(FeedEvent::SessionLock { state, .. }) => Some(*state),
-                    _ => None,
-                })
-                .last();
-            let lock_boundary = last_session_lock_state.is_some();
-            let session_locked = events.iter().any(|event| {
-                matches!(
-                    event,
-                    HostEvent::Feed(FeedEvent::SessionLock {
-                        state: ascii_platform::SessionLockState::Locked,
-                        ..
-                    })
-                )
-            });
-            update_host_leases(host, leases, &events, current_frame)?;
-            let topology_check_due = Instant::now().saturating_duration_since(last_topology_check)
-                >= Duration::from_secs(1);
-            if topology_lifecycle_changed || topology_check_due {
-                let displays = host.display_snapshot();
-                last_topology_check = Instant::now();
-                let revision_changed =
-                    topology_revision_changed(current_generation, displays.revision());
-                if revision_changed {
-                    *topology = build_pointer_topology(&displays)?;
-                    current_generation = Generation::from_value(displays.revision());
-                }
-                if revision_changed || topology_lifecycle_changed {
-                    let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
-                    pointer.unavailable(barrier, PointerInputSource::GlobalObserver);
-                }
-            }
-            if session_locked {
-                let was_enabled = controls.pointer_observation_enabled() || observer.is_some();
-                controls.set_pointer_observation_enabled(false);
-                controls.set_session_lock_notice(true, last_session_lock_state, was_enabled);
-                if let Some(mut active) = observer.take() {
-                    let barrier = active.now_ms();
-                    pointer.set_global_enabled(false, barrier);
-                    active.revoke().map_err(observer_error_to_io)?;
-                } else {
-                    pointer.set_global_enabled(false, 0);
-                }
-            } else {
-                if last_session_lock_state == Some(ascii_platform::SessionLockState::Unlocked) {
-                    controls.set_session_lock_notice(false, last_session_lock_state, false);
-                }
-                if lock_boundary && !topology_lifecycle_changed {
-                    let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
-                    pointer.unavailable(barrier, PointerInputSource::GlobalObserver);
-                }
-            }
-            if controls.is_stopped() {
-                break;
             }
 
             let paused = controls.is_paused();
             if paused != last_paused {
-                let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
-                pointer.clear(barrier);
+                pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
                 last_paused = paused;
             }
-            let observer_suspended = if let Some(active) = observer.as_mut() {
-                poll_pointer_feed(active, pointer, topology, current_generation)
-            } else {
-                false
-            };
+            let observer_suspended = observer.as_mut().is_some_and(|active| {
+                if wallpaper_available && let Some(topology) = topology.as_ref() {
+                    poll_pointer_feed(active, pointer, topology, topology.generation())
+                } else {
+                    let _ = active.poll();
+                    observer_session_suspended(&active.reconciliation_snapshot())
+                }
+            });
             if observer_suspended {
                 controls.set_pointer_observation_enabled(false);
                 controls.set_pointer_observation_suspended();
                 if let Some(mut active) = observer.take() {
-                    let barrier = active.now_ms();
-                    pointer.set_global_enabled(false, barrier);
+                    pointer.set_global_enabled(false, active.now_ms());
                     active.revoke().map_err(observer_error_to_io)?;
-                } else {
-                    pointer.set_global_enabled(false, 0);
                 }
             }
-            let now = Instant::now();
-            let (refreshed, halo) = if paused {
-                last_update = now;
-                (false, None)
-            } else {
-                let elapsed = now.saturating_duration_since(last_update);
-                last_update = now;
+
+            let elapsed = playback_elapsed(
+                &mut last_update,
+                Instant::now(),
+                paused,
+                wallpaper_available,
+                leases_changed,
+                covered_topology != previous_topology,
+            );
+            let (refreshed, halo) = if let Some(elapsed) = elapsed {
                 if elapsed > Duration::from_millis(250) {
-                    let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
-                    pointer.clear(barrier);
+                    pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
                 }
                 let step = pointer.pending_step();
                 let mut button_events =
                     [NormalizedButtonEvent::new(0, false); MAX_POINTER_TRANSITIONS];
                 let button_count = fill_pointer_button_events(&step, &mut button_events);
                 let snapshots = approved_pointer_snapshots(&step, &button_events[..button_count]);
-                let halo = snapshots
-                    .pointer_position()
+                let halo = snapshots.pointer_position()
                     .map(|point| CursorHalo::at(point, scene.dimensions()));
                 let report = scene.advance(elapsed, &snapshots)?;
                 if report.simulation_steps() > 0 {
                     pointer.consume_step();
                 }
                 (report.output_refreshed(), halo)
+            } else {
+                (false, None)
             };
-            if (refreshed || halo != presented_halo)
-                && has_visible_change(
-                    scene.frame(),
-                    scene.dimensions(),
-                    halo,
-                    current_frame,
-                    context.glyphs,
-                )?
+            if wallpaper_available && (refreshed || halo != presented_halo)
+                && has_visible_change(scene.frame(), scene.dimensions(), halo, current_frame, context.glyphs)?
             {
                 *next_frame_id = next_frame_id
                     .checked_add(1)
                     .ok_or_else(|| io::Error::other("frame identifier exhausted"))?;
                 let next_frame = build_ascii_frame(
-                    scene.frame(),
-                    scene.dimensions(),
-                    halo,
-                    context,
-                    *next_frame_id,
+                    scene.frame(), scene.dimensions(), halo, context, *next_frame_id,
                     scene.simulation_step_count(),
                 )?;
-                for &lease in leases.iter() {
-                    if let Err(error) = host.present(lease, Arc::clone(&next_frame)) {
-                        return Err(io::Error::other(format!(
-                            "animated-frame presentation failed: {error}"
-                        ))
-                        .into());
-                    }
+                if present_frame(host, leases, &next_frame)? {
+                    *current_frame = next_frame;
+                    presented_halo = halo;
+                } else {
+                    last_update = None;
                 }
-                *current_frame = next_frame;
-                presented_halo = halo;
             }
             std::thread::sleep(Duration::from_millis(8));
         }
+        Ok(())
+    }
+
+    fn detach_current_leases(
+        host: &mut WindowsHost,
+        leases: &mut Vec<SurfaceLease>,
+    ) -> Result<(), Box<dyn Error>> {
+        // Present can retire leases after the last poll. Read ownership without pumping
+        // the host again, so stopping cannot trigger a new attachment.
+        let snapshot = host.reconciliation_snapshot();
+        replace_leases_from_snapshot(leases, &snapshot, snapshot.revision())?;
+        detach_all(leases, |lease| host.detach(lease))?;
         Ok(())
     }
 
@@ -1088,8 +1258,26 @@ mod desktop {
         }
     }
 
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    enum PlaybackStatus {
+        WaitingForHost,
+        Playing,
+        Paused,
+    }
+
+    impl PlaybackStatus {
+        fn label(self) -> &'static str {
+            match self {
+                Self::WaitingForHost => "Waiting for Windows wallpaper surfaces.",
+                Self::Playing => "Playback enabled.",
+                Self::Paused => "Playback paused.",
+            }
+        }
+    }
+
     struct ControlWindowState {
         playback: PlaybackState,
+        status_label: HWND,
         pause_button: HWND,
         pointer_button: HWND,
         privacy_label: HWND,
@@ -1153,6 +1341,7 @@ mod desktop {
         class: WindowClass,
         hwnd: HWND,
         state: Box<ControlWindowState>,
+        status: PlaybackStatus,
     }
 
     fn privacy_label_text() -> &'static str {
@@ -1184,6 +1373,7 @@ mod desktop {
             let class = WindowClass::new()?;
             let mut state = Box::new(ControlWindowState {
                 playback: PlaybackState::default(),
+                status_label: null_mut(),
                 pause_button: null_mut(),
                 pointer_button: null_mut(),
                 privacy_label: null_mut(),
@@ -1219,7 +1409,8 @@ mod desktop {
             if hwnd.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            Ok(Self { class, hwnd, state })
+            unsafe { ShowWindow(hwnd, SW_SHOW) };
+            Ok(Self { class, hwnd, state, status: PlaybackStatus::WaitingForHost })
         }
 
         fn is_paused(&self) -> bool {
@@ -1257,6 +1448,24 @@ mod desktop {
         fn set_pointer_observation_suspended(&mut self) {
             let text = wide(self.state.notice.observer_unavailable());
             unsafe { SetWindowTextW(self.state.privacy_label, text.as_ptr()) };
+        }
+
+        fn update_status(&mut self, wallpaper_available: bool) -> io::Result<()> {
+            let status = if !wallpaper_available {
+                PlaybackStatus::WaitingForHost
+            } else if self.is_paused() {
+                PlaybackStatus::Paused
+            } else {
+                PlaybackStatus::Playing
+            };
+            if self.status != status {
+                let label = wide(status.label());
+                if unsafe { SetWindowTextW(self.state.status_label, label.as_ptr()) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                self.status = status;
+            }
+            Ok(())
         }
 
         fn pump_messages(&mut self) {
@@ -1316,19 +1525,27 @@ mod desktop {
             WM_CREATE => {
                 let instance = unsafe { GetModuleHandleW(null()) };
                 let label_class = wide("STATIC");
-                let label = wide(privacy_label_text());
+                let privacy = wide(privacy_label_text());
+                let status = wide(PlaybackStatus::WaitingForHost.label());
                 let button_class = wide("BUTTON");
                 let pause_text = wide("Pause");
                 let stop_text = wide("Stop and exit");
                 let pointer_text = wide(pointer_observation_label(false));
-                let label_window = unsafe {
+                let status_label = unsafe {
+                    CreateWindowExW(
+                        WS_EX_NOPARENTNOTIFY, label_class.as_ptr(), status.as_ptr(),
+                        WS_CHILD | WS_VISIBLE, 16, 16, 420, 24, hwnd, null_mut(),
+                        instance, null_mut(),
+                    )
+                };
+                let privacy_label = unsafe {
                     CreateWindowExW(
                         WS_EX_NOPARENTNOTIFY,
                         label_class.as_ptr(),
-                        label.as_ptr(),
+                        privacy.as_ptr(),
                         WS_CHILD | WS_VISIBLE,
                         16,
-                        16,
+                        44,
                         420,
                         66,
                         hwnd,
@@ -1344,7 +1561,7 @@ mod desktop {
                         pointer_text.as_ptr(),
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
                         16,
-                        88,
+                        116,
                         420,
                         32,
                         hwnd,
@@ -1360,7 +1577,7 @@ mod desktop {
                         pause_text.as_ptr(),
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
                         16,
-                        132,
+                        160,
                         120,
                         32,
                         hwnd,
@@ -1376,7 +1593,7 @@ mod desktop {
                         stop_text.as_ptr(),
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
                         152,
-                        132,
+                        160,
                         140,
                         32,
                         hwnd,
@@ -1385,7 +1602,8 @@ mod desktop {
                         null_mut(),
                     )
                 };
-                if label_window.is_null()
+                if status_label.is_null()
+                    || privacy_label.is_null()
                     || pointer_button.is_null()
                     || pause_button.is_null()
                     || stop_button.is_null()
@@ -1393,9 +1611,10 @@ mod desktop {
                     return -1;
                 }
                 unsafe {
+                    (*state_pointer).status_label = status_label;
                     (*state_pointer).pause_button = pause_button;
                     (*state_pointer).pointer_button = pointer_button;
-                    (*state_pointer).privacy_label = label_window;
+                    (*state_pointer).privacy_label = privacy_label;
                 }
                 0
             }
@@ -1475,10 +1694,12 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::{
-            CursorHalo, ObserverNoticeState, ParticleFieldGenerator, PlaybackState, SCENE_COLUMNS,
-            SCENE_ROWS, SceneDimensions, SceneGlyphs, SceneParameters, SceneResourceBudget,
-            SceneRuntime, detach_all, new_lease_set, observer_session_suspended,
-            observer_suspension_message, privacy_label_text, reduce_lease_events,
+            Coverage, CursorHalo, DISPLAY_COVERAGE_CHECK_INTERVAL,
+            MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS, NewOutputAttachRetry, ObserverNoticeState,
+            ParticleFieldGenerator, PlaybackState, SCENE_COLUMNS, SCENE_ROWS, SceneDimensions,
+            SceneGlyphs, SceneParameters, SceneResourceBudget, SceneRuntime, detach_all,
+            new_lease_set, observer_session_suspended, observer_suspension_message,
+            playback_elapsed, present_leases, privacy_label_text, reduce_lease_events,
             replace_leases_from_snapshot, styled_cells,
         };
         use ascii_core::{MonitorFallbackMatch, MonitorId, MonitorIdentity};
@@ -1486,10 +1707,11 @@ mod desktop {
             AdapterVersion, CapabilityAvailability, CapabilityFeature, CapabilityRecord,
             CapabilityScope, CapabilitySet, Confidence, Freshness, HostEvent, HostEventQueue,
             HostHealth, HostIdentity, HostRestrictions, HostStateSnapshot,
-            MAX_WINDOWS_HOST_DISPLAYS, SurfaceLeaseRegistry, SurfaceRetirementReason,
+            MAX_WINDOWS_HOST_DISPLAYS, ObservationReason, ProbeStatus, SurfaceLeaseError,
+            SurfaceLeaseRegistry, SurfaceRetirementReason, WindowsHostError,
         };
         use ascii_scene::ApprovedSnapshots;
-        use std::time::Duration;
+        use std::time::{Duration, Instant};
 
         fn fixture_host() -> HostIdentity {
             HostIdentity::new(
@@ -1633,6 +1855,210 @@ mod desktop {
                 ),
                 unavailable_notice
             );
+        }
+
+        #[test]
+        fn new_output_shell_retry_waits_resets_and_exhausts() {
+            let mut retry = NewOutputAttachRetry::default();
+            let start = Instant::now();
+            let shell_gone = WindowsHostError::ShellUnavailable;
+            let view_missing = WindowsHostError::ProbeRejectedHierarchy {
+                status: ProbeStatus::Unavailable,
+                reason: ObservationReason::DesktopViewNotFound,
+                summary: Default::default(),
+            };
+            let bad_hierarchy = WindowsHostError::ProbeRejectedHierarchy {
+                status: ProbeStatus::Experimental,
+                reason: ObservationReason::UnexpectedHierarchy,
+                summary: Default::default(),
+            };
+            assert!(!retry.defer_if_shell_absent(&bad_hierarchy, start));
+            assert!(!retry.defer_if_shell_absent(
+                &WindowsHostError::PlacementVerificationFailed,
+                start,
+            ));
+            assert!(!retry.waiting_at(start));
+
+            assert!(retry.defer_if_shell_absent(&shell_gone, start));
+            assert!(retry.waiting_at(start + DISPLAY_COVERAGE_CHECK_INTERVAL / 2));
+            assert!(!retry.waiting_at(start + DISPLAY_COVERAGE_CHECK_INTERVAL));
+            retry.clear();
+            assert!(!retry.waiting_at(start));
+
+            let mut now = start;
+            for _ in 1..MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS {
+                assert!(retry.defer_if_shell_absent(&view_missing, now));
+                assert!(retry.waiting_at(now));
+                now += DISPLAY_COVERAGE_CHECK_INTERVAL;
+                assert!(!retry.waiting_at(now));
+            }
+            assert!(!retry.defer_if_shell_absent(&shell_gone, now));
+        }
+
+        #[test]
+        fn missing_output_retry_keeps_existing_lease_animating() {
+            let mut registry = SurfaceLeaseRegistry::<MAX_WINDOWS_HOST_DISPLAYS>::new(
+                fixture_host(),
+                HostRestrictions::empty(),
+            )
+            .unwrap();
+            registry.update_host_health(HostHealth::Healthy).unwrap();
+            let old_lease = registry.attach(fixture_display(1)).unwrap();
+            let mut leases = new_lease_set().unwrap();
+            leases.push(old_lease);
+            let mut retry = NewOutputAttachRetry::default();
+            let start = Instant::now();
+            let shell_gone = WindowsHostError::ShellUnavailable;
+            let coverage = retry.attach_failure(&shell_gone, false, start).unwrap();
+            assert_eq!(coverage, Coverage::Retry);
+            assert!(!coverage.wallpaper_available(HostHealth::Healthy, false));
+
+            let budget = SceneResourceBudget::new(1_048_576);
+            let parameters = SceneParameters::new(0xA51C_2026, 1.0, 128, 60, true).unwrap();
+            let mut scene = SceneRuntime::try_new(
+                parameters,
+                SceneDimensions::new(64, 36).unwrap(),
+                ParticleFieldGenerator::default(),
+                &budget,
+            )
+            .unwrap();
+            let initial = scene.frame().to_vec();
+            let mut last_update = None;
+            let mut eligible_frames = 0;
+            for tick in 0..29 {
+                let now = start + Duration::from_millis(tick * 17);
+                let waiting = retry.waiting_coverage_at(now).unwrap();
+                let available = waiting.wallpaper_available(HostHealth::Healthy, !leases.is_empty());
+                if let Some(elapsed) =
+                    playback_elapsed(&mut last_update, now, false, available, false, false)
+                {
+                    let report = scene.advance(elapsed, &ApprovedSnapshots::empty()).unwrap();
+                    if report.output_refreshed() && scene.frame() != initial {
+                        assert_eq!(leases.as_slice(), &[old_lease]);
+                        eligible_frames += 1;
+                    }
+                }
+            }
+            assert!(
+                eligible_frames > 0,
+                "existing display must remain eligible for advancing frames"
+            );
+
+            let paused_at = start + Duration::from_millis(493);
+            assert!(
+                playback_elapsed(&mut last_update, paused_at, true, true, false, false).is_none()
+            );
+            assert!(
+                playback_elapsed(&mut last_update, paused_at, false, true, false, false).is_none()
+            );
+            assert!(!Coverage::Interrupted.wallpaper_available(HostHealth::Healthy, true));
+            assert!(!Coverage::Retry.wallpaper_available(HostHealth::Unavailable, true));
+            assert!(
+                playback_elapsed(&mut last_update, paused_at, false, false, false, false).is_none()
+            );
+            assert_eq!(
+                retry.attach_failure(&WindowsHostError::SessionUnavailable, true, paused_at),
+                Some(Coverage::Interrupted)
+            );
+
+            registry.retire(old_lease).unwrap();
+            let replacement = registry.attach(fixture_display(1)).unwrap();
+            let mut queue = HostEventQueue::new();
+            assert!(queue.push(
+                HostEvent::SurfaceRetired {
+                    lease: old_lease,
+                    reason: SurfaceRetirementReason::SurfaceRecreated,
+                },
+                1,
+            ));
+            assert!(queue.push(HostEvent::SurfaceAttached(replacement), 2));
+            reduce_lease_events(&mut leases, &queue.drain()).unwrap();
+            assert_eq!(leases.as_slice(), &[replacement]);
+            assert!(
+                playback_elapsed(&mut last_update, paused_at, false, true, false, false).is_none()
+            );
+            assert!(
+                playback_elapsed(&mut last_update, paused_at, false, true, true, false).is_none()
+            );
+            assert!(
+                playback_elapsed(
+                    &mut last_update,
+                    paused_at + Duration::from_millis(17),
+                    false,
+                    true,
+                    false,
+                    false,
+                )
+                .is_some()
+            );
+
+            let mut now = start + DISPLAY_COVERAGE_CHECK_INTERVAL;
+            for _ in 2..MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS {
+                assert_eq!(retry.waiting_coverage_at(now), None);
+                assert_eq!(
+                    retry.attach_failure(&shell_gone, false, now),
+                    Some(Coverage::Retry)
+                );
+                now += DISPLAY_COVERAGE_CHECK_INTERVAL;
+            }
+            assert_eq!(retry.attach_failure(&shell_gone, false, now), None);
+            retry.clear();
+            assert_eq!(retry.waiting_coverage_at(now), None);
+        }
+
+        #[test]
+        fn multi_display_present_stops_on_unavailable_host_but_preserves_errors() {
+            let mut registry = SurfaceLeaseRegistry::<MAX_WINDOWS_HOST_DISPLAYS>::new(
+                fixture_host(),
+                HostRestrictions::empty(),
+            )
+            .unwrap();
+            registry.update_host_health(HostHealth::Healthy).unwrap();
+            let leases = [
+                registry.attach(fixture_display(1)).unwrap(),
+                registry.attach(fixture_display(2)).unwrap(),
+                registry.attach(fixture_display(3)).unwrap(),
+            ];
+            let mut calls = Vec::new();
+            let submitted = present_leases(&leases, |lease| {
+                calls.push(lease);
+                if lease == leases[0] {
+                    Ok(())
+                } else {
+                    Err((
+                        WindowsHostError::Lease(SurfaceLeaseError::HostNotPresentable),
+                        HostHealth::Unavailable,
+                    ))
+                }
+            })
+            .unwrap();
+            assert!(submitted);
+            assert_eq!(calls, leases[..2]);
+
+            let mut calls = 0;
+            let result = present_leases(&leases, |_| {
+                calls += 1;
+                Err((
+                    WindowsHostError::Lease(SurfaceLeaseError::HostNotPresentable),
+                    HostHealth::Faulted,
+                ))
+            });
+            assert!(matches!(
+                result,
+                Err(WindowsHostError::Lease(SurfaceLeaseError::HostNotPresentable))
+            ));
+            assert_eq!(calls, 1);
+
+            let result = present_leases(&leases, |_| {
+                Err((
+                    WindowsHostError::Lease(SurfaceLeaseError::StaleGeneration),
+                    HostHealth::Unavailable,
+                ))
+            });
+            assert!(matches!(
+                result,
+                Err(WindowsHostError::Lease(SurfaceLeaseError::StaleGeneration))
+            ));
         }
 
         #[test]
