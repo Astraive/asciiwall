@@ -151,11 +151,37 @@ struct Session {
     packets_left: u32,
     frames_left: u32,
     pending_record: Option<Record>,
-    must_receive_output: bool,
+    backpressure: BackpressureState,
     packet_offset: usize,
     phase: Phase,
     seek_target: Option<i64>,
     _permit: DecodePermit,
+}
+
+#[derive(Default)]
+struct BackpressureState {
+    needs_output: bool,
+}
+
+impl BackpressureState {
+    fn on_send(&mut self, accepted: bool) {
+        self.needs_output = !accepted;
+    }
+
+    fn on_receive(&mut self, produced_frame: bool) -> Result<(), Error> {
+        if produced_frame {
+            self.needs_output = false;
+            Ok(())
+        } else if self.needs_output {
+            Err(INVALID_DATA)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn reset(&mut self) {
+        self.needs_output = false;
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -207,8 +233,7 @@ impl VideoDecoder {
                 work_left,
                 packets_left: limits.max_packets,
                 frames_left: limits.max_frames,
-                pending_record: None,
-                must_receive_output: false,
+                backpressure: BackpressureState::default(),
                 packet_offset: input::FILE_HEADER,
                 phase: Phase::Reading,
                 seek_target: None,
@@ -278,7 +303,7 @@ impl Session {
         self.pending_record = None;
         self.packet_offset = input::FILE_HEADER;
         self.phase = Phase::Reading;
-        self.must_receive_output = false;
+        self.backpressure.reset();
         self.seek_target = target;
         Ok(())
     }
@@ -291,7 +316,7 @@ impl Session {
             }
             match self.native.receive(cancel)? {
                 ReadResult::Frame(metadata) => {
-                    self.must_receive_output = false;
+                    self.backpressure.on_receive(true)?;
                     self.frames_left = self.frames_left.checked_sub(1).ok_or(WORK_LIMIT)?;
                     if self.seek_target.is_some_and(|target| metadata.pts.is_none_or(|pts| pts < target)) {
                         // The next receive releases this frame before obtaining another one.
@@ -300,12 +325,16 @@ impl Session {
                     self.seek_target = None;
                     return self.native.copy_frame(metadata, &self.limits.decode, &mut self.work_left, cancel).map(Some);
                 }
-                ReadResult::Eof if self.phase == Phase::Draining && !self.must_receive_output => {
+                ReadResult::Eof if self.phase == Phase::Draining => {
+                    self.backpressure.on_receive(false)?;
                     self.phase = Phase::Eof;
                     return Ok(None);
                 }
-                ReadResult::NeedInput if !self.must_receive_output => {}
-                ReadResult::NeedInput | ReadResult::Eof => return Err(INVALID_DATA),
+                ReadResult::NeedInput => self.backpressure.on_receive(false)?,
+                ReadResult::Eof => {
+                    self.backpressure.on_receive(false)?;
+                    return Err(INVALID_DATA);
+                }
             }
             if self.phase == Phase::Reading {
                 let record = match self.pending_record {
@@ -321,11 +350,11 @@ impl Session {
                         record
                     }
                 };
-                if self.native.send(record, cancel)? {
+                let accepted = self.native.send(record, cancel)?;
+                self.backpressure.on_send(accepted);
+                if accepted {
                     self.packet_offset = record.end;
                     self.pending_record = None;
-                } else {
-                    self.must_receive_output = true;
                 }
                 continue;
             }
@@ -333,10 +362,10 @@ impl Session {
                 // Once a null packet is accepted, receive cannot request another packet.
                 return Err(INVALID_DATA);
             }
-            if self.native.end_input(cancel)? {
+            let accepted = self.native.end_input(cancel)?;
+            self.backpressure.on_send(accepted);
+            if accepted {
                 self.phase = Phase::Draining;
-            } else {
-                self.must_receive_output = true;
             }
         }
     }

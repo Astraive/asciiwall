@@ -16,11 +16,37 @@ use windows_sys::Win32::{
 use crate::{DecodeLimits, DecodeResources};
 
 use super::{
-    RASTER_LIMIT, VideoDecodeLimits, VideoDecoder,
+    BackpressureState, INVALID_DATA, RASTER_LIMIT, VideoDecodeLimits, VideoDecoder,
     native::encode_error,
     process::{UNAVAILABLE, Worker, connect_to_parent, page_bytes, receive_probe, receive_snapshot},
     worker::run_session,
 };
+
+#[test]
+fn send_eagain_requires_output_before_packet_retry() {
+    let mut state = BackpressureState::default();
+    state.on_send(false);
+    assert_eq!(state.on_receive(false), Err(INVALID_DATA));
+
+    let mut state = BackpressureState::default();
+    state.on_send(false);
+    assert_eq!(state.on_receive(true), Ok(()));
+    state.on_send(true);
+    assert_eq!(state.on_receive(false), Ok(()));
+}
+
+#[test]
+fn drain_eagain_and_reset_clear_progress_requirement() {
+    let mut state = BackpressureState::default();
+    state.on_send(false);
+    assert_eq!(state.on_receive(true), Ok(()));
+    state.on_send(true);
+    assert_eq!(state.on_receive(false), Ok(()));
+
+    state.on_send(false);
+    state.reset();
+    assert_eq!(state.on_receive(false), Ok(()));
+}
 
 const WORKER_BYTES: u64 = 32 * 1024 * 1024;
 const TIMEOUT_MS: u32 = 10_000;
