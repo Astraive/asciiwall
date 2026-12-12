@@ -4,12 +4,13 @@
 //! Gradient variation and edge orientation are dimensionless and bounded, and candidate ranking
 //! allocates only the caller-owned, reusable shortlist scratch.
 
-use core::{cmp::Ordering, mem::size_of};
+use core::{borrow::Borrow, cmp::Ordering, mem::size_of};
 
-use ascii_core::{Budget, BudgetKind, CancellationToken, Error, MalformedReason};
+use ascii_core::{Budget, BudgetKind, CancellationToken, Error, GlyphTableId, MalformedReason};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    density::{ConversionSettings, DensityConversion},
     font::{GlyphRecord, GlyphTable},
     glyphs::{EdgeOrientation, GradientDescriptor, edge_orientation_from_samples},
     sampling::{PatchDimensions, SamplingIdentity},
@@ -137,6 +138,25 @@ impl<'a> StructuralDescriptor<'a> {
         budget: &Budget,
         cancellation: &CancellationToken,
     ) -> Result<Self, Error> {
+        Self::describe_luminance(
+            samples,
+            dimensions,
+            foreground_luminance,
+            background_luminance,
+            budget,
+            cancellation,
+        )
+        .map(|(descriptor, _)| descriptor)
+    }
+
+    fn describe_luminance(
+        samples: &'a [f32],
+        dimensions: PatchDimensions,
+        foreground_luminance: f64,
+        background_luminance: f64,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<(Self, u64), Error> {
         if cancellation.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -229,15 +249,18 @@ impl<'a> StructuralDescriptor<'a> {
             },
             || cancellation.is_cancelled(),
         )?;
-        Ok(Self {
-            samples,
-            dimensions,
-            mean_coverage: (coverage_sum / sample_count as f64) as f32,
-            gradients,
-            edge_orientation,
-            foreground_luminance,
-            background_luminance,
-        })
+        Ok((
+            Self {
+                samples,
+                dimensions,
+                mean_coverage: (coverage_sum / sample_count as f64) as f32,
+                gradients,
+                edge_orientation,
+                foreground_luminance,
+                background_luminance,
+            },
+            work_bound,
+        ))
     }
 
     /// Returns the patch dimensions used for this descriptor.
@@ -324,9 +347,11 @@ pub struct StructuralScratch {
 impl StructuralScratch {
     /// Returns the ranked candidates and semantic identity, or a typed error with no partial list.
     ///
-    /// `budget.max_raster_bytes()` bounds retained shortlist scratch bytes and
-    /// `budget.max_work_units()` bounds area integration, scoring, and heap operations. Results
-    /// are ordered by score, then font glyph index, Unicode scalar, and glyph-table position.
+    /// This low-level entry point takes a remaining raster-byte budget for scratch only. Callers
+    /// subtract other retained raster storage before passing it; for retained conversion patches,
+    /// use [`Self::shortlist_sampled_cell`] instead. The work budget covers area integration,
+    /// scoring, and heap operations. Results are ordered by score, then font glyph index, Unicode
+    /// scalar, and glyph-table position.
     pub fn shortlist<'a>(
         &'a mut self,
         descriptor: &StructuralDescriptor<'_>,
@@ -346,6 +371,72 @@ impl StructuralScratch {
         )
     }
 
+    /// Describes and ranks one cell of a detailed conversion without copying its samples.
+    ///
+    /// Uses the reference colors and cancellation token from `settings`, and the sampling
+    /// identity from `conversion`. The raster-byte ceiling includes the entire retained
+    /// quality-patch store, shortlist scratch, and any palette borrowed by `settings`. The
+    /// ASCII frame was charged separately to the frame-byte ceiling during conversion. The
+    /// normalized raster and color-sample buffer have been released. Callers must deduct any
+    /// other raster storage they still hold (such as a source) from the supplied ceiling. The
+    /// work limit covers patch description and ranking, not the completed raster conversion.
+    pub fn shortlist_sampled_cell<'a>(
+        &'a mut self,
+        conversion: &DensityConversion,
+        cell_index: usize,
+        glyphs: &GlyphTable,
+        settings: &ConversionSettings<'_>,
+        options: ShortlistOptions,
+        budget: &Budget,
+    ) -> Result<StructuralShortlist<'a>, Error> {
+        self.complete_shortlist(|scratch| {
+            let cancellation = settings.cancellation();
+            if cancellation.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            if conversion.frame().glyph_table_id() != GlyphTableId::new(*glyphs.fingerprint()) {
+                return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+            }
+            let patches = conversion
+                .patches()
+                .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
+            let samples = patches
+                .luminance_for_cell(cell_index)
+                .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
+            let retained_bytes = patches
+                .retained_storage_bytes()?
+                .checked_add(settings.palette_storage_bytes()?)
+                .ok_or(Error::SizeOverflow)?;
+            let scratch_bytes = budget
+                .max_raster_bytes()
+                .checked_sub(retained_bytes)
+                .ok_or(Error::BudgetExceeded(BudgetKind::RasterBytes))?;
+
+            let remaining = Budget::new(
+                budget.max_frame_bytes(),
+                scratch_bytes,
+                budget.max_work_units(),
+            );
+            scratch.populate(
+                || {
+                    StructuralDescriptor::describe_luminance(
+                        samples,
+                        patches.dimensions(),
+                        settings.foreground().luminance().value(),
+                        settings.background().luminance().value(),
+                        &remaining,
+                        cancellation,
+                    )
+                },
+                glyphs,
+                conversion.sampling_identity(),
+                options,
+                &remaining,
+                &mut || cancellation.is_cancelled(),
+            )
+        })
+    }
+
     fn shortlist_with_poll<'a>(
         &'a mut self,
         descriptor: &StructuralDescriptor<'_>,
@@ -355,16 +446,24 @@ impl StructuralScratch {
         budget: &Budget,
         mut is_cancelled: impl FnMut() -> bool,
     ) -> Result<StructuralShortlist<'a>, Error> {
+        self.complete_shortlist(|scratch| {
+            scratch.populate(
+                || Ok((descriptor, 0)),
+                glyphs,
+                sampling_identity,
+                options,
+                budget,
+                &mut is_cancelled,
+            )
+        })
+    }
+
+    fn complete_shortlist(
+        &mut self,
+        populate: impl FnOnce(&mut Self) -> Result<StructuralIdentity, Error>,
+    ) -> Result<StructuralShortlist<'_>, Error> {
         self.candidates.clear();
-        let identity = self.populate(
-            descriptor,
-            glyphs,
-            sampling_identity,
-            options,
-            budget,
-            &mut is_cancelled,
-        );
-        match identity {
+        match populate(self) {
             Ok(identity) => Ok(StructuralShortlist {
                 identity,
                 candidates: &self.candidates,
@@ -376,9 +475,9 @@ impl StructuralScratch {
         }
     }
 
-    fn populate(
+    fn populate<'p, D: Borrow<StructuralDescriptor<'p>>>(
         &mut self,
-        descriptor: &StructuralDescriptor<'_>,
+        describe: impl FnOnce() -> Result<(D, u64), Error>,
         glyphs: &GlyphTable,
         sampling_identity: SamplingIdentity,
         options: ShortlistOptions,
@@ -395,6 +494,18 @@ impl StructuralScratch {
         {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
+        let capacity = self.candidates.capacity();
+        let needed_bytes = u64::try_from(capacity.max(options.max_candidates))
+            .map_err(|_| Error::SizeOverflow)?
+            .checked_mul(size_of::<StructuralCandidate>() as u64)
+            .ok_or(Error::SizeOverflow)?;
+        let _allocation_layout = isize::try_from(needed_bytes).map_err(|_| Error::SizeOverflow)?;
+        if needed_bytes > budget.max_raster_bytes() {
+            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+        }
+
+        let (descriptor, description_work) = describe()?;
+        let descriptor = descriptor.borrow();
         let target_width = usize::try_from(glyphs.cell_width()).map_err(|_| Error::SizeOverflow)?;
         let target_height =
             usize::try_from(glyphs.cell_height()).map_err(|_| Error::SizeOverflow)?;
@@ -406,45 +517,26 @@ impl StructuralScratch {
             common_feature_work_bound(source_width, source_height, target_width, target_height)?;
         let work_bound = shortlist_work_bound(glyph_records.len(), options.max_candidates)?
             .checked_add(feature_work_bound)
+            .and_then(|work| work.checked_add(description_work))
             .ok_or(Error::SizeOverflow)?;
         if work_bound > budget.max_work_units() {
             return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
         }
-        let needed_bytes = u64::try_from(options.max_candidates)
-            .map_err(|_| Error::SizeOverflow)?
-            .checked_mul(
-                u64::try_from(size_of::<StructuralCandidate>()).map_err(|_| Error::SizeOverflow)?,
-            )
-            .ok_or(Error::SizeOverflow)?;
-        let _allocation_layout = isize::try_from(needed_bytes).map_err(|_| Error::SizeOverflow)?;
-        let current_bytes = u64::try_from(self.candidates.capacity())
-            .map_err(|_| Error::SizeOverflow)?
-            .checked_mul(
-                u64::try_from(size_of::<StructuralCandidate>()).map_err(|_| Error::SizeOverflow)?,
-            )
-            .ok_or(Error::SizeOverflow)?;
-        if current_bytes.max(needed_bytes) > budget.max_raster_bytes() {
-            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
-        }
-        if self.candidates.capacity() < options.max_candidates {
+        if capacity < options.max_candidates {
+            // The old records were cleared. Drop their allocation before reserving a larger one.
+            self.candidates = Vec::new();
             self.candidates
                 .try_reserve_exact(options.max_candidates)
                 .map_err(|_| Error::AllocationFailed)?;
-        }
-        let allocated_bytes = u64::try_from(self.candidates.capacity())
-            .map_err(|_| Error::SizeOverflow)?
-            .checked_mul(
-                u64::try_from(size_of::<StructuralCandidate>()).map_err(|_| Error::SizeOverflow)?,
-            )
-            .ok_or(Error::SizeOverflow)?;
-        if allocated_bytes > budget.max_raster_bytes() {
-            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+            if self.candidates.capacity() != options.max_candidates {
+                return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+            }
         }
         if is_cancelled() {
             return Err(Error::Cancelled);
         }
 
-        let mut work = 0_u64;
+        let mut work = description_work;
         let target_features = common_patch_features(
             descriptor,
             target_width,

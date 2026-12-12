@@ -23,12 +23,16 @@ Normalize orientation, alpha interpretation, color transfer, and range first; ap
 
 Optional quality patches contain validated row-major per-cell linear-luminance samples (each dimension 1–64, at most 4096 values per cell) and mean-luminance/mean-absolute finite-difference descriptors. The stable sampling identity includes resolved source/display geometry, grid and cell dimensions, filter, and patch dimensions. The aggregate operation preflights normalized/input/patch byte bounds and total normalization, matching, sampling, patch-initialization/descriptor, and frame-validation work before allocating patch or output storage.
 
-CNV-007 exposes `StructuralDescriptor::from_luminance` and `StructuralScratch::shortlist` for
-deterministic structural ranking over caller-owned quality-patch samples. The shortlist preserves
-the conversion's `SamplingIdentity`, bounds area-integration/feature/scoring work and retained
-scratch by the supplied budget, and releases shortlist scratch storage on errors or cancellation
-without publishing partial candidates. It area-integrates the already-sampled patch onto glyph-cell
-geometry without invoking the sampling pipeline again or allocating a second patch.
+Use `StructuralScratch::shortlist_sampled_cell` to rank a cell from a detailed conversion without
+copying its samples. It uses the conversion's `SamplingIdentity` and charges the entire live
+quality-patch store, candidate scratch, and any palette borrowed by the settings against one
+raster-byte ceiling. The ASCII frame uses the independent frame-byte ceiling; the temporary
+normalized raster and color samples are no longer live. Deduct any other raster storage the
+caller retains, such as the source. The shortlist combines description, area integration, and scoring work
+and releases its scratch on errors or cancellation without publishing partial candidates.
+For independent patch slices, `StructuralDescriptor::from_luminance` and
+`StructuralScratch::shortlist` are the lower-level entry points; the caller accounts for the
+borrowed patch owner before passing a scratch budget.
 
 `ascii_convert::preflight_sampling` returns the resolved grid, fit transform, and sampling identity
 before conversion, so a caller can include the identity in a prospective cache lookup. It shares

@@ -2,10 +2,12 @@
 mod support;
 
 use ascii_convert::{
-    ConversionSettings, DensityConversion, FitMode, GlyphConfig, GlyphRepertoire, GlyphTable,
-    GridSizing, LinearRgb, MAX_STRUCTURAL_CANDIDATES, NormalizedRasterResources, PatchDimensions,
-    SamplingFilter, SamplingIdentity, SamplingOptions, ShortlistOptions, StructuralDescriptor,
-    StructuralScratch, StructuralWeights, build_glyph_table, convert_density_detailed,
+    ColorFitStrategy, ConversionSettings, DensityConversion, FitMode, GlyphConfig, GlyphRepertoire,
+    GlyphTable, GridSizing, LinearRgb, MAX_STRUCTURAL_CANDIDATES, NormalizedRasterResources, Palette,
+    PaletteDefinition, PaletteDistanceSpace, PatchDescriptors, PatchDimensions, QualityPatches,
+    SamplingFilter, SamplingIdentity, SamplingOptions, ShortlistOptions, StructuralCandidate,
+    StructuralDescriptor, StructuralScratch, StructuralWeights, build_glyph_table,
+    convert_density_detailed,
 };
 use ascii_core::{
     AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, ColorPrimaries, Error,
@@ -45,20 +47,21 @@ fn build_table_with_geometry(
 
 fn sampling_identity(table: &GlyphTable, dimensions: PatchDimensions) -> SamplingIdentity {
     let pixels = [0_u8; (CELL_WIDTH * CELL_HEIGHT) as usize];
-    sampled_conversion(table, CELL_WIDTH, dimensions, &pixels).sampling_identity()
+    let cancellation = CancellationToken::new();
+    let settings = sampling_settings(table, CELL_WIDTH, dimensions, &cancellation);
+    sampled_conversion(table, CELL_WIDTH, &pixels, &settings).sampling_identity()
 }
 
-fn sampled_conversion(
+fn sampling_settings<'a>(
     table: &GlyphTable,
     width: u32,
     dimensions: PatchDimensions,
-    pixels: &[u8],
-) -> DensityConversion {
-    let cancellation = CancellationToken::new();
-    let settings = ConversionSettings::new(
+    cancellation: &'a CancellationToken,
+) -> ConversionSettings<'a> {
+    ConversionSettings::new(
         GridSizing::fixed_pixel_surface(width, CELL_HEIGHT),
         FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 0, 0, 1),
-        &cancellation,
+        cancellation,
         LinearRgb::WHITE,
         LinearRgb::BLACK,
     )
@@ -67,7 +70,15 @@ fn sampled_conversion(
         FitMode::Contain,
         SamplingFilter::Box,
         Some(dimensions),
-    ));
+    ))
+}
+
+fn sampled_conversion(
+    table: &GlyphTable,
+    width: u32,
+    pixels: &[u8],
+    settings: &ConversionSettings<'_>,
+) -> DensityConversion {
     let raster = RasterFrameView::new(
         width,
         CELL_HEIGHT,
@@ -81,14 +92,11 @@ fn sampled_conversion(
         RasterOrientation::TopDown,
         pixels,
     );
-    convert_density_detailed(
-        raster,
-        table,
-        &settings,
-        &BUDGET,
-        &NormalizedRasterResources::new(2_000_000),
-    )
-    .expect("bounded sampling conversion succeeds")
+    let resources = NormalizedRasterResources::new(2_000_000);
+    let conversion = convert_density_detailed(raster, table, settings, &BUDGET, &resources)
+        .expect("bounded sampling conversion succeeds");
+    assert_eq!(resources.retained_bytes_in_use(), 0);
+    conversion
 }
 
 fn luminance_for_coverage(coverage: &[f32], foreground: f64, background: f64) -> Vec<f32> {
@@ -194,19 +202,22 @@ fn sampled_quality_patches_drive_a_one_candidate_shortlist_in_cell_order() {
     );
     let table = build_table(&font_bytes, "BA");
     let dimensions = PatchDimensions::new(CELL_WIDTH, CELL_HEIGHT).expect("valid patch dimensions");
-    let mut pixels = [0_u8; (RASTER_WIDTH * CELL_HEIGHT) as usize];
-    for x in 1..=6 {
-        pixels[(6 * RASTER_WIDTH + x) as usize] = 255;
-    }
-    for y in 3..=8 {
-        pixels[(y * RASTER_WIDTH + 12) as usize] = 255;
-    }
-    assert_eq!(
-        format!("{:x}", Sha256::digest(pixels)),
-        "094c294858e748b05cf699301f9bcf2bb3b8f00795ad9d702c6244a7f711e350"
-    );
-
-    let conversion = sampled_conversion(&table, RASTER_WIDTH, dimensions, &pixels);
+    let cancellation = CancellationToken::new();
+    let settings = sampling_settings(&table, RASTER_WIDTH, dimensions, &cancellation);
+    let conversion = {
+        let mut pixels = [0_u8; (RASTER_WIDTH * CELL_HEIGHT) as usize];
+        for x in 1..=6 {
+            pixels[(6 * RASTER_WIDTH + x) as usize] = 255;
+        }
+        for y in 3..=8 {
+            pixels[(y * RASTER_WIDTH + 12) as usize] = 255;
+        }
+        assert_eq!(
+            format!("{:x}", Sha256::digest(pixels)),
+            "094c294858e748b05cf699301f9bcf2bb3b8f00795ad9d702c6244a7f711e350"
+        );
+        sampled_conversion(&table, RASTER_WIDTH, &pixels, &settings)
+    };
     let patches = conversion
         .patches()
         .expect("sampling retained the quality patches");
@@ -216,19 +227,14 @@ fn sampled_quality_patches_drive_a_one_candidate_shortlist_in_cell_order() {
     let options = ShortlistOptions::new(1, weights).expect("one candidate is within the limit");
     let mut scratch = StructuralScratch::default();
     for (cell, expected) in ['A', 'B'].into_iter().enumerate() {
-        let luminance = patches.luminance_for_cell(cell).expect("sampled cell exists");
-        let target = descriptor(luminance, patches.dimensions(), 1.0, 0.0);
-        close(target.mean_coverage(), 6.0 / (CELL_WIDTH * CELL_HEIGHT) as f32);
+        let sampled = patches.descriptor(cell).expect("sampled cell exists");
+        close(
+            sampled.mean_luminance(),
+            6.0 / (CELL_WIDTH * CELL_HEIGHT) as f32,
+        );
 
         let shortlist = scratch
-            .shortlist(
-                &target,
-                &table,
-                conversion.sampling_identity(),
-                options,
-                &BUDGET,
-                &CancellationToken::new(),
-            )
+            .shortlist_sampled_cell(&conversion, cell, &table, &settings, options, &BUDGET)
             .expect("sampled cell completes its shortlist");
         assert_eq!(shortlist.candidates().len(), 1);
         let candidate = shortlist.candidates()[0];
@@ -238,6 +244,100 @@ fn sampled_quality_patches_drive_a_one_candidate_shortlist_in_cell_order() {
             expected
         );
     }
+}
+
+#[test]
+fn descriptor_limits_sampled_cells_share_raster_and_work_limits() {
+    use std::mem::size_of;
+
+    const RASTER_WIDTH: u32 = 2 * CELL_WIDTH;
+    let table = build_table(&synthetic_font(false), "BA");
+    let dimensions = PatchDimensions::new(CELL_WIDTH, CELL_HEIGHT).expect("valid patch dimensions");
+    let cancellation = CancellationToken::new();
+    let palette = Palette::new(
+        PaletteDefinition::Fixed(&[LinearRgb::BLACK, LinearRgb::WHITE]),
+        PaletteDistanceSpace::LinearRgb,
+        &BUDGET,
+        &cancellation,
+    )
+    .expect("valid fixed palette");
+    let fit = ColorFitStrategy::FixedBackground(LinearRgb::BLACK);
+    let settings = sampling_settings(&table, RASTER_WIDTH, dimensions, &cancellation)
+        .with_color_fit(&palette, fit);
+    let conversion = sampled_conversion(
+        &table,
+        RASTER_WIDTH,
+        &[0; (RASTER_WIDTH * CELL_HEIGHT) as usize],
+        &settings,
+    );
+
+    // Both patches and the fit palette remain live even though only the second cell
+    // is ranked. The normalized raster and color samples have already been released.
+    let patch_bytes = size_of::<QualityPatches>() as u64
+        + 2 * (size_of::<PatchDescriptors>() as u64
+            + dimensions.sample_count() * size_of::<f32>() as u64);
+    let candidate_bytes = size_of::<StructuralCandidate>() as u64;
+    let exact_raster = patch_bytes + 2 * size_of::<LinearRgb>() as u64 + candidate_bytes;
+    // Nine coverage reads per pixel in each of description and same-size projection;
+    // K=1 adds four ranking units per glyph and two sorting units.
+    let exact_work = dimensions.sample_count() * 9 * 2 + 2 * 4 + 2;
+    let exact = Budget::new(BUDGET.max_frame_bytes(), exact_raster, exact_work);
+    let short = Budget::new(BUDGET.max_frame_bytes(), exact_raster - 1, exact_work);
+    let short_work = Budget::new(
+        BUDGET.max_frame_bytes(),
+        exact_raster + candidate_bytes,
+        exact_work - 1,
+    );
+    let weights = StructuralWeights::new(1.0, 0.0, 0.0).expect("normalized weights");
+    let one = ShortlistOptions::new(1, weights).expect("valid candidate count");
+    let two = ShortlistOptions::new(2, weights).expect("valid candidate count");
+    let rank = |scratch: &mut StructuralScratch, options, budget: &Budget| {
+        scratch
+            .shortlist_sampled_cell(&conversion, 1, &table, &settings, options, budget)
+            .map(|shortlist| (shortlist.candidates().len(), shortlist.identity()))
+    };
+    let mut scratch = StructuralScratch::default();
+    assert_eq!(
+        rank(&mut scratch, one, &short),
+        Err(Error::BudgetExceeded(BudgetKind::RasterBytes))
+    );
+    let expected = rank(&mut scratch, one, &exact).expect("exact shared budget succeeds");
+    assert_eq!(expected.0, 1);
+
+    for (budget, kind) in [
+        (&short, BudgetKind::RasterBytes),
+        (&short_work, BudgetKind::WorkUnits),
+    ] {
+        assert_eq!(
+            rank(&mut scratch, two, &BUDGET).expect("larger scratch fits").0,
+            2
+        );
+        assert_eq!(
+            rank(&mut scratch, one, budget),
+            Err(Error::BudgetExceeded(kind))
+        );
+        assert_eq!(
+            rank(&mut scratch, one, &exact),
+            Ok(expected),
+            "the previous larger buffer must be released on rejection"
+        );
+    }
+
+    assert_eq!(
+        rank(&mut scratch, two, &BUDGET).expect("larger scratch fits").0,
+        2
+    );
+    let cancelled = CancellationToken::new();
+    let cancelled_settings = sampling_settings(&table, RASTER_WIDTH, dimensions, &cancelled)
+        .with_color_fit(&palette, fit);
+    cancelled.cancel();
+    assert_eq!(
+        scratch
+            .shortlist_sampled_cell(&conversion, 1, &table, &cancelled_settings, one, &exact)
+            .err(),
+        Some(Error::Cancelled)
+    );
+    assert_eq!(rank(&mut scratch, one, &exact), Ok(expected));
 }
 
 #[test]
