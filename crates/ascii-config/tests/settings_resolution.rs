@@ -2170,7 +2170,7 @@ fn every_effect_setting_persists_reopens_resets_and_rejects_stale_revisions() {
         let mut layered = SettingLayers::default();
         layered.set(SettingSource::Package, setting_key.clone(), default.clone());
         layered.set(
-            SettingSource::Application,
+            SettingSource::Assignment,
             setting_key.clone(),
             requested.clone(),
         );
@@ -2213,7 +2213,7 @@ fn every_effect_setting_persists_reopens_resets_and_rejects_stale_revisions() {
         assert_eq!(persisted_value.requested(), &requested, "{name}");
         assert_eq!(
             persisted_value.source(),
-            Some(SettingSource::Application),
+            Some(SettingSource::Assignment),
             "{name}"
         );
         let reset = reopened
