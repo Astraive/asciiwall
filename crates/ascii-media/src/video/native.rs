@@ -17,6 +17,7 @@ pub(super) const SEND: u8 = 2;
 pub(super) const COPY: u8 = 3;
 pub(super) const END_INPUT: u8 = 4;
 pub(super) const REWIND: u8 = 5;
+pub(super) const NEED_OUTPUT: u8 = 2;
 pub(super) const INIT_LEN: usize = 12;
 pub(super) const META_LEN: usize = 20;
 
@@ -71,17 +72,24 @@ impl Native {
         }
     }
 
-    pub(super) fn send(&mut self, record: Record, cancel: &CancellationToken) -> Result<(), Error> {
+    pub(super) fn send(
+        &mut self,
+        record: Record,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Error> {
         let mut message = [0; 9];
         message[0] = SEND;
         message[1..].copy_from_slice(&(record.start as u64).to_le_bytes());
         self.worker.request(&message, cancel)?;
-        expect_ok(&mut self.worker, cancel)
+        accepted_or_need_output(&mut self.worker, cancel)
     }
 
-    pub(super) fn end_input(&mut self, cancel: &CancellationToken) -> Result<(), Error> {
+    pub(super) fn end_input(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Error> {
         self.worker.request(&[END_INPUT], cancel)?;
-        expect_ok(&mut self.worker, cancel)
+        accepted_or_need_output(&mut self.worker, cancel)
     }
 
     pub(super) fn rewind(&mut self, cancel: &CancellationToken) -> Result<(), Error> {
@@ -136,6 +144,17 @@ fn response(worker: &mut Worker, cancel: &CancellationToken) -> Result<u8, Error
     let mut byte = [0];
     worker.read(&mut byte, cancel)?;
     Ok(byte[0])
+}
+
+fn accepted_or_need_output(
+    worker: &mut Worker,
+    cancel: &CancellationToken,
+) -> Result<bool, Error> {
+    match response(worker, cancel)? {
+        0 => Ok(true),
+        NEED_OUTPUT => Ok(false),
+        code => Err(worker_error(worker, code)),
+    }
 }
 
 fn expect_ok(worker: &mut Worker, cancel: &CancellationToken) -> Result<(), Error> {

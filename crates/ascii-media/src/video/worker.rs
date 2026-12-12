@@ -14,7 +14,10 @@ use super::{
     INVALID_DATA, RASTER_LIMIT, VideoCodec, VideoColorMatrix, VideoColorRange, VideoFrameMetadata,
     VideoSourceColor, VideoStreamMetadata,
     input::{FILE_HEADER, Record, header_metadata, pixel_count, record},
-    native::{COPY, END_INPUT, INIT_LEN, RECEIVE, REWIND, SEND, encode_error, encode_metadata},
+    native::{
+        COPY, END_INPUT, INIT_LEN, NEED_OUTPUT, RECEIVE, REWIND, SEND, encode_error,
+        encode_metadata,
+    },
     process::{Snapshot, UNAVAILABLE, connect_to_parent, receive_snapshot},
 };
 
@@ -97,10 +100,17 @@ pub(super) fn run_session(
                 let mut offset = [0; 8];
                 input.read_exact(&mut offset).map_err(|_| UNAVAILABLE)?;
                 let offset = usize::try_from(u64::from_le_bytes(offset)).map_err(|_| UNAVAILABLE)?;
-                let expected = record(io.snapshot.bytes(), metadata.codec, pixel_count(metadata), offset)?
+                let expected = record(
+                    io.snapshot.bytes(),
+                    metadata.codec,
+                    pixel_count(metadata),
+                    offset,
+                )?
                     .ok_or(INVALID_DATA)?;
-                decoder.send(expected)?;
-                write(&mut output, &[0])?;
+                write(
+                    &mut output,
+                    &[if decoder.send(expected)? { 0 } else { NEED_OUTPUT }],
+                )?;
             }
             COPY if have_frame => {
                 decoder.copy_frame(&mut output)?;
@@ -108,8 +118,10 @@ pub(super) fn run_session(
                 have_frame = false;
             }
             END_INPUT if !have_frame => {
-                decoder.end_input()?;
-                write(&mut output, &[0])?;
+                write(
+                    &mut output,
+                    &[if decoder.end_input()? { 0 } else { NEED_OUTPUT }],
+                )?;
             }
             REWIND => {
                 decoder.rewind()?;
@@ -166,13 +178,14 @@ struct Decoder<'a> {
     codec: *mut av::AVCodecContext,
     frame: *mut av::AVFrame,
     packet: *mut av::AVPacket,
+    pending_packet: bool,
 }
 
 impl Decoder<'_> {
     fn open(io: &Io) -> Result<Decoder<'_>, Error> {
         let mut decoder = Decoder {
             io, format: ptr::null_mut(), avio: ptr::null_mut(), codec: ptr::null_mut(),
-            frame: ptr::null_mut(), packet: ptr::null_mut(),
+            frame: ptr::null_mut(), packet: ptr::null_mut(), pending_packet: false,
         };
         let opaque = ptr::from_ref(io).cast_mut().cast();
         // SAFETY: every native allocation is either already owned by `decoder` or is freed
@@ -248,22 +261,37 @@ impl Decoder<'_> {
         }
     }
 
-    fn send(&mut self, record: Record) -> Result<(), Error> {
-        // SAFETY: this decoder exclusively owns open contexts and a reusable packet. No slices
-        // into the packet are retained; avcodec_send_packet either takes a reference or fails.
+    fn send(&mut self, record: Record) -> Result<bool, Error> {
+        // SAFETY: this decoder exclusively owns open contexts and the reusable packet.
+        // A packet returning EAGAIN remains referenced until retried after output is received.
         unsafe {
-            av::av_packet_unref(self.packet);
-            self.status(av::av_read_frame(self.format, self.packet))?;
-            let packet = &*self.packet;
-            if packet.stream_index != 0 || packet.pos != record.start as i64
-                || packet.size as usize != record.size || packet.pts != record.pts
-                || packet.flags & av::AV_PKT_FLAG_CORRUPT as c_int != 0
-            {
-                return Err(INVALID_DATA);
+            if !self.pending_packet {
+                av::av_packet_unref(self.packet);
+                self.status(av::av_read_frame(self.format, self.packet))?;
+                let packet = &*self.packet;
+                if packet.stream_index != 0 || packet.pos != record.start as i64
+                    || packet.size as usize != record.size || packet.pts != record.pts
+                    || packet.flags & av::AV_PKT_FLAG_CORRUPT as c_int != 0
+                {
+                    return Err(INVALID_DATA);
+                }
+            } else {
+                let packet = &*self.packet;
+                if packet.pos != record.start as i64 || packet.size as usize != record.size
+                    || packet.pts != record.pts
+                {
+                    return Err(INVALID_DATA);
+                }
             }
             let status = av::avcodec_send_packet(self.codec, self.packet);
+            if status == NO_DATA {
+                self.pending_packet = true;
+                return Ok(false);
+            }
+            self.pending_packet = false;
             av::av_packet_unref(self.packet);
-            self.status(status)
+            self.status(status)?;
+            Ok(true)
         }
     }
 
@@ -296,10 +324,17 @@ impl Decoder<'_> {
         }
     }
 
-    fn end_input(&mut self) -> Result<(), Error> {
-        // SAFETY: a null packet is FFmpeg's documented drain signal.
+    fn end_input(&mut self) -> Result<bool, Error> {
+        if self.pending_packet {
+            return Err(INVALID_DATA);
+        }
+        // SAFETY: EAGAIN requires draining output before retrying the null packet.
         let status = unsafe { av::avcodec_send_packet(self.codec, ptr::null()) };
-        self.status(status)
+        if status == NO_DATA {
+            return Ok(false);
+        }
+        self.status(status)?;
+        Ok(true)
     }
 
     fn rewind(&mut self) -> Result<(), Error> {
@@ -307,6 +342,7 @@ impl Decoder<'_> {
         unsafe {
             av::av_frame_unref(self.frame);
             av::av_packet_unref(self.packet);
+            self.pending_packet = false;
             av::avcodec_flush_buffers(self.codec);
             self.status(av::avformat_flush(self.format))?;
             if av::avio_seek(self.avio, FILE_HEADER as i64, libc::SEEK_SET) != FILE_HEADER as i64 {

@@ -42,7 +42,7 @@ pub use worker::run_worker as __run_worker;
 use ascii_core::{BudgetKind, CancellationToken, Error, MalformedReason, RasterOrientation};
 
 use crate::{DecodeLimits, DecodedFrame, ReadSeek, resources::DecodePermit};
-use input::IvpInput;
+use input::{IvpInput, Record};
 use native::{Native, ReadResult};
 
 /// Video codec selected by the restricted IVF stream header.
@@ -150,6 +150,8 @@ struct Session {
     work_left: u64,
     packets_left: u32,
     frames_left: u32,
+    pending_record: Option<Record>,
+    must_receive_output: bool,
     packet_offset: usize,
     phase: Phase,
     seek_target: Option<i64>,
@@ -205,6 +207,8 @@ impl VideoDecoder {
                 work_left,
                 packets_left: limits.max_packets,
                 frames_left: limits.max_frames,
+                pending_record: None,
+                must_receive_output: false,
                 packet_offset: input::FILE_HEADER,
                 phase: Phase::Reading,
                 seek_target: None,
@@ -271,8 +275,10 @@ impl Session {
     fn rewind(&mut self, target: Option<i64>, cancel: &CancellationToken) -> Result<(), Error> {
         charge(&mut self.work_left, 1)?;
         self.native.rewind(cancel)?;
+        self.pending_record = None;
         self.packet_offset = input::FILE_HEADER;
         self.phase = Phase::Reading;
+        self.must_receive_output = false;
         self.seek_target = target;
         Ok(())
     }
@@ -285,6 +291,7 @@ impl Session {
             }
             match self.native.receive(cancel)? {
                 ReadResult::Frame(metadata) => {
+                    self.must_receive_output = false;
                     self.frames_left = self.frames_left.checked_sub(1).ok_or(WORK_LIMIT)?;
                     if self.seek_target.is_some_and(|target| metadata.pts.is_none_or(|pts| pts < target)) {
                         // The next receive releases this frame before obtaining another one.
@@ -293,29 +300,44 @@ impl Session {
                     self.seek_target = None;
                     return self.native.copy_frame(metadata, &self.limits.decode, &mut self.work_left, cancel).map(Some);
                 }
-                ReadResult::Eof if self.phase == Phase::Draining => {
+                ReadResult::Eof if self.phase == Phase::Draining && !self.must_receive_output => {
                     self.phase = Phase::Eof;
                     return Ok(None);
                 }
-                ReadResult::NeedInput => {}
-                ReadResult::Eof => return Err(INVALID_DATA),
+                ReadResult::NeedInput if !self.must_receive_output => {}
+                ReadResult::NeedInput | ReadResult::Eof => return Err(INVALID_DATA),
             }
             if self.phase == Phase::Reading {
-                if let Some(record) = self.native.record(self.packet_offset)? {
-                    self.packets_left = self.packets_left.checked_sub(1).ok_or(WORK_LIMIT)?;
-                    charge(&mut self.work_left, record.work)?;
-                    self.native.send(record, cancel)?;
+                let record = match self.pending_record {
+                    Some(record) => record,
+                    None => {
+                        let Some(record) = self.native.record(self.packet_offset)? else {
+                            self.phase = Phase::EndInput;
+                            continue;
+                        };
+                        self.packets_left = self.packets_left.checked_sub(1).ok_or(WORK_LIMIT)?;
+                        charge(&mut self.work_left, record.work)?;
+                        self.pending_record = Some(record);
+                        record
+                    }
+                };
+                if self.native.send(record, cancel)? {
                     self.packet_offset = record.end;
-                    continue;
+                    self.pending_record = None;
+                } else {
+                    self.must_receive_output = true;
                 }
-                self.phase = Phase::EndInput;
+                continue;
             }
             if self.phase != Phase::EndInput {
                 // Once a null packet is accepted, receive cannot request another packet.
                 return Err(INVALID_DATA);
             }
-            self.native.end_input(cancel)?;
-            self.phase = Phase::Draining;
+            if self.native.end_input(cancel)? {
+                self.phase = Phase::Draining;
+            } else {
+                self.must_receive_output = true;
+            }
         }
     }
 }
