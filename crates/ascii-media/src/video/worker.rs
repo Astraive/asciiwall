@@ -546,7 +546,7 @@ impl Coefficients {
         let y = (i32::from(y) - self.yoffset) * self.yscale;
         let cb = i32::from(cb) - 128;
         let cr = i32::from(cr) - 128;
-        let clamp = |x| ((x + 128_i32) >> 8).clamp(0, 255) as u8;
+        let clamp = |x: i32| ((x + 128) >> 8).clamp(0, 255) as u8;
         rgb[0] = clamp(y + self.rv * cr);
         rgb[1] = clamp(y - self.gu * cb - self.gv * cr);
         rgb[2] = clamp(y + self.bu * cb);
