@@ -53,6 +53,17 @@ cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe
 
 Pass requires all four denial bits: file read/write must report Win32 permission denial, loopback must report explicit WSAEACCES, and child creation must report Win32 error 367; a pending connect timeout is not a pass. The test first establishes that the unrestricted parent reaches its own listener, then requires no worker connection, unchanged sentinel bytes, worker process reaped, and resource leases released. Any allowed access, unrelated error, setup failure, or unavailable capability is a failure/unsupported result, never a pass. No desktop interaction, external network, user media, or unrelated process is used.
 
+The probe's own classification regressions use only test-owned IPv4 loopback sockets; the refused-port case keeps an exclusively bound, non-listening socket open throughout the probe. Run them on the same Windows tuple:
+
+```powershell
+cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
+  video::worker::tests::boundary_contract_loopback_probe_distinguishes_success_from_refusal -- --exact
+cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe --lib --target $target `
+  video::worker::tests::boundary_contract_child_probe_requires_explicit_blocked_error -- --exact
+```
+
+WinSock reports a successful nonblocking connect in `writefds` and a failed connect in `exceptfds`; both sets must be monitored before reading `SO_ERROR`, as documented by [Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-select). The earlier probe omitted `exceptfds`, so the observed pending timeout may have hidden a completed error; it is not evidence that a denial occurred. The corrected probe and these controls still need native execution. An explicit `WSAEACCES` remains required; an actual timeout, refusal, or other error does not establish network isolation. The child check accepts only `ERROR_CHILD_PROCESS_BLOCKED` (367), not a generic access-denied result.
+
 The pipe peer-authentication scenario documents the same-logon reachability limitation and proves PID mismatch rejection before bootstrap data:
 
 ```powershell

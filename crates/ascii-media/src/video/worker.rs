@@ -287,10 +287,10 @@ fn record_probe_status(
         None => (0, 0),
         Some(error) => {
             let raw_code = error.raw_os_error();
-            let kind = if error.kind() == std::io::ErrorKind::PermissionDenied {
+            let kind = if child_process {
+                if raw_code == Some(ERROR_CHILD_PROCESS_BLOCKED) { 20 } else { probe_error_kind(error.kind()) }
+            } else if error.kind() == std::io::ErrorKind::PermissionDenied {
                 1
-            } else if child_process && raw_code == Some(ERROR_CHILD_PROCESS_BLOCKED) {
-                20
             } else {
                 probe_error_kind(error.kind())
             };
@@ -388,6 +388,12 @@ fn probe_loopback_connect(port: u16) -> (u8, u32) {
             fd_count: 1,
             fd_array: [probe_socket; 64],
         };
+        // A failed nonblocking connect is reported in exceptfds, not writefds.
+        // https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-select
+        let mut exceptional = FD_SET {
+            fd_count: 1,
+            fd_array: [probe_socket; 64],
+        };
         let timeout = TIMEVAL {
             tv_sec: 0,
             tv_usec: 500_000,
@@ -397,7 +403,7 @@ fn probe_loopback_connect(port: u16) -> (u8, u32) {
                 0,
                 std::ptr::null_mut(),
                 &mut writable,
-                std::ptr::null_mut(),
+                &mut exceptional,
                 &timeout,
             )
         };
@@ -1213,6 +1219,56 @@ impl Coefficients {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(feature = "worker-boundary-probe")]
+    fn boundary_contract_child_probe_requires_explicit_blocked_error() {
+        let mut reply = [0; 24];
+        let access_denied = std::io::Error::from_raw_os_error(5);
+        assert!(!record_probe_status(&mut reply, 3, Some(&access_denied), true));
+        assert_ne!(reply[19], 1);
+        assert_ne!(reply[19], 20);
+        let blocked = std::io::Error::from_raw_os_error(ERROR_CHILD_PROCESS_BLOCKED);
+        assert!(record_probe_status(&mut reply, 3, Some(&blocked), true));
+        assert_eq!(reply[19], 20);
+        assert_eq!(u32::from_le_bytes(reply[20..24].try_into().unwrap()), 367);
+    }
+
+    #[test]
+    #[cfg(feature = "worker-boundary-probe")]
+    fn boundary_contract_loopback_probe_distinguishes_success_from_refusal() {
+        use std::net::{Ipv4Addr, TcpListener};
+        use windows_sys::Win32::Networking::WinSock::{SO_EXCLUSIVEADDRUSE, bind, getsockname, setsockopt};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        assert_eq!(probe_loopback_connect(listener.local_addr().unwrap().port()), (0, 0));
+
+        // Keep an exclusively bound, non-listening socket alive: the port cannot be
+        // stolen between discovering it and probing, and no unrelated service is used.
+        struct Socket(windows_sys::Win32::Networking::WinSock::SOCKET);
+        impl Drop for Socket {
+            fn drop(&mut self) { unsafe { closesocket(self.0); } }
+        }
+        let socket = Socket(unsafe { socket(AF_INET as i32, SOCK_STREAM, IPPROTO_TCP) });
+        assert_ne!(socket.0, INVALID_SOCKET);
+        let exclusive = 1i32;
+        assert_eq!(unsafe {
+            setsockopt(socket.0, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                (&exclusive as *const i32).cast(), std::mem::size_of::<i32>() as i32)
+        }, 0);
+        let mut address = SOCKADDR_IN {
+            sin_family: AF_INET as u16,
+            sin_port: 0,
+            sin_addr: IN_ADDR { S_un: IN_ADDR_0 { S_addr: u32::from_ne_bytes([127, 0, 0, 1]) } },
+            sin_zero: [0; 8],
+        };
+        assert_eq!(unsafe {
+            bind(socket.0, (&address as *const SOCKADDR_IN).cast(), std::mem::size_of::<SOCKADDR_IN>() as i32)
+        }, 0);
+        let mut address_size = std::mem::size_of::<SOCKADDR_IN>() as i32;
+        assert_eq!(unsafe { getsockname(socket.0, (&mut address as *mut SOCKADDR_IN).cast(), &mut address_size) }, 0);
+        assert_eq!(probe_loopback_connect(u16::from_be(address.sin_port)), (5, WSAECONNREFUSED as u32));
+    }
 
     #[test]
     fn boundary_contract_copies_padded_native_color_planes() {

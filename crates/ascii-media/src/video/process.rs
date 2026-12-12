@@ -744,8 +744,9 @@ impl Worker {
             let os_denial = status == 1 || status == 20;
             if os_denial != expected_denied
                 || (status == 0 && code != 0)
+                || (status == 1 && index == 3)
                 || (status == 1 && platform == "wsa" && code != 10013)
-                || (status == 20 && (platform != "win32" || code != 367))
+                || (status == 20 && (index != 3 || code != 367))
             {
                 return Err(UNAVAILABLE);
             }
