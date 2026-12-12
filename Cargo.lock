@@ -97,6 +97,7 @@ name = "ascii-platform"
 version = "0.1.0"
 dependencies = [
  "ascii-core",
+ "windows-sys",
 ]
 
 [[package]]
