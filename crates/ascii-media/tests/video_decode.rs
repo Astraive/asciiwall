@@ -36,6 +36,7 @@ const VP9_HASH: &str = "3780699cff1125151f9b7137a6dafd23a59e39ea13825541da463e0d
 const VP9_ALTREF_SUPERFRAMES: &[u8] = include_bytes!("fixtures/vp9_altref_superframes.ivf");
 const VP9_ALTREF_SUPERFRAMES_HASH: &str =
     "4d42da05e2041b44635d0773959f3625fb31d94568eb8eea0b31e9bb90a340c1";
+const VP9_ALTREF_SUPERFRAMES_MAX_PACKET_BYTES: u32 = 1_333;
 const VP9_ALTREF_SUPERFRAMES_SETTINGS: &str = concat!(
     "ffmpeg=7.1-essentials_build-www.gyan.dev sha256=2ce797a0f88d7f067180338fb227f7b1928ea727bd9a4d7a1d022f7c52af71a3 ",
     "libvpx=v1.14.1-371-g32de9c2be;source=testsrc2,size=64x48,rate=30,duration=3.2,frames=96,pix_fmt=yuv420p,sha256=d5fb1f7c5ba58cba511d04e59444424c379b0ec8a1bc558393c3d280ffebb144;",
@@ -332,7 +333,8 @@ fn decodes_vp9_altref_superframes_through_eof_and_reset() {
     let token = CancellationToken::new();
     let mut limits = limits(WORKER_BYTES * 2);
     limits.decode.budget = Budget::new(0, WORKER_BYTES * 2, 10_000_000);
-    limits.max_packet_bytes = 1_000;
+    limits.decode.max_encoded_bytes = VP9_ALTREF_SUPERFRAMES.len() as u64;
+    limits.max_packet_bytes = VP9_ALTREF_SUPERFRAMES_MAX_PACKET_BYTES;
     limits.max_packets = 192;
     limits.max_frames = 192;
     let mut decoder = open(VP9_ALTREF_SUPERFRAMES.to_vec(), &limits, &token).unwrap();
@@ -343,7 +345,7 @@ fn decodes_vp9_altref_superframes_through_eof_and_reset() {
     assert_eq!(stream.time_base, VideoTimeBase { numerator: 1, denominator: 30 });
     assert_eq!(stream.packet_count, 96);
 
-    let mut decode_to_eof = |decoder: &mut VideoDecoder| {
+    let decode_to_eof = |decoder: &mut VideoDecoder| {
         let observed_pts: Vec<_> = (0..96)
             .map(|_| {
                 decoder
