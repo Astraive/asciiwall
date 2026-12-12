@@ -197,19 +197,22 @@ fn decode_apng_snapshot(
     if let Some(reason) = header.unsupported {
         return Err(Error::Unsupported(reason));
     }
-    if header.bit_depth != 8 {
-        return Err(Error::Unsupported(UnsupportedReason::SampleDepth));
-    }
+    let canvas_layout = match header.bit_depth {
+        8 => SampleLayout::Rgba8,
+        16 => SampleLayout::Rgba16,
+        _ => return Err(Error::Unsupported(UnsupportedReason::SampleDepth)),
+    };
+    let canvas_bpp = canvas_layout.bytes_per_pixel();
     let plan = plan_raster(
         header.width,
         header.height,
-        SampleLayout::Rgba8,
+        canvas_layout,
         header.orientation,
         limits,
     )?;
     let canvas_bytes = u64::from(header.width)
         .checked_mul(u64::from(header.height))
-        .and_then(|pixels| pixels.checked_mul(4))
+        .and_then(|pixels| pixels.checked_mul(canvas_bpp as u64))
         .ok_or(Error::SizeOverflow)?;
     let retained_bytes = plan
         .output_bytes
@@ -239,7 +242,7 @@ fn decode_apng_snapshot(
                 .checked_add(1)
                 .ok_or(Error::SizeOverflow)?,
         )
-        .and_then(|work| work.checked_mul(4))
+        .and_then(|work| work.checked_mul(canvas_bpp as u64))
         .ok_or(Error::SizeOverflow)?;
     let work_units = encoded_bytes
         .checked_mul(PNG_CRC_WORK_PER_BYTE)
@@ -278,14 +281,7 @@ fn decode_apng_snapshot(
         return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
     }
     let (source_layout, source_is_16_bit) = png_output_layout(reader.output_color_type())?;
-    if source_is_16_bit
-        || !matches!(
-            source_layout,
-            SampleLayout::Gray8
-                | SampleLayout::GrayAlpha8
-                | SampleLayout::Rgb8
-                | SampleLayout::Rgba8
-        )
+    if source_is_16_bit != (header.bit_depth == 16)
         || reader
             .output_buffer_size()
             .is_none_or(|required| required > raw.len())
@@ -336,13 +332,13 @@ fn decode_apng_snapshot(
             match dispose {
                 png::DisposeOp::None => {}
                 png::DisposeOp::Background => {
-                    clear_canvas_rect(&mut canvas, header.width, rect, cancel)?;
+                    clear_canvas_rect(&mut canvas, header.width, rect, canvas_bpp, cancel)?;
                 }
                 png::DisposeOp::Previous => {
                     let previous = previous
                         .as_deref()
                         .ok_or(Error::Malformed(MalformedReason::InvalidEncodedData))?;
-                    restore_canvas_rect(&mut canvas, header.width, rect, previous, cancel)?;
+                    restore_canvas_rect(&mut canvas, header.width, rect, previous, canvas_bpp, cancel)?;
                 }
             }
         }
@@ -358,6 +354,7 @@ fn decode_apng_snapshot(
                 &canvas,
                 header.width,
                 current_rect,
+                canvas_bpp,
                 cancel,
             )?)
         } else {
@@ -388,6 +385,7 @@ fn decode_apng_snapshot(
                 layout: source_layout,
                 rect: current_rect,
                 blend: control.blend_op,
+                canvas_bpp,
             },
             cancel,
         )?;
@@ -668,12 +666,12 @@ fn decode_gif_snapshot(
                     let previous = previous
                         .as_deref()
                         .ok_or(Error::Malformed(MalformedReason::InvalidEncodedData))?;
-                    restore_canvas_rect(&mut canvas, width, previous_rect, previous, cancel)?;
+                    restore_canvas_rect(&mut canvas, width, previous_rect, previous, 4, cancel)?;
                 }
             }
         }
         let history = if disposal == gif::DisposalMethod::Previous {
-            Some(copy_canvas_rect(&canvas, width, rect, cancel)?)
+            Some(copy_canvas_rect(&canvas, width, rect, 4, cancel)?)
         } else {
             None
         };
@@ -767,6 +765,7 @@ struct ApngSubframe<'a> {
     layout: SampleLayout,
     rect: ApngRect,
     blend: png::BlendOp,
+    canvas_bpp: usize,
 }
 
 fn validate_frame_rect(
@@ -810,6 +809,7 @@ fn compose_apng_subframe(
         layout,
         rect,
         blend,
+        canvas_bpp,
     } = subframe;
     let (x, y, width, height) = rect;
     let source_bpp = layout.bytes_per_pixel();
@@ -828,6 +828,9 @@ fn compose_apng_subframe(
     for row in 0..height {
         check_cancel(cancel)?;
         for col in 0..width {
+            if col > 0 && (col as usize).is_multiple_of(NORMALIZATION_CANCEL_INTERVAL_PIXELS) {
+                check_cancel(cancel)?;
+            }
             let source_offset = usize::try_from(row)
                 .map_err(|_| Error::SizeOverflow)?
                 .checked_mul(source_stride)
@@ -842,16 +845,25 @@ fn compose_apng_subframe(
                 .map_err(|_| Error::SizeOverflow)?
                 .checked_mul(usize::try_from(canvas_width).map_err(|_| Error::SizeOverflow)?)
                 .and_then(|offset| offset.checked_add(usize::try_from(x + col).ok()?))
-                .and_then(|offset| offset.checked_mul(4))
+                .and_then(|offset| offset.checked_mul(canvas_bpp))
                 .ok_or(Error::SizeOverflow)?;
-            let pixel = source_pixel(source, source_offset, layout)?;
-            if blend == png::BlendOp::Source {
-                canvas[destination_offset..destination_offset + 4].copy_from_slice(&pixel);
+            let destination = &mut canvas[destination_offset..destination_offset + canvas_bpp];
+            if canvas_bpp == 8 {
+                let pixel = source_pixel_16(source, source_offset, layout)?;
+                if blend == png::BlendOp::Source {
+                    for (channel, value) in destination.chunks_exact_mut(2).zip(pixel) {
+                        channel.copy_from_slice(&value.to_be_bytes());
+                    }
+                } else {
+                    source_over_16(destination, pixel);
+                }
             } else {
-                source_over(
-                    &mut canvas[destination_offset..destination_offset + 4],
-                    pixel,
-                );
+                let pixel = source_pixel(source, source_offset, layout)?;
+                if blend == png::BlendOp::Source {
+                    destination.copy_from_slice(&pixel);
+                } else {
+                    source_over(destination, pixel);
+                }
             }
         }
     }
@@ -955,13 +967,61 @@ fn source_over(destination: &mut [u8], source: [u8; 4]) {
     destination[3] = u8::try_from((alpha_numerator + 127) / 255).unwrap_or(255);
 }
 
+// PNG's 16-bit samples and our 16-bit composition canvas are big-endian.
+fn source_pixel_16(source: &[u8], offset: usize, layout: SampleLayout) -> Result<[u16; 4], Error> {
+    let end = offset.checked_add(layout.bytes_per_pixel()).ok_or(Error::SizeOverflow)?;
+    let sample = source.get(offset..end).ok_or(Error::Malformed(MalformedReason::InvalidEncodedData))?;
+    let read = |channel: usize| u16::from_be_bytes([sample[channel * 2], sample[channel * 2 + 1]]);
+    match layout {
+        SampleLayout::Gray16 => Ok([read(0), read(0), read(0), u16::MAX]),
+        SampleLayout::GrayAlpha16 => Ok([read(0), read(0), read(0), read(1)]),
+        SampleLayout::Rgb16 => Ok([read(0), read(1), read(2), u16::MAX]),
+        SampleLayout::Rgba16 => Ok([read(0), read(1), read(2), read(3)]),
+        _ => Err(Error::Unsupported(UnsupportedReason::SampleDepth)),
+    }
+}
+
+fn source_over_16(destination: &mut [u8], source: [u16; 4]) {
+    let read = |channel: usize| u16::from_be_bytes([destination[channel * 2], destination[channel * 2 + 1]]);
+    let original = [read(0), read(1), read(2), read(3)];
+    let source_alpha = u64::from(source[3]);
+    let destination_alpha = u64::from(original[3]);
+    let inverse = 65_535 - source_alpha;
+    let alpha_numerator = source_alpha * 65_535 + destination_alpha * inverse;
+    if alpha_numerator == 0 {
+        destination.fill(0);
+        return;
+    }
+    for channel in 0..3 {
+        let numerator = u64::from(source[channel]) * source_alpha * 65_535
+            + u64::from(original[channel]) * destination_alpha * inverse;
+        let value = ((numerator + alpha_numerator / 2) / alpha_numerator) as u16;
+        destination[channel * 2..channel * 2 + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    let alpha = ((alpha_numerator + 32_767) / 65_535) as u16;
+    destination[6..8].copy_from_slice(&alpha.to_be_bytes());
+}
+
 fn clear_canvas_rect(
     canvas: &mut [u8],
     canvas_width: u32,
     rect: (u32, u32, u32, u32),
+    bytes_per_pixel: usize,
     cancel: &CancellationToken,
 ) -> Result<(), Error> {
-    fill_canvas_rect(canvas, canvas_width, rect, [0, 0, 0, 0], cancel)
+    let (x, y, width, height) = rect;
+    let canvas_width = usize::try_from(canvas_width).map_err(|_| Error::SizeOverflow)?;
+    let x = usize::try_from(x).map_err(|_| Error::SizeOverflow)?;
+    let row_bytes = usize::try_from(width).map_err(|_| Error::SizeOverflow)?
+        .checked_mul(bytes_per_pixel).ok_or(Error::SizeOverflow)?;
+    for row in y..y + height {
+        check_cancel(cancel)?;
+        let start = usize::try_from(row).map_err(|_| Error::SizeOverflow)?
+            .checked_mul(canvas_width).and_then(|offset| offset.checked_add(x))
+            .and_then(|offset| offset.checked_mul(bytes_per_pixel)).ok_or(Error::SizeOverflow)?;
+        canvas[start..start + row_bytes].fill(0);
+    }
+    Ok(())
 }
 
 fn fill_canvas_rect(
@@ -999,18 +1059,19 @@ fn copy_canvas_rect(
     canvas: &[u8],
     canvas_width: u32,
     rect: (u32, u32, u32, u32),
+    bytes_per_pixel: usize,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, Error> {
     let (x, y, width, height) = rect;
     let len = usize::try_from(width)
         .map_err(|_| Error::SizeOverflow)?
         .checked_mul(usize::try_from(height).map_err(|_| Error::SizeOverflow)?)
-        .and_then(|pixels| pixels.checked_mul(4))
+        .and_then(|pixels| pixels.checked_mul(bytes_per_pixel))
         .ok_or(Error::SizeOverflow)?;
     let mut copy = zeroed_bytes(len)?;
     let row_bytes = usize::try_from(width)
         .map_err(|_| Error::SizeOverflow)?
-        .checked_mul(4)
+        .checked_mul(bytes_per_pixel)
         .ok_or(Error::SizeOverflow)?;
     let canvas_width = usize::try_from(canvas_width).map_err(|_| Error::SizeOverflow)?;
     let x = usize::try_from(x).map_err(|_| Error::SizeOverflow)?;
@@ -1021,7 +1082,7 @@ fn copy_canvas_rect(
             .checked_mul(canvas_width)
             .and_then(|offset| offset.checked_add(x))
             .ok_or(Error::SizeOverflow)?)
-        .checked_mul(4)
+        .checked_mul(bytes_per_pixel)
         .ok_or(Error::SizeOverflow)?;
         let destination_start = usize::try_from(row)
             .map_err(|_| Error::SizeOverflow)?
@@ -1038,12 +1099,13 @@ fn restore_canvas_rect(
     canvas_width: u32,
     rect: (u32, u32, u32, u32),
     previous: &[u8],
+    bytes_per_pixel: usize,
     cancel: &CancellationToken,
 ) -> Result<(), Error> {
     let (x, y, width, height) = rect;
     let row_bytes = usize::try_from(width)
         .map_err(|_| Error::SizeOverflow)?
-        .checked_mul(4)
+        .checked_mul(bytes_per_pixel)
         .ok_or(Error::SizeOverflow)?;
     let canvas_width = usize::try_from(canvas_width).map_err(|_| Error::SizeOverflow)?;
     let x = usize::try_from(x).map_err(|_| Error::SizeOverflow)?;
@@ -1054,7 +1116,7 @@ fn restore_canvas_rect(
             .checked_mul(canvas_width)
             .and_then(|offset| offset.checked_add(x))
             .ok_or(Error::SizeOverflow)?)
-        .checked_mul(4)
+        .checked_mul(bytes_per_pixel)
         .ok_or(Error::SizeOverflow)?;
         let source_start = usize::try_from(row)
             .map_err(|_| Error::SizeOverflow)?

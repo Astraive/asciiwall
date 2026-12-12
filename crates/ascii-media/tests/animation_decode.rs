@@ -238,6 +238,91 @@ fn limits(resources: DecodeResources) -> DecodeLimits {
     )
 }
 
+// Original, rights-cleared synthetic PNG chunks generated with Python's zlib level 9.
+// Canvas 2x1, network-order 16-bit samples, 1/100 s delays, two plays; no profiles.
+// RGBA: full [1234,abcd,0102,ffff;001d,0300,0500,ffff], then
+// [ffff,0000,0000,0064] over at x=1/previous, [ffff,ffff,0000,ffff]
+// source at x=0/background, [0000,0000,ffff,8000] over at x=1.
+const RGBA16_APNG: &str = concat!(
+    "89504e470d0a1a0a0000000d4948445200000002000000011006000000a4b2a3c9000000086163544c000000040000000292c307fc",
+    "0000001a6663544c0000000000000002000000010000000000000000000100640000bb605053000000194944415478da631032597d9691e9ff7f065966065686ffff012efd05e3dfd3a7a8",
+    "0000001a6663544c000000010000000100000001000000010000000000010064020107fab1fa00000012666441540000000278da63f8ff9f010452000f5e0263d5a3b113",
+    "0000001a6663544c000000030000000100000001000000000000000000010064010077c8de8600000014666441540000000478da63f80f040c0cffff03001cec05fb95d1a90c",
+    "0000001a6663544c0000000500000001000000010000000100000000000100640001359072eb00000013666441540000000678da63600082ffff1b18000802027f32a97dd90000000049454e44ae426082"
+);
+// Gray: full [1234,12ff] with tRNS=1234, then 1234 over at x=0.
+const GRAY16_APNG: &str = concat!(
+    "89504e470d0a1a0a0000000d494844520000000200000001100000000081d9fc15000000086163544c00000002000000021d83f25c0000000274524e5312342fd3495e",
+    "0000001a6663544c0000000000000002000000010000000000000000000100640000bb6050530000000d4944415478da63103211fa0f00020c0158a4259a84",
+    "0000001a6663544c0000000100000001000000010000000000000000000100640001f4420cb80000000f666441540000000278da6310320100005b004783fea11d0000000049454e44ae426082"
+);
+// Gray-alpha: full [1280,8000;abcd,ffff], then [1111,0000] source at x=1.
+const GRAY_ALPHA16_APNG: &str = concat!(
+    "89504e470d0a1a0a0000000d49484452000000020000000110040000000ebb6b42000000086163544c00000002000000021d83f25c",
+    "0000001a6663544c0000000000000002000000010000000000000000000100640000bb605053000000114944415478da63106a6860587df6ff7f000f290489894e7aac",
+    "0000001a6663544c000000010000000100000001000000010000000000010064000042cbe3ee00000011666441540000000278da63101464600000007c002338a8f2a90000000049454e44ae426082"
+);
+
+fn fixture_hex(hex: &str, sha256: &str) -> Vec<u8> {
+    let bytes: Vec<u8> = hex.as_bytes().chunks_exact(2).map(|pair| {
+        u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()
+    }).collect();
+    assert_sha256(&bytes, sha256);
+    bytes
+}
+
+#[test]
+fn apng_16bit_composes_before_rounding_and_preserves_disposal_history() {
+    let encoded = fixture_hex(RGBA16_APNG, "93ed1a60f5cf71acbb75e89ad75c9326d2b11973b8194702b6d4294f88845665");
+    let resources = DecodeResources::new(1, 1 << 20);
+    let animation = decode_animation(&mut Cursor::new(&encoded), &limits(resources.clone()), &CancellationToken::new()).unwrap();
+    assert_eq!(animation.loops(), AnimationLoops::Finite(2));
+    let expected: [[u8; 8]; 4] = [
+        [18, 171, 1, 255, 0, 3, 5, 255],
+        [18, 171, 1, 255, 1, 3, 5, 255],
+        [255, 255, 0, 255, 0, 3, 5, 255],
+        [0, 0, 0, 0, 0, 1, 130, 255],
+    ];
+    assert_eq!(animation.frames().len(), expected.len());
+    for (frame, pixels) in animation.frames().iter().zip(expected) {
+        assert_eq!(frame.image().pixels(), &pixels);
+        assert_eq!(frame.duration(), Duration::from_millis(10));
+    }
+    drop(animation);
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+    assert_eq!(resources.active_decodes(), 0);
+
+    let mut constrained = limits(resources.clone());
+    constrained.max_decoder_bytes = 1;
+    assert!(matches!(decode_animation(&mut Cursor::new(&encoded), &constrained, &CancellationToken::new()), Err(Error::BudgetExceeded(_))));
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(matches!(decode_animation(&mut Cursor::new(&encoded), &limits(resources.clone()), &cancelled), Err(Error::Cancelled)));
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+    assert_eq!(resources.active_decodes(), 0);
+}
+
+#[test]
+fn apng_16bit_grayscale_and_transparency_are_expanded_before_composition() {
+    for (hex, hash, expected) in [
+        (GRAY16_APNG, "f0937c535bb507cd3b4c66e5fbd52943cd35f8971de8f40c8a779ff6eca972db",
+         [[18, 18, 18, 0, 19, 19, 19, 255], [0, 0, 0, 0, 19, 19, 19, 255]]),
+        (GRAY_ALPHA16_APNG, "975b8054dd912e44850f7290309cae7ff7103e3ec06f39c1b00a7a7115cf2a14",
+         [[18, 18, 18, 128, 171, 171, 171, 255], [18, 18, 18, 128, 17, 17, 17, 0]]),
+    ] {
+        let encoded = fixture_hex(hex, hash);
+        let resources = DecodeResources::new(1, 1 << 20);
+        let animation = decode_animation(&mut Cursor::new(encoded), &limits(resources.clone()), &CancellationToken::new()).unwrap();
+        assert_eq!(animation.frames().len(), expected.len());
+        for (frame, pixels) in animation.frames().iter().zip(expected) {
+            assert_eq!(frame.image().pixels(), &pixels);
+        }
+        drop(animation);
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+    }
+}
+
 fn partial_rect_previous_apng(play_count: u32) -> Vec<u8> {
     let mut encoded = Vec::new();
     {

@@ -149,11 +149,10 @@ These fixture checks do not imply native-codec, performance, or platform-support
 ### Image capability contract (IMG-002)
 
 `ascii-media::image_capabilities()` reports still PNG and baseline/progressive JPEG plus animated
-GIF composition. APNG composition supports 8-bit samples with either a participating or separate
-default image, including Adam7 subframes. A separate default is validated but never seeds the
-animation canvas. 16-bit APNG is disabled: composition needs a 16-bit canvas and blend/disposal
-history before the documented final 8-bit rounding; rounding each subframe first changes results.
-GIF remains animation-only.
+GIF composition. APNG composition supports 8- and 16-bit samples with either a participating or
+separate default image, including Adam7 subframes. A separate default is validated but never seeds
+the animation canvas. 16-bit APNG composition and disposal history retain 16-bit precision before
+the documented final 8-bit rounding. GIF remains animation-only.
 WebP pixel-decoding variants remain disabled. The WebP classifier validates RIFF extents, chunk
 bounds, and zero padding, and returns `Unsupported(AnimatedImage)` for animation markers before any
 pixel-decoding path. WebP remains disabled because the pinned upstream `image-webp` 0.2.4 lossless
@@ -183,9 +182,9 @@ errors; no ICC or HDR conversion accuracy is claimed.
 `ascii-media::decode_animation` shares a normalized APNG/GIF timeline with deterministic
 `Animation::frame_at` selection. It applies a 10 ms minimum delay, bounds each loop to 24 hours and
 256 frames, and accounts canvas, restore history, decoder scratch, and retained output against
-`DecodeLimits`/`DecodeResources`. APNG supports 8-bit source/over blends with either participating
-or separate default images and none/background/previous disposal. GIF supports palette transparency
-and keep/any, background-color, and previous disposal with finite/infinite play semantics. 16-bit
-APNG, GIF still images, animated WebP, and all WebP pixel decoding remain unsupported; GIF ICC, XMP,
-and user-input-dependent variants return typed errors. No CLI doctor/import-error surface or application
+`DecodeLimits`/`DecodeResources`. APNG supports 8- and 16-bit source/over blends with either
+participating or separate default images and none/background/previous disposal. GIF supports palette
+transparency and keep/any, background-color, and previous disposal with finite/infinite play
+semantics. GIF still images, animated WebP, and all WebP pixel decoding remain unsupported; GIF ICC,
+XMP, and user-input-dependent variants return typed errors. No CLI doctor/import-error surface or application
 preview/export consumer exists yet, so those acceptance criteria remain open.

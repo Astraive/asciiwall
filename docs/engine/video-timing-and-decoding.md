@@ -44,8 +44,8 @@ full-canvas history are bounded by `DecodeLimits`, `Budget`, and `DecodeResource
 checked between frames, compressed-input refills, and composition/normalization rows.
 GIF canvas initialization is charged against the work budget before allocation and filling.
 
-GIF still-image decoding remains disabled. 16-bit APNG, animated WebP, and all
-WebP pixel decoding remain disabled; WebP's pinned lossless meta-code can allocate unbounded Huffman
+GIF still-image decoding, animated WebP, and all WebP pixel decoding remain disabled;
+WebP's pinned lossless meta-code can allocate unbounded Huffman
 groups outside the memory ledger. No CLI doctor/import surface exists yet, and the library API is
 not wired to application preview/export; those acceptance items remain open. Do not infer support
 from a file extension or still-image capability.
@@ -62,6 +62,12 @@ The generated fixture inputs and generator settings are pinned by SHA-256 assert
 - First-frame `Previous` disposal mutation settings
   `a17c43ba4d9d5d33e02c1eb270db702f96a3a2ac4a3c8dedee9ae4ddef9644aa`;
   fixture `90446459a823e11715c4e128960ece9b97cb820e7876aa92e31e7b7dfa85f5ca`.
+- Original synthetic 16-bit PNG chunks, generated with Python zlib level 9; parameters and
+  big-endian sample values are recorded beside the fixtures in the test:
+  RGBA with precision-sensitive over and previous/background disposal
+  `93ed1a60f5cf71acbb75e89ad75c9326d2b11973b8194702b6d4294f88845665`;
+  grayscale with tRNS `f0937c535bb507cd3b4c66e5fbd52943cd35f8971de8f40c8a779ff6eca972db`;
+  grayscale-alpha `975b8054dd912e44850f7290309cae7ff7103e3ec06f39c1b00a7a7115cf2a14`.
 
 ## Hardware decoding
 
