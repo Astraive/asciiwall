@@ -1960,8 +1960,8 @@ mod desktop {
             ObserverStop, ParticleFieldGenerator, PlaybackState, PlaybackStatus, RETRY_CONTROL_LABEL,
             SCENE_COLUMNS, SCENE_ROWS, SceneDimensions, SceneGlyphs, SceneParameters,
             SceneResourceBudget, SceneRuntime, detach_all, new_lease_set, observer_stop,
-            observer_suspension_message, playback_elapsed, present_leases, privacy_label_text,
-            reduce_lease_events, replace_leases_from_snapshot, styled_cells,
+            observer_suspension_message, playback_elapsed, pointer_observation_label, present_leases,
+            privacy_label_text, reduce_lease_events, replace_leases_from_snapshot, styled_cells,
         };
         use ascii_core::{MonitorFallbackMatch, MonitorId, MonitorIdentity};
         use ascii_platform::{
@@ -2125,14 +2125,23 @@ mod desktop {
         }
 
         #[test]
-        fn unavailable_notice_survives_empty_and_session_lock_events() {
+        fn session_unavailable_revokes_consent_until_one_explicit_enable() {
             let mut notice = ObserverNoticeState::default();
             let mut playback = PlaybackState::default();
             assert!(playback.toggle_pointer_observation());
-            let unavailable_notice =
-                notice.observer_stopped(ObserverStop::SessionUnavailable, &mut playback);
+            let snapshot = pointer_snapshot(
+                CapabilityAvailability::Unavailable,
+                Some(ascii_platform::CapabilityReason::SessionUnavailable),
+            );
+            let stop = observer_stop(&snapshot).unwrap();
+            let unavailable_notice = notice.observer_stopped(stop, &mut playback);
             assert!(!playback.pointer_observation_enabled);
             assert!(unavailable_notice.contains("session is unavailable"));
+            assert!(unavailable_notice.contains("Click Enable to consent again"));
+            assert!(
+                pointer_observation_label(playback.pointer_observation_enabled)
+                    .starts_with("Enable ")
+            );
 
             for _ in 0..3 {
                 assert_eq!(notice.current_message(), unavailable_notice);
@@ -2148,6 +2157,14 @@ mod desktop {
                     false,
                 ),
                 unavailable_notice
+            );
+            assert!(!playback.pointer_observation_enabled);
+            assert!(playback.toggle_pointer_observation());
+            notice.reset();
+            assert_eq!(notice.current_message(), privacy_label_text());
+            assert!(
+                pointer_observation_label(playback.pointer_observation_enabled)
+                    .starts_with("Disable ")
             );
         }
 
