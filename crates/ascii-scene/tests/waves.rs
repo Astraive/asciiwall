@@ -146,6 +146,21 @@ fn simulation_hash_matches_at_20_30_and_60_presentations() {
     assert_eq!(hashes[1], hashes[2]);
 }
 
+#[test]
+fn measured_coverage_wave_has_independent_golden_frames() {
+    let glyphs = table();
+    let config = WaveFieldConfig::new(10.0, 1.0, 0.25, 0xffff_ffff).unwrap();
+    let mut wave = runtime(config, &glyphs, 8, 1, 60);
+    assert_eq!(wave.frame(), &['A', 'A', 'A', 'A', 'A', 'A', ' ', 'A']);
+    assert_eq!(hash(wave.frame()), 0x2a1e_c40c_eb6b_f270);
+    for frame in 0..20 {
+        wave.advance(elapsed_for_frame(frame, 20), &ApprovedSnapshots::empty())
+            .unwrap();
+    }
+    assert_eq!(wave.simulation_step_count(), 60);
+    assert_eq!(wave.frame(), &['A', 'A', 'A', 'A', ' ', 'A', 'A', 'A']);
+    assert_eq!(hash(wave.frame()), 0x6523_9f07_fd7a_1254);
+}
 
 #[test]
 fn zero_amplitude_uses_nearest_measured_coverage() {
