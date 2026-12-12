@@ -6,6 +6,7 @@ rust-version.workspace = true
 license = "MIT"
 
 [dependencies]
+ascii-convert = { path = "../ascii-convert" }
 ascii-core = { path = "../ascii-core" }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
 gif = { version = "=0.14.0", default-features = false, features = ["std"] }

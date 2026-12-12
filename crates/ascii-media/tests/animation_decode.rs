@@ -279,9 +279,9 @@ fn apng_16bit_composes_before_rounding_and_preserves_disposal_history() {
     assert_eq!(animation.loops(), AnimationLoops::Finite(2));
     let expected: [[u8; 8]; 4] = [
         [18, 171, 1, 255, 0, 3, 5, 255],
-        [18, 171, 1, 255, 1, 3, 5, 255],
+        [18, 171, 1, 255, 5, 3, 5, 255],
         [255, 255, 0, 255, 0, 3, 5, 255],
-        [0, 0, 0, 0, 0, 1, 130, 255],
+        [0, 0, 0, 0, 0, 1, 188, 255],
     ];
     assert_eq!(animation.frames().len(), expected.len());
     for (frame, pixels) in animation.frames().iter().zip(expected) {
@@ -321,6 +321,95 @@ fn apng_16bit_grayscale_and_transparency_are_expanded_before_composition() {
         assert_eq!(resources.cpu_bytes_in_use(), 0);
         assert_eq!(resources.active_decodes(), 0);
     }
+}
+
+#[test]
+fn apng_over_uses_linear_light_for_translucent_layers_at_both_depths() {
+    // Reference values were calculated independently from IEC 61966-2-1:
+    // decode sRGB, compose straight colors with linear alpha, encode sRGB, round.
+    // Frame 1 uses PREVIOUS; transparent frame 2 exposes the restored frame 0.
+    for (depth, first, second, transparent) in [
+        (png::BitDepth::Eight,
+         vec![63, 127, 191, 85], vec![191, 31, 127, 170], vec![0, 0, 0, 0]),
+        (png::BitDepth::Sixteen,
+         vec![0x3f, 0xff, 0x7f, 0xff, 0xbf, 0xff, 0x55, 0x55],
+         vec![0xbf, 0xff, 0x1f, 0xff, 0x7f, 0xff, 0xaa, 0xaa], vec![0; 8]),
+    ] {
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut encoded, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(depth);
+            encoder.set_animated(3, 1).unwrap();
+            encoder.validate_sequence(true);
+            let mut writer = encoder.write_header().unwrap();
+            writer.set_blend_op(png::BlendOp::Source).unwrap();
+            writer.write_image_data(&first).unwrap();
+            writer.set_blend_op(png::BlendOp::Over).unwrap();
+            writer.set_dispose_op(png::DisposeOp::Previous).unwrap();
+            writer.write_image_data(&second).unwrap();
+            writer.set_dispose_op(png::DisposeOp::None).unwrap();
+            writer.write_image_data(&transparent).unwrap();
+            writer.finish().unwrap();
+        }
+        let resources = DecodeResources::new(1, 1 << 20);
+        let animation = decode_animation(&mut Cursor::new(encoded), &limits(resources.clone()), &CancellationToken::new()).unwrap();
+        let original = if depth == png::BitDepth::Eight { [63, 127, 191, 85] } else { [64, 127, 191, 85] };
+        assert_eq!(animation.frames()[0].image().pixels(), &original);
+        assert_eq!(animation.frames()[1].image().pixels(), &[180, 58, 139, 198]);
+        assert_eq!(animation.frames()[2].image().pixels(), &original);
+        drop(animation);
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+    }
+}
+
+#[test]
+fn adam7_16bit_apng_expands_partial_subframe_rows() {
+    // Original synthetic 3x3 RGBA16, Python zlib level 9, Adam7 pass order.
+    // First frame opaque gradient, second frame opaque 2x2 SOURCE at (1,1).
+    let encoded = fixture_hex(concat!(
+        "89504e470d0a1a0a0000000d494844520000000300000003100600000171bf596a000000086163544c0000000200000001848aa3e6",
+        "0000001a6663544c0000000000000003000000030000000000000000000100640000c404619a",
+        "000000464944415478da63607ec17e817bc7ffff0cdc3bf8178019411cec17843bfeff8fbcc1bf00443380148065423f70ef008b68fd60bfc0bfe0ff7fbd07205dffff1b9de05f00a201b92f2770ca4389a9",
+        "0000001a6663544c00000001000000020000000200000001000000010001006401004f8c35cb",
+        "0000002b666441540000000278da63381cc0fc42b8e3ff7f06f182390ed2114086bc83b2c6e180ff60c0c0f0ff3f001d861221ccadb94b0000000049454e44ae426082"
+    ), "1e3b598849b77fa6505f9bfcb40f48f3bba4a763278958bbe22a6dbecccb2436");
+    let resources = DecodeResources::new(1, 1 << 20);
+    let animation = decode_animation(&mut Cursor::new(encoded), &limits(resources.clone()), &CancellationToken::new()).unwrap();
+    assert_eq!(animation.frames()[0].image().pixels(), &[
+        4,8,12,255, 8,12,12,255, 12,16,12,255,
+        43,8,16,255, 47,12,16,255, 51,16,16,255,
+        82,8,19,255, 86,12,19,255, 89,16,19,255,
+    ]);
+    assert_eq!(animation.frames()[1].image().pixels(), &[
+        4,8,12,255, 8,12,12,255, 12,16,12,255,
+        43,8,16,255, 195,4,19,255, 23,156,27,255,
+        82,8,19,255, 31,35,195,255, 255,255,0,255,
+    ]);
+    drop(animation);
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+    assert_eq!(resources.active_decodes(), 0);
+}
+
+#[test]
+fn separate_default_rgb16_trns_compares_all_sample_bits() {
+    // Original synthetic 2x1 RGB16, zlib level 9. Separate default is opaque
+    // red; animation starts transparent. tRNS is (1234,5678,9abc); 12ff is
+    // intentionally non-matching although it shares the first byte.
+    let encoded = fixture_hex(concat!(
+        "89504e470d0a1a0a0000000d49484452000000020000000110020000002bd0349e000000086163544c0000000200000001848aa3e60000000674524e53123456789abc89e44ee6",
+        "0000000f4944415478da63f8ff9f010820240021eb03fd9851e8e1",
+        "0000001a6663544c0000000000000001000000010000000100000000000100640000d9b8093a00000013666441540000000178da63103209ab98b507000627026b51fe8293",
+        "0000001a6663544c0000000200000001000000010000000000000000000100640000f5a0051300000013666441540000000378da6310fa1f56316b0f000a1e03364f3dc4da0000000049454e44ae426082"
+    ), "6ea50bf55a8fde0d63dd0283b5270dc191a0be7efc20afc9ed7c27ba243bea7b");
+    let resources = DecodeResources::new(1, 1 << 20);
+    let animation = decode_animation(&mut Cursor::new(encoded), &limits(resources.clone()), &CancellationToken::new()).unwrap();
+    assert_eq!(animation.frames()[0].image().pixels(), &[0,0,0,0, 18,86,154,0]);
+    assert_eq!(animation.frames()[1].image().pixels(), &[19,86,154,255, 18,86,154,0]);
+    drop(animation);
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+    assert_eq!(resources.active_decodes(), 0);
 }
 
 fn partial_rect_previous_apng(play_count: u32) -> Vec<u8> {
@@ -476,7 +565,7 @@ fn apng_subframes_compose_full_canvas_and_share_a_bounded_timeline() {
     );
     assert_eq!(
         animation.frames()[1].image().pixels(),
-        &[10, 20, 30, 255, 128, 127, 0, 255]
+        &[10, 20, 30, 255, 188, 187, 0, 255]
     );
     assert_eq!(
         animation.frames()[2].image().pixels(),
@@ -488,7 +577,7 @@ fn apng_subframes_compose_full_canvas_and_share_a_bounded_timeline() {
     );
     assert_eq!(
         animation.frames()[4].image().pixels(),
-        &[0, 0, 0, 0, 0, 127, 128, 255]
+        &[0, 0, 0, 0, 0, 187, 188, 255]
     );
     assert_eq!(
         animation.frame_at(Duration::ZERO).image().pixels(),

@@ -68,6 +68,11 @@ The generated fixture inputs and generator settings are pinned by SHA-256 assert
   `93ed1a60f5cf71acbb75e89ad75c9326d2b11973b8194702b6d4294f88845665`;
   grayscale with tRNS `f0937c535bb507cd3b4c66e5fbd52943cd35f8971de8f40c8a779ff6eca972db`;
   grayscale-alpha `975b8054dd912e44850f7290309cae7ff7103e3ec06f39c1b00a7a7115cf2a14`.
+- Synthetic 16-bit Adam7 RGBA, 3x3 gradient with a 2x2 subframe
+  `1e3b598849b77fa6505f9bfcb40f48f3bba4a763278958bbe22a6dbecccb2436`;
+  16-bit RGB/tRNS with a separate default image
+  `6ea50bf55a8fde0d63dd0283b5270dc191a0be7efc20afc9ed7c27ba243bea7b`.
+  Both are original synthetic chunks generated with Python zlib level 9.
 
 ## Hardware decoding
 

@@ -3,6 +3,8 @@
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::num::NonZeroU64;
 
+use ascii_convert::{EncodedSrgb, LinearRgb, decode_srgb, encode_srgb};
+
 use ascii_core::{
     AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, ColorPrimaries, ColorRange,
     Error, MalformedReason, PixelChannels, SourceProfile, TransferFunction, UnsupportedReason,
@@ -855,14 +857,26 @@ fn compose_apng_subframe(
                         channel.copy_from_slice(&value.to_be_bytes());
                     }
                 } else {
-                    source_over_16(destination, pixel);
+                    let original = [
+                        u16::from_be_bytes([destination[0], destination[1]]),
+                        u16::from_be_bytes([destination[2], destination[3]]),
+                        u16::from_be_bytes([destination[4], destination[5]]),
+                        u16::from_be_bytes([destination[6], destination[7]]),
+                    ];
+                    for (channel, value) in destination.chunks_exact_mut(2).zip(apng_source_over(original, pixel, u16::MAX)) {
+                        channel.copy_from_slice(&value.to_be_bytes());
+                    }
                 }
             } else {
                 let pixel = source_pixel(source, source_offset, layout)?;
                 if blend == png::BlendOp::Source {
                     destination.copy_from_slice(&pixel);
                 } else {
-                    source_over(destination, pixel);
+                    let original = [u16::from(destination[0]), u16::from(destination[1]), u16::from(destination[2]), u16::from(destination[3])];
+                    let pixel = pixel.map(u16::from);
+                    for (channel, value) in destination.iter_mut().zip(apng_source_over(original, pixel, u8::MAX.into())) {
+                        *channel = value as u8;
+                    }
                 }
             }
         }
@@ -981,25 +995,47 @@ fn source_pixel_16(source: &[u8], offset: usize, layout: SampleLayout) -> Result
     }
 }
 
-fn source_over_16(destination: &mut [u8], source: [u16; 4]) {
-    let read = |channel: usize| u16::from_be_bytes([destination[channel * 2], destination[channel * 2 + 1]]);
-    let original = [read(0), read(1), read(2), read(3)];
+// Composite unassociated sRGB samples in linear light; alpha is always linear.
+// Keep the canvas at the source sample depth, rounding only after each OVER.
+fn apng_source_over(destination: [u16; 4], source: [u16; 4], maximum: u16) -> [u16; 4] {
+    let max = u64::from(maximum);
     let source_alpha = u64::from(source[3]);
-    let destination_alpha = u64::from(original[3]);
-    let inverse = 65_535 - source_alpha;
-    let alpha_numerator = source_alpha * 65_535 + destination_alpha * inverse;
+    let destination_alpha = u64::from(destination[3]);
+    let alpha_numerator = source_alpha * max + destination_alpha * (max - source_alpha);
     if alpha_numerator == 0 {
-        destination.fill(0);
-        return;
+        return [0; 4];
     }
-    for channel in 0..3 {
-        let numerator = u64::from(source[channel]) * source_alpha * 65_535
-            + u64::from(original[channel]) * destination_alpha * inverse;
-        let value = ((numerator + alpha_numerator / 2) / alpha_numerator) as u16;
-        destination[channel * 2..channel * 2 + 2].copy_from_slice(&value.to_be_bytes());
+    if source_alpha == 0 {
+        return destination;
     }
-    let alpha = ((alpha_numerator + 32_767) / 65_535) as u16;
-    destination[6..8].copy_from_slice(&alpha.to_be_bytes());
+    if source_alpha == max || destination_alpha == 0 {
+        return source;
+    }
+    let max_f = f64::from(maximum);
+    let decode = |pixel: [u16; 4]| {
+        decode_srgb(EncodedSrgb::new(
+            f64::from(pixel[0]) / max_f,
+            f64::from(pixel[1]) / max_f,
+            f64::from(pixel[2]) / max_f,
+        ).expect("integer samples are in the unit interval"))
+    };
+    let src = decode(source);
+    let dst = decode(destination);
+    let weight = (source_alpha * max) as f64 / alpha_numerator as f64;
+    let mix = |s: f64, d: f64| (s * weight + d * (1.0 - weight)).clamp(0.0, 1.0);
+    let linear = LinearRgb::new(
+        mix(src.red(), dst.red()),
+        mix(src.green(), dst.green()),
+        mix(src.blue(), dst.blue()),
+    ).expect("a convex combination of unit samples remains in range");
+    let encoded = encode_srgb(linear);
+    let quantize = |value: f64| (value.clamp(0.0, 1.0) * max_f).round() as u16;
+    [
+        quantize(encoded.red()),
+        quantize(encoded.green()),
+        quantize(encoded.blue()),
+        ((alpha_numerator + max / 2) / max) as u16,
+    ]
 }
 
 fn clear_canvas_rect(
@@ -3805,6 +3841,40 @@ mod codec_cancellation_tests {
 
         assert!(matches!(result, Err(Error::Cancelled)));
         assert_eq!(polls.get(), 2, "cancellation is polled before frame two");
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+    }
+    #[test]
+    fn apng_16bit_cancellation_after_first_frame_releases_resources() {
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut encoded, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Sixteen);
+            encoder.set_animated(2, 0).unwrap();
+            encoder.validate_sequence(true);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[0xff, 0xff, 0, 0, 0, 0, 0xff, 0xff]).unwrap();
+            writer.write_image_data(&[0, 0, 0xff, 0xff, 0, 0, 0x80, 0]).unwrap();
+            writer.finish().unwrap();
+        }
+        let resources = DecodeResources::new(1, 1 << 20);
+        let limits = DecodeLimits::new(
+            Budget::new(1 << 20, 1 << 20, 1 << 20),
+            resources.clone(),
+            8,
+            8,
+            1 << 20,
+            1 << 20,
+        );
+        let polls = Cell::new(0);
+        let result = decode_apng_snapshot(&encoded, &limits, &CancellationToken::new(), || {
+            let poll = polls.get();
+            polls.set(poll + 1);
+            poll == 1
+        });
+        assert!(matches!(result, Err(Error::Cancelled)));
+        assert_eq!(polls.get(), 2);
         assert_eq!(resources.cpu_bytes_in_use(), 0);
         assert_eq!(resources.active_decodes(), 0);
     }
