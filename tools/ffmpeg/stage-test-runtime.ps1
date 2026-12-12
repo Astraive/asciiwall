@@ -1,3 +1,5 @@
+#Requires -Version 7.0
+
  [CmdletBinding()]
  param(
      [Parameter(Mandatory = $true)]
@@ -13,10 +15,26 @@ Set-StrictMode -Version Latest
 $InstallRoot = [IO.Path]::GetFullPath($InstallRoot)
 $provenancePath = Join-Path $InstallRoot 'ffmpeg-provenance.json'
 if (-not (Test-Path -LiteralPath $provenancePath -PathType Leaf)) { throw 'FFmpeg provenance is missing.' }
- $provenance = Get-Content -LiteralPath $provenancePath -Raw | ConvertFrom-Json
+ $provenance = Get-Content -LiteralPath $provenancePath -Raw | ConvertFrom-Json -AsHashtable
+ $source = $provenance['source']
+ $expectedSource = [ordered]@{
+     version = '9.1'
+     archiveUrl = 'https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz'
+     archiveSha256 = '1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433'
+     archiveSignatureUrl = 'https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz.asc'
+     archiveSignerFingerprint = 'FCF986EA15E6E293A5644F10B4322F04D67658D8'
+     archiveSignerKeyUrl = 'https://ffmpeg.org/ffmpeg-devel.asc'
+ }
+ if ($source -isnot [System.Collections.IDictionary]) { throw 'FFmpeg release archive provenance is missing.' }
+ foreach ($field in $expectedSource.Keys) {
+     if ($source[$field] -isnot [string] -or
+         -not [string]::Equals($source[$field], $expectedSource[$field], [StringComparison]::Ordinal)) {
+         throw "FFmpeg release archive provenance does not match the pinned $field."
+     }
+ }
+
  $protocols = @($provenance.profile.protocols)
- if ($provenance.source.commit -ne '74e4393595cf2b5857f0da925c4e0dd74ea306e5' -or
-     $provenance.profile.demuxer -notcontains 'ivf' -or
+ if ($provenance.profile.demuxer -notcontains 'ivf' -or
      $protocols.Count -ne 0 -or
      $provenance.profile.abiVersions.avutil -ne '61.19.100' -or
      $provenance.profile.abiVersions.avcodec -ne '63.24.100' -or

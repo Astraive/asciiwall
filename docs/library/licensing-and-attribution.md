@@ -20,7 +20,7 @@ The export UI distinguishes a local font reference from a redistributable embedd
 
 ## FFmpeg and native dependencies
 
-The Windows VID-001 reference build is source-built from FFmpeg `n9.1`, signed commit `74e4393595cf2b5857f0da925c4e0dd74ea306e5`, after checking the upstream source archive SHA-256 `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433` and verifying the signed tag against FFmpeg release-key fingerprint `FCF986EA15E6E293A5644F10B4322F04D67658D8`. Build provenance and a copy of `COPYING.LGPLv2.1` accompany the staged worker.
+The Windows VID-001 reference build uses the upstream FFmpeg 9.1 release archive. Before extracting the source, the build checks the archive against SHA-256 `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433` and verifies its detached signature against the [FFmpeg release-archive signing key](https://ffmpeg.org/download.html#release-verification), fingerprint `FCF986EA15E6E293A5644F10B4322F04D67658D8`. Build provenance and a copy of `COPYING.LGPLv2.1` accompany the staged worker.
 
 Its reviewed configure profile enables only dynamic `libavutil`, `libavcodec`, `libavformat`, the IVF demuxer, VP8/VP9 decoders, and the VP9 parser/`vp9_superframe_split` dependency closure. Network protocols, GPL and nonfree code, static FFmpeg libraries, and unrelated codecs/demuxers are disabled. MOV is not supported. Exact flags and build artifact hashes are recorded by `tools/ffmpeg/build.ps1`; worker packaging keeps the corresponding FFmpeg DLLs beside the worker executable rather than installing globally or changing `PATH`.
 

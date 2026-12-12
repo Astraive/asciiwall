@@ -3,9 +3,9 @@
 //! Only version-zero IVF containing FFmpeg's native VP8 or VP9 decoder output in 8-bit
 //! planar 4:2:0 is supported. Dimensions must stay at the dimensions declared by IVF.
 //! AVI, MOV/MP4, Matroska/WebM, network inputs, audio, and hardware decoding are not supported.
-//! The required native dependency is the repository's dynamic LGPL FFmpeg n9.1 build
-//! (upstream `74e4393595cf2b5857f0da925c4e0dd74ea306e5`), without FFmpeg worker
-//! threads/protocols/network, with the IVF demuxer, VP8/VP9 decoders and their internal
+//! The required native dependency is the repository's dynamic LGPL build from the
+//! verified FFmpeg 9.1 release archive. It disables FFmpeg worker threads, protocols,
+//! and networking, and enables the IVF demuxer, VP8/VP9 decoders, and their internal
 //! dependencies. The application packages `ascii-media-video-worker.exe` and its three
 //! FFmpeg DLLs beside its executable in a trusted application directory, not on PATH.
 //! The build uses x64 `--toolchain=msvc`, shared avutil/avcodec/avformat, `--disable-all`,
