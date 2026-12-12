@@ -19,12 +19,12 @@ mod desktop {
         coordinates::{DisplayRoutingMode, OutputRotation, TopologySnapshot},
     };
     use ascii_platform::{
-        CapabilityFeature, CapabilityScope, Confidence, FeedEvent, HostAdapter, HostEvent,
-        HostEventBatch, HostHealth, HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS, ObservationReason,
-        PointerInputSource, PointerInteraction, PointerLocation, ProbeStatus, SurfaceLease,
-        SurfaceLeaseError, WindowsDisplayError, WindowsHost, WindowsHostConfig, WindowsHostError,
-        WindowsObserver, WindowsObserverConsent, WindowsOutputBounds, WindowsOutputDescriptor,
-        build_windows_topology,
+        CapabilityFeature, CapabilityReason, CapabilityScope, Confidence, FeedEvent, HostAdapter,
+        HostEvent, HostEventBatch, HostHealth, HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS,
+        ObservationReason, PointerInputSource, PointerInteraction, PointerLocation, ProbeStatus,
+        SurfaceLease, SurfaceLeaseError, WindowsDisplayError, WindowsHost, WindowsHostConfig,
+        WindowsHostError, WindowsObserver, WindowsObserverConsent, WindowsOutputBounds,
+        WindowsOutputDescriptor, build_windows_topology,
     };
     use ascii_render::{PresentOutcome, RecoverableReason, SkippedReason};
     use ascii_scene::{
@@ -890,13 +890,22 @@ mod desktop {
         observed_at_ms <= now_ms && now_ms - observed_at_ms <= POINTER_SAMPLE_MAX_AGE_MS
     }
 
-    fn observer_session_suspended(snapshot: &HostStateSnapshot) -> bool {
-        snapshot
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum ObserverStop {
+        SessionUnavailable,
+        AdapterFault,
+    }
+
+    fn observer_stop(snapshot: &HostStateSnapshot) -> Option<ObserverStop> {
+        let reason = snapshot
             .capabilities()
-            .record(CapabilityFeature::PointerPosition, CapabilityScope::Desktop)
-            .is_some_and(|record| {
-                record.reason() == Some(ascii_platform::CapabilityReason::SessionUnavailable)
-            })
+            .record(CapabilityFeature::PointerPosition, CapabilityScope::Desktop)?
+            .reason();
+        match reason {
+            Some(CapabilityReason::SessionUnavailable) => Some(ObserverStop::SessionUnavailable),
+            Some(CapabilityReason::AdapterFault) => Some(ObserverStop::AdapterFault),
+            _ => None,
+        }
     }
 
     fn poll_pointer_feed(
@@ -904,11 +913,13 @@ mod desktop {
         pointer: &mut PointerInteraction,
         topology: &TopologySnapshot<MAX_WINDOWS_HOST_DISPLAYS>,
         current_generation: Generation,
-    ) -> bool {
+    ) -> Option<ObserverStop> {
         let events = observer.poll();
         let snapshot = observer.reconciliation_snapshot();
+        if let Some(stop) = observer_stop(&snapshot) {
+            return Some(stop);
+        }
         let capabilities = *snapshot.capabilities();
-        let session_suspended = observer_session_suspended(&snapshot);
         let now_ms = observer.now_ms();
         let position_available = capabilities
             .effective_at(
@@ -1024,7 +1035,7 @@ mod desktop {
         if !position_available {
             pointer.unavailable(now_ms, PointerInputSource::GlobalObserver);
         }
-        session_suspended
+        None
     }
 
     fn observer_error_to_io(error: ascii_platform::WindowsObserverError) -> io::Error {
@@ -1191,21 +1202,20 @@ mod desktop {
                 pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
                 last_paused = paused;
             }
-            let observer_suspended = observer.as_mut().is_some_and(|active| {
+            let observer_stopped = observer.as_mut().and_then(|active| {
                 if wallpaper_available && let Some(topology) = topology.as_ref() {
                     poll_pointer_feed(active, pointer, topology, topology.generation())
                 } else {
                     let _ = active.poll();
-                    observer_session_suspended(&active.reconciliation_snapshot())
+                    observer_stop(&active.reconciliation_snapshot())
                 }
             });
-            if observer_suspended {
-                controls.set_pointer_observation_enabled(false);
-                controls.set_pointer_observation_suspended();
-                if let Some(mut active) = observer.take() {
-                    pointer.set_global_enabled(false, active.now_ms());
-                    active.revoke().map_err(observer_error_to_io)?;
-                }
+            if let Some(stop) = observer_stopped
+                && let Some(mut active) = observer.take()
+            {
+                controls.revoke_pointer_observation(stop);
+                pointer.set_global_enabled(false, active.now_ms());
+                active.revoke().map_err(observer_error_to_io)?;
             }
 
             let elapsed = playback_elapsed(
@@ -1348,7 +1358,7 @@ mod desktop {
         Default,
         LockedWhileDisabled,
         ObserverRevokedByLock,
-        ObserverUnavailable,
+        ObserverStopped(ObserverStop),
     }
 
     impl ObserverNoticeState {
@@ -1357,7 +1367,12 @@ mod desktop {
                 Self::Default => privacy_label_text(),
                 Self::LockedWhileDisabled => observer_suspension_message(true, false),
                 Self::ObserverRevokedByLock => observer_suspension_message(true, true),
-                Self::ObserverUnavailable => observer_suspension_message(false, true),
+                Self::ObserverStopped(ObserverStop::SessionUnavailable) => {
+                    observer_suspension_message(false, true)
+                }
+                Self::ObserverStopped(ObserverStop::AdapterFault) => {
+                    "Global observation stopped because the observer failed.\r\nClick Enable to consent again."
+                }
             }
         }
 
@@ -1385,9 +1400,14 @@ mod desktop {
             self.current_message()
         }
 
-        fn observer_unavailable(&mut self) -> &'static str {
-            *self = Self::ObserverUnavailable;
-            observer_suspension_message(false, true)
+        fn observer_stopped(
+            &mut self,
+            stop: ObserverStop,
+            playback: &mut PlaybackState,
+        ) -> &'static str {
+            playback.pointer_observation_enabled = false;
+            *self = Self::ObserverStopped(stop);
+            self.current_message()
         }
 
         fn session_unlocked(&mut self) -> Option<&'static str> {
@@ -1633,9 +1653,14 @@ mod desktop {
             unsafe { SetWindowTextW(self.state.privacy_label, text.as_ptr()) };
         }
 
-        fn set_pointer_observation_suspended(&mut self) {
-            let text = wide(self.state.notice.observer_unavailable());
-            unsafe { SetWindowTextW(self.state.privacy_label, text.as_ptr()) };
+        fn revoke_pointer_observation(&mut self, stop: ObserverStop) {
+            let message = self.state.notice.observer_stopped(stop, &mut self.state.playback);
+            let label = wide(pointer_observation_label(false));
+            let notice = wide(message);
+            unsafe {
+                SetWindowTextW(self.state.pointer_button, label.as_ptr());
+                SetWindowTextW(self.state.privacy_label, notice.as_ptr());
+            }
         }
 
         fn update_status(&mut self, status: PlaybackStatus) -> io::Result<()> {
@@ -1930,9 +1955,9 @@ mod desktop {
         use super::{
             Coverage, CursorHalo, DISPLAY_COVERAGE_CHECK_INTERVAL, LeaseSubmission,
             MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS, NewOutputAttachRetry, ObserverNoticeState,
-            ParticleFieldGenerator, PlaybackState, PlaybackStatus, SCENE_COLUMNS, SCENE_ROWS,
-            SceneDimensions, SceneGlyphs, SceneParameters, SceneResourceBudget, SceneRuntime,
-            detach_all, new_lease_set, observer_session_suspended, observer_suspension_message,
+            ObserverStop, ParticleFieldGenerator, PlaybackState, PlaybackStatus, SCENE_COLUMNS,
+            SCENE_ROWS, SceneDimensions, SceneGlyphs, SceneParameters, SceneResourceBudget,
+            SceneRuntime, detach_all, new_lease_set, observer_stop, observer_suspension_message,
             playback_elapsed, present_leases, privacy_label_text, reduce_lease_events,
             replace_leases_from_snapshot, styled_cells,
         };
@@ -1990,20 +2015,49 @@ mod desktop {
         }
 
         #[test]
-        fn secure_desktop_capability_is_terminal_but_missing_position_is_not() {
+        fn terminal_observer_capabilities_are_distinct_from_missing_position() {
             let secure_desktop = pointer_snapshot(
                 CapabilityAvailability::Unavailable,
                 Some(ascii_platform::CapabilityReason::SessionUnavailable),
             );
             assert!(secure_desktop.feeds().next().is_none());
-            assert!(observer_session_suspended(&secure_desktop));
+            assert_eq!(
+                observer_stop(&secure_desktop),
+                Some(ObserverStop::SessionUnavailable)
+            );
+
+            let faulted = pointer_snapshot(
+                CapabilityAvailability::Faulted,
+                Some(ascii_platform::CapabilityReason::AdapterFault),
+            );
+            assert!(faulted.feeds().next().is_none());
+            assert_eq!(observer_stop(&faulted), Some(ObserverStop::AdapterFault));
 
             let transient_absence = pointer_snapshot(
                 CapabilityAvailability::Unavailable,
                 Some(ascii_platform::CapabilityReason::FeedUnavailable),
             );
             assert!(transient_absence.feeds().next().is_none());
-            assert!(!observer_session_suspended(&transient_absence));
+            assert_eq!(observer_stop(&transient_absence), None);
+        }
+
+        #[test]
+        fn observer_fault_clears_consent_and_preserves_the_reason_until_user_reenables() {
+            let mut playback = PlaybackState::default();
+            let mut notice = ObserverNoticeState::default();
+            assert!(playback.toggle_pointer_observation());
+            let message = notice.observer_stopped(ObserverStop::AdapterFault, &mut playback);
+            assert!(!playback.pointer_observation_enabled);
+            assert!(message.contains("observer failed"));
+            assert!(message.contains("Click Enable to consent again"));
+
+            assert_eq!(notice.session_locked(false), message);
+            assert_eq!(notice.session_unlocked(), None);
+            assert_eq!(notice.current_message(), message);
+            assert!(!playback.pointer_observation_enabled);
+            assert!(playback.toggle_pointer_observation());
+            notice.reset();
+            assert_eq!(notice.current_message(), privacy_label_text());
         }
 
         #[test]
@@ -2071,7 +2125,11 @@ mod desktop {
         #[test]
         fn unavailable_notice_survives_empty_and_session_lock_events() {
             let mut notice = ObserverNoticeState::default();
-            let unavailable_notice = notice.observer_unavailable();
+            let mut playback = PlaybackState::default();
+            assert!(playback.toggle_pointer_observation());
+            let unavailable_notice =
+                notice.observer_stopped(ObserverStop::SessionUnavailable, &mut playback);
+            assert!(!playback.pointer_observation_enabled);
             assert!(unavailable_notice.contains("session is unavailable"));
 
             for _ in 0..3 {
