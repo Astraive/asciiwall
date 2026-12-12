@@ -1271,10 +1271,21 @@ fn every_effect_setting_persists_reopens_resets_and_rejects_stale_revisions() {
 }
 
 #[test]
-fn effects_invalid_mixed_batch_publishes_no_partial_state() {
+fn effects_invalid_mixed_batch_preserves_existing_file() {
     let directory = TestDirectory::new();
     let path = directory.config();
-    let controller = SettingsController::open(&path, effects_registry()).unwrap();
+    let registry = effects_registry();
+    let controller = SettingsController::open(&path, registry.clone()).unwrap();
+    let seeded = controller
+        .apply_batch(
+            0,
+            &[(
+                key("effects.scanlines.enabled"),
+                SettingChange::Set(SettingValue::Boolean(true)),
+            )],
+        )
+        .unwrap();
+    let original_bytes = fs::read(&path).unwrap();
     let changes = [
         (
             key("effects.glitch.enabled"),
@@ -1287,16 +1298,22 @@ fn effects_invalid_mixed_batch_publishes_no_partial_state() {
     ];
 
     assert!(matches!(
-        controller.apply_batch(0, &changes),
+        controller.apply_batch(seeded.revision(), &changes),
         Err(ConfigError::InvalidPersistentValue {
             key: invalid_key,
             violation: TypeViolation::OutOfRange,
         }) if invalid_key == key("effects.trails.decay")
     ));
     let unchanged = controller.snapshot().unwrap();
-    assert_eq!(unchanged.revision(), 0);
-    assert!(unchanged.overrides().is_empty());
-    assert!(!path.exists());
+    assert_eq!(unchanged.as_ref(), seeded.as_ref());
+    assert!(unchanged.overrides().contains_key(&key("effects.scanlines.enabled")));
+    assert!(!unchanged.overrides().contains_key(&key("effects.glitch.enabled")));
+    assert_eq!(fs::read(&path).unwrap().as_slice(), original_bytes.as_slice());
+    drop(controller);
+
+    let reopened = SettingsController::open(&path, registry).unwrap();
+    assert_eq!(reopened.snapshot().unwrap().as_ref(), seeded.as_ref());
+    assert_eq!(fs::read(&path).unwrap().as_slice(), original_bytes.as_slice());
 }
 
 #[test]
@@ -1399,6 +1416,114 @@ fn package_effect_requests_keep_provenance_through_capability_and_motion_fallbac
     }
 }
 
+#[test]
+fn disabling_flashes_replaces_only_glitch_transition_requests() {
+    let registry = effects_registry();
+    for (incoming, outgoing, effective_in, effective_out, reason_in, reason_out) in [
+        (
+            "glitch",
+            "radial",
+            "fade",
+            "radial",
+            Some(ConstraintReason::AccessibilityPolicy),
+            None,
+        ),
+        (
+            "cascade",
+            "glitch",
+            "cascade",
+            "fade",
+            None,
+            Some(ConstraintReason::AccessibilityPolicy),
+        ),
+    ] {
+        let mut layers = SettingLayers::default();
+        layers.set(
+            SettingSource::Package,
+            key("transition.in"),
+            SettingValue::text(incoming),
+        );
+        layers.set(
+            SettingSource::Package,
+            key("transition.out"),
+            SettingValue::text(outgoing),
+        );
+        let settings = resolve_settings(
+            &registry,
+            &layers,
+            &effects_policy_constraints(true, false, true),
+        )
+        .unwrap();
+
+        for (setting, requested, effective, reason) in [
+            ("transition.in", incoming, effective_in, reason_in),
+            ("transition.out", outgoing, effective_out, reason_out),
+        ] {
+            let resolved = settings.get_str(setting).unwrap();
+            assert_eq!(resolved.requested(), &SettingValue::text(requested), "{setting}");
+            assert_eq!(resolved.effective(), &SettingValue::text(effective), "{setting}");
+            assert_eq!(resolved.source(), Some(SettingSource::Package), "{setting}");
+            assert_eq!(resolved.constraint_reason(), reason, "{setting}");
+        }
+    }
+}
+
+#[test]
+fn assignment_snapshot_composes_over_distinct_package_value_and_reset_reveals_it() {
+    let directory = TestDirectory::new();
+    let registry = effects_registry();
+    let setting_key = key("transition.duration-ms");
+    let package_value = SettingValue::Integer(1800);
+    let controller = SettingsController::open(directory.config(), registry.clone()).unwrap();
+    let assigned = controller
+        .apply_batch(
+            0,
+            &[(
+                setting_key.clone(),
+                SettingChange::Set(SettingValue::Integer(1200)),
+            )],
+        )
+        .unwrap();
+
+    // The consumer composes controller-owned assignment overrides with the
+    // separately supplied package layer; SettingsController does not load packages.
+    let mut active_layers = SettingLayers::default();
+    active_layers.set(
+        SettingSource::Package,
+        setting_key.clone(),
+        package_value.clone(),
+    );
+    for (key, value) in assigned.overrides() {
+        active_layers.set(SettingSource::Assignment, key.clone(), value.clone());
+    }
+    let active = resolve_settings(&registry, &active_layers, &Constraints::default()).unwrap();
+    let active_value = active.get(&setting_key).unwrap();
+    assert_eq!(active_value.requested(), &SettingValue::Integer(1200));
+    assert_eq!(active_value.source(), Some(SettingSource::Assignment));
+
+    let reset = controller
+        .apply_batch(assigned.revision(), &[(setting_key.clone(), SettingChange::Reset)])
+        .unwrap();
+    let mut reset_layers = SettingLayers::default();
+    reset_layers.set(
+        SettingSource::Package,
+        setting_key.clone(),
+        package_value.clone(),
+    );
+    for (key, value) in reset.overrides() {
+        reset_layers.set(SettingSource::Assignment, key.clone(), value.clone());
+    }
+    let after_reset =
+        resolve_settings(&registry, &reset_layers, &Constraints::default()).unwrap();
+    let reset_value = after_reset.get(&setting_key).unwrap();
+    assert_eq!(reset_value.requested(), &package_value);
+    assert_eq!(reset_value.effective(), &package_value);
+    assert_eq!(reset_value.source(), Some(SettingSource::Package));
+    assert_eq!(
+        registry.get(&setting_key).unwrap().default(),
+        &SettingValue::Integer(350)
+    );
+}
 fn effects_registry() -> Arc<Registry> {
     Arc::new(
         Registry::new(effects_descriptors().expect("CFG-007 descriptors"))

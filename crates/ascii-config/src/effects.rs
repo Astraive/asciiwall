@@ -62,6 +62,15 @@ pub fn policy_constraints(
             SettingValue::Boolean(false),
             ConstraintReason::AccessibilityPolicy,
         );
+        for key in ["transition.in", "transition.out"] {
+            disallow_value(
+                &mut constraints,
+                key,
+                SettingValue::text("glitch"),
+                SettingValue::text("fade"),
+                ConstraintReason::AccessibilityPolicy,
+            );
+        }
     }
     constraints
 }
@@ -75,6 +84,22 @@ fn unavailable(
     constraints.set(
         SettingKey::new(key).expect("static setting key"),
         EffectiveConstraint::Unavailable { fallback, reason },
+    );
+}
+fn disallow_value(
+    constraints: &mut Constraints,
+    key: &str,
+    value: SettingValue,
+    fallback: SettingValue,
+    reason: ConstraintReason,
+) {
+    constraints.set(
+        SettingKey::new(key).expect("static setting key"),
+        EffectiveConstraint::DisallowValue {
+            value,
+            fallback,
+            reason,
+        },
     );
 }
 
@@ -297,13 +322,23 @@ mod tests {
     }
 
     #[test]
-    fn flash_policy_preserves_requested_value_and_package_provenance() {
+    fn flash_policy_preserves_requests_and_suppresses_only_glitch_choices() {
         let registry = Registry::new(descriptors().unwrap()).unwrap();
         let mut layers = SettingLayers::default();
         layers.set(
             SettingSource::Package,
             SettingKey::new("effects.glitch.enabled").unwrap(),
             SettingValue::Boolean(true),
+        );
+        layers.set(
+            SettingSource::Package,
+            SettingKey::new("transition.in").unwrap(),
+            SettingValue::text("glitch"),
+        );
+        layers.set(
+            SettingSource::Package,
+            SettingKey::new("transition.out").unwrap(),
+            SettingValue::text("radial"),
         );
         let settings = resolve_settings(
             &registry,
@@ -316,6 +351,20 @@ mod tests {
         assert_eq!(glitch.effective(), &SettingValue::Boolean(false));
         assert_eq!(glitch.source(), Some(SettingSource::Package));
         assert_eq!(glitch.constraint_reason(), Some(ConstraintReason::AccessibilityPolicy));
+
+        let transition_in = settings.get_str("transition.in").unwrap();
+        assert_eq!(transition_in.requested(), &SettingValue::text("glitch"));
+        assert_eq!(transition_in.effective(), &SettingValue::text("fade"));
+        assert_eq!(transition_in.source(), Some(SettingSource::Package));
+        assert_eq!(
+            transition_in.constraint_reason(),
+            Some(ConstraintReason::AccessibilityPolicy)
+        );
+        let transition_out = settings.get_str("transition.out").unwrap();
+        assert_eq!(transition_out.requested(), &SettingValue::text("radial"));
+        assert_eq!(transition_out.effective(), &SettingValue::text("radial"));
+        assert_eq!(transition_out.source(), Some(SettingSource::Package));
+        assert_eq!(transition_out.constraint_reason(), None);
     }
 
     fn assert_candidate(registry: &Registry, key: &str, value: SettingValue, valid: bool) {
