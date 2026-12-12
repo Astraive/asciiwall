@@ -98,6 +98,8 @@ $invalidSections = @(
     @{ name = 'malformed header after summary'; lines = @($header, '    kernel32.dll', '  Summary', " $delayHeader", '    unexpected.dll') },
     @{ name = 'colon-bearing header with entry indentation'; lines = @('    Image has the following dependencies:', '    unexpected.dll', $header, '    kernel32.dll') },
     @{ name = 'colonless non-entry header'; lines = @('  Image has the following delay load dependencies', '    unexpected.dll', $header, '    kernel32.dll') },
+    @{ name = 'colonless entry-shaped first header hiding import'; lines = @('    Image has the following delay load dependencies', '    unexpected.dll', $header, '    kernel32.dll') },
+    @{ name = 'colonless entry-shaped header after summary'; lines = @($header, '    kernel32.dll', '  Summary', '    Image has the following delay load dependencies', '    unexpected.dll') },
     @{ name = 'culture-ignorable unindented entry'; lines = @($header, '    kernel32.dll', $softHyphen) },
     @{ name = 'culture-ignorable malformed summary'; lines = @($header, '    kernel32.dll', "  Summary${softHyphen}") },
     @{ name = 'ambiguous five-space indentation'; lines = @($header, '     kernel32.dll') },

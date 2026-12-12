@@ -8,6 +8,7 @@ function Get-DumpbinDependencies {
 
     $headers = [System.Collections.Generic.List[int]]::new()
     $seenSections = @{}
+    $insideSection = $false
     for ($index = 0; $index -lt $OutputLines.Count; $index++) {
         $line = $OutputLines[$index]
         $isNormalHeader = [string]::Equals($line, '  Image has the following dependencies:', [System.StringComparison]::Ordinal)
@@ -17,12 +18,16 @@ function Get-DumpbinDependencies {
             if ($seenSections.ContainsKey($section)) { throw "Duplicate dumpbin $section dependency section." }
             $seenSections[$section] = $true
             $headers.Add($index)
+            $insideSection = $true
+        }
+        elseif ([string]::Equals($line, '  Summary', [System.StringComparison]::Ordinal)) {
+            $insideSection = $false
         }
         else {
             $headerLike = [regex]::Match($line, '\A\s*Image\s+has\s+the\s+following\s+(?:delay\s+load\s+)?dependencies\s*(:)?\s*\z', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
             $entryShaped = $line.StartsWith('    ', [System.StringComparison]::Ordinal) -and
                 $line.Length -gt 4 -and $line[4] -ne ' ' -and $line[4] -ne "`t"
-            if ($headerLike.Success -and ($headerLike.Groups[1].Success -or -not $entryShaped)) {
+            if ($headerLike.Success -and ($headerLike.Groups[1].Success -or -not $insideSection -or -not $entryShaped)) {
                 throw "Malformed dumpbin dependency section header: '$line'"
             }
         }
