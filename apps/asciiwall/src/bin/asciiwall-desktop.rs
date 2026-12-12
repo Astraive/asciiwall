@@ -1462,7 +1462,7 @@ mod desktop {
         fn label(self) -> &'static str {
             match self {
                 Self::WaitingForHost => "Waiting for Windows wallpaper surfaces.",
-                Self::RecoveryRequired => "Explorer recovery stopped. Select Retry Explorer.",
+                Self::RecoveryRequired => "Wallpaper recovery stopped. Select Retry wallpaper.",
                 Self::RetryOnInteractiveDesktop => "Return to your unlocked desktop, then retry.",
                 Self::Playing => "Playback enabled.",
                 Self::Paused => "Playback paused.",
@@ -1755,7 +1755,7 @@ mod desktop {
                 let pause_text = wide("Pause");
                 let stop_text = wide("Stop and exit");
                 let pointer_text = wide(pointer_observation_label(false));
-                let retry_text = wide("Retry Explorer");
+                let retry_text = wide("Retry wallpaper");
                 let status_label = unsafe {
                     CreateWindowExW(
                         WS_EX_NOPARENTNOTIFY, label_class.as_ptr(), status.as_ptr(),
@@ -2529,6 +2529,7 @@ mod desktop {
             let status = PlaybackStatus::for_host(true, false, false, true);
             assert!(status.offers_retry());
             assert!(matches!(status, PlaybackStatus::RecoveryRequired));
+            assert!(status.label().contains("Retry wallpaper"));
             assert!(PlaybackStatus::for_host(true, true, false, true).offers_retry());
             assert!(!PlaybackStatus::for_host(false, true, false, true).offers_retry());
 

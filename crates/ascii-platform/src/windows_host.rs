@@ -448,6 +448,38 @@ enum RecoveryCircuit {
     Terminal,
 }
 
+#[derive(Default)]
+struct RecoverySchedule {
+    failures: u8,
+    next: Option<Instant>,
+}
+
+impl RecoverySchedule {
+    fn schedule(&mut self, now: Instant, immediate: bool) {
+        if immediate {
+            self.next = Some(now);
+        } else if self.next.is_none() {
+            self.next = Some(now + recovery_delay(self.failures));
+        }
+    }
+
+    fn take_due(&mut self, now: Instant) -> bool {
+        if self.next.is_some_and(|next| next <= now) {
+            self.next = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn record_failure(&mut self, now: Instant) -> bool {
+        self.failures += 1;
+        let exhausted = self.failures >= MAX_RECOVERY_ATTEMPTS;
+        self.next = (!exhausted).then(|| now + recovery_delay(self.failures));
+        exhausted
+    }
+}
+
 /// Experimental Windows adapter for a bounded Explorer wallpaper-surface lifecycle.
 ///
 /// Construction creates only a hidden controller window. Wallpaper HWNDs are created as hidden,
@@ -484,9 +516,7 @@ pub struct WindowsHost {
     last_session_check: Option<Instant>,
     last_hierarchy_check: Instant,
     last_topology_check: Instant,
-    recovery_pending: bool,
-    recovery_attempts: u8,
-    next_recovery_at: Instant,
+    recovery_schedule: RecoverySchedule,
     recovery_circuit: RecoveryCircuit,
     _not_send_or_sync: PhantomData<Rc<()>>,
 }
@@ -619,9 +649,7 @@ impl WindowsHost {
             last_session_check: None,
             last_hierarchy_check: now,
             last_topology_check: now,
-            recovery_pending: false,
-            recovery_attempts: 0,
-            next_recovery_at: now,
+            recovery_schedule: RecoverySchedule::default(),
             recovery_circuit: RecoveryCircuit::Closed,
             _not_send_or_sync: PhantomData,
         };
@@ -647,9 +675,7 @@ impl WindowsHost {
     /// nonactivation checks succeed. A failure destroys only the HWND created for this attempt.
     pub fn attach(&mut self, display: &DisplayInfo) -> Result<SurfaceLease, WindowsHostError> {
         self.ensure_owner_thread()?;
-        let lease = self.attach_internal(display, true)?;
-        self.recovery_attempts = 0;
-        Ok(lease)
+        self.attach_internal(display, true)
     }
 
     /// Presents a current immutable frame against the exact active lease. The `Arc` is retained as
@@ -762,7 +788,7 @@ impl WindowsHost {
         self.recovery_circuit == RecoveryCircuit::RetryRequired
     }
 
-    /// Resets the bounded Explorer recovery circuit breaker after an explicit controller action.
+    /// Resets bounded Explorer and topology recovery after an explicit controller action.
     pub fn retry_recovery(&mut self) -> Result<(), WindowsHostError> {
         self.ensure_owner_thread()?;
         match self.recovery_circuit {
@@ -776,10 +802,13 @@ impl WindowsHost {
             return Err(WindowsHostError::RecoveryUnavailable);
         }
         self.set_wallpaper_capability(CapabilityAvailability::TemporarilyUnavailable)?;
-        self.recovery_attempts = 0;
+        self.recovery_schedule = RecoverySchedule::default();
         self.recovery_circuit = RecoveryCircuit::Closed;
-        self.set_health(HostHealth::Unavailable);
-        self.schedule_recovery(true);
+        if self.topology_available && self.desired.iter().all(Option::is_none) {
+            self.set_health(HostHealth::Degraded);
+        } else {
+            self.schedule_recovery(true);
+        }
         Ok(())
     }
 
@@ -1144,6 +1173,7 @@ impl WindowsHost {
                         has_desired,
                         self.recovery_circuit != RecoveryCircuit::Closed,
                     ) {
+                        self.recovery_schedule = RecoverySchedule::default();
                         self.set_health(HostHealth::Degraded);
                     }
                 }
@@ -1282,13 +1312,11 @@ impl WindowsHost {
         }
         let _ = self.set_wallpaper_capability(CapabilityAvailability::TemporarilyUnavailable);
         self.set_health(HostHealth::Unavailable);
-        if !self.session_blocked && self.desired.iter().any(Option::is_some) {
-            self.schedule_recovery(false);
-        }
+        self.schedule_recovery(false);
     }
 
     fn fail_device(&mut self) {
-        self.recovery_pending = false;
+        self.recovery_schedule.next = None;
         self.recovery_circuit = RecoveryCircuit::Terminal;
         self.shell_process = None;
         for index in 0..MAX_WINDOWS_HOST_DISPLAYS {
@@ -1298,7 +1326,7 @@ impl WindowsHost {
         self.set_health(HostHealth::Faulted);
     }
     fn open_recovery_circuit(&mut self) {
-        self.recovery_pending = false;
+        self.recovery_schedule.next = None;
         self.recovery_circuit = RecoveryCircuit::RetryRequired;
         self.shell_process = None;
         for index in 0..MAX_WINDOWS_HOST_DISPLAYS {
@@ -1311,31 +1339,40 @@ impl WindowsHost {
     fn schedule_recovery(&mut self, immediate: bool) {
         if self.session_blocked
             || self.recovery_circuit != RecoveryCircuit::Closed
-            || !self.desired.iter().any(Option::is_some)
+            || (self.topology_available && self.desired.iter().all(Option::is_none))
         {
             return;
         }
-        self.recovery_pending = true;
-        self.next_recovery_at = if immediate {
-            Instant::now()
-        } else {
-            Instant::now() + recovery_delay(self.recovery_attempts)
-        };
+        self.recovery_schedule.schedule(Instant::now(), immediate);
         self.set_health(HostHealth::Unavailable);
     }
 
+    fn record_recovery_failure(&mut self) {
+        if self.session_blocked || self.recovery_circuit != RecoveryCircuit::Closed {
+            return;
+        }
+        if self.recovery_schedule.record_failure(Instant::now()) {
+            self.open_recovery_circuit();
+        } else {
+            self.set_health(HostHealth::Unavailable);
+        }
+    }
+
     fn run_recovery_if_due(&mut self) {
-        self.run_recovery_with(|host, display| host.attach_internal(display, false));
+        self.run_recovery_with(
+            |host| host.refresh_topology(false),
+            |host, display| host.attach_internal(display, false),
+        );
     }
 
     fn run_recovery_with(
         &mut self,
+        refresh_topology: impl FnOnce(&mut Self) -> Result<bool, WindowsHostError>,
         mut attach: impl FnMut(&mut Self, &DisplayInfo) -> Result<SurfaceLease, WindowsHostError>,
     ) {
-        if !self.recovery_pending
-            || self.session_blocked
-            || !self.topology_available
-            || Instant::now() < self.next_recovery_at
+        if self.session_blocked
+            || self.recovery_circuit != RecoveryCircuit::Closed
+            || !self.recovery_schedule.take_due(Instant::now())
         {
             return;
         }
@@ -1343,11 +1380,18 @@ impl WindowsHost {
             self.fail_device();
             return;
         }
+        // These phases share one attempt. Never attach using the last known snapshot after a
+        // failed enumeration, and never replenish the budget on a partial recovery.
+        if !self.topology_available && refresh_topology(self).is_err() {
+            self.record_recovery_failure();
+            return;
+        }
+        if self.session_blocked || self.recovery_circuit != RecoveryCircuit::Closed {
+            return;
+        }
         self.set_health(HostHealth::Degraded);
-        self.recovery_pending = false;
         let desired = self.desired;
-        let mut failed = false;
-        for output in desired.into_iter().flatten() {
+        for output in desired.iter().flatten() {
             if self
                 .surfaces
                 .iter()
@@ -1357,25 +1401,12 @@ impl WindowsHost {
                 continue;
             }
             if attach(self, &output.info).is_err() {
-                if self.session_blocked || self.recovery_circuit != RecoveryCircuit::Closed {
-                    return;
-                }
-                failed = true;
-                break;
+                self.record_recovery_failure();
+                return;
             }
         }
-        // A partial multi-display attach must not reset the recovery budget.
-        if failed {
-            self.recovery_attempts = self.recovery_attempts.saturating_add(1);
-            if self.recovery_attempts >= MAX_RECOVERY_ATTEMPTS {
-                self.open_recovery_circuit();
-            } else {
-                self.schedule_recovery(false);
-            }
-        } else {
-            self.recovery_attempts = 0;
-            self.recovery_pending = false;
-            self.recovery_circuit = RecoveryCircuit::Closed;
+        self.recovery_schedule = RecoverySchedule::default();
+        if desired.iter().any(Option::is_some) {
             self.set_health(HostHealth::Healthy);
         }
     }
@@ -1402,6 +1433,8 @@ impl WindowsHost {
             self.invalidate_shell();
         }
         if session_ready
+            && self.recovery_circuit == RecoveryCircuit::Closed
+            && (self.topology_available || self.recovery_schedule.next.is_none())
             && (was_blocked
                 || signals.display_changed
                 || self.last_topology_check.elapsed() >= TOPOLOGY_CHECK_INTERVAL)
@@ -1453,7 +1486,7 @@ impl WindowsHost {
         }
         self.session_blocked = blocked;
         if blocked {
-            self.recovery_pending = false;
+            self.recovery_schedule.next = None;
             self.topology_available = false;
             self.renderer.invalidate();
             self.shell_process = None;
@@ -2109,6 +2142,33 @@ mod tests {
     };
 
     #[test]
+    fn recovery_schedule_spends_five_attempts_and_requires_an_explicit_reset() {
+        let mut recovery = RecoverySchedule::default();
+        let mut now = Instant::now();
+        recovery.schedule(now, false);
+        for attempt in 1..=MAX_RECOVERY_ATTEMPTS {
+            let due = now + recovery_delay(attempt - 1);
+            assert!(!recovery.take_due(due - Duration::from_millis(1)));
+            // Another invalidation must not postpone the already scheduled attempt.
+            recovery.schedule(due - Duration::from_millis(1), false);
+            assert!(recovery.take_due(due));
+            assert!(!recovery.take_due(due));
+            assert_eq!(
+                recovery.record_failure(due),
+                attempt == MAX_RECOVERY_ATTEMPTS
+            );
+            now = due;
+        }
+        assert!(recovery.next.is_none());
+        assert!(!recovery.take_due(now + TOPOLOGY_CHECK_INTERVAL));
+
+        recovery = RecoverySchedule::default();
+        recovery.schedule(now, true);
+        assert!(recovery.take_due(now));
+        assert_eq!(recovery.failures, 0);
+    }
+
+    #[test]
     fn an_attachment_device_fault_runs_terminal_cleanup_before_the_error_escapes() {
         use ascii_render::{Error, PresentOutcome, RecoverableReason};
 
@@ -2347,9 +2407,24 @@ mod tests {
             host.refresh_topology_with(true, || Err(native::NativeError::DisplayEnumerationFailed)),
             Err(WindowsHostError::DisplayEnumerationFailed)
         );
-        host.run_recovery_with(|_, _| panic!("attachment using failed topology"));
-        assert_eq!(host.leases.active_count(), 0);
-        host.last_topology_check = Instant::now() - TOPOLOGY_CHECK_INTERVAL;
+        for attempt in 1..=MAX_RECOVERY_ATTEMPTS {
+            host.schedule_recovery(true);
+            host.run_recovery_with(
+                |_| Err(WindowsHostError::DisplayEnumerationFailed),
+                |_, _| panic!("attachment using failed topology"),
+            );
+            assert_eq!(host.leases.active_count(), 0);
+            assert_eq!(host.recovery_schedule.failures, attempt);
+        }
+        assert_eq!(host.capabilities().health(), HostHealth::Faulted);
+        assert!(host.recovery_retry_required());
+        host.run_recovery_with(
+            |_| panic!("topology retry without controller action"),
+            |_, _| panic!("attachment using failed topology"),
+        );
+        host.retry_recovery().unwrap();
+        assert!(!host.recovery_retry_required());
+        assert_eq!(host.capabilities().health(), HostHealth::Unavailable);
         let retried = host.poll();
         assert_eq!(host.leases.active_count(), 1);
         assert_eq!(
@@ -2385,33 +2460,36 @@ mod tests {
             AttachmentCheckpoint::BeforePublish,
         ] {
             host.check_session(SessionCheck::Fresh).unwrap();
-            host.recovery_attempts = 2;
+            host.recovery_schedule.failures = 2;
             host.schedule_recovery(true);
             let _ = host.events.drain();
             let mut aborted_window = None;
-            host.run_recovery_with(|host, display| {
-                host.attach_with_checkpoints(display, false, |host, window, stage| {
-                    assert!(
-                        aborted_window.is_none(),
-                        "ran another stage after observing lock"
-                    );
-                    if *display == second && stage == stop {
-                        assert_eq!(
-                            window.is_visible(),
-                            stop != AttachmentCheckpoint::BeforeHiddenFrame
+            host.run_recovery_with(
+                |_| panic!("topology already verified"),
+                |host, display| {
+                    host.attach_with_checkpoints(display, false, |host, window, stage| {
+                        assert!(
+                            aborted_window.is_none(),
+                            "ran another stage after observing lock"
                         );
-                        aborted_window = Some(window.raw_handle());
-                        native::send_test_session_lock(host.controller.as_ref().unwrap(), true);
-                    }
-                    host.check_session(SessionCheck::Fresh)
-                })
-            });
+                        if *display == second && stage == stop {
+                            assert_eq!(
+                                window.is_visible(),
+                                stop != AttachmentCheckpoint::BeforePublish
+                            );
+                            aborted_window = Some(window.raw_handle());
+                            native::send_test_session_lock(host.controller.as_ref().unwrap(), true);
+                        }
+                        host.check_session(SessionCheck::Fresh)
+                    })
+                },
+            );
             assert!(!native::test_window_exists(
                 aborted_window.expect("recovery reached the interrupted stage")
             ));
             assert!(host.session_blocked);
-            assert!(!host.recovery_pending);
-            assert_eq!(host.recovery_attempts, 2);
+            assert!(host.recovery_schedule.next.is_none());
+            assert_eq!(host.recovery_schedule.failures, 2);
             assert_eq!(host.leases.active_count(), 0);
             assert!(host.surfaces.iter().all(Option::is_none));
             let events = host.events.drain();
