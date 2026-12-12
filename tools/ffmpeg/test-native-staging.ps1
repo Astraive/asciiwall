@@ -16,7 +16,9 @@ $InstallRoot = [IO.Path]::GetFullPath($InstallRoot)
 $WorkerExe = [IO.Path]::GetFullPath($WorkerExe)
 $stageWorker = Join-Path $PSScriptRoot 'stage-worker.ps1'
 $stageRuntime = Join-Path $PSScriptRoot 'stage-test-runtime.ps1'
-$scratch = [IO.Directory]::CreateTempSubdirectory('asciiwall-native-staging-').FullName
+$scratch = Join-Path ([IO.Path]::GetTempPath()) ("asciiwall-native-staging-" + [guid]::NewGuid().ToString('N'))
+# Without -Force, an existing directory is an error and is never cleaned up by this test.
+New-Item -ItemType Directory -Path $scratch -ErrorAction Stop | Out-Null
 try {
     $install = Join-Path $scratch 'install'
     $bin = Join-Path $install 'bin'
@@ -112,7 +114,7 @@ try {
     Remove-Item -LiteralPath $provenancePath
     Assert-Rejected 'missing-provenance' 'provenance is missing'
     $cases = @(
-        @{ name = 'git-only'; field = ''; value = ''; message = 'release archive provenance is missing' },
+        @{ name = 'git-only'; field = ''; value = ''; message = 'pinned version' },
         @{ name = 'archive-sha'; field = 'archiveSha256'; value = ('0' * 64); message = 'pinned archiveSha256' },
         @{ name = 'fingerprint'; field = 'archiveSignerFingerprint'; value = ('0' * 40); message = 'pinned archiveSignerFingerprint' },
         @{ name = 'archive-url'; field = 'archiveUrl'; value = 'https://example.invalid/ffmpeg.tar.xz'; message = 'pinned archiveUrl' },
@@ -122,14 +124,22 @@ try {
     foreach ($case in $cases) {
         $provenance = ConvertFrom-Json -InputObject $originalProvenance -AsHashtable
         if ($case.name -eq 'git-only') {
-            $provenance.source = @{ gitCommit = '0123456789abcdef0123456789abcdef01234567' }
+            # Previous production manifests recorded the Git tag alongside archive metadata,
+            # but did not attest to a release-archive signature.
+            $provenance.source = @{
+                tag = 'n9.1'
+                commit = '74e4393595cf2b5857f0da925c4e0dd74ea306e5'
+                tagSignerFingerprint = 'DD1EC9E8DE085C629B3E1846B18E8928B3948D64'
+                tagSignerKeyUrl = 'https://ffmpeg.org/git-tag-key.asc'
+                archiveUrl = $provenance.source.archiveUrl
+                archiveSha256 = $provenance.source.archiveSha256
+                archiveBytes = $provenance.source.archiveBytes
+            }
         } else {
             $provenance.source[$case.field] = $case.value
         }
         $provenance | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $provenancePath -Encoding utf8
-        # Git-only is a source object, but lacks the pinned release version.
-        $message = if ($case.name -eq 'git-only') { 'pinned version' } else { $case.message }
-        Assert-Rejected $case.name $message
+        Assert-Rejected $case.name $case.message
     }
     [IO.File]::WriteAllText($provenancePath, $originalProvenance)
     $tamperedDll = Join-Path $bin $inputDlls[0].Name
