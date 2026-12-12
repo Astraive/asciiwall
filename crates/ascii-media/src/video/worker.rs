@@ -16,8 +16,10 @@ use super::{
     input::{FILE_HEADER, Record, header_metadata, pixel_count, record},
     native::{COPY, END_INPUT, INIT_LEN, RECEIVE, REWIND, SEND, encode_error, encode_metadata},
     process::{
-        Snapshot, UNAVAILABLE, WORKER_EXIT_ARGUMENTS, WORKER_EXIT_CONNECT_PIPE, WORKER_EXIT_SESSION,
-        WORKER_EXIT_SNAPSHOT, connect_to_parent, receive_snapshot,
+        PipeConnectFailure, Snapshot, UNAVAILABLE, WORKER_EXIT_ARGUMENTS, WORKER_EXIT_CONNECT_INTERNAL,
+        WORKER_EXIT_CONNECT_PEER, WORKER_EXIT_CONNECT_PIPE, WORKER_EXIT_SERVER_PID_QUERY,
+        WORKER_EXIT_SESSION, WORKER_EXIT_SNAPSHOT, WORKER_EXIT_STATUS_MASK,
+        connect_to_parent_with_status, receive_snapshot,
     },
 };
 
@@ -35,10 +37,22 @@ const COLOR: Error = Error::Unsupported(UnsupportedReason::ColorDescription);
 /// The worker must be invoked by the trusted packaged launcher, which supplies the
 /// private connection and duplicates its published, immutable section into this process.
 #[doc(hidden)]
-pub unsafe fn run_worker() -> std::process::ExitCode {
+pub unsafe fn run_worker() -> i32 {
     let Some((nonce, parent)) = launch_args() else { return startup_failure(WORKER_EXIT_ARGUMENTS) };
-    let Ok(pipe) = connect_to_parent(nonce, parent) else {
-        return startup_failure(WORKER_EXIT_CONNECT_PIPE);
+    let pipe = match connect_to_parent_with_status(nonce, parent) {
+        Ok(pipe) => pipe,
+        Err(PipeConnectFailure::Win32(code)) => {
+            return startup_failure(WORKER_EXIT_CONNECT_PIPE | (code & WORKER_EXIT_STATUS_MASK));
+        }
+        Err(PipeConnectFailure::ServerPidQuery(code)) => {
+            return startup_failure(WORKER_EXIT_SERVER_PID_QUERY | (code & WORKER_EXIT_STATUS_MASK));
+        }
+        Err(PipeConnectFailure::PeerPidMismatch) => {
+            return startup_failure(WORKER_EXIT_CONNECT_PEER);
+        }
+        Err(PipeConnectFailure::InvalidHandle) => {
+            return startup_failure(WORKER_EXIT_CONNECT_INTERNAL);
+        }
     };
     // SAFETY: the caller establishes the launcher trust contract and this pipe was
     // checked against its reported PID before accepting a section handle.
@@ -53,19 +67,19 @@ pub unsafe fn run_worker() -> std::process::ExitCode {
         let _ = (&pipe).write_all(&[encode_error(error)]);
         return startup_failure(WORKER_EXIT_SESSION);
     }
-    std::process::ExitCode::SUCCESS
+    0
 }
 
-fn startup_failure(stage: u8) -> std::process::ExitCode {
+fn startup_failure(stage: u32) -> i32 {
     #[cfg(feature = "worker-diagnostics")]
     {
-        // Fixed stage IDs only: no arguments, paths, handles, or caller data enter the code.
-        std::process::ExitCode::from(stage)
+        // Fixed stage IDs plus bounded Win32 status only; no caller data enters the code.
+        stage as i32
     }
     #[cfg(not(feature = "worker-diagnostics"))]
     {
         let _ = stage;
-        std::process::ExitCode::FAILURE
+        1
     }
 }
 

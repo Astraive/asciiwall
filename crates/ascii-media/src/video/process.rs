@@ -69,22 +69,54 @@ pub(super) const UNAVAILABLE: Error = Error::TemporarilyUnavailable;
 pub(super) fn diagnostic(stage: &'static str, kind: &'static str, code: u32) {
     eprintln!("[ascii-media-sec005] stage={stage} {kind}=0x{code:08X}");
 }
+// Diagnostic builds reserve the high byte for a fixed startup stage and the low 24 bits for
+// standard Win32 errors; no command-line or user data is encoded in worker exit status.
 
-pub(super) const WORKER_EXIT_ARGUMENTS: u8 = 0xE1;
-pub(super) const WORKER_EXIT_CONNECT_PIPE: u8 = 0xE2;
-pub(super) const WORKER_EXIT_SNAPSHOT: u8 = 0xE3;
-pub(super) const WORKER_EXIT_SESSION: u8 = 0xE4;
+pub(super) const WORKER_EXIT_STAGE_MASK: u32 = 0xFF00_0000;
+pub(super) const WORKER_EXIT_ARGUMENTS: u32 = 0xE100_0000;
+pub(super) const WORKER_EXIT_CONNECT_PIPE: u32 = 0xE200_0000;
+pub(super) const WORKER_EXIT_SNAPSHOT: u32 = 0xE300_0000;
+pub(super) const WORKER_EXIT_SESSION: u32 = 0xE400_0000;
+pub(super) const WORKER_EXIT_CONNECT_PEER: u32 = 0xE500_0000;
+pub(super) const WORKER_EXIT_CONNECT_INTERNAL: u32 = 0xE600_0000;
+pub(super) const WORKER_EXIT_SERVER_PID_QUERY: u32 = 0xE700_0000;
+pub(super) const WORKER_EXIT_STATUS_MASK: u32 = 0x00FF_FFFF;
 
 #[cfg(any(test, feature = "worker-diagnostics"))]
 fn diagnostic_child_exit(exit_code: u32) {
-    let stage = match exit_code {
-        code if code == u32::from(WORKER_EXIT_ARGUMENTS) => "worker.startup_arguments",
-        code if code == u32::from(WORKER_EXIT_CONNECT_PIPE) => "worker.startup_connect_pipe",
-        code if code == u32::from(WORKER_EXIT_SNAPSHOT) => "worker.startup_snapshot",
-        code if code == u32::from(WORKER_EXIT_SESSION) => "worker.startup_session",
+    let stage_code = exit_code & WORKER_EXIT_STAGE_MASK;
+    if stage_code == WORKER_EXIT_SERVER_PID_QUERY {
+        diagnostic(
+            "worker.startup_peer_pid_query",
+            "win32",
+            exit_code & WORKER_EXIT_STATUS_MASK,
+        );
+        return;
+    }
+    if stage_code == WORKER_EXIT_CONNECT_PIPE {
+        diagnostic(
+            "worker.startup_connect_pipe",
+            "win32",
+            exit_code & WORKER_EXIT_STATUS_MASK,
+        );
+        return;
+    }
+    let stage = match stage_code {
+        WORKER_EXIT_ARGUMENTS => "worker.startup_arguments",
+        WORKER_EXIT_SNAPSHOT => "worker.startup_snapshot",
+        WORKER_EXIT_SESSION => "worker.startup_session",
+        WORKER_EXIT_CONNECT_PEER => "worker.startup_peer_pid_mismatch",
+        WORKER_EXIT_CONNECT_INTERNAL => "worker.startup_connect_internal",
         _ => "bootstrap.child_exit",
     };
     diagnostic(stage, "exit_code", exit_code);
+}
+
+pub(super) enum PipeConnectFailure {
+    Win32(u32),
+    ServerPidQuery(u32),
+    PeerPidMismatch,
+    InvalidHandle,
 }
 const PIPE_BYTES: u32 = 4096;
 /// Two 4 KiB duplex pipe buffers and a page of fixed parent-side control bookkeeping.
@@ -812,24 +844,60 @@ fn pipe_name(nonce: u128) -> Vec<u16> {
 }
 
 pub(super) fn connect_to_parent(nonce: u128, expected_parent: u32) -> Result<File, Error> {
+    match connect_to_parent_with_status(nonce, expected_parent) {
+        Ok(pipe) => Ok(pipe),
+        Err(PipeConnectFailure::Win32(code)) => {
+            #[cfg(any(test, feature = "worker-diagnostics"))]
+            diagnostic("pipe.client_open", "win32", code);
+            Err(UNAVAILABLE)
+        }
+        Err(PipeConnectFailure::ServerPidQuery(code)) => {
+            #[cfg(any(test, feature = "worker-diagnostics"))]
+            diagnostic("bootstrap.server_pid_query", "win32", code);
+            Err(UNAVAILABLE)
+        }
+        Err(PipeConnectFailure::PeerPidMismatch) => {
+            #[cfg(any(test, feature = "worker-diagnostics"))]
+            diagnostic("bootstrap.server_pid_mismatch", "result", 0);
+            Err(Error::PermissionDenied)
+        }
+        Err(PipeConnectFailure::InvalidHandle) => {
+            #[cfg(any(test, feature = "worker-diagnostics"))]
+            diagnostic("pipe.client_open", "result", 0);
+            Err(UNAVAILABLE)
+        }
+    }
+}
+
+pub(super) fn connect_to_parent_with_status(
+    nonce: u128,
+    expected_parent: u32,
+) -> Result<File, PipeConnectFailure> {
     let wide = pipe_name(nonce);
     // SAFETY: this name is constructed locally from a nonce, never supplied as a path.
     // The server is not allowed to impersonate this client, even before verification.
-    let pipe = own_at(unsafe { CreateFileW(wide.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, ptr::null(),
-        OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, ptr::null_mut()) },
-        "pipe.client_open")?;
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            ptr::null(),
+            OPEN_EXISTING,
+            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+            ptr::null_mut(),
+        )
+    };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return Err(PipeConnectFailure::Win32(unsafe { GetLastError() }));
+    }
+    let pipe = own(handle).map_err(|_| PipeConnectFailure::InvalidHandle)?;
     let mut actual_parent = 0;
     // SAFETY: pipe is the worker's live, non-inheritable client handle.
-    let server_pid_result = unsafe { GetNamedPipeServerProcessId(raw(&pipe), &mut actual_parent) };
-    if server_pid_result == 0 {
-        #[cfg(any(test, feature = "worker-diagnostics"))]
-        diagnostic("bootstrap.server_pid_query", "win32", unsafe { GetLastError() });
-        return Err(UNAVAILABLE);
+    if unsafe { GetNamedPipeServerProcessId(raw(&pipe), &mut actual_parent) } == 0 {
+        return Err(PipeConnectFailure::ServerPidQuery(unsafe { GetLastError() }));
     }
     if actual_parent == 0 || actual_parent != expected_parent {
-        #[cfg(any(test, feature = "worker-diagnostics"))]
-        diagnostic("bootstrap.server_pid_mismatch", "result", 0);
-        return Err(Error::PermissionDenied);
+        return Err(PipeConnectFailure::PeerPidMismatch);
     }
     Ok(pipe.into())
 }
