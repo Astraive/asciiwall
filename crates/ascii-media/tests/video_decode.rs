@@ -11,7 +11,7 @@ use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use ascii_core::{
@@ -52,7 +52,7 @@ const SETTINGS: &str = concat!(
 const RASTER_LIMIT: Error = Error::BudgetExceeded(BudgetKind::RasterBytes);
 const INVALID: Error = Error::Malformed(MalformedReason::InvalidEncodedData);
 const WORKER_BYTES: u64 = 32 * 1024 * 1024;
-const SESSION_BYTES: u64 = WORKER_BYTES + 4 * 4096;
+const SESSION_BYTES: u64 = WORKER_BYTES + 6 * 4096;
 const RGB_BYTES: usize = 18 * 10 * 3;
 
 fn fixture(codec: VideoCodec) -> Vec<u8> {
@@ -105,6 +105,19 @@ fn open(
     VideoDecoder::open(&mut Cursor::new(bytes), limits, cancel)
 }
 
+fn wait_for_lease_release(resources: &DecodeResources, expected_bytes: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if resources.active_decodes() == 0 && resources.cpu_bytes_in_use() == expected_bytes {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn io_policy_approved_file_rejects_urls_and_manifests() {
     let cancel = CancellationToken::new();
@@ -133,14 +146,16 @@ fn io_policy_approved_file_rejects_urls_and_manifests() {
         Some(Error::Unsupported(UnsupportedReason::UnsupportedFormat))
     );
 
-    let path = TempFile(std::env::temp_dir().join(format!(
+    let path = TempFile(
+        std::env::temp_dir().join(format!(
             "asciiwall-vid001-{}-{}.ivf",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        )));
+        )),
+    );
     let mut writer = OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -182,14 +197,14 @@ fn boundary_contract_production_feature_worker_initializes_and_decodes() {
     for codec in [VideoCodec::Vp8, VideoCodec::Vp9] {
         let mut decoder = open(fixture(codec), &limits, &token)
             .expect("production-feature worker failed to complete initialization");
-        let frame = decoder.next_frame(&token)
+        let frame = decoder
+            .next_frame(&token)
             .expect("production-feature worker failed to decode")
             .expect("synthetic fixture did not produce a frame");
         assert_eq!(frame.pixels().len(), RGB_BYTES);
         drop(frame);
         drop(decoder);
-        assert_eq!(limits.decode.resources.active_decodes(), 0);
-        assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
+        assert!(wait_for_lease_release(&limits.decode.resources, 0));
     }
 }
 #[cfg(not(feature = "worker-diagnostics"))]
@@ -202,46 +217,57 @@ fn boundary_contract_production_feature_concurrent_worker_launches() {
         let (opened_tx, opened_rx) = mpsc::sync_channel(WORKERS);
         let mut starts = Vec::new();
         let mut releases = Vec::new();
-        let workers: Vec<_> = (0..WORKERS).map(|_| {
-            let resources = resources.clone();
-            let opened_tx = opened_tx.clone();
-            let prepared_tx = prepared_tx.clone();
-            let (start_tx, start_rx) = mpsc::sync_channel(1);
-            starts.push(start_tx);
-            let (release_tx, release_rx) = mpsc::sync_channel(1);
-            releases.push(release_tx);
-            scope.spawn(move || -> Result<(), String> {
-                let token = CancellationToken::new();
-                let mut limits = limits(WORKER_BYTES * 2);
-                limits.decode.resources = resources;
-                let input = fixture(VideoCodec::Vp8);
-                prepared_tx.send(()).map_err(|_| "start observer disconnected".to_owned())?;
-                drop(prepared_tx);
-                match start_rx.recv_timeout(Duration::from_secs(20)) {
-                    Ok(true) => {}
-                    _ => return Err("worker start rendezvous failed".to_owned()),
-                }
-                let mut decoder = match open(input, &limits, &token) {
-                    Ok(decoder) => decoder,
-                    Err(error) => {
-                        let _ = opened_tx.send(Err(error));
-                        return Err(format!("concurrent worker open failed: {error:?}"));
+        let workers: Vec<_> = (0..WORKERS)
+            .map(|_| {
+                let resources = resources.clone();
+                let opened_tx = opened_tx.clone();
+                let prepared_tx = prepared_tx.clone();
+                let (start_tx, start_rx) = mpsc::sync_channel(1);
+                starts.push(start_tx);
+                let (release_tx, release_rx) = mpsc::sync_channel(1);
+                releases.push(release_tx);
+                scope.spawn(move || -> Result<(), String> {
+                    let token = CancellationToken::new();
+                    let mut limits = limits(WORKER_BYTES * 2);
+                    limits.decode.resources = resources;
+                    let input = fixture(VideoCodec::Vp8);
+                    prepared_tx
+                        .send(())
+                        .map_err(|_| "start observer disconnected".to_owned())?;
+                    drop(prepared_tx);
+                    match start_rx.recv_timeout(Duration::from_secs(20)) {
+                        Ok(true) => {}
+                        _ => return Err("worker start rendezvous failed".to_owned()),
                     }
-                };
-                opened_tx.send(Ok(())).map_err(|_| "open observer disconnected".to_owned())?;
-                match release_rx.recv_timeout(Duration::from_secs(45)) {
-                    Ok(true) => {}
-                    _ => return Err("worker released without a successful overlap check".to_owned()),
-                }
-                let frame = decoder.next_frame(&token)
-                    .map_err(|error| format!("concurrent decode failed: {error:?}"))?
-                    .ok_or("synthetic fixture did not produce a frame")?;
-                if frame.pixels().len() != RGB_BYTES {
-                    return Err("decoded frame had an unexpected size".to_owned());
-                }
-                Ok(())
+                    let mut decoder = match open(input, &limits, &token) {
+                        Ok(decoder) => decoder,
+                        Err(error) => {
+                            let _ = opened_tx.send(Err(error));
+                            return Err(format!("concurrent worker open failed: {error:?}"));
+                        }
+                    };
+                    opened_tx
+                        .send(Ok(()))
+                        .map_err(|_| "open observer disconnected".to_owned())?;
+                    match release_rx.recv_timeout(Duration::from_secs(45)) {
+                        Ok(true) => {}
+                        _ => {
+                            return Err(
+                                "worker released without a successful overlap check".to_owned()
+                            );
+                        }
+                    }
+                    let frame = decoder
+                        .next_frame(&token)
+                        .map_err(|error| format!("concurrent decode failed: {error:?}"))?
+                        .ok_or("synthetic fixture did not produce a frame")?;
+                    if frame.pixels().len() != RGB_BYTES {
+                        return Err("decoded frame had an unexpected size".to_owned());
+                    }
+                    Ok(())
+                })
             })
-        }).collect();
+            .collect();
         drop(opened_tx);
         drop(prepared_tx);
 
@@ -250,7 +276,9 @@ fn boundary_contract_production_feature_concurrent_worker_launches() {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let mut failure = None;
         for _ in 0..WORKERS {
-            if let Err(error) = prepared_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            if let Err(error) = prepared_rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            {
                 failure = Some(format!("worker start rendezvous failed: {error}"));
                 break;
             }
@@ -264,7 +292,9 @@ fn boundary_contract_production_feature_concurrent_worker_launches() {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         if failure.is_none() {
             for _ in 0..WORKERS {
-                match opened_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                match opened_rx
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
                         failure = Some(format!("concurrent open failed: {error:?}"));
@@ -277,8 +307,9 @@ fn boundary_contract_production_feature_concurrent_worker_launches() {
                 }
             }
         }
-        if failure.is_none() && (resources.active_decodes() != WORKERS as u32
-            || resources.cpu_bytes_in_use() != WORKERS as u64 * SESSION_BYTES)
+        if failure.is_none()
+            && (resources.active_decodes() != WORKERS as u32
+                || resources.cpu_bytes_in_use() != WORKERS as u64 * SESSION_BYTES)
         {
             failure = Some("all worker owners were not simultaneously live".to_owned());
         }
@@ -289,11 +320,13 @@ fn boundary_contract_production_feature_concurrent_worker_launches() {
             match worker.join() {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) if failure.is_none() => failure = Some(error),
-                Err(_) if failure.is_none() => failure = Some("concurrent worker panicked".to_owned()),
+                Err(_) if failure.is_none() => {
+                    failure = Some("concurrent worker panicked".to_owned())
+                }
                 _ => {}
             }
         }
-        if failure.is_none() && (resources.active_decodes() != 0 || resources.cpu_bytes_in_use() != 0) {
+        if failure.is_none() && !wait_for_lease_release(&resources, 0) {
             failure = Some("worker resource leases were not released".to_owned());
         }
         if let Some(error) = failure {
@@ -301,7 +334,6 @@ fn boundary_contract_production_feature_concurrent_worker_launches() {
         }
     });
 }
-
 
 #[test]
 fn boundary_contract_decodes_owned_strided_vp8_and_vp9_frames() {
@@ -360,8 +392,10 @@ fn boundary_contract_decodes_owned_strided_vp8_and_vp9_frames() {
         assert!(decoder.next_frame(&cancel).unwrap().is_none());
         drop(decoder);
         assert_eq!(first.pixels().len(), RGB_BYTES);
-        assert_eq!(limits.decode.resources.active_decodes(), 0);
-        assert_eq!(limits.decode.resources.cpu_bytes_in_use(), RGB_BYTES as u64);
+        assert!(wait_for_lease_release(
+            &limits.decode.resources,
+            RGB_BYTES as u64
+        ));
         drop(first);
         assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
     }
@@ -400,6 +434,7 @@ fn boundary_contract_drains_seeks_resets_and_charges_preroll() {
     decoder.seek(18, &token).unwrap();
     assert!(decoder.next_frame(&token).unwrap().is_none());
     drop(decoder);
+    assert!(wait_for_lease_release(&limits.decode.resources, 0));
 
     let limited = VideoDecodeLimits {
         max_packets: 3,
@@ -412,8 +447,7 @@ fn boundary_contract_drains_seeks_resets_and_charges_preroll() {
         decoder.next_frame(&token).err(),
         Some(Error::BudgetExceeded(BudgetKind::WorkUnits))
     );
-    assert_eq!(limited.decode.resources.active_decodes(), 0);
-    assert_eq!(limited.decode.resources.cpu_bytes_in_use(), 0);
+    assert!(wait_for_lease_release(&limited.decode.resources, 0));
 }
 
 #[test]
@@ -432,13 +466,14 @@ fn boundary_contract_shared_admission_and_release() {
         SESSION_BYTES + RGB_BYTES as u64
     );
     assert_eq!(decoder.next_frame(&token).err(), Some(RASTER_LIMIT));
-    assert_eq!(
-        admitted.decode.resources.cpu_bytes_in_use(),
+    assert!(wait_for_lease_release(
+        &admitted.decode.resources,
         RGB_BYTES as u64
-    );
+    ));
     drop(frame);
     assert_eq!(admitted.decode.resources.cpu_bytes_in_use(), 0);
     assert!(open(fixture(VideoCodec::Vp8), &admitted, &token).is_ok());
+    assert!(wait_for_lease_release(&admitted.decode.resources, 0));
     admitted.decode.max_decoder_bytes = 4096;
     assert_eq!(
         open(fixture(VideoCodec::Vp8), &admitted, &token).err(),
@@ -471,7 +506,7 @@ fn boundary_contract_reports_malformed_and_unsupported_without_frames() {
     bad[44..80].fill(0);
     let mut decoder = open(bad, &limits, &token).unwrap();
     assert_eq!(decoder.next_frame(&token).err(), Some(INVALID));
-    assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
+    assert!(wait_for_lease_release(&limits.decode.resources, 0));
     assert!(open(fixture(VideoCodec::Vp8), &limits, &token).is_ok());
 }
 
@@ -509,8 +544,7 @@ fn boundary_contract_cancelled_ingestion_releases_the_job() {
     let fresh = CancellationToken::new();
     let mut decoder = open(fixture(VideoCodec::Vp8), &limits, &fresh).unwrap();
     assert_eq!(decoder.next_frame(&token).err(), Some(Error::Cancelled));
-    assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
-    assert_eq!(limits.decode.resources.active_decodes(), 0);
+    assert!(wait_for_lease_release(&limits.decode.resources, 0));
 }
 
 struct BlockedRead {

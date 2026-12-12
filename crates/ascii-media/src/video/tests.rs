@@ -131,12 +131,16 @@ fn open_probe_with_policy(
     let ready = unsafe { OwnedHandle::from_raw_handle(ready) };
     *observed_ready = Some(ready.try_clone().map_err(|_| UNAVAILABLE)?);
     let mut process = None;
-    let decoder =
-        VideoDecoder::open_with(&mut fixture(), limits, token, |snapshot, cap, cancel| {
+    let decoder = VideoDecoder::open_with(
+        &mut fixture(),
+        limits,
+        token,
+        |snapshot, cap, cancel, leases| {
             let (worker, handle) = Worker::launch_probe(
                 snapshot,
                 cap,
                 cancel,
+                leases,
                 &ready,
                 mode,
                 runtime_limits,
@@ -144,7 +148,8 @@ fn open_probe_with_policy(
             )?;
             process = Some(handle);
             Ok(worker)
-        })?;
+        },
+    )?;
     Ok((decoder, ready, process.ok_or(UNAVAILABLE)?))
 }
 fn assert_loopback_positive_control(listener: &TcpListener, port: u16) {
@@ -193,15 +198,19 @@ fn boundary_contract_appcontainer_denies_user_file_loopback_and_child_process() 
                 watchdog_token.cancel();
             }
         });
-        let opened =
-            VideoDecoder::open_with(&mut fixture(), &limits, &token, |snapshot, cap, cancel| {
+        let opened = VideoDecoder::open_with(
+            &mut fixture(),
+            &limits,
+            &token,
+            |snapshot, cap, cancel, leases| {
                 let (worker, process_handle, denied) =
-                    Worker::launch_access_probe(snapshot, cap, cancel, &sentinel.0, port)?;
+                    Worker::launch_access_probe(snapshot, cap, cancel, leases, &sentinel.0, port)?;
                 probe_worker = Some(worker);
                 process = Some(process_handle);
                 observed = Some(denied);
                 Err(UNAVAILABLE)
-            });
+            },
+        );
         let _ = finished_tx.send(());
         opened
     });
@@ -230,13 +239,23 @@ fn wait(handle: &OwnedHandle, milliseconds: u32) -> u32 {
 }
 
 fn assert_reaped(process: &OwnedHandle, limits: &VideoDecodeLimits) {
-    assert_eq!(
-        wait(process, 0),
-        WAIT_OBJECT_0,
-        "worker not reaped before returning"
-    );
+    let deadline = Instant::now() + Duration::from_millis(u64::from(TIMEOUT_MS));
+    loop {
+        if limits.decode.resources.active_decodes() == 0 {
+            assert_eq!(
+                wait(process, 0),
+                WAIT_OBJECT_0,
+                "lease released before the worker exited"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "worker did not release its leases"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
     assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
-    assert_eq!(limits.decode.resources.active_decodes(), 0);
 }
 
 #[test]
@@ -288,15 +307,7 @@ fn boundary_contract_startup_deadline_reaps_worker_and_releases_lease() {
         result,
         Err(Error::BudgetExceeded(BudgetKind::WorkerStartupTime))
     ));
-    assert_eq!(
-        wait(
-            process.as_ref().expect("worker was not spawned"),
-            TIMEOUT_MS
-        ),
-        WAIT_OBJECT_0
-    );
-    assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
-    assert_eq!(limits.decode.resources.active_decodes(), 0);
+    assert_reaped(process.as_ref().expect("worker was not spawned"), &limits);
 }
 
 #[test]

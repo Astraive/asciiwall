@@ -21,20 +21,22 @@
 //! handle; no media path or URL is passed to the worker. This is an unverified OS restriction,
 //! not a sandbox proof, installer policy, or platform support claim. The job does not bound
 //! physical memory residency of DLL code, and pagefile-backed bytes may reach disk. A Windows
-//! job enforces a 20-second per-process user CPU limit; one-shot timer-queue callbacks request
+//! job enforces a 20-second per-process user CPU limit; one-shot timer callbacks request
 //! job termination after 10 seconds of startup through the initialization acknowledgement, or
 //! 60 seconds of worker lifetime. Timer callbacks
 //! are subject to scheduling delays and exclude system sleep; they are not hard kernel wall-clock
 //! guarantees. Synchronous process creation and caller `ReadSeek` operations cannot be preempted;
 //! snapshot reads are size-bounded and polled for cancellation before and after each call.
-//! Resource leases remain held until the owner observes failure or is dropped and reaps the worker.
+//! On failure or drop, deferred cleanup retains resource leases until the worker has exited.
 //! Work units meter admitted bytes, packets, and coded pixels, not CPU instructions.
 //! Only unspecified, BT.601-family, and BT.709 matrix descriptions are admitted; source
 //! range is preserved as metadata and normalized to full-range RGB. Untagged primaries
 //! and transfer are assumed sRGB, unspecified matrix/range assume limited-range BT.601;
 //! other tagged primaries/transfer are rejected, not tone-mapped.
 
+mod channel;
 mod input;
+mod lifecycle;
 mod native;
 mod process;
 mod windows_sandbox;
@@ -160,7 +162,6 @@ struct Session {
     packet_offset: usize,
     phase: Phase,
     seek_target: Option<i64>,
-    _permit: DecodePermit,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -185,11 +186,7 @@ impl VideoDecoder {
         input: &mut dyn ReadSeek,
         limits: &VideoDecodeLimits,
         cancel: &CancellationToken,
-        launch: impl FnOnce(
-            &process::Snapshot,
-            usize,
-            &CancellationToken,
-        ) -> Result<process::Worker, Error>,
+        launch: impl FnOnce(&process::Snapshot, usize, &CancellationToken, lifecycle::Leases) -> Result<process::Worker, Error>,
     ) -> Result<Self, Error> {
         check_cancel(cancel)?;
         let decode = &limits.decode;
@@ -207,7 +204,7 @@ impl VideoDecoder {
         let mut work_left = decode.budget.max_work_units();
         let inspected = IvpInput::snapshot(input, limits, &mut work_left, cancel)?;
         let metadata = inspected.metadata;
-        let native = Native::open(inspected, limits, cancel, launch)?;
+        let native = Native::open(inspected, limits, cancel, permit, launch)?;
         cancel.commit_if_not_cancelled(|| Self {
             metadata,
             state: Ok(Session {
@@ -219,7 +216,6 @@ impl VideoDecoder {
                 packet_offset: input::FILE_HEADER,
                 phase: Phase::Reading,
                 seek_target: None,
-                _permit: permit,
             }),
         })
     }
@@ -269,9 +265,7 @@ impl VideoDecoder {
     ) -> Result<T, Error> {
         let session = self.state.as_mut().map_err(|err| *err)?;
         let result = check_cancel(cancel).and_then(|()| operation(session));
-        let result = cancel
-            .commit_if_not_cancelled(|| result)
-            .and_then(|value| value);
+        let result = cancel.commit_if_not_cancelled(|| result).and_then(|value| value);
         if let Err(err) = result {
             self.state = Err(err);
             return Err(err);
@@ -299,18 +293,12 @@ impl Session {
             match self.native.receive(cancel)? {
                 ReadResult::Frame(metadata) => {
                     self.frames_left = self.frames_left.checked_sub(1).ok_or(WORK_LIMIT)?;
-                    if self
-                        .seek_target
-                        .is_some_and(|target| metadata.pts.is_none_or(|pts| pts < target))
-                    {
+                    if self.seek_target.is_some_and(|target| metadata.pts.is_none_or(|pts| pts < target)) {
                         // The next receive releases this frame before obtaining another one.
                         continue;
                     }
                     self.seek_target = None;
-                    return self
-                        .native
-                        .copy_frame(metadata, &self.limits.decode, &mut self.work_left, cancel)
-                        .map(Some);
+                    return self.native.copy_frame(metadata, &self.limits.decode, &mut self.work_left, cancel).map(Some);
                 }
                 ReadResult::Eof if self.phase == Phase::Draining => {
                     self.phase = Phase::Eof;

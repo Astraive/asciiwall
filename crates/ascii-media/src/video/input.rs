@@ -1,4 +1,4 @@
-use std::io::{ErrorKind, SeekFrom};
+use std::{io::{ErrorKind, SeekFrom}, sync::Arc};
 
 use ascii_core::{BudgetKind, CancellationToken, Error, RasterOrientation, UnsupportedReason};
 
@@ -18,7 +18,7 @@ const UNSUPPORTED: Error = Error::Unsupported(UnsupportedReason::UnsupportedForm
 pub(super) struct IvpInput {
     pub(super) snapshot: Snapshot,
     pub(super) metadata: VideoStreamMetadata,
-    _permit: MemoryPermit,
+    pub(super) permit: Arc<MemoryPermit>,
 }
 
 #[derive(Clone, Copy)]
@@ -67,7 +67,7 @@ impl IvpInput {
         let mut snapshot = Self {
             snapshot: building.publish()?,
             metadata,
-            _permit: permit,
+            permit: Arc::new(permit),
         };
         let first = snapshot.record(FILE_HEADER)?.ok_or(INVALID_DATA)?;
         snapshot.metadata.first_packet_pts = first.pts;

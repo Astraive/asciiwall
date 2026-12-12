@@ -3,12 +3,19 @@ use ascii_core::{
     PixelChannels, TransferFunction, UnsupportedReason,
 };
 
-use crate::{DecodeLimits, DecodedFrame, decoded_frame::DecodedFrameData, resources::MemoryPermit};
+use std::sync::Arc;
+
+use crate::{
+    DecodeLimits, DecodedFrame,
+    decoded_frame::DecodedFrameData,
+    resources::{DecodePermit, MemoryPermit},
+};
 
 use super::{
     INVALID_DATA, RASTER_LIMIT, VideoColorMatrix, VideoColorRange, VideoDecodeLimits,
     VideoFrameMetadata, VideoSourceColor, VideoStreamMetadata, charge, check_cancel,
     input::{IvpInput, Record, output_bytes, pixel_count, zeroed},
+    lifecycle::Leases,
     process::{CONTROL_BYTES, MIN_WORKER_BYTES, Snapshot, UNAVAILABLE, Worker, page_bytes},
 };
 
@@ -23,7 +30,6 @@ pub(super) const META_LEN: usize = 20;
 pub(super) struct Native {
     worker: Worker,
     input: IvpInput,
-    _worker_permit: MemoryPermit,
 }
 
 pub(super) enum ReadResult {
@@ -37,13 +43,23 @@ impl Native {
         input: IvpInput,
         limits: &VideoDecodeLimits,
         cancel: &CancellationToken,
-        launch: impl FnOnce(&Snapshot, usize, &CancellationToken) -> Result<Worker, Error>,
+        decode_permit: DecodePermit,
+        launch: impl FnOnce(&Snapshot, usize, &CancellationToken, Leases) -> Result<Worker, Error>,
     ) -> Result<Self, Error> {
         check_cancel(cancel)?;
         let cap = worker_bytes(limits)?;
         let permit = limits.decode.resources.try_reserve_memory(cap)?;
         let memory_limit = usize::try_from(cap - CONTROL_BYTES).map_err(|_| Error::SizeOverflow)?;
-        let mut worker = launch(&input.snapshot, memory_limit, cancel)?;
+        let mut worker = launch(
+            &input.snapshot,
+            memory_limit,
+            cancel,
+            Leases {
+                _snapshot: Arc::clone(&input.permit),
+                _memory: permit,
+                _decode: decode_permit,
+            },
+        )?;
         let mut init = [0; INIT_LEN];
         init[..4].copy_from_slice(b"AV01");
         init[4..8].copy_from_slice(&limits.decode.max_width.to_le_bytes());
@@ -51,11 +67,7 @@ impl Native {
         worker.request(&init, cancel)?;
         expect_ok(&mut worker, cancel)?;
         worker.finish_startup()?;
-        Ok(Self {
-            worker,
-            input,
-            _worker_permit: permit,
-        })
+        Ok(Self { worker, input })
     }
 
     pub(super) fn record(&self, start: usize) -> Result<Option<Record>, Error> {

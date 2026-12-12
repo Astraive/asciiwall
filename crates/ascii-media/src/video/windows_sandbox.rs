@@ -1,22 +1,14 @@
-use std::{
-    mem::{size_of, zeroed},
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    ptr,
-};
+use std::{ffi::c_void, mem::size_of, ptr};
 
 use ascii_core::Error;
 use windows_sys::Win32::{
-    Foundation::{GENERIC_READ, GENERIC_WRITE},
+    Foundation::LocalFree,
     Security::{
-        ACL, ACL_REVISION, AddAccessAllowedAce, FreeSid, GetLengthSid, GetTokenInformation,
-        InitializeAcl, InitializeSecurityDescriptor, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
-        SECURITY_DESCRIPTOR, SetSecurityDescriptorDacl, TokenLogonSid, TOKEN_GROUPS, TOKEN_QUERY,
+        Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        FreeSid, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
+        Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName},
     },
-    Security::Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName},
-    System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
-#[cfg(any(test, feature = "worker-diagnostics"))]
-use windows_sys::Win32::Foundation::GetLastError;
 
 use super::process::UNAVAILABLE;
 #[cfg(any(test, feature = "worker-diagnostics"))]
@@ -84,10 +76,6 @@ impl AppContainer {
             Reserved: 0,
         }
     }
-
-    pub(super) fn pipe_security(&self) -> Result<PipeSecurity, Error> {
-        PipeSecurity::new(self.sid)
-    }
 }
 
 impl Drop for AppContainer {
@@ -98,157 +86,38 @@ impl Drop for AppContainer {
     }
 }
 
-pub(super) struct PipeSecurity {
-    descriptor: SECURITY_DESCRIPTOR,
-    acl: Vec<usize>,
-}
+pub(super) struct ObjectSecurity(*mut c_void);
 
-impl PipeSecurity {
-    fn new(app_container_sid: PSID) -> Result<Self, Error> {
-        let mut token_handle: windows_sys::Win32::Foundation::HANDLE = ptr::null_mut();
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token_handle) } == 0 {
-            #[cfg(any(test, feature = "worker-diagnostics"))]
-            diagnostic("pipe.open_parent_token", "win32", unsafe { GetLastError() });
-            return Err(UNAVAILABLE);
-        }
-        if token_handle.is_null() {
-            #[cfg(any(test, feature = "worker-diagnostics"))]
-            diagnostic("pipe.open_parent_token", "result", 0);
-            return Err(UNAVAILABLE);
-        }
-        // SAFETY: OpenProcessToken returned a new owned token handle.
-        let token = unsafe { OwnedHandle::from_raw_handle(token_handle) };
-        let mut token_information = [0usize; 128];
-        let information_bytes = (token_information.len() * size_of::<usize>()) as u32;
-        let mut returned_bytes = 0;
+impl ObjectSecurity {
+    pub(super) fn new() -> Result<Self, Error> {
+        // A retained creation handle provides the creator's authority. Give no ordinary
+        // same-user opener VM, thread-control, duplicate or ACL-changing rights. An
+        // OWNER RIGHTS ACE suppresses implicit owner WRITE_DAC; leaving it out would let
+        // another process running as the same owner reopen the object and rewrite its DACL.
+        let sddl: Vec<_> = "D:P(A;;GA;;;SY)(A;;RC;;;OW)".encode_utf16().chain([0]).collect();
+        let mut descriptor = ptr::null_mut();
         if unsafe {
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenLogonSid,
-                token_information.as_mut_ptr().cast(),
-                information_bytes,
-                &mut returned_bytes,
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(), SECURITY_DESCRIPTOR_REVISION, &mut descriptor, ptr::null_mut(),
             )
-        } == 0
-        {
-            #[cfg(any(test, feature = "worker-diagnostics"))]
-            diagnostic("pipe.get_logon_sid", "win32", unsafe { GetLastError() });
+        } == 0 || descriptor.is_null() {
             return Err(UNAVAILABLE);
         }
-        if returned_bytes > information_bytes {
-            #[cfg(any(test, feature = "worker-diagnostics"))]
-            diagnostic("pipe.get_logon_sid", "required_length", returned_bytes);
-            return Err(UNAVAILABLE);
-        }
-        let groups = token_information.as_ptr().cast::<TOKEN_GROUPS>();
-        if unsafe { (*groups).GroupCount } != 1 {
-            #[cfg(any(test, feature = "worker-diagnostics"))]
-            diagnostic("pipe.get_logon_sid", "group_count", unsafe { (*groups).GroupCount });
-            return Err(UNAVAILABLE);
-        }
-        let logon_sid = unsafe { (*groups).Groups[0].Sid };
-        let logon_sid_length = unsafe { GetLengthSid(logon_sid) };
-        let app_container_sid_length = unsafe { GetLengthSid(app_container_sid) };
-        if logon_sid.is_null() || logon_sid_length == 0 || app_container_sid_length == 0 {
-            #[cfg(any(test, feature = "worker-diagnostics"))]
-            diagnostic("pipe.sid_length", "result", 0);
-            return Err(UNAVAILABLE);
-        }
-
-        let ace_header = size_of::<windows_sys::Win32::Security::ACCESS_ALLOWED_ACE>()
-            .checked_sub(size_of::<u32>())
-            .ok_or(Error::SizeOverflow)?;
-        let logon_ace_bytes = ace_header
-            .checked_add(usize::try_from(logon_sid_length).map_err(|_| Error::SizeOverflow)?)
-            .ok_or(Error::SizeOverflow)?;
-        let package_ace_bytes = ace_header
-            .checked_add(usize::try_from(app_container_sid_length).map_err(|_| Error::SizeOverflow)?)
-            .ok_or(Error::SizeOverflow)?;
-        let acl_bytes = size_of::<ACL>()
-            .checked_add(logon_ace_bytes)
-            .and_then(|size| size.checked_add(package_ace_bytes))
-            .ok_or(Error::SizeOverflow)?;
-        if acl_bytes > u16::MAX as usize {
-            return Err(Error::SizeOverflow);
-        }
-        let words = acl_bytes.div_ceil(size_of::<usize>());
-        let mut acl = Vec::new();
-        acl.try_reserve_exact(words).map_err(|_| Error::AllocationFailed)?;
-        acl.resize(words, 0);
-        let acl_ptr = acl.as_mut_ptr().cast::<ACL>();
-
-        // The broker pipe needs both the AppContainer package SID and its base logon SID
-        // for the Windows access check. Other logon-session clients are rejected by the
-        // parent-side pipe-client PID check before any handles or media data are sent.
-        if unsafe { InitializeAcl(acl_ptr, acl_bytes as u32, ACL_REVISION) } == 0 {
-            #[cfg(any(test, feature = "worker-diagnostics"))]
-            diagnostic("pipe.initialize_acl", "win32", unsafe { GetLastError() });
-            return Err(UNAVAILABLE);
-        }
-        if unsafe {
-            AddAccessAllowedAce(
-                acl_ptr,
-                ACL_REVISION,
-                GENERIC_READ | GENERIC_WRITE,
-                logon_sid,
-            )
-        } == 0
-        {
-            #[cfg(any(test, feature = "worker-diagnostics"))]
-            diagnostic("pipe.add_logon_ace", "win32", unsafe { GetLastError() });
-            return Err(UNAVAILABLE);
-        }
-        if unsafe {
-            AddAccessAllowedAce(
-                acl_ptr,
-                ACL_REVISION,
-                GENERIC_READ | GENERIC_WRITE,
-                app_container_sid,
-            )
-        } == 0
-        {
-            #[cfg(any(test, feature = "worker-diagnostics"))]
-            diagnostic("pipe.add_package_ace", "win32", unsafe { GetLastError() });
-            return Err(UNAVAILABLE);
-        }
-
-        // SAFETY: descriptor and ACL are writable and remain owned by this object until
-        // CreateNamedPipeW has copied the security descriptor.
-        let mut descriptor: SECURITY_DESCRIPTOR = unsafe { zeroed() };
-        if unsafe {
-            InitializeSecurityDescriptor(
-                (&mut descriptor as *mut SECURITY_DESCRIPTOR).cast(),
-                SECURITY_DESCRIPTOR_REVISION,
-            )
-        } == 0
-        {
-            #[cfg(any(test, feature = "worker-diagnostics"))]
-            diagnostic("pipe.initialize_security_descriptor", "win32", unsafe { GetLastError() });
-            return Err(UNAVAILABLE);
-        }
-        if unsafe {
-            SetSecurityDescriptorDacl(
-                (&mut descriptor as *mut SECURITY_DESCRIPTOR).cast(),
-                1,
-                acl_ptr,
-                0,
-            )
-        } == 0
-        {
-            #[cfg(any(test, feature = "worker-diagnostics"))]
-            diagnostic("pipe.set_security_descriptor_dacl", "win32", unsafe { GetLastError() });
-            return Err(UNAVAILABLE);
-        }
-        Ok(Self { descriptor, acl })
+        Ok(Self(descriptor))
     }
 
-    pub(super) fn attributes(&mut self) -> SECURITY_ATTRIBUTES {
-        // Keep both backing allocations in `self` through the CreateNamedPipeW call.
-        let _ = &self.acl;
+    pub(super) fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: (&mut self.descriptor as *mut SECURITY_DESCRIPTOR).cast(),
+            lpSecurityDescriptor: self.0,
             bInheritHandle: 0,
         }
+    }
+}
+
+impl Drop for ObjectSecurity {
+    fn drop(&mut self) {
+        // SAFETY: the descriptor is allocated by the SDDL conversion API.
+        unsafe { LocalFree(self.0) };
     }
 }

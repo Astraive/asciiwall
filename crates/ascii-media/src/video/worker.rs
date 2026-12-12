@@ -37,13 +37,12 @@ use ffmpeg_sys_next as av;
 use super::{
     INVALID_DATA, RASTER_LIMIT, VideoCodec, VideoColorMatrix, VideoColorRange, VideoFrameMetadata,
     VideoSourceColor, VideoStreamMetadata,
+    channel::{BOOTSTRAP_BYTES, CANDIDATES, Channel, Locations},
     input::{FILE_HEADER, Record, header_metadata, pixel_count, record},
     native::{COPY, END_INPUT, INIT_LEN, RECEIVE, REWIND, SEND, encode_error, encode_metadata},
     process::{
-        PipeConnectFailure, Snapshot, UNAVAILABLE, WORKER_EXIT_ARGUMENTS,
-        WORKER_EXIT_CONNECT_INTERNAL, WORKER_EXIT_CONNECT_PEER, WORKER_EXIT_CONNECT_PIPE,
-        WORKER_EXIT_SERVER_PID_QUERY, WORKER_EXIT_SESSION, WORKER_EXIT_SNAPSHOT,
-        WORKER_EXIT_STATUS_MASK, connect_to_parent_with_status, receive_snapshot,
+        Snapshot, UNAVAILABLE, WORKER_EXIT_ARGUMENTS, WORKER_EXIT_CHANNEL, WORKER_EXIT_SESSION,
+        WORKER_EXIT_SNAPSHOT, receive_snapshot, validate_worker_job,
     },
 };
 
@@ -67,67 +66,56 @@ pub unsafe fn run_worker() -> i32 {
         std::thread::sleep(Duration::from_secs(3));
         return 0;
     }
-    #[cfg(feature = "worker-boundary-probe")]
-    if std::env::args_os()
-        .skip(1)
-        .eq([std::ffi::OsString::from("--worker-test-early-exit")])
-    {
-        return 0;
-    }
-    let Some((nonce, parent, mode)) = launch_args() else {
+    let Some((challenge, locations, mode)) = launch_args() else {
         return startup_failure(WORKER_EXIT_ARGUMENTS);
     };
     #[cfg(not(feature = "worker-boundary-probe"))]
     let _ = mode;
     #[cfg(feature = "worker-boundary-probe")]
+    if mode == LaunchMode::EarlyExit {
+        return 0;
+    }
+    #[cfg(feature = "worker-boundary-probe")]
     if mode == LaunchMode::StallConnect {
         // Only this test-owned worker is blocked; the parent's startup timer terminates it.
-        unsafe { WaitForSingleObject(GetCurrentProcess(), u32::MAX) };
+        unsafe { WaitForSingleObject(GetCurrentProcess(), 60_000) };
         return startup_failure(WORKER_EXIT_SESSION);
     }
-    let pipe = match connect_to_parent_with_status(nonce, parent) {
-        Ok(pipe) => pipe,
-        Err(PipeConnectFailure::Win32(code)) => {
-            return startup_failure(WORKER_EXIT_CONNECT_PIPE | (code & WORKER_EXIT_STATUS_MASK));
-        }
-        Err(PipeConnectFailure::ServerPidQuery(code)) => {
-            return startup_failure(
-                WORKER_EXIT_SERVER_PID_QUERY | (code & WORKER_EXIT_STATUS_MASK),
-            );
-        }
-        Err(PipeConnectFailure::PeerPidMismatch) => {
-            return startup_failure(WORKER_EXIT_CONNECT_PEER);
-        }
-        Err(PipeConnectFailure::InvalidHandle) => {
-            return startup_failure(WORKER_EXIT_CONNECT_INTERNAL);
-        }
+    let Ok(Channel { mut rx, mut tx }) = Channel::child(&locations, challenge) else {
+        return startup_failure(WORKER_EXIT_CHANNEL);
     };
-    // SAFETY: the caller establishes the launcher trust contract and this pipe was
-    // checked against its reported PID before accepting a section handle.
-    let snapshot = match unsafe { receive_snapshot(&pipe) } {
+    if validate_worker_job().is_err() {
+        return startup_failure(WORKER_EXIT_CHANNEL);
+    }
+    if tx.write_all(&challenge.to_le_bytes()).is_err() {
+        return startup_failure(WORKER_EXIT_CHANNEL);
+    }
+    // SAFETY: the caller is the trusted launcher. The private channel's handles were
+    // installed by that launcher before the worker ran; there is no public accept endpoint.
+    let snapshot = match unsafe { receive_snapshot(&mut rx) } {
         Ok(snapshot) => snapshot,
         Err(error) => {
-            let _ = (&pipe).write_all(&[encode_error(error)]);
+            let _ = tx.write_all(&[encode_error(error)]);
             return startup_failure(WORKER_EXIT_SNAPSHOT);
         }
     };
     #[cfg(feature = "worker-boundary-probe")]
     if mode == LaunchMode::BoundaryProbe {
-        let result = run_boundary_access_probe(&pipe);
+        let result = run_boundary_access_probe(&mut rx);
         match result {
             Ok(result) => {
-                let _ = (&pipe).write_all(&result);
+                let _ = tx.write_all(&result);
                 return 0;
             }
             Err(error) => {
-                let _ = (&pipe).write_all(&[encode_error(error)]);
+                let _ = tx.write_all(&[encode_error(error)]);
                 return startup_failure(WORKER_EXIT_SESSION);
             }
         }
     }
     #[cfg(feature = "worker-boundary-probe")]
     let probe = if matches!(mode, LaunchMode::LifecycleProbe | LaunchMode::StallInit) {
-        let (ready, cap) = match receive_probe(&pipe) {
+        let (ready, cap) = match receive_probe(&mut rx) {
             Ok(value) => value,
             Err(_) => return startup_failure(WORKER_EXIT_SESSION),
         };
@@ -135,7 +123,7 @@ pub unsafe fn run_worker() -> i32 {
             // Prove the worker mapped its snapshot and reached the pre-INIT stall.
             unsafe {
                 if SetEvent(ready.as_raw_handle()) != 0 {
-                    WaitForSingleObject(GetCurrentProcess(), u32::MAX);
+                    WaitForSingleObject(GetCurrentProcess(), 60_000);
                 }
             }
             return startup_failure(WORKER_EXIT_SESSION);
@@ -146,12 +134,12 @@ pub unsafe fn run_worker() -> i32 {
     };
     if let Err(error) = run_session(
         snapshot,
-        &pipe,
-        &pipe,
+        &mut rx,
+        &mut tx,
         #[cfg(feature = "worker-boundary-probe")]
         probe,
     ) {
-        let _ = (&pipe).write_all(&[encode_error(error)]);
+        let _ = tx.write_all(&[encode_error(error)]);
         return startup_failure(WORKER_EXIT_SESSION);
     }
     0
@@ -168,12 +156,23 @@ enum LaunchMode {
     StallConnect,
     #[cfg(feature = "worker-boundary-probe")]
     StallInit,
+    #[cfg(feature = "worker-boundary-probe")]
+    EarlyExit,
 }
 
-fn launch_args() -> Option<(u128, u32, LaunchMode)> {
+fn launch_args() -> Option<(u128, Locations, LaunchMode)> {
     let mut args = std::env::args_os().skip(1);
-    let nonce = u128::from_str_radix(args.next()?.to_str()?, 16).ok()?;
-    let parent = args.next()?.to_str()?.parse().ok()?;
+    let challenge = u128::from_str_radix(args.next()?.to_str()?, 16).ok()?;
+    if args.next()?.to_str()?.parse::<usize>().ok()? != BOOTSTRAP_BYTES {
+        return None;
+    }
+    let mut locations = [0; CANDIDATES];
+    for address in &mut locations {
+        *address = usize::from_str_radix(args.next()?.to_str()?, 16).ok()?;
+        if *address == 0 {
+            return None;
+        }
+    }
     let mode = match args.next() {
         None => LaunchMode::Decoder,
         #[cfg(feature = "worker-boundary-probe")]
@@ -184,9 +183,13 @@ fn launch_args() -> Option<(u128, u32, LaunchMode)> {
         Some(arg) if arg == "--lifecycle-stall-connect" => LaunchMode::StallConnect,
         #[cfg(feature = "worker-boundary-probe")]
         Some(arg) if arg == "--lifecycle-stall-init" => LaunchMode::StallInit,
+        #[cfg(feature = "worker-boundary-probe")]
+        Some(arg) if arg == "--worker-test-early-exit" => LaunchMode::EarlyExit,
         _ => return None,
     };
-    args.next().is_none().then_some((nonce, parent, mode))
+    args.next()
+        .is_none()
+        .then_some((challenge, locations, mode))
 }
 
 #[cfg(feature = "worker-boundary-probe")]
