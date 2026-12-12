@@ -1182,3 +1182,200 @@ fn oversized_registered_string_is_rejected_without_publishing_snapshot() {
     assert_eq!(changes, original_changes);
     assert_eq!(fs::read(path).unwrap().as_slice(), &original[..]);
 }
+
+#[test]
+fn playback_loop_bounds_validate_requested_and_effective_values() {
+    let registry = Registry::new(ascii_config::playback_scene::descriptors()).unwrap();
+    let start = key("playback.loop-start-ms");
+    let end = key("playback.loop-end-ms");
+    let layers = |start_value, end_value| {
+        let mut layers = SettingLayers::default();
+        layers.set(SettingSource::Package, start.clone(), SettingValue::Integer(start_value));
+        layers.set(SettingSource::Package, end.clone(), SettingValue::Integer(end_value));
+        layers
+    };
+    let violation = |result| {
+        assert!(matches!(
+            result,
+            Err(ResolveError::SemanticViolation { key, related: Some(related) })
+                if key == end && related == start
+        ));
+    };
+
+    for end_value in [100, 99] {
+        violation(resolve_settings(&registry, &layers(100, end_value), &Constraints::default()));
+    }
+    for end_value in [0, 101] {
+        let resolved = resolve_settings(&registry, &layers(100, end_value), &Constraints::default())
+            .expect("natural end or a later explicit end is valid");
+        let value = resolved.get(&end).unwrap();
+        assert_eq!(value.requested(), &SettingValue::Integer(end_value));
+        assert_eq!(value.effective(), &SettingValue::Integer(end_value));
+        assert_eq!(value.source(), Some(SettingSource::Package));
+    }
+
+    let mut constraints = Constraints::default();
+    constraints.set(
+        end.clone(),
+        EffectiveConstraint::Unavailable {
+            fallback: SettingValue::Integer(101),
+            reason: ConstraintReason::ResourceLimit,
+        },
+    );
+    // A valid fallback cannot make an invalid request acceptable.
+    violation(resolve_settings(&registry, &layers(100, 100), &constraints));
+
+    for fallback in [100, 99] {
+        constraints.set(
+            end.clone(),
+            EffectiveConstraint::Unavailable {
+                fallback: SettingValue::Integer(fallback),
+                reason: ConstraintReason::ResourceLimit,
+            },
+        );
+        violation(resolve_settings(&registry, &layers(100, 101), &constraints));
+    }
+    constraints.set(
+        end.clone(),
+        EffectiveConstraint::Unavailable {
+            fallback: SettingValue::Integer(0),
+            reason: ConstraintReason::ResourceLimit,
+        },
+    );
+    let resolved = resolve_settings(&registry, &layers(100, 101), &constraints).unwrap();
+    let value = resolved.get(&end).unwrap();
+    assert_eq!(value.requested(), &SettingValue::Integer(101));
+    assert_eq!(value.effective(), &SettingValue::Integer(0));
+    assert_eq!(value.source(), Some(SettingSource::Package));
+    assert_eq!(value.constraint_reason(), Some(ConstraintReason::ResourceLimit));
+}
+
+// These v1 documents are synthetic migration inputs, not historical defaults.
+#[test]
+fn cfg006_synthetic_migration_reopen_reset_and_package_provenance() {
+    let cases = [
+        ("playback.fps", "30", SettingValue::Integer(30), "60", SettingValue::Integer(60)),
+        ("playback.speed", "1.0", number(1.0), "1.5", number(1.5)),
+        ("playback.loop", "true", SettingValue::Boolean(true), "false", SettingValue::Boolean(false)),
+        ("playback.loop-start-ms", "0", SettingValue::Integer(0), "100", SettingValue::Integer(100)),
+        ("playback.loop-end-ms", "0", SettingValue::Integer(0), "100", SettingValue::Integer(100)),
+        ("playback.resume", "\"continue\"", SettingValue::text("continue"), "\"restart\"", SettingValue::text("restart")),
+        ("playback.loop-transition-ms", "0", SettingValue::Integer(0), "100", SettingValue::Integer(100)),
+        ("scene.seed", "1", SettingValue::Integer(1), "42", SettingValue::Integer(42)),
+        ("scene.time-scale", "1.0", number(1.0), "0.0", number(0.0)),
+        ("scene.max-particles", "2000", SettingValue::Integer(2_000), "500", SettingValue::Integer(500)),
+        ("scene.simulation-hz", "60", SettingValue::Integer(60), "30", SettingValue::Integer(30)),
+        ("scene.background-motion", "true", SettingValue::Boolean(true), "false", SettingValue::Boolean(false)),
+    ];
+    let registry = Arc::new(Registry::new(ascii_config::playback_scene::descriptors()).unwrap());
+    for (name, default_toml, default, alternate_toml, alternate) in cases {
+        for (literal, expected) in [(None, &default), (Some(default_toml), &default), (Some(alternate_toml), &alternate)] {
+            let directory = TestDirectory::new();
+            let path = directory.config();
+            let entry = literal.map(|value| format!("\"{name}\" = {value}\n")).unwrap_or_default();
+            let old = format!("# Synthetic pre-release data; not deployed history.\nschema_version = 1\nrevision = 4\n[settings]\n{entry}");
+            fs::write(&path, old.as_bytes()).unwrap();
+            let controller = SettingsController::open(&path, registry.clone()).unwrap();
+            assert_eq!(controller.status().unwrap(), ControllerStatus::Ready, "{name}");
+            let migrated = controller.snapshot().unwrap();
+            assert_eq!(migrated.revision(), 5, "{name}");
+            assert_eq!(fs::read(path.with_file_name("settings.toml.bak")).unwrap(), old.as_bytes());
+            assert_eq!(migrated.overrides().get(&key(name)), literal.map(|_| expected), "{name}");
+            let setting = migrated.effective().get_str(name).unwrap();
+            assert_eq!(setting.requested(), expected, "{name}");
+            assert_eq!(setting.effective(), expected, "{name}");
+            assert_eq!(setting.source(), literal.map(|_| SettingSource::Assignment), "{name}");
+            drop(controller);
+            let controller = SettingsController::open(&path, registry.clone()).unwrap();
+            assert_eq!(controller.snapshot().unwrap().as_ref(), migrated.as_ref(), "{name}");
+
+            // Combine the persisted assignment with a package suggestion using
+            // the real resolver; the controller itself does not ingest packages.
+            let mut layers = SettingLayers::default();
+            layers.set(SettingSource::Package, key(name), alternate.clone());
+            if let Some(value) = migrated.overrides().get(&key(name)) {
+                layers.set(SettingSource::Assignment, key(name), value.clone());
+            }
+            let resolved = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+            let setting = resolved.get_str(name).unwrap();
+            assert_eq!(setting.requested(), if literal.is_some() { expected } else { &alternate }, "{name}");
+            assert_eq!(setting.source(), Some(if literal.is_some() { SettingSource::Assignment } else { SettingSource::Package }), "{name}");
+
+            let reset = controller.apply_batch(5, &[(key(name), SettingChange::Reset)]).unwrap();
+            assert!(!reset.overrides().contains_key(&key(name)), "{name}");
+            assert_eq!(reset.effective().get_str(name).unwrap().requested(), &default, "{name}");
+            drop(controller);
+            let reopened = SettingsController::open(&path, registry.clone()).unwrap().snapshot().unwrap();
+            assert_eq!(reopened.as_ref(), reset.as_ref(), "{name}");
+            let mut package_only = SettingLayers::default();
+            package_only.set(SettingSource::Package, key(name), alternate.clone());
+            let resolved = resolve_settings(&registry, &package_only, &Constraints::default()).unwrap();
+            assert_eq!(resolved.get_str(name).unwrap().requested(), &alternate, "{name}");
+            assert_eq!(resolved.get_str(name).unwrap().source(), Some(SettingSource::Package), "{name}");
+        }
+    }
+}
+
+#[test]
+fn cfg006_loop_batches_rollback_and_stale_writes_leave_disk_and_snapshot_unchanged() {
+    let directory = TestDirectory::new();
+    let path = directory.config();
+    let registry = Arc::new(Registry::new(ascii_config::playback_scene::descriptors()).unwrap());
+    let controller = SettingsController::open(&path, registry.clone()).unwrap();
+    let initial = controller.apply_batch(0, &[
+        (key("playback.loop-start-ms"), SettingChange::Set(SettingValue::Integer(100))),
+        (key("playback.loop-end-ms"), SettingChange::Set(SettingValue::Integer(200))),
+    ]).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    for end in [99, 100] {
+        assert!(matches!(
+            controller.apply_batch(1, &[
+                (key("playback.fps"), SettingChange::Set(SettingValue::Integer(60))),
+                (key("playback.loop-end-ms"), SettingChange::Set(SettingValue::Integer(end))),
+            ]),
+            Err(ConfigError::Resolution(ResolveError::SemanticViolation { .. }))
+        ));
+        assert_eq!(controller.snapshot().unwrap().as_ref(), initial.as_ref());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    assert!(matches!(
+        controller.apply_batch(0, &[(key("playback.loop-end-ms"), SettingChange::Set(SettingValue::Integer(0)))]),
+        Err(ConfigError::Conflict { expected: 0, current: 1 })
+    ));
+    assert_eq!(controller.snapshot().unwrap().as_ref(), initial.as_ref());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let natural = controller.apply_batch(1, &[
+        (key("playback.loop-start-ms"), SettingChange::Set(SettingValue::Integer(86_400_000))),
+        (key("playback.loop-end-ms"), SettingChange::Set(SettingValue::Integer(0))),
+    ]).unwrap();
+    assert_eq!(natural.effective().get_str("playback.loop-end-ms").unwrap().requested(), &SettingValue::Integer(0));
+    drop(controller);
+    assert_eq!(SettingsController::open(&path, registry).unwrap().snapshot().unwrap().as_ref(), natural.as_ref());
+}
+
+#[test]
+fn cfg006_nonfinite_toml_is_read_only_and_preserved() {
+    let registry = Arc::new(Registry::new(ascii_config::playback_scene::descriptors()).unwrap());
+    for name in ["playback.speed", "scene.time-scale"] {
+        for literal in ["nan", "inf", "-inf"] {
+            let directory = TestDirectory::new();
+            let path = directory.config();
+            let original = format!("schema_version = 2\nrevision = 7\n[settings]\n\"{name}\" = {literal}\n");
+            fs::write(&path, original.as_bytes()).unwrap();
+            let controller = SettingsController::open(&path, registry.clone()).unwrap();
+            assert!(matches!(
+                controller.status().unwrap(),
+                ControllerStatus::ReadOnlyUnclassifiableDocument(
+                    ConfigError::Document(DocumentError::NonFiniteNumber)
+                )
+            ), "{name}={literal}");
+            let snapshot = controller.snapshot().unwrap();
+            assert_eq!(snapshot.revision(), 0);
+            assert!(matches!(
+                controller.apply_batch(snapshot.revision(), &[(key("playback.fps"), SettingChange::Set(SettingValue::Integer(60)))]),
+                Err(ConfigError::ReadOnlyUnclassifiableDocument)
+            ));
+            assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+        }
+    }
+}

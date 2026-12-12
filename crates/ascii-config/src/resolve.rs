@@ -358,7 +358,9 @@ fn validate_semantics(
                     });
                 }
             }
-            SemanticValidator::LessThan(other) | SemanticValidator::GreaterThan(other) => {
+            SemanticValidator::LessThan(other)
+            | SemanticValidator::GreaterThan(other)
+            | SemanticValidator::GreaterThanOrZero(other) => {
                 let Some(other_value) = values.get(other) else {
                     return Err(ResolveError::SemanticViolation {
                         key: descriptor.key.clone(),
@@ -382,6 +384,11 @@ fn validate_semantics(
                         SettingValue::Integer(right),
                     ) => left > right,
                     (
+                        SemanticValidator::GreaterThanOrZero(_),
+                        SettingValue::Integer(left),
+                        SettingValue::Integer(right),
+                    ) => *left == 0 || left > right,
+                    (
                         SemanticValidator::LessThan(_),
                         SettingValue::Number(left),
                         SettingValue::Number(right),
@@ -391,6 +398,11 @@ fn validate_semantics(
                         SettingValue::Number(left),
                         SettingValue::Number(right),
                     ) => left > right,
+                    (
+                        SemanticValidator::GreaterThanOrZero(_),
+                        SettingValue::Number(left),
+                        SettingValue::Number(right),
+                    ) => *left == 0.0 || left > right,
                     _ => false,
                 };
                 if !valid {
