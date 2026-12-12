@@ -785,9 +785,12 @@ impl<A> AssignmentController<A> {
 #[cfg(test)]
 mod dispatch_tests {
     use super::*;
-    use std::sync::{
-        Barrier,
-        atomic::{AtomicUsize, Ordering},
+    use std::{
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            mpsc::sync_channel,
+        },
+        time::Duration,
     };
 
     struct Prepared(Arc<AtomicUsize>);
@@ -864,26 +867,42 @@ mod dispatch_tests {
                     &mut host,
                 )
                 .unwrap();
-            let reached = Arc::new(Barrier::new(2));
-            let resume = Arc::new(Barrier::new(2));
-            let worker_reached = Arc::clone(&reached);
-            let worker_resume = Arc::clone(&resume);
+            let timeout = Duration::from_secs(10);
+            let (reached_tx, reached_rx) = sync_channel(1);
+            let (resume_tx, resume_rx) = sync_channel(1);
+            let (result_tx, result_rx) = sync_channel(1);
             let mut worker_host = host.clone();
             let worker = std::thread::spawn(move || {
                 let pause = || {
-                    worker_reached.wait();
-                    worker_resume.wait();
+                    reached_tx.send(()).expect("test coordinator disconnected");
+                    resume_rx
+                        .recv_timeout(timeout)
+                        .expect("dispatch was not resumed");
                 };
-                if cancel_before_start {
+                let result = if cancel_before_start {
                     job.try_execute_with(&mut worker_host, pause, || {})
                 } else {
                     job.try_execute_with(&mut worker_host, || {}, pause)
-                }
+                };
+                assert!(result_tx.send(result).is_ok());
             });
-            reached.wait();
-            controller.begin_stop(StopKind::Forced);
-            resume.wait();
-            let result = worker.join().unwrap();
+            reached_rx
+                .recv_timeout(timeout)
+                .expect("worker did not reach the dispatch boundary");
+            let (stop_tx, stop_rx) = sync_channel(1);
+            let stopper = std::thread::spawn(move || {
+                controller.begin_stop(StopKind::Forced);
+                assert!(stop_tx.send(controller).is_ok());
+            });
+            let mut controller = stop_rx
+                .recv_timeout(timeout)
+                .expect("cancellation did not complete while dispatch was paused");
+            stopper.join().expect("stop worker panicked");
+            resume_tx.send(()).expect("dispatch worker disconnected");
+            let result = result_rx
+                .recv_timeout(timeout)
+                .expect("dispatch worker did not finish");
+            worker.join().expect("dispatch worker panicked");
             if cancel_before_start {
                 assert!(matches!(result, Err(PreparationDispatchError::Cancelled)));
                 assert_eq!(host.calls.load(Ordering::SeqCst), 0);

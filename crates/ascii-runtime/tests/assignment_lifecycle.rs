@@ -1,6 +1,10 @@
-use std::sync::{
-    Arc, Barrier,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{Receiver, SyncSender, sync_channel},
+    },
+    time::Duration,
 };
 
 use ascii_core::{AssignmentId, CancellationToken, Generation};
@@ -72,8 +76,8 @@ struct Host {
     validate_count: usize,
     attach_count: usize,
     switch_count: usize,
-    prepare_started: Option<Arc<Barrier>>,
-    prepare_release: Option<Arc<Barrier>>,
+    prepare_started: Option<SyncSender<()>>,
+    prepare_release: Option<Receiver<()>>,
     cancellation_seen: Option<Arc<AtomicBool>>,
 }
 
@@ -98,8 +102,10 @@ impl AssignmentHost for Host {
         cancellation: &CancellationToken,
     ) -> Result<Prepared, ReasonCode> {
         if let (Some(started), Some(release)) = (&self.prepare_started, &self.prepare_release) {
-            started.wait();
-            release.wait();
+            started.send(()).expect("test coordinator disconnected");
+            release
+                .recv_timeout(Duration::from_secs(10))
+                .expect("preparation was not resumed");
             if let Some(seen) = &self.cancellation_seen {
                 seen.store(cancellation.is_cancelled(), Ordering::SeqCst);
             }
@@ -255,20 +261,36 @@ fn newest_request_waits_for_cancelled_worker_and_resource_release() {
     let mut controller = AssignmentController::<Active>::new();
     let mut host = Host::default();
     install_initial(&mut controller, &mut host);
-    let started = Arc::new(Barrier::new(2));
-    let release = Arc::new(Barrier::new(2));
+    let timeout = Duration::from_secs(10);
+    let (started_tx, started_rx) = sync_channel(1);
+    let (release_tx, release_rx) = sync_channel(1);
+    let (completion_tx, completion_rx) = sync_channel(1);
     let seen = Arc::new(AtomicBool::new(false));
     let mut worker_host = Host {
         drops: host.drops.clone(),
-        prepare_started: Some(started.clone()),
-        prepare_release: Some(release.clone()),
+        prepare_started: Some(started_tx),
+        prepare_release: Some(release_rx),
         cancellation_seen: Some(seen.clone()),
         ..Host::default()
     };
     let old = controller.request(input(2), &mut host).unwrap();
-    let worker = std::thread::spawn(move || old.execute(&mut worker_host));
-    started.wait();
-    let middle = controller.request(input(3), &mut host).unwrap();
+    let worker = std::thread::spawn(move || {
+        let completion = old.execute(&mut worker_host);
+        assert!(completion_tx.send(completion).is_ok());
+    });
+    started_rx
+        .recv_timeout(timeout)
+        .expect("worker did not start preparation");
+    let (request_tx, request_rx) = sync_channel(1);
+    let requester = std::thread::spawn(move || {
+        let middle = controller.request(input(3), &mut host);
+        assert!(request_tx.send((controller, host, middle)).is_ok());
+    });
+    let (mut controller, mut host, middle) = request_rx
+        .recv_timeout(timeout)
+        .expect("superseding request did not finish");
+    requester.join().expect("requester panicked");
+    let middle = middle.unwrap();
     let middle = match middle.try_execute(&mut host) {
         Err(PreparationDispatchError::Busy(job)) => job,
         _ => panic!("worker must retain the only preparation slot"),
@@ -282,8 +304,11 @@ fn newest_request_waits_for_cancelled_worker_and_resource_release() {
         Err(PreparationDispatchError::Busy(job)) => job,
         _ => panic!("newest must wait for cancelled worker cleanup"),
     };
-    release.wait();
-    let stale = worker.join().unwrap();
+    release_tx.send(()).expect("preparation worker disconnected");
+    let stale = completion_rx
+        .recv_timeout(timeout)
+        .expect("preparation worker did not finish");
+    worker.join().expect("preparation worker panicked");
     assert!(seen.load(Ordering::SeqCst));
     let newest = match newest.try_execute(&mut host) {
         Err(PreparationDispatchError::Busy(job)) => job,
