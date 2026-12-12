@@ -1352,3 +1352,30 @@ fn cfg006_loop_batches_rollback_and_stale_writes_leave_disk_and_snapshot_unchang
     drop(controller);
     assert_eq!(SettingsController::open(&path, registry).unwrap().snapshot().unwrap().as_ref(), natural.as_ref());
 }
+
+#[test]
+fn cfg006_nonfinite_toml_is_read_only_and_preserved() {
+    let registry = Arc::new(Registry::new(ascii_config::playback_scene::descriptors()).unwrap());
+    for name in ["playback.speed", "scene.time-scale"] {
+        for literal in ["nan", "inf", "-inf"] {
+            let directory = TestDirectory::new();
+            let path = directory.config();
+            let original = format!("schema_version = 2\nrevision = 7\n[settings]\n\"{name}\" = {literal}\n");
+            fs::write(&path, original.as_bytes()).unwrap();
+            let controller = SettingsController::open(&path, registry.clone()).unwrap();
+            assert!(matches!(
+                controller.status().unwrap(),
+                ControllerStatus::ReadOnlyUnclassifiableDocument(
+                    ConfigError::Document(DocumentError::NonFiniteNumber)
+                )
+            ), "{name}={literal}");
+            let snapshot = controller.snapshot().unwrap();
+            assert_eq!(snapshot.revision(), 0);
+            assert!(matches!(
+                controller.apply_batch(snapshot.revision(), &[(key("playback.fps"), SettingChange::Set(SettingValue::Integer(60)))]),
+                Err(ConfigError::ReadOnlyUnclassifiableDocument)
+            ));
+            assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+        }
+    }
+}
