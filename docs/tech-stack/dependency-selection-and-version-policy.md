@@ -34,7 +34,7 @@ The Windows reference build uses the upstream FFmpeg 9.1 release archive as its 
 
 The worker depends directly on `ffmpeg-sys-next = 9.1.1` with default features disabled and only `avformat` enabled (`avcodec` is selected by that feature; `avutil` is baseline). It deliberately does not ship the higher-level `ffmpeg-next` wrapper: direct FFI is confined to the worker so it can control NULL-URL/custom-AVIO operation, deny secondary opens, check native layouts/ownership, and keep synchronous callback lifetimes explicit rather than use wrapper surfaces implicated by frame-setter, invalid-UTF-8 dictionary, and mutable-aliasing reports (#154, #157, #158).
 
-The native target is x64 MSVC toolset directory `14.44.35207`, compiler binary version `19.44.35228.0`, and Windows SDK `10.0.26100.0`. `build.ps1` verifies the toolset environment, compiler file version, and a successful bounded compile probe in the private build root; it records both version identities. The build uses isolated caller-provided build/install roots and an isolated MSYS2 `bash`/`make`/`cygpath` root; it does not install FFmpeg globally. `tools/ffmpeg/provision-llvm.ps1` provisions bindgen's `libclang.dll` and resource headers from the official LLVM 20.1.8 release tarball after SHA-256 verification (`f229769f11d6a6edc8ada599c0cda964b7dee6ab1a08c6cf9dd7f513e85b107f`); `LLVM.dll` is not present in that pinned archive. Pinned MSVC `dumpbin` verifies `libclang.dll` imports exactly `ADVAPI32.dll`, `KERNEL32.dll`, `NTDLL.dll`, `OLE32.dll`, `OLEAUT32.dll`, `SHELL32.dll`, and `VERSION.dll`; the provisioner confirms these resolve from Windows' system directory and records the closure. The shared strict parser does not discard unrecognized dependency-line characters; `tools/ffmpeg/test-dumpbin-imports.ps1` includes unexpected-name, malformed-entry, and empty-section cases. Set `LIBCLANG_PATH` to that private root's `bin` directory for Cargo builds.
+The native target is x64 MSVC toolset directory `14.44.35207`, compiler binary version `19.44.35228.0`, and Windows SDK `10.0.26100.0`. `build.ps1` verifies the toolset environment, compiler file version, and a successful bounded compile probe in the private build root; it records both version identities. The build uses isolated caller-provided build/install roots and an isolated MSYS2 `bash`/`make`/`cygpath` root; it does not install FFmpeg globally. `tools/ffmpeg/provision-llvm.ps1` provisions the matching `clang.exe`, `libclang.dll`, and resource headers for bindgen from the official LLVM 20.1.8 release tarball after SHA-256 verification (`f229769f11d6a6edc8ada599c0cda964b7dee6ab1a08c6cf9dd7f513e85b107f`). Pinned MSVC `dumpbin` verifies their native dependencies before staging. Set both `CLANG_PATH` and `LIBCLANG_PATH`: bindgen uses the driver to discover system include paths independently of the library, and otherwise may pick an unrelated compiler from `PATH`. The recipe pins the target and resource directory, clears ambient Clang include-path variables, and restricts `INCLUDE` to the selected MSVC and Windows SDK headers.
 
 The reviewed FFmpeg component profile is dynamic LGPL-only x64: `libavutil`, `libavcodec`, and `libavformat`; IVF demuxer; VP8 and VP9 decoders; VP9 parser and `vp9_superframe_split` bitstream filter required by the VP9 decoder dependency closure. No other demuxers, protocols, encoders, muxers, hardware accelerators, devices, filters, `swscale`, `swresample`, or assembly are enabled; all FFmpeg threading backends are disabled. The exact configure arguments and SHA-256 hashes of headers/import libraries/runtime DLLs are recorded by the build script in `ffmpeg-provenance.json`. MOV is unsupported.
 
@@ -45,6 +45,28 @@ FFmpeg build and LLVM provisioning require PowerShell 7 or later (`pwsh`), not W
  ```powershell
  pwsh -File tools/ffmpeg/provision-llvm.ps1 -Root D:\ffmpeg-tools\llvm-20.1.8 -Msys2Root D:\ffmpeg-tools\msys64
  $env:LIBCLANG_PATH = 'D:\ffmpeg-tools\llvm-20.1.8\bin'
+ $env:CLANG_PATH = 'D:\ffmpeg-tools\llvm-20.1.8\bin\clang.exe'
+ if (-not (Test-Path -LiteralPath $env:CLANG_PATH -PathType Leaf) -or
+     -not (Test-Path -LiteralPath (Join-Path $env:LIBCLANG_PATH 'libclang.dll') -PathType Leaf) -or
+     -not (Test-Path -LiteralPath 'D:\ffmpeg-tools\llvm-20.1.8\lib\clang\20\include' -PathType Container)) {
+     throw 'Pinned LLVM driver, library, or resource headers are missing.'
+ }
+ foreach ($name in @('CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'OBJC_INCLUDE_PATH')) {
+     Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+ }
+ if ($env:VCToolsVersion -ne '14.44.35207' -or $env:WindowsSDKVersion.TrimEnd('\') -ne '10.0.26100.0') {
+     throw 'Select MSVC 14.44.35207 and Windows SDK 10.0.26100.0 first.'
+ }
+ $sdkInclude = Join-Path $env:WindowsSdkDir 'Include\10.0.26100.0'
+ $includeDirs = @((Join-Path $env:VCToolsInstallDir 'include'), (Join-Path $sdkInclude 'ucrt'),
+     (Join-Path $sdkInclude 'shared'), (Join-Path $sdkInclude 'um'))
+ foreach ($directory in $includeDirs) {
+     if (-not (Test-Path -LiteralPath $directory -PathType Container)) { throw "Missing MSVC/SDK include directory: $directory" }
+ }
+ $env:INCLUDE = $includeDirs -join ';'
+ $bindgenArgs = '--target=x86_64-pc-windows-msvc -resource-dir=D:/ffmpeg-tools/llvm-20.1.8/lib/clang/20'
+ Set-Item 'Env:BINDGEN_EXTRA_CLANG_ARGS_x86_64-pc-windows-msvc' $bindgenArgs
+ Set-Item 'Env:BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc' $bindgenArgs
  pwsh -File tools/ffmpeg/build.ps1 -BuildRoot D:\ffmpeg-build\9.1 -InstallRoot D:\ffmpeg-stage\9.1 -Msys2Root D:\ffmpeg-tools\msys64
  $env:FFMPEG_DIR = 'D:\ffmpeg-stage\9.1'
  $env:CARGO_TARGET_DIR = 'D:\ffmpeg-target'

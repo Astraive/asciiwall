@@ -49,9 +49,10 @@ if ($archiveHash -ne $archiveSha256) { throw "Cached LLVM archive SHA-256 mismat
  }
  $dumpbin = Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\dumpbin.exe'
  if (-not (Test-Path -LiteralPath $dumpbin -PathType Leaf)) { throw "Missing pinned MSVC import inspector: $dumpbin" }
- # Bindgen needs libclang and its bundled compiler resource headers, not the
- # executable toolchain, so extract only these reviewed members from the pinned tar.
+ # Bindgen discovers both libclang and a clang driver for system include paths.
+ # Extract both from the same verified release, along with its resource headers.
  $patterns = @(
+     'clang+llvm-20.1.8-x86_64-pc-windows-msvc/bin/clang.exe',
      'clang+llvm-20.1.8-x86_64-pc-windows-msvc/bin/libclang.dll',
      'clang+llvm-20.1.8-x86_64-pc-windows-msvc/lib/clang/20/include'
  )
@@ -69,19 +70,23 @@ if ($archiveHash -ne $archiveSha256) { throw "Cached LLVM archive SHA-256 mismat
      $extractArguments = @('-xJf', $archiveUnix, '-C', $stagingUnix, '--strip-components=1', '--no-same-owner', '--no-same-permissions') + $patterns
      & $tar @extractArguments
      if ($LASTEXITCODE -ne 0) { throw "Pinned LLVM resource extraction failed ($LASTEXITCODE); the verified archive was preserved." }
-     foreach ($relativePath in @('bin\libclang.dll', 'lib\clang\20\include')) {
+     foreach ($relativePath in @('bin\clang.exe', 'bin\libclang.dll', 'lib\clang\20\include')) {
          if (-not (Test-Path -LiteralPath (Join-Path $stagingRoot $relativePath))) { throw "Missing extracted pinned LLVM resource: $relativePath" }
      }
-     $libclangFile = Join-Path $stagingRoot 'bin\libclang.dll'
-     $dumpbinOutput = & $dumpbin '/DEPENDENTS' $libclangFile 2>&1
-     if ($LASTEXITCODE -ne 0) { throw "Pinned dumpbin could not inspect libclang.dll imports ($LASTEXITCODE)." }
-     $libclangDependencies = @(Get-DumpbinDependencies -OutputLines $dumpbinOutput)
      $expectedSystemDependencies = @('advapi32.dll', 'kernel32.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll', 'shell32.dll', 'version.dll')
-     Assert-DumpbinAllowedImports -Actual $libclangDependencies -Allowed $expectedSystemDependencies
-     foreach ($dependency in $libclangDependencies) {
-         if (-not (Test-Path -LiteralPath (Join-Path ([Environment]::SystemDirectory) $dependency) -PathType Leaf)) {
-             throw "libclang.dll imports an unavailable Windows system DLL: $dependency"
+     $binaryDependencies = [ordered]@{}
+     foreach ($binary in @('libclang.dll', 'clang.exe')) {
+         $binaryFile = Join-Path $stagingRoot "bin\$binary"
+         $dumpbinOutput = & $dumpbin '/DEPENDENTS' $binaryFile 2>&1
+         if ($LASTEXITCODE -ne 0) { throw "Pinned dumpbin could not inspect $binary imports ($LASTEXITCODE)." }
+         $dependencies = @(Get-DumpbinDependencies -OutputLines $dumpbinOutput)
+         Assert-DumpbinAllowedImports -Actual $dependencies -Allowed $expectedSystemDependencies
+         foreach ($dependency in $dependencies) {
+             if (-not (Test-Path -LiteralPath (Join-Path ([Environment]::SystemDirectory) $dependency) -PathType Leaf)) {
+                 throw "$binary imports an unavailable Windows system DLL: $dependency"
+             }
          }
+         $binaryDependencies[$binary] = $dependencies
      }
      foreach ($entry in Get-ChildItem -LiteralPath $stagingRoot -Force) {
          Move-Item -LiteralPath $entry.FullName -Destination $rootPath
@@ -99,15 +104,16 @@ $manifest = [ordered]@{
     url = $archiveUrl
     archiveSha256 = $archiveHash
     archiveBytes = (Get-Item -LiteralPath $archive).Length
-    use = 'libclang for bindgen only; FFmpeg is compiled with the pinned MSVC toolchain.'
+    use = 'Pinned clang driver and libclang for bindgen; FFmpeg is compiled with the pinned MSVC toolchain.'
     libclangPath = $libclang
+    clangPath = (Join-Path $rootPath 'bin\clang.exe')
     dependencyInspector = $dumpbin
-    libclangWindowsDependencies = $libclangDependencies
+    windowsDependencies = $binaryDependencies
     files = @($files | ForEach-Object {
         [ordered]@{ path = [IO.Path]::GetRelativePath($rootPath, $_.FullName).Replace('\', '/'); bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
     })
 }
 $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $rootPath 'llvm-provenance.json') -Encoding utf8
 Write-Output "Pinned LLVM 20.1.8 bindgen resources: $rootPath"
-Write-Output "Set LIBCLANG_PATH=$(Join-Path $rootPath 'bin') for Cargo/bindgen."
+Write-Output "Set LIBCLANG_PATH=$(Join-Path $rootPath 'bin') and CLANG_PATH=$(Join-Path $rootPath 'bin\clang.exe') for Cargo/bindgen."
 Write-Output "Verified archive SHA-256: $archiveHash; compressed archive bytes: $((Get-Item -LiteralPath $archive).Length)"
