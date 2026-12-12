@@ -2140,19 +2140,16 @@ fn inspect_webp_container_with_poller(
         }
         match &header[..4] {
             b"VP8X" => {
-                if !first_chunk
-                    || saw_vp8x
-                    || data.len() != 10
-                    || data[0] & 0xc1 != 0
-                    || data[1..4] != [0; 3]
-                {
+                if !first_chunk || saw_vp8x || data.len() != 10 {
                     return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
                 }
                 saw_vp8x = true;
-                canvas = Some((
-                    u32::from_le_bytes([data[4], data[5], data[6], 0]) + 1,
-                    u32::from_le_bytes([data[7], data[8], data[9], 0]) + 1,
-                ));
+                let width = u32::from_le_bytes([data[4], data[5], data[6], 0]) + 1;
+                let height = u32::from_le_bytes([data[7], data[8], data[9], 0]) + 1;
+                if u64::from(width) * u64::from(height) > u64::from(u32::MAX) {
+                    return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+                }
+                canvas = Some((width, height));
                 info.animated = data[0] & 0x02 != 0;
             }
             b"ANIM" => {
@@ -2165,10 +2162,7 @@ fn inspect_webp_container_with_poller(
                 let Some(canvas) = canvas else {
                     return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
                 };
-                if !saw_anim
-                    || !valid_webp_frame_data(data, canvas, poll_cancel)?
-                    || data[15] & 0xfc != 0
-                {
+                if !saw_anim || !valid_webp_frame_data(data, canvas, poll_cancel)? {
                     return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
                 }
                 saw_frame = true;

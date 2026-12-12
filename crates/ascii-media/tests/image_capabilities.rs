@@ -361,11 +361,13 @@ fn animated_lossy_alpha_frame_is_classified_as_animated() {
 }
 
 #[test]
-fn reserved_animation_frame_flags_are_malformed() {
-    assert!(matches!(
-        decode(&animated_lossy_alpha_fixture(0x04)),
-        Err(Error::Malformed(MalformedReason::InvalidEncodedData))
-    ));
+fn reserved_animation_frame_flags_are_ignored() {
+    for bit in [0x04, 0x08, 0x10, 0x20, 0x40, 0x80] {
+        assert!(matches!(
+            decode(&animated_lossy_alpha_fixture(bit)),
+            Err(Error::Unsupported(UnsupportedReason::AnimatedImage))
+        ));
+    }
 }
 
 #[test]
@@ -391,14 +393,14 @@ fn animated_webp_frame_geometry_must_fit_canvas_and_match_bitstream() {
 }
 
 #[test]
-fn extended_webp_reserved_header_bits_are_malformed() {
+fn extended_webp_reserved_header_bits_are_ignored() {
     let fixture = animated_lossy_alpha_fixture(0);
     for (offset, value) in [(0, 0x80), (0, 0x40), (0, 0x01), (1, 1), (2, 1), (3, 1)] {
         let mut invalid = fixture.clone();
         invalid[20 + offset] |= value;
         assert!(matches!(
             decode(&invalid),
-            Err(Error::Malformed(MalformedReason::InvalidEncodedData))
+            Err(Error::Unsupported(UnsupportedReason::AnimatedImage))
         ));
     }
     let lossy = bytes_from_hex(WEBP_LOSSY_RGB_HEX);
@@ -406,7 +408,29 @@ fn extended_webp_reserved_header_bits_are_malformed() {
     for (offset, value) in [(0, 0x80), (0, 0x40), (0, 0x01), (1, 1), (2, 1), (3, 1)] {
         let mut invalid = canvas;
         invalid[offset] |= value;
-        assert_malformed_webp_chunks(&[(b"VP8X", &invalid), (b"VP8 ", &lossy[20..])]);
+        assert!(matches!(
+            decode(&webp_with_chunks(&[(b"VP8X", &invalid), (b"VP8 ", &lossy[20..])])),
+            Err(Error::Unsupported(UnsupportedReason::StillWebp))
+        ));
+    }
+}
+
+#[test]
+fn animated_webp_canvas_pixel_product_is_bounded_by_format() {
+    for (width, height, valid) in [
+        (65_535_u32, 65_537_u32, true), // Exactly u32::MAX pixels.
+        (65_536, 65_536, false),
+        (16_777_216, 16_777_216, false),
+    ] {
+        let mut input = animated_lossy_alpha_fixture(0);
+        input[24..27].copy_from_slice(&(width - 1).to_le_bytes()[..3]);
+        input[27..30].copy_from_slice(&(height - 1).to_le_bytes()[..3]);
+        let result = decode(&input);
+        if valid {
+            assert!(matches!(result, Err(Error::Unsupported(UnsupportedReason::AnimatedImage))));
+        } else {
+            assert!(matches!(result, Err(Error::Malformed(MalformedReason::InvalidEncodedData))));
+        }
     }
 }
 

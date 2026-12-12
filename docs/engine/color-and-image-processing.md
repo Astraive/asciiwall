@@ -125,9 +125,10 @@ caller `Read` and checks cancellation between completed calls; a blocked underly
 be interrupted. Codec compressed-input reads use a 128-byte buffer; JPEG marker/entropy FF-fill
 loops poll at 8 KiB offsets. WebP container scans poll between chunk headers. Pixel normalization
 polls at each row boundary and after each 128 pixels within a row.
-WebP classification rejects reserved VP8X header bits, animation frames outside the canvas,
-and frame dimensions inconsistent with their nested image headers. These checks do not validate
-compressed pixels or establish a safe WebP decoder.
+WebP classification ignores reserved VP8X and ANMF bits, and rejects canvases exceeding the
+format's pixel-count limit, animation frames outside the canvas, and frame dimensions
+inconsistent with their nested image headers. These checks do not validate compressed pixels
+or establish a safe WebP decoder.
 These checks bound work intervals but
 are not CPU or I/O preemption: codec work may continue until its next poll, and a caller's
 in-progress `Read` cannot be interrupted until that call returns. Malformed input, cancellation,
