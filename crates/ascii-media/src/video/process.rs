@@ -1323,7 +1323,7 @@ pub(super) fn raw(handle: &OwnedHandle) -> HANDLE {
 
 #[cfg(all(test, feature = "worker-boundary-probe"))]
 mod tests {
-    use std::{cell::RefCell, sync::Arc, thread, time::Duration};
+    use std::{cell::RefCell, thread, time::Duration};
 
     use windows_sys::Win32::{
         Foundation::{
@@ -1392,6 +1392,7 @@ mod tests {
                 assert!(slot.is_none());
                 *slot = Some(hook);
             });
+            Self
         }
     }
 
@@ -1405,7 +1406,7 @@ mod tests {
         process: OwnedHandle,
         job: (usize, OwnedHandle),
         process_slot: usize,
-        snapshot: Arc<Snapshot>,
+        snapshot: (usize, OwnedHandle),
         // Pair each exact controller-side handle-table slot with a retained duplicate.
         mailboxes: [(usize, OwnedHandle); 6],
         child_handles: [usize; 6],
@@ -1457,7 +1458,7 @@ mod tests {
                     "observer inherited a private mailbox"
                 );
             }
-            assert!(!observer.inherited(raw(&self.snapshot.mapping), &self.snapshot.mapping));
+            assert!(!observer.inherited(self.snapshot.0 as HANDLE, &self.snapshot.1));
             assert!(!observer.inherited(self.job.0 as HANDLE, &self.job.1));
             assert!(!observer.inherited(self.process_slot as HANDLE, &self.process));
             assert_eq!(
@@ -1513,7 +1514,10 @@ mod tests {
     fn boundary_contract_worker_bootstrap_never_inherits_through_concurrent_launch() {
         let exe = std::env::current_exe().unwrap();
         let worker_exe = exe.parent().unwrap().join(WORKER_EXE);
-        let snapshot = Arc::new(snapshot());
+        let snapshot = snapshot();
+        assert_non_inheritable(&snapshot.mapping);
+        let snapshot_slot = raw(&snapshot.mapping) as usize;
+        let snapshot_handle = duplicate(&snapshot.mapping, 0, DUPLICATE_SAME_ACCESS).unwrap();
         let app_container = AppContainer::create().unwrap();
         let launch = WorkerRuntimeLimits::default();
         let deadline = Instant::now() + launch.startup;
@@ -1544,7 +1548,6 @@ mod tests {
                 let _ = report.try_send(outcome);
             }
         });
-        let worker_snapshot = Arc::clone(&snapshot);
         let hook = HandoffRegistration::install(Box::new(
             move |process, channel, job, child_handles, worker_deadline| {
                 let deadline = deadline.min(worker_deadline);
@@ -1564,7 +1567,6 @@ mod tests {
                             duplicate(handle, 0, DUPLICATE_SAME_ACCESS)?,
                         ));
                     }
-                    assert_non_inheritable(&worker_snapshot.mapping);
                     assert_non_inheritable(process);
                     assert_non_inheritable(job);
                     observe
@@ -1573,7 +1575,7 @@ mod tests {
                                 process: audit_process,
                                 process_slot: raw(process) as usize,
                                 job: (raw(job) as usize, audit_job),
-                                snapshot: worker_snapshot,
+                                snapshot: (snapshot_slot, snapshot_handle),
                                 mailboxes: mailboxes.try_into().map_err(|_| UNAVAILABLE)?,
                                 child_handles,
                                 observer_job: observer_job_for_hook,
