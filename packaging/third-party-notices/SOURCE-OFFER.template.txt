@@ -1,0 +1,17 @@
+Source offer for FFmpeg {{FFMPEG_VERSION}} shipped with {{PRODUCT}} {{PRODUCT_VERSION}} ({{ARCHITECTURE}})
+
+The FFmpeg libraries in this distribution are licensed under LGPL-2.1-or-later.
+The corresponding source is the unmodified upstream archive:
+
+  {{ARCHIVE_URL}}
+  SHA-256 {{ARCHIVE_SHA256}}
+  signed by {{SIGNER_FINGERPRINT}}
+
+The configure options used for this build are listed in ffmpeg-provenance.json.
+For at least three years from the date of this release you may also request a
+copy of that source, and of any change we made to it, from:
+
+  {{CONTACT}}
+
+Fill every {{...}} field before shipping. A file that still contains "{{" is
+rejected by scripts/license_ledger.py verify-artifact.

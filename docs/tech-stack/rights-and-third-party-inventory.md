@@ -105,4 +105,4 @@ Unresolved items from this document at the snapshot date:
 - Application licence choice (section 1) and the manifest/licence-file mismatch.
 - Patent/codec clearance (section 5).
 - macOS and Linux native dependency inventory (section 5).
-- Per-artifact SBOM and third-party notices generation (`REL-002`).
+- Per-artifact SBOM and notices: ledger, generator and verifier landed (`docs/delivery/license-review.md`); built-candidate comparison and counsel review pending.

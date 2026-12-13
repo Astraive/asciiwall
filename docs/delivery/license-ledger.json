@@ -1,0 +1,4347 @@
+{
+  "schema_version": 1,
+  "ticket": "REL-002",
+  "source": {
+    "git_revision": "172e08096d0df26580ff2239a02f16aafafea98f",
+    "cargo_lock_sha256": "4b5d87ec7544eb63c9f9342c496065917fd0cff7d5d9afa269a3c24d431816c9",
+    "target": "x86_64-pc-windows-msvc",
+    "features": "all-features",
+    "note": "git_revision is informational; `check` compares Cargo.lock hash and content, not the revision"
+  },
+  "legal_status": "Provenance record only. Not legal advice; patent, jurisdiction and contested-licence questions are pending independent compliance review.",
+  "rust_crates": [
+    {
+      "name": "adler2",
+      "version": "2.0.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "0BSD OR MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ahash",
+      "version": "0.8.12",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "getrandom",
+        "runtime-rng",
+        "serde",
+        "std"
+      ]
+    },
+    {
+      "name": "aho-corasick",
+      "version": "1.1.5",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unlicense OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "perf-literal",
+        "std"
+      ]
+    },
+    {
+      "name": "allocator-api2",
+      "version": "0.2.21",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc"
+      ]
+    },
+    {
+      "name": "anstream",
+      "version": "0.6.21",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "auto",
+        "default",
+        "wincon"
+      ]
+    },
+    {
+      "name": "anstyle",
+      "version": "1.0.15",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "anstyle-parse",
+      "version": "0.2.7",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "utf8"
+      ]
+    },
+    {
+      "name": "anstyle-query",
+      "version": "1.1.6",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "anstyle-wincon",
+      "version": "3.0.12",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "arrayvec",
+      "version": "0.7.8",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "ascii-config",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ascii-convert",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ascii-core",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": null,
+      "policy": "ok",
+      "obligations": [
+        "workspace crate; governed by repository LICENSE"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ascii-ipc",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": null,
+      "policy": "ok",
+      "obligations": [
+        "workspace crate; governed by repository LICENSE"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ascii-library",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ascii-media",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "clip-zstd",
+        "video-ffmpeg",
+        "worker-boundary-probe",
+        "worker-diagnostics"
+      ]
+    },
+    {
+      "name": "ascii-package",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ascii-platform",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ascii-render",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ascii-runtime",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": null,
+      "policy": "ok",
+      "obligations": [
+        "workspace crate; governed by repository LICENSE"
+      ],
+      "enabled_features": [
+        "catalog"
+      ]
+    },
+    {
+      "name": "ascii-scene",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "asciiwall-cli",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "asciiwall-windows",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ash",
+      "version": "0.37.3+1.3.251",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "debug",
+        "default",
+        "libloading",
+        "loaded"
+      ]
+    },
+    {
+      "name": "autocfg",
+      "version": "1.5.1",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "base64",
+      "version": "0.22.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "base64ct",
+      "version": "1.8.3",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc"
+      ]
+    },
+    {
+      "name": "bindgen",
+      "version": "0.73.2",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "BSD-3-Clause",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "runtime"
+      ]
+    },
+    {
+      "name": "bit-set",
+      "version": "0.5.3",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT/Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "bit-set",
+      "version": "0.8.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "std"
+      ]
+    },
+    {
+      "name": "bit-vec",
+      "version": "0.6.3",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT/Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "bit-vec",
+      "version": "0.8.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "std"
+      ]
+    },
+    {
+      "name": "bitflags",
+      "version": "2.13.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "std"
+      ]
+    },
+    {
+      "name": "block-buffer",
+      "version": "0.10.4",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "borrow-or-share",
+      "version": "0.2.4",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT-0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "default"
+      ]
+    },
+    {
+      "name": "bytecount",
+      "version": "0.6.9",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0/MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "runtime-dispatch-simd"
+      ]
+    },
+    {
+      "name": "bytemuck",
+      "version": "1.25.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "align_offset",
+        "extern_crate_alloc",
+        "min_const_generics"
+      ]
+    },
+    {
+      "name": "byteorder-lite",
+      "version": "0.1.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unlicense OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "cc",
+      "version": "1.11.2",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "cexpr",
+      "version": "0.6.0",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0/MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "cfg-if",
+      "version": "1.0.5",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "cfg_aliases",
+      "version": "0.1.1",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "clang-sys",
+      "version": "1.9.1",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "clang_10_0",
+        "clang_11_0",
+        "clang_3_5",
+        "clang_3_6",
+        "clang_3_7",
+        "clang_3_8",
+        "clang_3_9",
+        "clang_4_0",
+        "clang_5_0",
+        "clang_6_0",
+        "clang_7_0",
+        "clang_8_0",
+        "clang_9_0",
+        "libloading",
+        "runtime"
+      ]
+    },
+    {
+      "name": "clap",
+      "version": "4.5.50",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "color",
+        "default",
+        "derive",
+        "error-context",
+        "help",
+        "std",
+        "suggestions",
+        "usage"
+      ]
+    },
+    {
+      "name": "clap_builder",
+      "version": "4.5.50",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "color",
+        "error-context",
+        "help",
+        "std",
+        "suggestions",
+        "usage"
+      ]
+    },
+    {
+      "name": "clap_derive",
+      "version": "4.5.49",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default"
+      ]
+    },
+    {
+      "name": "clap_lex",
+      "version": "0.7.7",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "codespan-reporting",
+      "version": "0.11.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "colorchoice",
+      "version": "1.0.6",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "com",
+      "version": "0.6.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "default",
+        "production",
+        "std"
+      ]
+    },
+    {
+      "name": "com_macros",
+      "version": "0.6.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "com_macros_support",
+      "version": "0.6.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "const-oid",
+      "version": "0.9.6",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "cpufeatures",
+      "version": "0.2.17",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "crc32fast",
+      "version": "1.5.5",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "crypto-common",
+      "version": "0.1.7",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "std"
+      ]
+    },
+    {
+      "name": "ctrlc",
+      "version": "3.5.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT/Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "curve25519-dalek",
+      "version": "4.1.3",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "BSD-3-Clause",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "digest",
+        "precomputed-tables",
+        "zeroize"
+      ]
+    },
+    {
+      "name": "curve25519-dalek-derive",
+      "version": "0.1.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT/Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "d3d12",
+      "version": "0.19.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "libloading"
+      ]
+    },
+    {
+      "name": "der",
+      "version": "0.7.10",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "oid",
+        "std",
+        "zeroize"
+      ]
+    },
+    {
+      "name": "digest",
+      "version": "0.10.7",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "block-buffer",
+        "core-api",
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "displaydoc",
+      "version": "0.2.7",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "dunce",
+      "version": "1.0.5",
+      "scope": "dev-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ed25519",
+      "version": "2.2.3",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "std"
+      ]
+    },
+    {
+      "name": "ed25519-dalek",
+      "version": "2.2.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "BSD-3-Clause",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "default",
+        "fast",
+        "rand_core",
+        "std",
+        "zeroize"
+      ]
+    },
+    {
+      "name": "email_address",
+      "version": "0.2.10",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "default",
+        "serde",
+        "serde_support",
+        "std"
+      ]
+    },
+    {
+      "name": "equivalent",
+      "version": "1.0.3",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "fancy-regex",
+      "version": "0.16.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "default",
+        "perf",
+        "std",
+        "unicode"
+      ]
+    },
+    {
+      "name": "fastrand",
+      "version": "2.5.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "fdeflate",
+      "version": "0.3.7",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ffmpeg-sys-next",
+      "version": "9.1.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "WTFPL",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "avcodec",
+        "avformat"
+      ]
+    },
+    {
+      "name": "find-msvc-tools",
+      "version": "0.1.15",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "flate2",
+      "version": "1.1.11",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "any_impl",
+        "default",
+        "miniz_oxide",
+        "runtime_detection",
+        "rust_backend"
+      ]
+    },
+    {
+      "name": "fluent-uri",
+      "version": "0.3.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "default",
+        "serde",
+        "std"
+      ]
+    },
+    {
+      "name": "foldhash",
+      "version": "0.1.5",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Zlib",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "fontdue",
+      "version": "0.9.3",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0 OR Zlib",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "hashbrown"
+      ]
+    },
+    {
+      "name": "fraction",
+      "version": "0.15.4",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "lazy_static",
+        "with-bigint"
+      ]
+    },
+    {
+      "name": "fs2",
+      "version": "0.4.3",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT/Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "generic-array",
+      "version": "0.14.7",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "more_lengths"
+      ]
+    },
+    {
+      "name": "getrandom",
+      "version": "0.2.17",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "std"
+      ]
+    },
+    {
+      "name": "getrandom",
+      "version": "0.3.4",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "std"
+      ]
+    },
+    {
+      "name": "gif",
+      "version": "0.14.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "std"
+      ]
+    },
+    {
+      "name": "gl_generator",
+      "version": "0.14.0",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "glob",
+      "version": "0.3.4",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "glow",
+      "version": "0.13.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0 OR Zlib",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "glutin_wgl_sys",
+      "version": "0.5.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "gpu-alloc",
+      "version": "0.6.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "gpu-alloc-types",
+      "version": "0.3.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "gpu-allocator",
+      "version": "0.25.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "d3d12",
+        "public-winapi",
+        "windows"
+      ]
+    },
+    {
+      "name": "gpu-descriptor",
+      "version": "0.2.4",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "gpu-descriptor-types",
+      "version": "0.1.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "hashbrown",
+      "version": "0.14.5",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "ahash",
+        "allocator-api2",
+        "default",
+        "inline-more"
+      ]
+    },
+    {
+      "name": "hashbrown",
+      "version": "0.15.5",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "allocator-api2",
+        "default",
+        "default-hasher",
+        "equivalent",
+        "inline-more",
+        "raw-entry"
+      ]
+    },
+    {
+      "name": "hashbrown",
+      "version": "0.17.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "hassle-rs",
+      "version": "0.11.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "heck",
+      "version": "0.5.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "hexf-parse",
+      "version": "0.2.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "CC0-1.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "icu_collections",
+      "version": "2.4.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc"
+      ]
+    },
+    {
+      "name": "icu_locale_core",
+      "version": "2.4.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "zerovec"
+      ]
+    },
+    {
+      "name": "icu_normalizer",
+      "version": "2.4.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "compiled_data",
+        "default",
+        "utf16_iter",
+        "utf8_iter"
+      ]
+    },
+    {
+      "name": "icu_normalizer_data",
+      "version": "2.4.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "icu_properties",
+      "version": "2.4.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "compiled_data",
+        "default"
+      ]
+    },
+    {
+      "name": "icu_properties_data",
+      "version": "2.4.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "icu_provider",
+      "version": "2.4.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "baked"
+      ]
+    },
+    {
+      "name": "idna",
+      "version": "1.1.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "compiled_data",
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "idna_adapter",
+      "version": "1.2.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "compiled_data"
+      ]
+    },
+    {
+      "name": "image",
+      "version": "0.25.10",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "jpeg",
+        "png"
+      ]
+    },
+    {
+      "name": "indexmap",
+      "version": "2.14.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "is_terminal_polyfill",
+      "version": "1.70.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default"
+      ]
+    },
+    {
+      "name": "itoa",
+      "version": "1.0.19",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "jsonschema",
+      "version": "0.33.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "khronos-egl",
+      "version": "6.0.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT/Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "1_0",
+        "1_1",
+        "1_2",
+        "1_3",
+        "1_4",
+        "1_5",
+        "default",
+        "dynamic",
+        "libloading",
+        "no-pkg-config",
+        "pkg-config",
+        "static"
+      ]
+    },
+    {
+      "name": "khronos_api",
+      "version": "3.1.0",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "lazy_static",
+      "version": "1.5.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "libc",
+      "version": "0.2.191",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "extra_traits",
+        "std"
+      ]
+    },
+    {
+      "name": "libloading",
+      "version": "0.7.4",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "ISC",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "libloading",
+      "version": "0.8.9",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "ISC",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "litemap",
+      "version": "0.8.3",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc"
+      ]
+    },
+    {
+      "name": "lock_api",
+      "version": "0.4.14",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "atomic_usize",
+        "default"
+      ]
+    },
+    {
+      "name": "log",
+      "version": "0.4.35",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "memchr",
+      "version": "2.8.3",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unlicense OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "std"
+      ]
+    },
+    {
+      "name": "minimal-lexical",
+      "version": "0.2.1",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT/Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "std"
+      ]
+    },
+    {
+      "name": "miniz_oxide",
+      "version": "0.8.9",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Zlib OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "simd",
+        "simd-adler32",
+        "with-alloc"
+      ]
+    },
+    {
+      "name": "miniz_oxide",
+      "version": "0.9.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Zlib OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "simd",
+        "simd-adler32",
+        "with-alloc"
+      ]
+    },
+    {
+      "name": "moxcms",
+      "version": "0.8.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "BSD-3-Clause OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "avx",
+        "avx_luts",
+        "avx_shaper_fixed_point_paths",
+        "avx_shaper_paths",
+        "default",
+        "lut",
+        "neon",
+        "neon_luts",
+        "neon_shaper_fixed_point_paths",
+        "neon_shaper_paths",
+        "sse",
+        "sse_luts",
+        "sse_shaper_fixed_point_paths",
+        "sse_shaper_paths"
+      ]
+    },
+    {
+      "name": "mozjpeg",
+      "version": "0.10.13",
+      "scope": "dev-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "IJG",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "mozjpeg-sys",
+      "version": "2.2.3",
+      "scope": "dev-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "IJG AND Zlib AND BSD-3-Clause",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "unwinding"
+      ]
+    },
+    {
+      "name": "naga",
+      "version": "0.19.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "clone",
+        "compact",
+        "default",
+        "glsl-out",
+        "hexf-parse",
+        "hlsl-out",
+        "msl-out",
+        "spirv",
+        "spv-out",
+        "unicode-xid",
+        "wgsl-in",
+        "wgsl-out"
+      ]
+    },
+    {
+      "name": "nom",
+      "version": "7.1.3",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "std"
+      ]
+    },
+    {
+      "name": "num",
+      "version": "0.4.3",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "num-bigint",
+        "std"
+      ]
+    },
+    {
+      "name": "num-bigint",
+      "version": "0.4.8",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "std"
+      ]
+    },
+    {
+      "name": "num-cmp",
+      "version": "0.1.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT/Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "num-complex",
+      "version": "0.4.6",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "std"
+      ]
+    },
+    {
+      "name": "num-integer",
+      "version": "0.1.47",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "i128",
+        "std"
+      ]
+    },
+    {
+      "name": "num-iter",
+      "version": "0.1.46",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "i128",
+        "std"
+      ]
+    },
+    {
+      "name": "num-rational",
+      "version": "0.4.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "num-bigint",
+        "num-bigint-std",
+        "std"
+      ]
+    },
+    {
+      "name": "num-traits",
+      "version": "0.2.19",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "i128",
+        "std"
+      ]
+    },
+    {
+      "name": "num_cpus",
+      "version": "1.17.0",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "once_cell",
+      "version": "1.21.4",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "default",
+        "race",
+        "std"
+      ]
+    },
+    {
+      "name": "once_cell_polyfill",
+      "version": "1.70.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default"
+      ]
+    },
+    {
+      "name": "outref",
+      "version": "0.5.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "parking_lot",
+      "version": "0.12.5",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default"
+      ]
+    },
+    {
+      "name": "parking_lot_core",
+      "version": "0.9.12",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "percent-encoding",
+      "version": "2.3.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "pkcs8",
+      "version": "0.10.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "std"
+      ]
+    },
+    {
+      "name": "pkg-config",
+      "version": "0.3.34",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "png",
+      "version": "0.18.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "pollster",
+      "version": "0.3.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0/MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "pollster",
+      "version": "0.4.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0/MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "potential_utf",
+      "version": "0.1.6",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "writeable",
+        "zerovec"
+      ]
+    },
+    {
+      "name": "ppv-lite86",
+      "version": "0.2.21",
+      "scope": "dev-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "simd",
+        "std"
+      ]
+    },
+    {
+      "name": "presser",
+      "version": "0.3.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "proc-macro2",
+      "version": "1.0.107",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "proc-macro"
+      ]
+    },
+    {
+      "name": "profiling",
+      "version": "1.0.18",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "proptest",
+      "version": "1.9.0",
+      "scope": "dev-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "regex-syntax",
+        "std"
+      ]
+    },
+    {
+      "name": "pxfm",
+      "version": "0.1.30",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "BSD-3-Clause OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "quote",
+      "version": "1.0.47",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "proc-macro"
+      ]
+    },
+    {
+      "name": "rand",
+      "version": "0.9.5",
+      "scope": "dev-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "os_rng",
+        "std"
+      ]
+    },
+    {
+      "name": "rand_chacha",
+      "version": "0.9.0",
+      "scope": "dev-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "std"
+      ]
+    },
+    {
+      "name": "rand_core",
+      "version": "0.6.4",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "getrandom",
+        "std"
+      ]
+    },
+    {
+      "name": "rand_core",
+      "version": "0.9.5",
+      "scope": "dev-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "os_rng",
+        "std"
+      ]
+    },
+    {
+      "name": "rand_xorshift",
+      "version": "0.4.0",
+      "scope": "dev-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "range-alloc",
+      "version": "0.1.5",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "raw-window-handle",
+      "version": "0.6.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0 OR Zlib",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "std"
+      ]
+    },
+    {
+      "name": "ref-cast",
+      "version": "1.0.27",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ref-cast-impl",
+      "version": "1.0.27",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "referencing",
+      "version": "0.33.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "default"
+      ]
+    },
+    {
+      "name": "regex",
+      "version": "1.13.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "perf",
+        "perf-backtrack",
+        "perf-cache",
+        "perf-dfa",
+        "perf-inline",
+        "perf-literal",
+        "perf-onepass",
+        "std",
+        "unicode",
+        "unicode-age",
+        "unicode-bool",
+        "unicode-case",
+        "unicode-gencat",
+        "unicode-perl",
+        "unicode-script",
+        "unicode-segment"
+      ]
+    },
+    {
+      "name": "regex-automata",
+      "version": "0.4.19",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "dfa",
+        "dfa-build",
+        "dfa-onepass",
+        "dfa-search",
+        "hybrid",
+        "meta",
+        "nfa",
+        "nfa-backtrack",
+        "nfa-pikevm",
+        "nfa-thompson",
+        "perf",
+        "perf-inline",
+        "perf-literal",
+        "perf-literal-multisubstring",
+        "perf-literal-substring",
+        "std",
+        "syntax",
+        "unicode",
+        "unicode-age",
+        "unicode-bool",
+        "unicode-case",
+        "unicode-gencat",
+        "unicode-perl",
+        "unicode-script",
+        "unicode-segment",
+        "unicode-word-boundary"
+      ]
+    },
+    {
+      "name": "regex-syntax",
+      "version": "0.8.12",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std",
+        "unicode",
+        "unicode-age",
+        "unicode-bool",
+        "unicode-case",
+        "unicode-gencat",
+        "unicode-perl",
+        "unicode-script",
+        "unicode-segment"
+      ]
+    },
+    {
+      "name": "renderdoc-sys",
+      "version": "1.1.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "rgb",
+      "version": "0.8.53",
+      "scope": "dev-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "bytemuck"
+      ]
+    },
+    {
+      "name": "rustc-hash",
+      "version": "1.1.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0/MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "rustc-hash",
+      "version": "2.1.4",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "rustc_version",
+      "version": "0.4.1",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ruzstd",
+      "version": "0.9.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "std"
+      ]
+    },
+    {
+      "name": "scopeguard",
+      "version": "1.2.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "semver",
+      "version": "1.0.27",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "serde",
+      "version": "1.0.228",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "default",
+        "derive",
+        "serde_derive",
+        "std"
+      ]
+    },
+    {
+      "name": "serde_core",
+      "version": "1.0.228",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "result",
+        "std"
+      ]
+    },
+    {
+      "name": "serde_derive",
+      "version": "1.0.228",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default"
+      ]
+    },
+    {
+      "name": "serde_json",
+      "version": "1.0.149",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "serde_spanned",
+      "version": "0.6.9",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "serde"
+      ]
+    },
+    {
+      "name": "sha2",
+      "version": "0.10.9",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "shlex",
+      "version": "2.0.1",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "signature",
+      "version": "2.2.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "std"
+      ]
+    },
+    {
+      "name": "simd-adler32",
+      "version": "0.3.10",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "const-generics",
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "smallvec",
+      "version": "1.16.6",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "const_generics",
+        "union"
+      ]
+    },
+    {
+      "name": "spirv",
+      "version": "0.3.0+sdk-1.3.268.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "spki",
+      "version": "0.7.3",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "std"
+      ]
+    },
+    {
+      "name": "stable_deref_trait",
+      "version": "1.2.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc"
+      ]
+    },
+    {
+      "name": "static_assertions",
+      "version": "1.1.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "strsim",
+      "version": "0.11.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "subtle",
+      "version": "2.6.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "BSD-3-Clause",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "syn",
+      "version": "1.0.109",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "clone-impls",
+        "default",
+        "derive",
+        "extra-traits",
+        "full",
+        "parsing",
+        "printing",
+        "proc-macro",
+        "quote"
+      ]
+    },
+    {
+      "name": "syn",
+      "version": "2.0.119",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "clone-impls",
+        "default",
+        "derive",
+        "full",
+        "parsing",
+        "printing",
+        "proc-macro"
+      ]
+    },
+    {
+      "name": "syn",
+      "version": "3.0.10",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "clone-impls",
+        "default",
+        "derive",
+        "extra-traits",
+        "fold",
+        "full",
+        "parsing",
+        "printing",
+        "proc-macro",
+        "visit",
+        "visit-mut"
+      ]
+    },
+    {
+      "name": "synstructure",
+      "version": "0.14.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "default",
+        "proc-macro"
+      ]
+    },
+    {
+      "name": "tempfile",
+      "version": "3.23.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "getrandom"
+      ]
+    },
+    {
+      "name": "termcolor",
+      "version": "1.4.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unlicense OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "thiserror",
+      "version": "1.0.69",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "thiserror-impl",
+      "version": "1.0.69",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "tinystr",
+      "version": "0.8.5",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "zerovec"
+      ]
+    },
+    {
+      "name": "toml",
+      "version": "0.8.23",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "display",
+        "parse"
+      ]
+    },
+    {
+      "name": "toml_datetime",
+      "version": "0.6.11",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "serde"
+      ]
+    },
+    {
+      "name": "toml_edit",
+      "version": "0.22.27",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "display",
+        "parse",
+        "serde"
+      ]
+    },
+    {
+      "name": "toml_write",
+      "version": "0.1.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "ttf-parser",
+      "version": "0.21.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "apple-layout",
+        "default",
+        "glyph-names",
+        "opentype-layout",
+        "std",
+        "variable-fonts"
+      ]
+    },
+    {
+      "name": "typenum",
+      "version": "1.20.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "unarray",
+      "version": "0.1.4",
+      "scope": "dev-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "unicode-general-category",
+      "version": "1.1.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "unicode-ident",
+      "version": "1.0.27",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "unicode-width",
+      "version": "0.1.14",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "cjk",
+        "default"
+      ]
+    },
+    {
+      "name": "unicode-xid",
+      "version": "0.2.6",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default"
+      ]
+    },
+    {
+      "name": "utf16_iter",
+      "version": "1.1.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "utf8_iter",
+      "version": "1.1.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "utf8parse",
+      "version": "0.2.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default"
+      ]
+    },
+    {
+      "name": "utf_types",
+      "version": "1.0.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "uuid",
+      "version": "1.29.3",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "uuid-simd",
+      "version": "0.8.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "default",
+        "detect",
+        "std",
+        "uuid"
+      ]
+    },
+    {
+      "name": "vcpkg",
+      "version": "0.2.15",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT/Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "version_check",
+      "version": "0.9.5",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT/Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "vsimd",
+      "version": "0.8.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "detect",
+        "std"
+      ]
+    },
+    {
+      "name": "weezl",
+      "version": "0.1.12",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "wgpu",
+      "version": "0.19.4",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "dx12",
+        "metal",
+        "webgpu",
+        "wgsl"
+      ]
+    },
+    {
+      "name": "wgpu-core",
+      "version": "0.19.4",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "dx12",
+        "gles",
+        "link",
+        "metal",
+        "raw-window-handle",
+        "vulkan",
+        "wgsl"
+      ]
+    },
+    {
+      "name": "wgpu-hal",
+      "version": "0.19.5",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "ash",
+        "bit-set",
+        "block",
+        "d3d12",
+        "default",
+        "dx12",
+        "dxc_shader_compiler",
+        "gles",
+        "glow",
+        "glutin_wgl_sys",
+        "gpu-alloc",
+        "gpu-allocator",
+        "gpu-descriptor",
+        "hassle-rs",
+        "khronos-egl",
+        "libloading",
+        "link",
+        "metal",
+        "range-alloc",
+        "renderdoc",
+        "renderdoc-sys",
+        "smallvec",
+        "vulkan",
+        "windows_rs"
+      ]
+    },
+    {
+      "name": "wgpu-types",
+      "version": "0.19.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "widestring",
+      "version": "1.2.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc",
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "winapi",
+      "version": "0.3.9",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT/Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "accctrl",
+        "aclapi",
+        "combaseapi",
+        "d3d12",
+        "d3d12sdklayers",
+        "d3d12shader",
+        "d3dcommon",
+        "d3dcompiler",
+        "dcomp",
+        "dxgi1_2",
+        "dxgi1_3",
+        "dxgi1_4",
+        "dxgi1_5",
+        "dxgi1_6",
+        "dxgidebug",
+        "dxgiformat",
+        "errhandlingapi",
+        "fileapi",
+        "handleapi",
+        "impl-debug",
+        "impl-default",
+        "libloaderapi",
+        "minwindef",
+        "oleauto",
+        "processthreadsapi",
+        "profileapi",
+        "sddl",
+        "securitybaseapi",
+        "std",
+        "synchapi",
+        "winbase",
+        "windef",
+        "winerror",
+        "winnt",
+        "winuser",
+        "wtypes"
+      ]
+    },
+    {
+      "name": "winapi-util",
+      "version": "0.1.11",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unlicense OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "windows",
+      "version": "0.52.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "Win32",
+        "Win32_Foundation",
+        "Win32_Graphics",
+        "Win32_Graphics_Direct3D",
+        "Win32_Graphics_Direct3D12",
+        "Win32_Graphics_Dxgi",
+        "Win32_Graphics_Dxgi_Common",
+        "default"
+      ]
+    },
+    {
+      "name": "windows-core",
+      "version": "0.52.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default"
+      ]
+    },
+    {
+      "name": "windows-link",
+      "version": "0.2.1",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "windows-sys",
+      "version": "0.61.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "Win32",
+        "Win32_Foundation",
+        "Win32_Graphics",
+        "Win32_Graphics_Gdi",
+        "Win32_NetworkManagement",
+        "Win32_NetworkManagement_WindowsFirewall",
+        "Win32_Networking",
+        "Win32_Networking_WinSock",
+        "Win32_Security",
+        "Win32_Security_Authorization",
+        "Win32_Security_Cryptography",
+        "Win32_Security_Isolation",
+        "Win32_Storage",
+        "Win32_Storage_FileSystem",
+        "Win32_System",
+        "Win32_System_Console",
+        "Win32_System_Diagnostics",
+        "Win32_System_Diagnostics_Debug",
+        "Win32_System_Diagnostics_ToolHelp",
+        "Win32_System_Environment",
+        "Win32_System_IO",
+        "Win32_System_JobObjects",
+        "Win32_System_LibraryLoader",
+        "Win32_System_Memory",
+        "Win32_System_Pipes",
+        "Win32_System_RemoteDesktop",
+        "Win32_System_StationsAndDesktops",
+        "Win32_System_SystemInformation",
+        "Win32_System_SystemServices",
+        "Win32_System_Threading",
+        "Win32_UI",
+        "Win32_UI_Controls",
+        "Win32_UI_HiDpi",
+        "Win32_UI_Input",
+        "Win32_UI_Input_KeyboardAndMouse",
+        "Win32_UI_Shell",
+        "Win32_UI_WindowsAndMessaging",
+        "default"
+      ]
+    },
+    {
+      "name": "windows-targets",
+      "version": "0.52.6",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "windows_x86_64_msvc",
+      "version": "0.52.6",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "winnow",
+      "version": "0.7.15",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "default",
+        "std"
+      ]
+    },
+    {
+      "name": "write16",
+      "version": "1.0.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc"
+      ]
+    },
+    {
+      "name": "writeable",
+      "version": "0.6.4",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc"
+      ]
+    },
+    {
+      "name": "xml-rs",
+      "version": "0.8.29",
+      "scope": "build-only",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "yoke",
+      "version": "0.8.4",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "derive",
+        "zerofrom"
+      ]
+    },
+    {
+      "name": "yoke-derive",
+      "version": "0.8.4",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "zerocopy",
+      "version": "0.8.63",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "BSD-2-Clause OR Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "simd"
+      ]
+    },
+    {
+      "name": "zerofrom",
+      "version": "0.1.8",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "derive"
+      ]
+    },
+    {
+      "name": "zerofrom-derive",
+      "version": "0.1.8",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "zeroize",
+      "version": "1.9.2",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0 OR MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "alloc"
+      ]
+    },
+    {
+      "name": "zerotrie",
+      "version": "0.2.5",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "yoke",
+        "zerofrom"
+      ]
+    },
+    {
+      "name": "zerovec",
+      "version": "0.11.9",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "alloc",
+        "derive",
+        "yoke"
+      ]
+    },
+    {
+      "name": "zerovec-derive",
+      "version": "0.11.7",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unicode-3.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "zlib-rs",
+      "version": "0.6.8",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Zlib",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "rust-allocator",
+        "std"
+      ]
+    },
+    {
+      "name": "zmij",
+      "version": "1.0.23",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "zune-core",
+      "version": "0.5.0",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0 OR Zlib",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "std"
+      ]
+    },
+    {
+      "name": "zune-jpeg",
+      "version": "0.5.5",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0 OR Zlib",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": [
+        "default",
+        "neon",
+        "std",
+        "x86"
+      ]
+    }
+  ],
+  "native_components": [
+    {
+      "component": "FFmpeg",
+      "version": "9.1",
+      "scope": "optional native helper (video-ffmpeg feature)",
+      "architecture": "x86_64-pc-windows-msvc",
+      "source": {
+        "url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+        "sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
+        "signer_fingerprint": "FCF986EA15E6E293A5644F10B4322F04D67658D8",
+        "patches": "none (tools/ffmpeg/build.ps1 has no patch step)"
+      },
+      "license": "LGPL-2.1-or-later",
+      "build": {
+        "link": "dynamic",
+        "configure_flags": [
+          "--target-os=win64",
+          "--toolchain=msvc",
+          "--cc=cl",
+          "--ld=link",
+          "--ar=lib",
+          "--nm=dumpbin",
+          "--disable-all",
+          "--disable-autodetect",
+          "--disable-network",
+          "--disable-protocols",
+          "--disable-static",
+          "--enable-shared",
+          "--enable-avcodec",
+          "--enable-avformat",
+          "--disable-programs",
+          "--disable-doc",
+          "--disable-debug",
+          "--disable-avdevice",
+          "--disable-avfilter",
+          "--disable-swresample",
+          "--disable-swscale",
+          "--disable-encoders",
+          "--disable-muxers",
+          "--disable-hwaccels",
+          "--disable-devices",
+          "--disable-pthreads",
+          "--disable-w32threads",
+          "--disable-os2threads",
+          "--disable-x86asm",
+          "--extra-cflags=-MT",
+          "--enable-demuxer=ivf",
+          "--enable-decoder=vp8,vp9",
+          "--enable-parser=vp9",
+          "--enable-bsf=vp9_superframe_split"
+        ],
+        "path_flags": "prefix/bindir/libdir/shlibdir/incdir (build-local)",
+        "enabled_components": [
+          "IVF_DEMUXER",
+          "VP8_DECODER",
+          "VP9_DECODER",
+          "VP9_PARSER",
+          "VP9_SUPERFRAME_SPLIT_BSF"
+        ],
+        "gpl": false,
+        "version3": false,
+        "nonfree": false
+      },
+      "libraries": [
+        "libavutil",
+        "libavcodec",
+        "libavformat"
+      ],
+      "abi_versions": {
+        "avutil": "61.19.100",
+        "avcodec": "63.24.100",
+        "avformat": "63.16.100"
+      },
+      "required_distribution_files": [
+        "COPYING.LGPLv2.1",
+        "ffmpeg-provenance.json",
+        "THIRD-PARTY-NOTICES.txt",
+        "SOURCE-OFFER.txt"
+      ],
+      "obligations": [
+        "ship COPYING.LGPLv2.1 and the third-party notice with the exact FFmpeg version",
+        "provide corresponding source (pinned archive URL + SHA-256) or a written offer, plus the configure options",
+        "keep the DLLs dynamically linked beside the worker so users can replace them",
+        "any change to flags, patches or linkage requires a new licence review before distribution"
+      ],
+      "patent_review": {
+        "status": "pending-review",
+        "detail": "VP8/VP9 are the only enabled decoders. Patent and distribution position for target jurisdictions is not established by this ledger; counsel review is required before a public release. No platform-native codecs are bundled.",
+        "reviewer": null,
+        "reviewed_on": null
+      },
+      "binding": "ffmpeg-sys-next 9.1.1 (default features off, avformat only)"
+    }
+  ],
+  "fonts": [],
+  "fixtures": [
+    {
+      "path": "crates/ascii-config/tests/fixtures/synthetic-v1-defaults-and-absent-consent.toml",
+      "sha256": "30a28c33c4f85086e7ed4a8fab73204fe3c638ccabe9c1a4decdaf962860be87",
+      "provenance": "repository-authored synthetic content",
+      "license": "repository LICENSE (MIT)",
+      "shipped": false
+    },
+    {
+      "path": "crates/ascii-config/tests/fixtures/synthetic-v1-explicit-overrides.toml",
+      "sha256": "54a9627b22429de8601a7a1c8e6be6bac7d58a74dfdd21fdb0014b2ddee6ee2e",
+      "provenance": "repository-authored synthetic content",
+      "license": "repository LICENSE (MIT)",
+      "shipped": false
+    },
+    {
+      "path": "crates/ascii-config/tests/fixtures/synthetic-v2-defaults-and-absent-consent.toml",
+      "sha256": "ad913c8c00b9a418b20380b0bb794ca1293e2d5ecbc9cbb1e6061ab30e894434",
+      "provenance": "repository-authored synthetic content",
+      "license": "repository LICENSE (MIT)",
+      "shipped": false
+    },
+    {
+      "path": "crates/ascii-package/tests/fixtures/manifest.json",
+      "sha256": "43a34d18bb55a75df1dcd00aea651f6024c45e45e4a9f6b31ff992a6b4d1a0a7",
+      "provenance": "repository-authored synthetic content",
+      "license": "repository LICENSE (MIT)",
+      "shipped": false
+    },
+    {
+      "path": "crates/ascii-package/tests/fixtures/scene.json",
+      "sha256": "b4a12184e6f52544f13d48abe6cce3347b35f027375fa24a6856e0c0196937d3",
+      "provenance": "repository-authored synthetic content",
+      "license": "repository LICENSE (MIT)",
+      "shipped": false
+    },
+    {
+      "path": "crates/ascii-convert/tests/support/repertoire_font.rs",
+      "sha256": "d04752af1d3cd678b815c2cfb3e98c237e1581cb8dcdff8ed9df7838ab666ca6",
+      "provenance": "TrueType font generated from source constants (no third-party glyph data)",
+      "license": "repository LICENSE (MIT)",
+      "shipped": false
+    },
+    {
+      "path": "crates/ascii-convert/tests/support/synthetic_font.rs",
+      "sha256": "4209595b7463f09ba0e602010194e89c5e6a1c4f33cff86ffa6cf558b81a9b4d",
+      "provenance": "TrueType font generated from source constants (no third-party glyph data)",
+      "license": "repository LICENSE (MIT)",
+      "shipped": false
+    },
+    {
+      "path": "crates/ascii-render/tests/support/synthetic_font.rs",
+      "sha256": "4a1baa8158dee1addcae7a7edafeee1c5bdecc3e1ad51e07cee0b597717fd34f",
+      "provenance": "TrueType font generated from source constants (no third-party glyph data)",
+      "license": "repository LICENSE (MIT)",
+      "shipped": false
+    },
+    {
+      "path": "benchmarks/comparisons/fixtures/color-chart.png",
+      "sha256": "e64700f17cd20ff530f291639660be875bf19387454b6a498b1fd7385c544c65",
+      "provenance": "generated by benchmarks/comparisons/make_fixtures.py",
+      "license": "CC0-1.0 (per benchmarks/comparisons/README.md)",
+      "shipped": false
+    },
+    {
+      "path": "benchmarks/comparisons/fixtures/edge-chart.png",
+      "sha256": "bb7ce1120695a776418e210b58feb3a76670ab8346293d53c37604997ece4397",
+      "provenance": "generated by benchmarks/comparisons/make_fixtures.py",
+      "license": "CC0-1.0 (per benchmarks/comparisons/README.md)",
+      "shipped": false
+    },
+    {
+      "path": "benchmarks/comparisons/fixtures/grayscale-ramp.png",
+      "sha256": "d1a57ee914b68a6bab7154269175b90200a2a650a55af74689c9f06624acb5fd",
+      "provenance": "generated by benchmarks/comparisons/make_fixtures.py",
+      "license": "CC0-1.0 (per benchmarks/comparisons/README.md)",
+      "shipped": false
+    },
+    {
+      "path": "benchmarks/comparisons/fixtures/manifest.json",
+      "sha256": "3b99482c015a65fe74c237eeb26b64745a98e5775c2443e1f77e68a3e45f6a31",
+      "provenance": "generated by benchmarks/comparisons/make_fixtures.py",
+      "license": "CC0-1.0 (per benchmarks/comparisons/README.md)",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/clip_reader/mixed-2x2",
+      "sha256": "0b08700e39c19061ab29e81a5943eff2d01efc5b9ae3c380f34ca199ab6bba9f",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/clip_reader/raw-2x2-two-frames",
+      "sha256": "9646a50d0e7a4ee741e84f6fda3fcfef72fd85c9ac5ee6907702fdc8892d9334",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/clip_reader/zstd-2x2-two-frames",
+      "sha256": "d793c4027de490c3ec0c14286113458b297879caa9d565ae399ce7fdfe300356",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/image_decode/jpeg-markers",
+      "sha256": "32461d5bd1773012acef0ba15636752949bd7c2ce50f9172159d9f56cf0dd9af",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/image_decode/png-signature",
+      "sha256": "4621c29ae47d00d384f670d6a03ae1499318d64a857fdffb9246e655a0ef8f06",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/image_decode/repo-apng-1x1",
+      "sha256": "cecfb934b8479f26b5c3fcaed0b0b3e9f8b2392fce1cab0213cecb1a44bfc866",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/image_decode/repo-gif-1x1",
+      "sha256": "b3f33710ac622e7e8ba3c414ee4d9329ef9a233d2f705811484924add38ff253",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/image_decode/repo-jpeg-2x1",
+      "sha256": "e61856a6e51f8987cab333fd4ccb1576eb314a22abeb50bb5a22fba4ce34041f",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/image_decode/repo-png-1x1",
+      "sha256": "5d6afa20d37fa1b7ebf1a4e04713f8748b504646718630d93aae23486446339c",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/image_decode/tiny-gif",
+      "sha256": "3b7b8a4b411ddf8db9bacc2f3aabf406f8e4c0c087829b336ca331c40adfdff1",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/image_decode/truncated-gif",
+      "sha256": "610f5ae4d76e332636a17bd357fd6ce99029316a99d320280d4d77a746bf29e8",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    }
+  ],
+  "scenes_and_artwork": {
+    "bundled": [],
+    "note": "No scenes or artwork are bundled; library artwork is licensed per asset in Astraive/asciiwall-library."
+  },
+  "packaging_inputs": [
+    {
+      "path": "LICENSE",
+      "sha256": "52d0b36736a4e538441260cd2f3af67f9581495e4c1cb8473c28f37149a192a1"
+    },
+    {
+      "path": "Cargo.lock",
+      "sha256": "4b5d87ec7544eb63c9f9342c496065917fd0cff7d5d9afa269a3c24d431816c9"
+    },
+    {
+      "path": "rust-toolchain.toml",
+      "sha256": "c3dcaa2e4c0d9b494b33f2d1539f78166c78b3f1355bb68934405d559af4db43"
+    },
+    {
+      "path": "tools/ffmpeg/build.ps1",
+      "sha256": "60618aa60c9e71510454f3f7e68598aee92e1d88b9ac69ece0198c0d1a406d85"
+    },
+    {
+      "path": "tools/ffmpeg/stage-worker.ps1",
+      "sha256": "62f4fb27e1baf9c65c5546539c4e91a927e2b39d97caba55ac5db56de6315fb9"
+    },
+    {
+      "path": "packaging/third-party-notices/README.md",
+      "sha256": "6cac4ea27d6bb76185bf116c8d6f50d8189e39061c92c021b33f3f5bddab6222"
+    },
+    {
+      "path": "packaging/third-party-notices/FFmpeg-NOTICE.txt",
+      "sha256": "74dfcc6581438dd21058d4dd68ca5e025adedeb66cc6d16770591976ac7e5115"
+    },
+    {
+      "path": "packaging/third-party-notices/SOURCE-OFFER.template.txt",
+      "sha256": "90bda1c4546da20b4e3a8d93e42f1f7535e21443a91888f5720e010b95a53b08"
+    }
+  ],
+  "distributions": [
+    {
+      "id": "windows-x64-video-worker",
+      "architecture": "x86_64-pc-windows-msvc",
+      "description": "ascii-media-video-worker.exe staged beside the FFmpeg runtime (tools/ffmpeg/stage-worker.ps1)",
+      "allowed_files": [
+        {
+          "path": "ascii-media-video-worker.exe",
+          "kind": "worker",
+          "sha256": null
+        },
+        {
+          "path": "COPYING.LGPLv2.1",
+          "kind": "notice",
+          "sha256": null
+        },
+        {
+          "path": "ffmpeg-provenance.json",
+          "kind": "provenance",
+          "sha256": null
+        },
+        {
+          "path": "worker-package-provenance.json",
+          "kind": "provenance",
+          "sha256": null
+        },
+        {
+          "path": "THIRD-PARTY-NOTICES.txt",
+          "kind": "notice",
+          "sha256": null
+        },
+        {
+          "path": "SOURCE-OFFER.txt",
+          "kind": "notice",
+          "sha256": null
+        }
+      ],
+      "allowed_patterns": [
+        "^bin/av(codec|format|util)-\\d+\\.dll$"
+      ],
+      "hash_policy": "binary hashes are build outputs: every file is hashed at verification time and DLL hashes must equal ffmpeg-provenance.json"
+    }
+  ],
+  "gates": {
+    "unresolved_licenses": [],
+    "review_required": []
+  }
+}

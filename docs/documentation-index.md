@@ -54,6 +54,7 @@ Dependency-aware milestones, 40 work units, packaging, CI, contribution, and ris
 - [Implementation backlog and ownership](delivery/implementation-backlog.md)
 - [Milestones and dependency-aware delivery](delivery/milestones-and-dependencies.md)
 - [Packaging, signing, installation, and removal](delivery/packaging-and-signing.md)
+- [License review and redistribution ledger (REL-002)](delivery/license-review.md)
 - [Risk register and proof-of-concept gates](delivery/risks-and-spikes.md)
 
 ## Engine (11)
