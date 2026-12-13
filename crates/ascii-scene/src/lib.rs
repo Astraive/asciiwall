@@ -84,6 +84,13 @@ pub use effects::{
     displacement_at, opacity_to_q8,
 };
 pub use effects::{
+    CLICK_REACTIONS_BYTES_PER_CELL, CLICK_REACTIONS_DESCRIPTOR, CLICK_REACTIONS_PRESETS,
+    ClickEvent, ClickMode, ClickReactionStats, ClickReactions, ClickReactionsConfig,
+    ClickReactionsDescriptor, ClickReactionsParams, ClickReactionsPresetDescriptor,
+    MAX_ACTIVE_LIMIT, MAX_BURST_PARTICLES, MAX_GLOBAL_PARTICLES, MIN_BURST_PARTICLES,
+    REDUCED_MOTION_MAX_DURATION_MS, REDUCED_MOTION_MAX_STRENGTH_MILLI,
+};
+pub use effects::{
     COLOR_WAVES_BYTES_PER_CELL, COLOR_WAVES_DESCRIPTOR, COLOR_WAVES_MAX_FREQUENCY,
     COLOR_WAVES_MAX_SPEED, COLOR_WAVES_PRESETS, ColorWavesConfig, ColorWavesDescriptor,
     ColorWavesPresetDescriptor, MAX_PALETTE_COLORS, apply_color_waves, wave_time_ms,
