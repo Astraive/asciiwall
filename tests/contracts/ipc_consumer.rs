@@ -300,7 +300,7 @@ fn assignment_commands_validate_generation_before_dispatch() {
         )
     };
     assert!(run(&mut state, &pause("p1", first.generation, 2), &gates).is_ok());
-    assert!(state.assignment("display-1").unwrap().paused);
+    assert!(state.assignment("display-1").unwrap().paused());
 
     // Stop retires the assignment and its host; its generation can never be used again.
     let stop = envelope(

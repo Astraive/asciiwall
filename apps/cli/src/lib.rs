@@ -5,6 +5,7 @@ mod bake;
 mod benchmark;
 mod cache;
 mod config;
+pub mod control;
 pub mod convert;
 mod diagnostic;
 mod diagnostic_report;
@@ -31,8 +32,8 @@ use std::sync::Arc;
 use clap::{CommandFactory, FromArgMatches, error::ErrorKind, parser::ValueSource};
 
 use arguments::{
-    AnsiPalette, CacheCommand, CatalogCommand, Cli, Color, Command, ConfigCommand, FontCommand,
-    Format, LibraryCommand, Matcher, PackageCommand,
+    AnsiPalette, CacheCommand, CatalogCommand, Cli, Color, Command, ConfigCommand, DisplaysCommand,
+    FontCommand, Format, LibraryCommand, Matcher, PackageCommand, TargetArgs, WallpaperCommand,
 };
 use diagnostic::{CliError, print_error, print_help};
 use settings::{ExplicitConvertFlags, SavedSettings};
@@ -137,6 +138,10 @@ fn run_with_cancellation_to(
             | Command::Doctor(_)
             | Command::Config(_)
             | Command::Cache(_)
+            | Command::Refresh(_)
+            | Command::Wallpaper(_)
+            | Command::Displays(_)
+            | Command::Quit(_)
     ) {
         return run_service(cli, cancellation, stdout);
     }
@@ -187,7 +192,16 @@ fn parse_error_command(args: &[OsString]) -> &'static str {
         {
             continue;
         }
-        for name in ["convert", "preview", "bake", "benchmark", "font"] {
+        for name in [
+            "convert",
+            "preview",
+            "bake",
+            "benchmark",
+            "font",
+            "wallpaper",
+            "displays",
+            "quit",
+        ] {
             if argument == OsStr::new(name) {
                 return name;
             }
@@ -239,14 +253,6 @@ fn finish_execution(
         Err(ExecutionError::Cli(error)) => report_cli_error(&error),
         Err(ExecutionError::SuccessStatus(error)) => ExitCode::from(error.exit),
     }
-}
-
-/// The scope parsed, but this build has no controller control channel to deliver it to. Report
-/// that explicitly instead of fabricating a refresh.
-fn refresh_unavailable() -> CliError {
-    CliError::capability(
-        "refresh requires a running AsciiWall controller; this build has no controller control channel, so no scope was performed",
-    )
 }
 
 /// New engine commands have no path-pinned offline handles or settings registry yet, so they
@@ -378,7 +384,14 @@ fn service_error_command(command: &Command) -> &'static str {
         | Command::Preview(_)
         | Command::Bake(_)
         | Command::Benchmark(_)
+        | Command::Quit(_)
         | Command::Font(_) => command.name(),
+        Command::Wallpaper(WallpaperCommand::Apply(_)) => "wallpaper.apply",
+        Command::Wallpaper(WallpaperCommand::Pause(_)) => "wallpaper.pause",
+        Command::Wallpaper(WallpaperCommand::Resume(_)) => "wallpaper.resume",
+        Command::Wallpaper(WallpaperCommand::Stop(_)) => "wallpaper.stop",
+        Command::Wallpaper(WallpaperCommand::Status(_)) => "wallpaper.status",
+        Command::Displays(DisplaysCommand::List) => "displays.list",
         Command::Package(PackageCommand::Inspect { .. }) => "package.inspect",
         Command::Package(PackageCommand::Validate { .. }) => "package.validate",
         Command::Package(PackageCommand::Pack { .. }) => "package.pack",
@@ -449,12 +462,33 @@ fn dispatch_service(
         data_root,
         config,
         command,
+        verbose,
+        quiet,
         ..
     } = cli;
     let roots = || package::resolve_roots(data_root.as_deref());
     match command {
+        Command::Refresh(_) | Command::Wallpaper(_) | Command::Displays(_) | Command::Quit(_) => {
+            if config.is_some() {
+                return Err(CliError::capability(
+                    "--config is only supported by convert; desktop control does not read settings",
+                ));
+            }
+            let (command, options) = control_request(command)?;
+            let mut progress = |percent: u8| {
+                if verbose && !quiet {
+                    eprintln!("progress {percent}%");
+                }
+            };
+            control::run(
+                &command,
+                &options,
+                &control::NoControllerLocator,
+                cancellation,
+                &mut progress,
+            )
+        }
         Command::Convert(_)
-        | Command::Refresh(_)
         | Command::Preview(_)
         | Command::Bake(_)
         | Command::Benchmark(_)
@@ -535,6 +569,76 @@ fn dispatch_service(
     }
 }
 
+/// Maps a parsed desktop-control subcommand to the control client's request.
+fn control_request(
+    command: Command,
+) -> Result<(control::ControlCommand, control::ControlOptions), CliError> {
+    use control::{ControlCommand, ControlOptions, Target};
+    let target = |args: &TargetArgs| match (&args.display, args.all_displays) {
+        (Some(display), false) => Ok(Target::Display(display.clone())),
+        (None, true) => Ok(Target::AllDisplays),
+        _ => Err(CliError::usage(
+            "name exactly one of --display <id> or --all-displays",
+        )),
+    };
+    let options = |args: &TargetArgs| ControlOptions {
+        expected_revision: args.expected_revision,
+        request_id: args.request_id.clone(),
+        start: args.start,
+    };
+    Ok(match command {
+        Command::Refresh(args) => (
+            ControlCommand::Refresh { scope: args.scope },
+            ControlOptions {
+                expected_revision: args.expected_revision,
+                request_id: args.request_id,
+                start: false,
+            },
+        ),
+        Command::Quit(args) => (
+            ControlCommand::Quit,
+            ControlOptions {
+                expected_revision: args.expected_revision,
+                request_id: args.request_id,
+                start: false,
+            },
+        ),
+        Command::Displays(DisplaysCommand::List) => {
+            (ControlCommand::DisplaysList, ControlOptions::default())
+        }
+        Command::Wallpaper(WallpaperCommand::Status(args)) => (
+            ControlCommand::Status { job: args.job },
+            ControlOptions::default(),
+        ),
+        Command::Wallpaper(WallpaperCommand::Apply(args)) => (
+            ControlCommand::Apply {
+                package: args.package,
+                target: target(&args.target)?,
+            },
+            options(&args.target),
+        ),
+        Command::Wallpaper(WallpaperCommand::Pause(args)) => (
+            ControlCommand::Pause {
+                target: target(&args)?,
+            },
+            options(&args),
+        ),
+        Command::Wallpaper(WallpaperCommand::Resume(args)) => (
+            ControlCommand::Resume {
+                target: target(&args)?,
+            },
+            options(&args),
+        ),
+        Command::Wallpaper(WallpaperCommand::Stop(args)) => (
+            ControlCommand::Stop {
+                target: target(&args)?,
+            },
+            options(&args),
+        ),
+        _ => return Err(CliError::usage("unsupported command")),
+    })
+}
+
 fn execute(
     cli: Cli,
     explicit: ExplicitConvertFlags,
@@ -552,7 +656,6 @@ fn execute(
     } = cli;
     let mut request = match command {
         Command::Convert(request) => request,
-        Command::Refresh(_) => return Err(refresh_unavailable().into()),
         Command::Preview(request) => {
             return preview::run(&request, json, offline, config.as_deref(), cancellation)
                 .map_err(Into::into);
@@ -565,7 +668,11 @@ fn execute(
         | Command::Library(_)
         | Command::Doctor(_)
         | Command::Config(_)
-        | Command::Cache(_) => {
+        | Command::Cache(_)
+        | Command::Refresh(_)
+        | Command::Wallpaper(_)
+        | Command::Displays(_)
+        | Command::Quit(_) => {
             return Err(CliError::usage("unsupported command").into());
         }
         Command::Font(FontCommand::Inspect(request)) => {
@@ -2140,11 +2247,11 @@ mod tests {
                 &cancellation,
                 &mut stdout,
             );
-            assert_eq!(exit, ExitCode::from(4), "{scope}");
+            assert_eq!(exit, ExitCode::from(9), "{scope}");
             let status: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
             assert_eq!(status["command"], "refresh");
             assert_eq!(status["status"], "error");
-            assert_eq!(status["error"]["code"], "cli.capability-unavailable");
+            assert_eq!(status["error"]["code"], "control.controller-unavailable");
         }
         for scope in ["explorer-refresh", "all", "", "REDRAW"] {
             let mut stdout = Vec::new();

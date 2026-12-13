@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Instant;
 
 use ascii_core::AssignmentId;
+use ascii_runtime::refresh::RefreshScope;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -36,6 +37,9 @@ pub const MAX_PACKAGES: usize = 1024;
 /// Upper bound on staged import work units in one request.
 pub const MAX_IMPORT_UNITS: u32 = 10_000;
 const MAX_ID_BYTES: usize = 64;
+/// Most refresh requests the controller owner has not yet consumed. Further requests are
+/// refused instead of queued without bound.
+pub const MAX_PENDING_REFRESHES: usize = 16;
 
 /// Durable state of one job, keyed by its request ID (which is also its job ID).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -123,13 +127,83 @@ pub struct Scope {
     pub revision: Option<u64>,
 }
 
+/// Why an assignment is paused. Only [`PauseReason::User`] can be set or cleared by a client
+/// command; the others are owned by the controller's session and power integration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PauseReason {
+    User,
+    SessionLocked,
+    Power,
+}
+
+impl PauseReason {
+    const ALL: [Self; 3] = [Self::User, Self::SessionLocked, Self::Power];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::SessionLocked => "session_locked",
+            Self::Power => "power",
+        }
+    }
+
+    const fn bit(self) -> u8 {
+        match self {
+            Self::User => 1,
+            Self::SessionLocked => 2,
+            Self::Power => 4,
+        }
+    }
+}
+
+/// The set of independent pause reasons on one assignment.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PauseReasons(u8);
+
+impl PauseReasons {
+    #[must_use]
+    pub const fn contains(self, reason: PauseReason) -> bool {
+        self.0 & reason.bit() != 0
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    fn set(&mut self, reason: PauseReason, active: bool) {
+        if active {
+            self.0 |= reason.bit();
+        } else {
+            self.0 &= !reason.bit();
+        }
+    }
+
+    fn names(self) -> Vec<&'static str> {
+        PauseReason::ALL
+            .into_iter()
+            .filter(|reason| self.contains(*reason))
+            .map(PauseReason::name)
+            .collect()
+    }
+}
+
 /// A live wallpaper assignment on one display.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Assignment {
     pub id: AssignmentId,
     pub generation: u64,
     pub package_id: String,
-    pub paused: bool,
+    pub pause: PauseReasons,
+}
+
+impl Assignment {
+    /// True while any pause reason is active.
+    #[must_use]
+    pub const fn paused(&self) -> bool {
+        !self.pause.is_empty()
+    }
 }
 
 /// Validated request payload.
@@ -156,7 +230,25 @@ pub enum Request {
         package_id: String,
         units: u32,
     },
+    Refresh {
+        scope: RefreshScope,
+    },
+    Quit,
     Cancel,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PausePayload {
+    display_id: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RefreshPayload {
+    scope: String,
 }
 
 #[derive(Deserialize)]
@@ -198,6 +290,15 @@ fn parse<T: serde::de::DeserializeOwned>(payload: &Value) -> Result<T, Rejection
     T::deserialize(payload).map_err(|_| Rejection::InvalidPayload)
 }
 
+/// Client commands act only on the user pause reason; lock and power reasons are never
+/// client-settable, so a payload naming any other reason is rejected.
+fn user_pause_target(payload: PausePayload) -> Result<String, Rejection> {
+    match payload.reason.as_deref() {
+        None | Some("user") => checked(payload.display_id),
+        Some(_) => Err(Rejection::InvalidPayload),
+    }
+}
+
 fn checked(id: String) -> Result<String, Rejection> {
     if valid_id(&id) {
         Ok(id)
@@ -235,11 +336,23 @@ impl Request {
                 }
             }
             Operation::WallpaperPause => Self::Pause {
-                display_id: checked(parse::<DisplayPayload>(payload)?.display_id)?,
+                display_id: user_pause_target(parse(payload)?)?,
             },
             Operation::WallpaperResume => Self::Resume {
-                display_id: checked(parse::<DisplayPayload>(payload)?.display_id)?,
+                display_id: user_pause_target(parse(payload)?)?,
             },
+            Operation::DesktopRefresh => Self::Refresh {
+                scope: parse::<RefreshPayload>(payload)?
+                    .scope
+                    .parse()
+                    .map_err(|_| Rejection::InvalidPayload)?,
+            },
+            Operation::ControllerQuit => {
+                if !(payload.is_null() || payload.as_object().is_some_and(|o| o.is_empty())) {
+                    return Err(Rejection::InvalidPayload);
+                }
+                Self::Quit
+            }
             Operation::WallpaperStop => Self::Stop {
                 display_id: checked(parse::<DisplayPayload>(payload)?.display_id)?,
             },
@@ -314,6 +427,8 @@ pub struct CommandState {
     next_generation: u64,
     next_assignment: u128,
     hosts: HostSupervisor,
+    refreshes: VecDeque<RefreshScope>,
+    quit_requested: bool,
 }
 
 /// Construction error for [`CommandState`].
@@ -342,6 +457,8 @@ impl CommandState {
             next_generation: 1,
             next_assignment: 1,
             hosts: HostSupervisor::new(),
+            refreshes: VecDeque::new(),
+            quit_requested: false,
         })
     }
 
@@ -363,6 +480,67 @@ impl CommandState {
     #[must_use]
     pub fn job(&self, request_id: &str) -> Option<JobRecord> {
         self.jobs.get(request_id)
+    }
+
+    /// Takes the oldest accepted refresh request. The controller owner performs exactly that
+    /// scope against its live subsystems; accepting a request never performs it here.
+    pub fn take_refresh(&mut self) -> Option<RefreshScope> {
+        self.refreshes.pop_front()
+    }
+
+    /// True once an authorized client asked the controller to shut down gracefully.
+    #[must_use]
+    pub const fn quit_requested(&self) -> bool {
+        self.quit_requested
+    }
+
+    /// Sets or clears a controller-owned pause reason (session lock, power). Returns whether
+    /// the set changed; a change is one new revision. Client commands can never reach this.
+    pub fn set_system_pause(
+        &mut self,
+        display_id: &str,
+        reason: PauseReason,
+        active: bool,
+    ) -> bool {
+        debug_assert!(reason != PauseReason::User);
+        let Some(assignment) = self.assignments.get_mut(display_id) else {
+            return false;
+        };
+        if assignment.pause.contains(reason) == active {
+            return false;
+        }
+        assignment.pause.set(reason, active);
+        self.revision += 1;
+        true
+    }
+
+    /// Accepts a refresh or quit request. Neither changes settings or assignments, so neither
+    /// advances the revision; an `expected_revision` the transport supplied was already checked.
+    pub fn control(&mut self, request: &Request) -> Outcome {
+        let result = match request {
+            Request::Refresh { scope } => {
+                if self.refreshes.len() >= MAX_PENDING_REFRESHES {
+                    return Outcome::Failed {
+                        reason: Failure::OperationFailed,
+                    };
+                }
+                self.refreshes.push_back(*scope);
+                json!({ "scope": scope.name(), "accepted": true })
+            }
+            Request::Quit => {
+                self.quit_requested = true;
+                json!({ "quit": "requested" })
+            }
+            _ => {
+                return Outcome::Failed {
+                    reason: Failure::OperationFailed,
+                };
+            }
+        };
+        Outcome::Succeeded {
+            revision: Some(self.revision),
+            result,
+        }
     }
 
     /// Host supervision for the assignments this state owns.
@@ -490,16 +668,23 @@ impl CommandState {
                     .assignments
                     .iter()
                     .map(|(display, a)| {
+                        let host = host_state_name(self.hosts.state(a.id));
                         json!({
                             "display_id": display,
                             "package_id": a.package_id,
                             "generation": a.generation,
-                            "paused": a.paused,
-                            "host": host_state_name(self.hosts.state(a.id)),
+                            "paused": a.paused(),
+                            "pause_reasons": a.pause.names(),
+                            "effective_state": effective_state(a, host),
+                            "host": host,
                         })
                     })
                     .collect();
-                json!({ "revision": self.revision, "assignments": assignments })
+                json!({
+                    "revision": self.revision,
+                    "assignments": assignments,
+                    "capabilities": capabilities(),
+                })
             }
             _ => {
                 return Outcome::Failed {
@@ -595,7 +780,7 @@ impl CommandState {
                         id,
                         generation,
                         package_id: package_id.clone(),
-                        paused: false,
+                        pause: PauseReasons::default(),
                     },
                 );
                 json!({
@@ -605,11 +790,18 @@ impl CommandState {
                 })
             }
             Request::Pause { display_id } | Request::Resume { display_id } => {
-                let paused = matches!(request, Request::Pause { .. });
+                let pause = matches!(request, Request::Pause { .. });
+                // Only the user reason changes: a resume never clears a lock or power pause.
+                let mut reasons = PauseReasons::default();
                 if let Some(assignment) = self.assignments.get_mut(display_id) {
-                    assignment.paused = paused;
+                    assignment.pause.set(PauseReason::User, pause);
+                    reasons = assignment.pause;
                 }
-                json!({ "display_id": display_id, "paused": paused })
+                json!({
+                    "display_id": display_id,
+                    "paused": !reasons.is_empty(),
+                    "pause_reasons": reasons.names(),
+                })
             }
             Request::Stop { display_id } => {
                 if let Some(old) = self.assignments.remove(display_id) {
@@ -649,6 +841,43 @@ impl CommandState {
     ) -> Result<crate::RestartDecision, crate::supervisor::HostError> {
         self.hosts.disconnected(ticket, now)
     }
+}
+
+/// What the assignment is actually doing, from its pause reasons and host.
+fn effective_state(assignment: &Assignment, host: &str) -> &'static str {
+    if assignment.paused() {
+        "paused"
+    } else if host == "connected" {
+        "running"
+    } else {
+        "starting_or_recovering"
+    }
+}
+
+/// Operations and refresh scopes this controller accepts, reported by `wallpaper status`.
+fn capabilities() -> Value {
+    let scopes: Vec<&str> = RefreshScope::ALL
+        .into_iter()
+        .map(RefreshScope::name)
+        .collect();
+    json!({
+        "protocol_version": crate::PROTOCOL_VERSION,
+        "operations": [
+            Operation::DisplaysList.name(),
+            Operation::WallpaperStatus.name(),
+            Operation::WallpaperApply.name(),
+            Operation::WallpaperPause.name(),
+            Operation::WallpaperResume.name(),
+            Operation::WallpaperStop.name(),
+            Operation::PackageImport.name(),
+            Operation::DesktopRefresh.name(),
+            Operation::ControllerQuit.name(),
+            Operation::JobCancel.name(),
+        ],
+        "refresh_scopes": scopes,
+        "pause_reasons": PauseReason::ALL.map(PauseReason::name),
+        "max_displays": MAX_DISPLAYS,
+    })
 }
 
 const fn host_state_name(state: Option<HostState>) -> &'static str {
@@ -824,7 +1053,10 @@ mod windows {
                     Outcome::Failed {
                         reason: Failure::OperationFailed,
                     },
-                    |state| state.read(&request),
+                    |mut state| match request {
+                        Request::Refresh { .. } | Request::Quit => state.control(&request),
+                        _ => state.read(&request),
+                    },
                 );
             }
             let previous = match self.state() {
@@ -900,6 +1132,100 @@ mod tests {
             Request::parse(Operation::DisplaysList, &json!({"x":1})),
             Err(Rejection::InvalidPayload)
         );
+    }
+
+    #[test]
+    fn refresh_and_quit_payloads_are_strict() {
+        for scope in RefreshScope::ALL {
+            assert_eq!(
+                Request::parse(Operation::DesktopRefresh, &json!({"scope":scope.name()})),
+                Ok(Request::Refresh { scope })
+            );
+        }
+        for bad in [
+            json!({"scope":"explorer-refresh"}),
+            json!({"scope":"all"}),
+            json!({"scope":"redraw","extra":1}),
+            json!({}),
+            json!(null),
+        ] {
+            assert_eq!(
+                Request::parse(Operation::DesktopRefresh, &bad),
+                Err(Rejection::InvalidPayload)
+            );
+        }
+        assert_eq!(
+            Request::parse(Operation::ControllerQuit, &json!({})),
+            Ok(Request::Quit)
+        );
+        assert_eq!(
+            Request::parse(Operation::ControllerQuit, &json!({"force":true})),
+            Err(Rejection::InvalidPayload)
+        );
+    }
+
+    #[test]
+    fn clients_can_name_only_the_user_pause_reason() {
+        let ok = json!({"display_id":"d1","reason":"user"});
+        assert!(Request::parse(Operation::WallpaperPause, &ok).is_ok());
+        assert!(Request::parse(Operation::WallpaperResume, &json!({"display_id":"d1"})).is_ok());
+        for reason in ["session_locked", "power", ""] {
+            let bad = json!({"display_id":"d1","reason":reason});
+            assert_eq!(
+                Request::parse(Operation::WallpaperResume, &bad),
+                Err(Rejection::InvalidPayload)
+            );
+        }
+    }
+
+    #[test]
+    fn resume_clears_only_the_user_reason_and_refresh_is_bounded() {
+        let mut state = CommandState::new(vec!["d1".into()]).unwrap();
+        state.packages.insert("p".into());
+        let apply = Request::Apply {
+            display_id: "d1".into(),
+            package_id: "p".into(),
+        };
+        let envelope = |generation, revision| Envelope {
+            protocol_version: crate::PROTOCOL_VERSION,
+            session_id: String::new(),
+            request_id: "r".into(),
+            generation,
+            operation: String::new(),
+            expected_revision: revision,
+            payload: Value::Null,
+        };
+        state.commit(&apply, &envelope(0, Some(0)), || Ok(()));
+        let generation = state.assignment("d1").unwrap().generation;
+        let pause = Request::Pause {
+            display_id: "d1".into(),
+        };
+        state.commit(&pause, &envelope(generation, Some(1)), || Ok(()));
+        assert!(state.set_system_pause("d1", PauseReason::SessionLocked, true));
+        assert!(!state.set_system_pause("d1", PauseReason::SessionLocked, true));
+        let resume = Request::Resume {
+            display_id: "d1".into(),
+        };
+        let revision = state.revision();
+        state.commit(&resume, &envelope(generation, Some(revision)), || Ok(()));
+        let assignment = state.assignment("d1").unwrap();
+        assert!(!assignment.pause.contains(PauseReason::User));
+        assert!(assignment.pause.contains(PauseReason::SessionLocked));
+        assert!(assignment.paused());
+
+        let refresh = Request::Refresh {
+            scope: RefreshScope::Redraw,
+        };
+        let before = state.revision();
+        for _ in 0..MAX_PENDING_REFRESHES {
+            assert!(matches!(state.control(&refresh), Outcome::Succeeded { .. }));
+        }
+        assert!(matches!(state.control(&refresh), Outcome::Failed { .. }));
+        assert_eq!(state.revision(), before);
+        assert_eq!(state.take_refresh(), Some(RefreshScope::Redraw));
+        assert!(!state.quit_requested());
+        state.control(&Request::Quit);
+        assert!(state.quit_requested());
     }
 
     #[test]
