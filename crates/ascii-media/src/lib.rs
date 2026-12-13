@@ -22,8 +22,11 @@ pub use animation::{
     MIN_FRAME_DURATION,
 };
 pub use capabilities::{
-    GifCapabilities, ImageCapabilities, JpegCapabilities, PngCapabilities, WebpCapabilities,
-    image_capabilities,
+    AudioCapabilities, AudioModeStatus, GifCapabilities, HardwareBackendState,
+    HardwareBackendStatus, ImageCapabilities, JpegCapabilities, PngCapabilities,
+    VideoBuildIdentity, VideoCapabilities, VideoCapabilityError, VideoContainer, VideoDynamicRange,
+    VideoPixelFormat, VideoStreamCodec, VideoStreamDescription, VideoSupportedCombination,
+    WebpCapabilities, check_video_stream, image_capabilities, video_capabilities,
 };
 #[cfg(all(
     feature = "video-ffmpeg",
