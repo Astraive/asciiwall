@@ -7,6 +7,7 @@
 mod calibration;
 mod descriptor;
 mod determinism;
+mod event_horizon;
 mod export;
 mod generator;
 mod matrix_rain;
@@ -28,6 +29,10 @@ pub use descriptor::{
 pub use determinism::{
     MAX_NODE_ID_BYTES, PRNG_ALGORITHM, RandomStream, SEED_DERIVATION, derive_effect_seed,
     derive_node_seed,
+};
+pub use event_horizon::{
+    EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,
+    EVENT_HORIZON_PRESETS, EventHorizonConfig, EventHorizonGenerator, EventHorizonPresetDescriptor,
 };
 pub use export::{
     ExportContext, ExportSignalTrack, ExportedFrame, MAX_RECORDED_EVENTS, RecordedEvent,

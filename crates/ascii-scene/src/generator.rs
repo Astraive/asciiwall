@@ -4,6 +4,7 @@ use ascii_core::{AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, Ma
 
 use crate::descriptor::{GENERATOR_DESCRIPTOR, GeneratorDescriptor, ResourceEstimate};
 use crate::determinism::{MAX_NODE_ID_BYTES, RandomStream};
+use crate::event_horizon::EventHorizonGenerator;
 use crate::matrix_rain::MatrixRainGenerator;
 use crate::noise_field::NoiseFieldGenerator;
 use crate::params::{
@@ -477,6 +478,22 @@ impl SceneRuntime<NoiseFieldGenerator<'_>> {
 
 impl SceneRuntime<WaveFieldGenerator<'_>> {
     /// Snapshots the current measured-coverage field with its configured sRGBA foreground.
+    ///
+    /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
+    /// frame independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<EventHorizonGenerator<'_>> {
+    /// Snapshots the current scene with per-cell palette colors on an opaque black background.
     ///
     /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
     /// frame independently of the reusable character grid; simulation is not advanced.

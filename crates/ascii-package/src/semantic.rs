@@ -351,6 +351,8 @@ pub enum SceneSemanticError {
     MissingSourceEstimate(String),
     ResourceOverflow(&'static str),
     ResourceLimitExceeded(&'static str),
+    /// An extension node's engine feature is missing from `engine.features_required`.
+    UndeclaredExtensionFeature(&'static str),
 }
 
 impl fmt::Display for SceneSemanticError {
@@ -394,6 +396,10 @@ impl fmt::Display for SceneSemanticError {
                 formatter,
                 "scene exceeds or lacks required resource limit: {limit}"
             ),
+            Self::UndeclaredExtensionFeature(feature) => write!(
+                formatter,
+                "scene extension node requires declared engine feature {feature}"
+            ),
         }
     }
 }
@@ -412,6 +418,7 @@ pub fn validate_scene_semantics(
 ) -> Result<SceneValidationPlan, SceneSemanticError> {
     let topological_order = validate_graph(scene)?;
     validate_scene_source_refs(scene, manifest)?;
+    validate_scene_features(scene, manifest)?;
     let capability_plan = validate_scene_capabilities(scene, manifest, &feeds, &policy)?;
     // Global comparison deliberately exposes CFG metadata drift rather than creating
     // package-owned defaults or treating a partial registry as authoritative.
@@ -436,6 +443,25 @@ pub fn validate_scene_semantics(
         resources,
     })
 }
+/// Requires every extension node's engine feature to be declared by the manifest, so hosts that
+/// check only declared features still fail closed instead of activating an unknown node.
+pub fn validate_scene_features(
+    scene: &Scene,
+    manifest: &Manifest,
+) -> Result<(), SceneSemanticError> {
+    for feature in crate::required_scene_features(scene) {
+        if !manifest
+            .engine
+            .features_required
+            .iter()
+            .any(|declared| declared == feature)
+        {
+            return Err(SceneSemanticError::UndeclaredExtensionFeature(feature));
+        }
+    }
+    Ok(())
+}
+
 /// Ensures each local media source resolves to a declared manifest asset.
 pub fn validate_scene_source_refs(
     scene: &Scene,
@@ -929,6 +955,7 @@ fn motion_sensitive(node: &SceneNode) -> bool {
             | SceneNode::ClickRipple { .. }
             | SceneNode::WindowAvoid { .. }
             | SceneNode::Trails { .. }
+            | SceneNode::EventHorizon { .. }
     )
 }
 fn node_id(node: &SceneNode) -> &str {
@@ -946,7 +973,8 @@ fn node_id(node: &SceneNode) -> &str {
         | SceneNode::ClickRipple { id, .. }
         | SceneNode::WindowAvoid { id, .. }
         | SceneNode::Trails { id, .. }
-        | SceneNode::Composite { id, .. } => id,
+        | SceneNode::Composite { id, .. }
+        | SceneNode::EventHorizon { id, .. } => id,
     }
 }
 

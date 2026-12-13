@@ -376,6 +376,12 @@ impl PackageFacts {
                     _ => {}
                 }
             }
+            // Extension nodes imply their engine feature even when the manifest omits it.
+            implied.extend(
+                crate::required_scene_features(scene)
+                    .into_iter()
+                    .map(str::to_owned),
+            );
         }
         Self {
             pin: PackagePin {

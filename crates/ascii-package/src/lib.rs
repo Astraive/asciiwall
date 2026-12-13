@@ -30,8 +30,9 @@ pub use export::{
 };
 pub use manifest::*;
 pub use scene_registry::{
+    EVENT_HORIZON_FEATURE, SCENE_EXTENSION_DESCRIPTORS, SCENE_EXTENSION_VERSION,
     SCENE_NODE_DESCRIPTORS, SCENE_REGISTRY_VERSION, SceneArity, SceneNodeDescriptor, ScenePortType,
-    descriptor_for_node, parameter_schema,
+    descriptor_for_node, parameter_schema, required_scene_features,
 };
 pub use semantic::{
     MAX_DECODED_IMAGE_BYTES, MAX_DECODED_IMAGE_PIXELS, MAX_SCENE_EDGES,
@@ -39,7 +40,7 @@ pub use semantic::{
     SceneFeedReason, SceneFeedReasonError, SceneFeedState, SceneFeedStatus, SceneFeeds,
     ScenePolicy, SceneResourceEstimate, SceneResourceInputs, SceneResourceLimits,
     SceneSemanticError, SceneValidationPlan, SourceResource, estimate_scene_resources,
-    validate_graph, validate_scene_capabilities, validate_scene_semantics,
+    validate_graph, validate_scene_capabilities, validate_scene_features, validate_scene_semantics,
     validate_scene_source_refs,
 };
 pub use settings::{RegistryComparisonError, RegistryDrift, compare_portable_settings};
