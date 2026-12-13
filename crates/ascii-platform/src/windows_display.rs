@@ -724,11 +724,8 @@ mod native {
         let allocated_modes = mode_count;
         let status = query(&mut path_count, &mut mode_count);
         if status == ERROR_INSUFFICIENT_BUFFER {
-            return Err(if estimated_paths > allocated_paths || estimated_modes > allocated_modes {
-                WindowsDisplayError::ResourceLimit
-            } else {
-                WindowsDisplayError::TopologyChanged
-            });
+            // Either estimate may have become too small, including the one not clamped.
+            return Err(WindowsDisplayError::TopologyChanged);
         }
         if status != 0 {
             return Err(WindowsDisplayError::Inaccessible);
@@ -958,7 +955,7 @@ mod native {
         }
 
         #[test]
-        fn bounded_query_accepts_overestimated_capacities_and_rejects_true_overflow() {
+        fn bounded_query_accepts_overestimates_and_reports_insufficient_buffers() {
             let estimate_paths = MAX_WINDOWS_OUTPUTS as u32 + 1;
             let estimate_modes = MAX_MODES as u32 + 1;
             let result = query_bounded_counts(estimate_paths, estimate_modes, |paths, modes| {
@@ -982,7 +979,16 @@ mod native {
                     );
                     ERROR_INSUFFICIENT_BUFFER
                 }),
-                Err(WindowsDisplayError::ResourceLimit)
+                Err(WindowsDisplayError::TopologyChanged)
+            );
+            // The path estimate can exceed the cap while the mode estimate has become
+            // stale: 15 actual paths fit, but three modes no longer fit in the estimated two.
+            assert_eq!(
+                query_bounded_counts(estimate_paths, 2, |paths, modes| {
+                    assert_eq!((*paths, *modes), (MAX_WINDOWS_OUTPUTS as u32, 2));
+                    ERROR_INSUFFICIENT_BUFFER
+                }),
+                Err(WindowsDisplayError::TopologyChanged)
             );
             assert_eq!(
                 query_bounded_counts(1, 2, |_, _| ERROR_INSUFFICIENT_BUFFER),
