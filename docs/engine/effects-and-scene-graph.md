@@ -66,6 +66,18 @@ Do not claim equivalent results when the same visual label operates in different
 - Safe presets (`COMPOSITE_PRESETS`, reset = `over`): `over` at 1.0, `subtle-add` at 0.2, `multiply` at 0.5, each with a label and tooltip for the node descriptor.
 - Evidence: `crates/ascii-scene/tests/composite.rs` holds 4x4 numeric fixtures and a 240x68, 600-step reproducibility run. No performance (p95) or GPU-tolerance claims are made; none were measured.
 
+### glyph-substitution contract (FX-014)
+
+`glyph-substitution` is an engine effect/preset at the character-effect stage, not a draft-v1 graph node (`GLYPH_SUBSTITUTION_DESCRIPTOR.is_graph_node == false`). It is implemented in `crates/ascii-scene/src/effects/glyph_substitution.rs` as a pure function of `(input frame, bound lookup, timeline time, reduced-motion flag, Budget)`, so wallpaper, preview and deterministic bake produce identical cells.
+
+- Config (registry keys are consumed, not owned): `enabled` (default false), `probability` finite `0..=1` (default 0, milli-unit precision), an explicit replacement character set (at most 256 distinct characters; empty or duplicated sets are rejected for non-identity configs) and an independent `u32` seed. Invalid values are rejected before the output is allocated.
+- Font binding: `GlyphSubstitutionLookup::bind` validates that every replacement is a glyph of the active `GlyphTable` and records its fingerprint. Applying with a different table is rejected (`GlyphTableMismatch`), so a font change must re-bind, which remaps or rejects the set before use. No stale glyph reference can reach the output.
+- Selection: time is cut into 100 ms steps; each non-blank cell is replaced when a SplitMix64 draw over `(seed, step, cell index)` in `0..1000` is below `probability_milli`, using an independent draw to pick from the set. Probability 0 never replaces; probability 1 replaces every non-blank cell using only the validated set. Colors and blank cells are never changed.
+- Identity: disabled or zero probability returns the input unchanged with no budget check. Otherwise the only logical allocation is the output frame (12 bytes per cell) checked against `Budget::max_frame_bytes` first. There is no history, queue or offscreen target.
+- Reduced motion: pins the selection step to 0, so the substitution is static (no flicker); seed and palette are never altered.
+- Presets (`GLYPH_SUBSTITUTION_PRESETS`): `identity` (probability 0, reset value), `subtle` (0.02), `reduced-motion` (0.02, frozen). Tooltips ship in the descriptors.
+- Evidence: fixtures on 4x4 and 240x68 grids over 600 steps check exact identity, set membership, determinism, observed rate (about 50% at 0.5) and budget rejection. No p95 timing or GPU-tolerance claims are made; the output is a pure CPU function.
+
 ## Ordering and state
 
 Graph order is explicit, stable, and included in cache keys. A temporal effect owns history tagged by source generation, grid size, font table, and timeline epoch. Any incompatible change resets or migrates that history deliberately. Trail buffers must decay while active and be cleared on privacy/session boundaries.
