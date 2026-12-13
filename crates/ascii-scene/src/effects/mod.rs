@@ -5,6 +5,7 @@ pub(crate) mod composite;
 mod glitch;
 mod glyph_color;
 mod glyph_substitution;
+mod pixel_noise;
 mod scanlines;
 pub mod trails;
 mod vignette;
@@ -33,6 +34,11 @@ pub use glyph_substitution::{
     GlyphSubstitutionConfig, GlyphSubstitutionDescriptor, GlyphSubstitutionLookup,
     GlyphSubstitutionPresetDescriptor, MAX_REPLACEMENT_GLYPHS, SUBSTITUTION_STEPS_PER_SECOND,
     apply_glyph_substitution, substitution_step,
+};
+pub use pixel_noise::{
+    NOISE_STEPS_PER_SECOND, NoiseRecord, PIXEL_NOISE_BYTES_PER_CELL, PIXEL_NOISE_DESCRIPTOR,
+    PIXEL_NOISE_MAX_STRENGTH_MILLI, PIXEL_NOISE_PRESETS, PixelNoiseConfig, PixelNoiseDescriptor,
+    PixelNoisePresetDescriptor, ScreenshotNoise, apply_pixel_noise, noise_step, screenshot_noise,
 };
 pub use scanlines::{
     SCANLINES_DESCRIPTOR, SCANLINES_MAX_DPI_SCALE_PERCENT, SCANLINES_MAX_STRENGTH,

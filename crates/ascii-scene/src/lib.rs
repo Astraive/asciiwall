@@ -82,8 +82,11 @@ pub use effects::{
 pub use effects::{
     GLYPH_SUBSTITUTION_BYTES_PER_CELL, GLYPH_SUBSTITUTION_DESCRIPTOR, GLYPH_SUBSTITUTION_PRESETS,
     GlyphSubstitutionConfig, GlyphSubstitutionDescriptor, GlyphSubstitutionLookup,
-    GlyphSubstitutionPresetDescriptor, MAX_REPLACEMENT_GLYPHS, SUBSTITUTION_STEPS_PER_SECOND,
-    apply_glyph_substitution, substitution_step,
+    GlyphSubstitutionPresetDescriptor, MAX_REPLACEMENT_GLYPHS, NOISE_STEPS_PER_SECOND, NoiseRecord,
+    PIXEL_NOISE_BYTES_PER_CELL, PIXEL_NOISE_DESCRIPTOR, PIXEL_NOISE_MAX_STRENGTH_MILLI,
+    PIXEL_NOISE_PRESETS, PixelNoiseConfig, PixelNoiseDescriptor, PixelNoisePresetDescriptor,
+    SUBSTITUTION_STEPS_PER_SECOND, ScreenshotNoise, apply_glyph_substitution, apply_pixel_noise,
+    noise_step, screenshot_noise, substitution_step,
 };
 pub use event_horizon::{
     EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,
