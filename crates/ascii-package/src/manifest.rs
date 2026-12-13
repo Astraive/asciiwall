@@ -213,6 +213,12 @@ pub enum SceneNode {
         id: String,
         params: EventHorizonParams,
     },
+    /// Scene 1.2 extension node; requires the `scene-event-horizon-v2` engine feature.
+    #[serde(rename = "event-horizon-v2")]
+    EventHorizonV2 {
+        id: String,
+        params: EventHorizonV2Params,
+    },
 }
 
 macro_rules! params {
@@ -251,6 +257,38 @@ params! {
         core_color: String,
         rim_color: String,
     },
+    EventHorizonV2Params {
+        speed: f64,
+        inclination: f64,
+        roll: f64,
+        spin: EventHorizonSpin,
+        horizon: f64,
+        disk_inner: f64,
+        disk_outer: f64,
+        temperature: f64,
+        beaming: f64,
+        exposure: f64,
+        stars: f64,
+        twinkle: f64,
+        quality: EventHorizonQuality,
+    },
+}
+
+/// Disk rotation of `event-horizon-v2`, seen from above the disk.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventHorizonSpin {
+    Counterclockwise,
+    Clockwise,
+}
+
+/// Sub-cell sampling tier of `event-horizon-v2`.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventHorizonQuality {
+    Low,
+    Standard,
+    High,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

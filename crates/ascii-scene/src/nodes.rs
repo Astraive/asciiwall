@@ -182,7 +182,8 @@ pub(crate) fn op_for(node: &SceneNode) -> Result<NodeOp, Error> {
         | SceneNode::Waves { .. }
         | SceneNode::NoiseField { .. }
         | SceneNode::CubeWireframe { .. }
-        | SceneNode::EventHorizon { .. } => NodeOp::GeneratorSource {
+        | SceneNode::EventHorizon { .. }
+        | SceneNode::EventHorizonV2 { .. } => NodeOp::GeneratorSource {
             kind: node.kind_name(),
         },
         SceneNode::ImageSource { params, .. } | SceneNode::VideoSource { params, .. } => {
@@ -229,7 +230,8 @@ pub(crate) fn node_id(node: &SceneNode) -> &str {
         | SceneNode::WindowAvoid { id, .. }
         | SceneNode::Trails { id, .. }
         | SceneNode::Composite { id, .. }
-        | SceneNode::EventHorizon { id, .. } => id,
+        | SceneNode::EventHorizon { id, .. }
+        | SceneNode::EventHorizonV2 { id, .. } => id,
     }
 }
 
@@ -256,5 +258,6 @@ pub(crate) fn params_text(node: &SceneNode) -> String {
         SceneNode::Trails { params, .. } => format!("{params:?}"),
         SceneNode::Composite { params, .. } => format!("{params:?}"),
         SceneNode::EventHorizon { params, .. } => format!("{params:?}"),
+        SceneNode::EventHorizonV2 { params, .. } => format!("{params:?}"),
     }
 }

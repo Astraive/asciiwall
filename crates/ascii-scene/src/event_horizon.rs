@@ -396,7 +396,7 @@ impl EventHorizonConfig {
     }
 }
 
-fn parse_rgba(color: &str) -> Result<u32, Error> {
+pub(crate) fn parse_rgba(color: &str) -> Result<u32, Error> {
     let digits = color
         .strip_prefix('#')
         .filter(|digits| digits.len() == 8 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -925,23 +925,23 @@ fn smoothstep(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn degrees_to_radians(degrees: f64) -> f64 {
+pub(crate) fn degrees_to_radians(degrees: f64) -> f64 {
     degrees * (core::f64::consts::PI / 180.0)
 }
 
 /// Taylor sine for |x| <= pi/4 using only correctly rounded basic operations.
-fn sin_small(x: f64) -> f64 {
+pub(crate) fn sin_small(x: f64) -> f64 {
     let x2 = x * x;
     x * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0))))
 }
 
-fn cos_small(x: f64) -> f64 {
+pub(crate) fn cos_small(x: f64) -> f64 {
     let x2 = x * x;
     1.0 - x2 / 2.0 * (1.0 - x2 / 12.0 * (1.0 - x2 / 30.0 * (1.0 - x2 / 56.0)))
 }
 
 /// atan2 as unsigned turns/65536, from an octant-reduced odd polynomial (|error| < 1e-5 rad).
-fn turns(y: f64, x: f64) -> u16 {
+pub(crate) fn turns(y: f64, x: f64) -> u16 {
     let (ax, ay) = (x.abs(), y.abs());
     if ax == 0.0 && ay == 0.0 {
         return 0;
@@ -966,7 +966,7 @@ fn turns(y: f64, x: f64) -> u16 {
 }
 
 /// SplitMix64 finalizer used for stateless lattice and star hashes.
-fn mix(mut value: u64) -> u64 {
+pub(crate) fn mix(mut value: u64) -> u64 {
     value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
     value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -978,7 +978,7 @@ fn lattice(seed: u64, radial: u32, angular: u32) -> u32 {
 }
 
 /// Integer value noise over (radius, azimuth); azimuth wraps every `around` cells.
-fn value_noise(seed: u64, rho: u16, theta: u16, radial_cell: u32, around: u32) -> u32 {
+pub(crate) fn value_noise(seed: u64, rho: u16, theta: u16, radial_cell: u32, around: u32) -> u32 {
     let radial = u32::from(rho) * 256 / radial_cell;
     let (r0, rf) = (radial >> 8, radial & 255);
     let angular = u32::from(theta) * around;

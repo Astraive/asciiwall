@@ -66,7 +66,10 @@ mod scene_picker_consumer_tests {
             cancellation: &token,
         };
         let dimensions = SceneDimensions::new(64, 36).unwrap();
-        let choices = [SceneChoice::Particles, SceneChoice::Matrix, SceneChoice::Starfield, SceneChoice::Wave, SceneChoice::Noise];
+        let choices = [
+            SceneChoice::Particles, SceneChoice::Matrix, SceneChoice::Starfield, SceneChoice::Wave, SceneChoice::Noise,
+            SceneChoice::EventHorizon,
+        ];
         let mut outputs = Vec::new();
 
         for choice in choices {
@@ -124,6 +127,11 @@ mod scene_picker_consumer_tests {
                                 cell.fg_srgba8() == color && cell.bg_srgba8() == [0; 4]
                             }));
                         }
+                    }
+                    SceneChoice::EventHorizon => {
+                        // Opaque black sky with a lit disk and ring around a dark shadow.
+                        assert!(advanced.cells().iter().all(|cell| cell.bg_srgba8() == [0, 0, 0, 255]));
+                        assert!(advanced.cells().iter().any(|cell| cell.fg_srgba8() != [0, 0, 0, 255]));
                     }
                     SceneChoice::Particles | SceneChoice::Starfield => {}
                 }

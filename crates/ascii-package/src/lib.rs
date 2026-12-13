@@ -40,9 +40,10 @@ pub use extract::{
 };
 pub use manifest::*;
 pub use scene_registry::{
-    EVENT_HORIZON_FEATURE, SCENE_EXTENSION_DESCRIPTORS, SCENE_EXTENSION_VERSION,
-    SCENE_NODE_DESCRIPTORS, SCENE_REGISTRY_VERSION, SceneArity, SceneNodeDescriptor, ScenePortType,
-    descriptor_for_node, parameter_schema, required_scene_features,
+    EVENT_HORIZON_FEATURE, EVENT_HORIZON_V2_FEATURE, SCENE_EXTENSION_DESCRIPTORS,
+    SCENE_EXTENSION_V2_VERSION, SCENE_EXTENSION_VERSION, SCENE_NODE_DESCRIPTORS,
+    SCENE_REGISTRY_VERSION, SceneArity, SceneNodeDescriptor, ScenePortType, descriptor_for_node,
+    parameter_schema, required_scene_features,
 };
 pub use semantic::{
     MAX_DECODED_IMAGE_BYTES, MAX_DECODED_IMAGE_PIXELS, MAX_SCENE_EDGES,

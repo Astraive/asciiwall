@@ -12,6 +12,7 @@ mod descriptor;
 mod determinism;
 mod effects;
 mod event_horizon;
+mod event_horizon_v2;
 mod executor;
 mod export;
 mod fire;
@@ -104,6 +105,13 @@ pub use effects::{
 pub use event_horizon::{
     EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,
     EVENT_HORIZON_PRESETS, EventHorizonConfig, EventHorizonGenerator, EventHorizonPresetDescriptor,
+};
+pub use event_horizon_v2::{
+    EVENT_HORIZON_V2_CELL_RECORD_BYTES, EVENT_HORIZON_V2_CRITICAL_IMPACT,
+    EVENT_HORIZON_V2_DESCRIPTOR, EVENT_HORIZON_V2_LUT_BYTES, EVENT_HORIZON_V2_LUT_COLUMNS,
+    EVENT_HORIZON_V2_LUT_ROWS, EVENT_HORIZON_V2_MAX_PREPARE_SAMPLES, EVENT_HORIZON_V2_NODE_ID,
+    EVENT_HORIZON_V2_PRESETS, EventHorizonQuality, EventHorizonSpin, EventHorizonV2Config,
+    EventHorizonV2Generator, EventHorizonV2Params, EventHorizonV2PresetDescriptor,
 };
 pub use executor::{
     ExecutionContext, FrameSourceProvider, NoSources, SceneExecutor, SourceRequest,

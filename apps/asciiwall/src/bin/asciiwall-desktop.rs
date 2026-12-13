@@ -99,6 +99,7 @@ mod desktop {
     const STARFIELD_CONTROL_ID: u16 = 1008;
     const WAVE_CONTROL_ID: u16 = 1009;
     const NOISE_CONTROL_ID: u16 = 1010;
+    const EVENT_HORIZON_CONTROL_ID: u16 = 1011;
     const RETRY_CONTROL_LABEL: &str = "Retry wallpaper";
     const DISPLAY_COVERAGE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
     // Follow the host's bounded ceiling when a display has not published its first lease.
@@ -1744,7 +1745,7 @@ mod desktop {
     };
 
     struct ControlWindowState {
-        controls: [ControlPlacement; 13],
+        controls: [ControlPlacement; 14],
         scroll_x: i32,
         scroll_y: i32,
         playback: PlaybackState,
@@ -2040,6 +2041,7 @@ mod desktop {
             SceneChoice::Starfield => "Current scene: Starfield",
             SceneChoice::Wave => "Current scene: Wave",
             SceneChoice::Noise => "Current scene: Noise",
+            SceneChoice::EventHorizon => "Current scene: Event Horizon",
         }
     }
 
@@ -2047,7 +2049,7 @@ mod desktop {
         fn new() -> io::Result<Self> {
             let class = WindowClass::new()?;
             let mut state = Box::new(ControlWindowState {
-                controls: [EMPTY_CONTROL; 13],
+                controls: [EMPTY_CONTROL; 14],
                 scroll_x: 0,
                 scroll_y: 0,
                 playback: PlaybackState::default(),
@@ -2402,13 +2404,14 @@ mod desktop {
                     )
                 };
                 let mut scene_buttons_created = true;
-                let mut scene_buttons = [null_mut(); 5];
+                let mut scene_buttons = [null_mut(); 6];
                 for (index, (id, text)) in [
                     (PARTICLES_CONTROL_ID, "Particles"),
                     (MATRIX_CONTROL_ID, "Matrix"),
                     (STARFIELD_CONTROL_ID, "Starfield"),
                     (WAVE_CONTROL_ID, "Wave"),
                     (NOISE_CONTROL_ID, "Noise"),
+                    (EVENT_HORIZON_CONTROL_ID, "Horizon"),
                 ]
                 .into_iter()
                 .enumerate()
@@ -2420,9 +2423,9 @@ mod desktop {
                             button_class.as_ptr(),
                             text.as_ptr(),
                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_PUSHBUTTON | BS_NOTIFY) as u32,
-                            16 + index as i32 * 84,
+                            16 + index as i32 * 70,
                             272,
-                            80,
+                            66,
                             32,
                             hwnd,
                             id as usize as _,
@@ -2514,35 +2517,42 @@ mod desktop {
                             hwnd: scene_buttons[0],
                             x: 16,
                             y: 272,
-                            width: 80,
+                            width: 66,
                             height: 32,
                         },
                         ControlPlacement {
                             hwnd: scene_buttons[1],
-                            x: 100,
+                            x: 86,
                             y: 272,
-                            width: 80,
+                            width: 66,
                             height: 32,
                         },
                         ControlPlacement {
                             hwnd: scene_buttons[2],
-                            x: 184,
+                            x: 156,
                             y: 272,
-                            width: 80,
+                            width: 66,
                             height: 32,
                         },
                         ControlPlacement {
                             hwnd: scene_buttons[3],
-                            x: 268,
+                            x: 226,
                             y: 272,
-                            width: 80,
+                            width: 66,
                             height: 32,
                         },
                         ControlPlacement {
                             hwnd: scene_buttons[4],
-                            x: 352,
+                            x: 296,
                             y: 272,
-                            width: 80,
+                            width: 66,
+                            height: 32,
+                        },
+                        ControlPlacement {
+                            hwnd: scene_buttons[5],
+                            x: 366,
+                            y: 272,
+                            width: 66,
                             height: 32,
                         },
                     ];
@@ -2600,14 +2610,19 @@ mod desktop {
             WM_COMMAND if ((wparam >> 16) & 0xffff) as u32 == BN_CLICKED => {
                 let control_id = (wparam & 0xffff) as u16;
                 match control_id {
-                    PARTICLES_CONTROL_ID | MATRIX_CONTROL_ID | STARFIELD_CONTROL_ID
-                    | WAVE_CONTROL_ID | NOISE_CONTROL_ID => {
+                    PARTICLES_CONTROL_ID
+                    | MATRIX_CONTROL_ID
+                    | STARFIELD_CONTROL_ID
+                    | WAVE_CONTROL_ID
+                    | NOISE_CONTROL_ID
+                    | EVENT_HORIZON_CONTROL_ID => {
                         let choice = match control_id {
                             PARTICLES_CONTROL_ID => SceneChoice::Particles,
                             MATRIX_CONTROL_ID => SceneChoice::Matrix,
                             STARFIELD_CONTROL_ID => SceneChoice::Starfield,
                             WAVE_CONTROL_ID => SceneChoice::Wave,
                             NOISE_CONTROL_ID => SceneChoice::Noise,
+                            EVENT_HORIZON_CONTROL_ID => SceneChoice::EventHorizon,
                             _ => unreachable!(),
                         };
                         let playback = unsafe { &mut (*state_pointer).playback };

@@ -6,6 +6,7 @@ enum SceneChoice {
     Starfield,
     Wave,
     Noise,
+    EventHorizon,
 }
 
 enum DesktopScene<'a> {
@@ -14,6 +15,8 @@ enum DesktopScene<'a> {
     Starfield(SceneRuntime<ascii_scene::StarfieldGenerator<'a>>),
     Wave(SceneRuntime<ascii_scene::WaveFieldGenerator<'a>>),
     Noise(SceneRuntime<ascii_scene::NoiseFieldGenerator<'a>>),
+    // Boxed: the generator keeps its colour, tone and glyph tables inline.
+    EventHorizon(Box<SceneRuntime<ascii_scene::EventHorizonV2Generator<'a>>>),
 }
 
 impl<'a> DesktopScene<'a> {
@@ -54,6 +57,13 @@ impl<'a> DesktopScene<'a> {
                 ascii_scene::NoiseFieldGenerator::new(table, ascii_scene::NoiseFieldConfig::cloud()),
                 budget,
             )?),
+            // Ray-traced black hole (SCN-013): the default preset, prepared once per grid.
+            SceneChoice::EventHorizon => Self::EventHorizon(Box::new(SceneRuntime::try_new(
+                parameters, dimensions,
+                ascii_scene::EventHorizonV2Generator::new(table, ascii_scene::EventHorizonV2Config::default_preset())
+                    .with_node_id("desktop.event-horizon"),
+                budget,
+            )?)),
         })
     }
 
@@ -64,6 +74,7 @@ impl<'a> DesktopScene<'a> {
             Self::Starfield(scene) => scene.dimensions(),
             Self::Wave(scene) => scene.dimensions(),
             Self::Noise(scene) => scene.dimensions(),
+            Self::EventHorizon(scene) => scene.dimensions(),
         }
     }
 
@@ -74,6 +85,7 @@ impl<'a> DesktopScene<'a> {
             Self::Starfield(scene) => scene.simulation_step_count(),
             Self::Wave(scene) => scene.simulation_step_count(),
             Self::Noise(scene) => scene.simulation_step_count(),
+            Self::EventHorizon(scene) => scene.simulation_step_count(),
         }
     }
 
@@ -85,6 +97,7 @@ impl<'a> DesktopScene<'a> {
             Self::Starfield(scene) => scene.advance(elapsed, &snapshots),
             Self::Wave(scene) => scene.advance(elapsed, &snapshots),
             Self::Noise(scene) => scene.advance(elapsed, &snapshots),
+            Self::EventHorizon(scene) => scene.advance(elapsed, &snapshots),
         }
     }
 
@@ -105,6 +118,7 @@ impl<'a> DesktopScene<'a> {
             Self::Starfield(scene) => scene.render_ascii_frame(metadata, &context.budget, context.cancellation)?,
             Self::Wave(scene) => scene.render_ascii_frame(metadata, &context.budget, context.cancellation)?,
             Self::Noise(scene) => scene.render_ascii_frame(metadata, &context.budget, context.cancellation)?,
+            Self::EventHorizon(scene) => scene.render_ascii_frame(metadata, &context.budget, context.cancellation)?,
             Self::Particles(_) => unreachable!(),
         };
         Ok(Arc::new(frame))
