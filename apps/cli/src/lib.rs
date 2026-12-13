@@ -12,6 +12,7 @@ pub mod package;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod posix_output;
 mod preview;
+mod repertoire;
 mod settings;
 #[cfg(windows)]
 mod windows_path;
@@ -26,7 +27,7 @@ use std::sync::Arc;
 use clap::{CommandFactory, FromArgMatches, error::ErrorKind, parser::ValueSource};
 
 use arguments::{
-    AnsiPalette, CatalogCommand, Cli, Color, Command, Format, LibraryCommand, Matcher,
+    AnsiPalette, CatalogCommand, Cli, Color, Command, FontCommand, Format, LibraryCommand, Matcher,
     PackageCommand,
 };
 use diagnostic::{CliError, print_error, print_help};
@@ -175,7 +176,7 @@ fn parse_error_command(args: &[OsString]) -> &'static str {
         {
             continue;
         }
-        for name in ["convert", "preview", "bake", "benchmark"] {
+        for name in ["convert", "preview", "bake", "benchmark", "font"] {
             if argument == OsStr::new(name) {
                 return name;
             }
@@ -356,7 +357,8 @@ fn service_error_command(command: &Command) -> &'static str {
         | Command::Refresh(_)
         | Command::Preview(_)
         | Command::Bake(_)
-        | Command::Benchmark(_) => command.name(),
+        | Command::Benchmark(_)
+        | Command::Font(_) => command.name(),
         Command::Package(PackageCommand::Inspect { .. }) => "package.inspect",
         Command::Package(PackageCommand::Validate { .. }) => "package.validate",
         Command::Package(PackageCommand::Pack { .. }) => "package.pack",
@@ -427,7 +429,8 @@ fn dispatch_service(
         | Command::Refresh(_)
         | Command::Preview(_)
         | Command::Bake(_)
-        | Command::Benchmark(_) => Err(CliError::usage("unsupported command")),
+        | Command::Benchmark(_)
+        | Command::Font(_) => Err(CliError::usage("unsupported command")),
         Command::Package(PackageCommand::Inspect { archive }) => {
             package::inspect(&archive, cancellation)
         }
@@ -529,6 +532,16 @@ fn execute(
         }
         Command::Package(_) | Command::Library(_) => {
             return Err(CliError::usage("unsupported command").into());
+        }
+        Command::Font(FontCommand::Inspect(request)) => {
+            return repertoire::run(
+                &request,
+                json,
+                offline,
+                config.as_deref(),
+                cancellation,
+                stdout,
+            );
         }
         Command::Benchmark(request) => {
             return benchmark::run(

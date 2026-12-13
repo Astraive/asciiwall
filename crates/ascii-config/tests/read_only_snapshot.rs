@@ -38,7 +38,8 @@ fn empty_document_has_no_overrides() {
 #[test]
 fn older_schema_is_migrated_in_memory_only() {
     let registry = standard_registry().unwrap();
-    let document = b"schema_version = 1\nrevision = 3\n[settings]\n\"privacy.network-enabled\" = false\n";
+    let document =
+        b"schema_version = 1\nrevision = 3\n[settings]\n\"privacy.network-enabled\" = false\n";
     let snapshot = read_only_snapshot(&registry, document).unwrap();
     assert_eq!(
         snapshot.overrides().get(&key("privacy.network-enabled")),

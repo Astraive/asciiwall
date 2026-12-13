@@ -58,6 +58,9 @@ pub enum Command {
     Bake(BakeArgs),
     /// Run an explicitly requested local benchmark and write machine-readable evidence.
     Benchmark(BenchmarkArgs),
+    /// Inspect strict single-cell glyph repertoires against a local font.
+    #[command(subcommand)]
+    Font(FontCommand),
     /// Inspect, validate, pack, import and export wallpaper packages.
     #[command(subcommand)]
     Package(PackageCommand),
@@ -74,10 +77,61 @@ impl Command {
             Self::Preview(_) => "preview",
             Self::Bake(_) => "bake",
             Self::Benchmark(_) => "benchmark",
+            Self::Font(_) => "font",
             Self::Package(_) => "package",
             Self::Library(_) => "library",
         }
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FontCommand {
+    /// Report every repertoire entry with its raster preview, coverage and availability state.
+    Inspect(FontInspectArgs),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum RepertoirePreset {
+    /// Printable ASCII including space.
+    Ascii,
+    /// Unicode block elements U+2580..U+259F.
+    Blocks,
+    /// Braille patterns U+2800..U+28FF.
+    Braille,
+    /// All of the above.
+    All,
+}
+
+#[derive(Debug, Args)]
+pub struct FontInspectArgs {
+    /// Explicit local font path.
+    #[arg(long, value_name = "PATH")]
+    pub font: PathBuf,
+    /// Candidate glyphs to inspect, in order; entries that are controls, bidi controls,
+    /// combining marks, multi-cell or emoji scalars, or repeats are reported as rejected.
+    #[arg(long, value_name = "GLYPHS", conflicts_with = "preset")]
+    pub charset: Option<String>,
+    /// Curated repertoire to inspect instead of `--charset`.
+    #[arg(long, value_enum)]
+    pub preset: Option<RepertoirePreset>,
+    /// Raster size in pixels used for the preview.
+    #[arg(long, default_value_t = 8.0, value_name = "PX")]
+    pub raster_size: f32,
+    /// Fixed cell width in pixels.
+    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..=1024))]
+    pub cell_width: u32,
+    /// Fixed cell height in pixels.
+    #[arg(long, default_value_t = 12, value_parser = clap::value_parser!(u32).range(1..=1024))]
+    pub cell_height: u32,
+    /// Baseline in pixels from the top of the cell.
+    #[arg(long, default_value_t = 9, value_parser = clap::value_parser!(u32).range(0..=1024))]
+    pub baseline: u32,
+    /// Include each glyph's rasterized coverage mask as a printable-ASCII picture.
+    #[arg(long)]
+    pub masks: bool,
+    /// Exit with a validation error unless every entry is available.
+    #[arg(long)]
+    pub strict: bool,
 }
 
 #[derive(Debug, Args)]

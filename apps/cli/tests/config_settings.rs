@@ -145,7 +145,11 @@ fn saved_matcher_and_color_mode_match_the_explicit_flags_and_flags_override_them
     let structural_source = fixture.config(&document(
         "\"conversion.matcher\" = \"structural\"\n\"color.mode\" = \"source\"\n",
     ));
-    let by_flags = fixture.convert(None, false, &["--matcher", "structural", "--color", "source"]);
+    let by_flags = fixture.convert(
+        None,
+        false,
+        &["--matcher", "structural", "--color", "source"],
+    );
     assert_ok(&by_flags);
     let by_config = fixture.convert(Some(&structural_source), false, &[]);
     assert_ok(&by_config);
@@ -158,7 +162,10 @@ fn saved_matcher_and_color_mode_match_the_explicit_flags_and_flags_override_them
         &["--matcher", "density", "--color", "mono"],
     );
     assert_ok(&back_to_defaults);
-    assert_eq!(back_to_defaults.stdout, fixture.convert(None, false, &[]).stdout);
+    assert_eq!(
+        back_to_defaults.stdout,
+        fixture.convert(None, false, &[]).stdout
+    );
     assert_ne!(by_config.stdout, back_to_defaults.stdout);
 }
 
@@ -191,9 +198,15 @@ fn missing_invalid_future_unknown_and_oversized_configs_fail_without_output_or_r
 
     let cases: [(&str, String); 5] = [
         ("malformed", "not = [toml".to_owned()),
-        ("future schema", "schema_version = 999\nrevision = 1\n".to_owned()),
+        (
+            "future schema",
+            "schema_version = 999\nrevision = 1\n".to_owned(),
+        ),
         ("unknown key", document("\"nope.unknown\" = true\n")),
-        ("bad value", document("\"conversion.matcher\" = \"bogus\"\n")),
+        (
+            "bad value",
+            document("\"conversion.matcher\" = \"bogus\"\n"),
+        ),
         ("oversized", "#".repeat(ascii_config::MAX_CONFIG_BYTES + 1)),
     ];
     for (name, body) in cases {
@@ -215,7 +228,11 @@ fn older_schema_is_read_without_migrating_the_file() {
     let config = fixture.config(body);
     let output = fixture.convert(Some(&config), false, &[]);
     assert_ok(&output);
-    assert!(String::from_utf8(output.stdout).unwrap().contains("38;2;128;128;128"));
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("38;2;128;128;128")
+    );
     assert_eq!(fs::read_to_string(&config).unwrap(), body);
 }
 
@@ -309,7 +326,11 @@ mod offline {
         ));
         let output = fixture.convert(Some(&config), true, &[]);
         assert_ok(&output);
-        assert!(String::from_utf8(output.stdout).unwrap().contains("38;2;128;128;128"));
+        assert!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("38;2;128;128;128")
+        );
     }
 
     #[test]

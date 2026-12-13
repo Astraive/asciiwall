@@ -610,15 +610,27 @@ fn inspection_reports_every_entry_with_reasons_and_matcher_identical_previews() 
     );
 
     // Unavailable, invisible and multi-cell glyphs stay visible as accepted-but-flagged entries.
-    let sparse = inspect_repertoire(&sparse_ascii_font(), "AC", &config(), &budget(), &cancellation)
-        .unwrap();
-    assert!(matches!(&sparse[1], RepertoireEntryReport::Accepted(p) if p.status() == GlyphPreviewStatus::Unavailable));
+    let sparse = inspect_repertoire(
+        &sparse_ascii_font(),
+        "AC",
+        &config(),
+        &budget(),
+        &cancellation,
+    )
+    .unwrap();
+    assert!(
+        matches!(&sparse[1], RepertoireEntryReport::Accepted(p) if p.status() == GlyphPreviewStatus::Unavailable)
+    );
     let invisible =
         inspect_repertoire(&font, "\u{2800}", &config(), &budget(), &cancellation).unwrap();
-    assert!(matches!(&invisible[0], RepertoireEntryReport::Accepted(p) if p.status() == GlyphPreviewStatus::Invisible));
+    assert!(
+        matches!(&invisible[0], RepertoireEntryReport::Accepted(p) if p.status() == GlyphPreviewStatus::Invisible)
+    );
     let wide = complete_repertoire_font(Some('A'));
     let multi = inspect_repertoire(&wide, "A", &config(), &budget(), &cancellation).unwrap();
-    assert!(matches!(&multi[0], RepertoireEntryReport::Accepted(p) if p.status() == GlyphPreviewStatus::MultiCell));
+    assert!(
+        matches!(&multi[0], RepertoireEntryReport::Accepted(p) if p.status() == GlyphPreviewStatus::MultiCell)
+    );
 
     // Bounds and cancellation publish nothing.
     let too_many = "A".repeat(MAX_INSPECTED_ENTRIES + 1);

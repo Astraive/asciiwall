@@ -75,9 +75,9 @@ pub use resolve::{
     ConstraintReason, ConstraintRule, Constraints, EffectiveConstraint, EffectiveSettings,
     MAX_RULE_ID_BYTES, ResolveError, ResolvedValue, SettingLayers, SettingSource, resolve_settings,
 };
+pub use standard::{StandardRegistryError, standard_registry};
 pub use startup::{RestoreFailureState, RestoreGateError, RestorePolicy, RestorePolicyError};
 pub use startup_settings::{restore_policy, startup_recovery_diagnostics_descriptors};
-pub use standard::{StandardRegistryError, standard_registry};
 pub use storage_library::storage_library_descriptors;
 pub use store::{PersistStage, StoreError, StoreOperation};
 pub use ui::{
