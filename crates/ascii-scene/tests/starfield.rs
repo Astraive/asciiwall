@@ -511,6 +511,24 @@ fn deterministic_export_replays_starfield_pointer_and_button_events() {
 }
 
 #[test]
+fn dynamic_export_can_continue_from_step_zero() {
+    let glyphs = table();
+    let dimensions = SceneDimensions::new(80, 40).unwrap();
+    let parameters = SceneParameters::new(0x154, 1.0, 128, 60, true).unwrap();
+    let budget = SceneResourceBudget::default();
+    let events = [RecordedEvent::new(
+        0,
+        RecordedEventKind::PointerPosition(ascii_scene::NormalizedPoint::new(0, 0)),
+    )];
+    let expected = execute_starfield_export(&events, &glyphs, parameters, dimensions, 600, &budget);
+    let mut continued =
+        execute_starfield_export(&events, &glyphs, parameters, dimensions, 0, &budget);
+    continued.advance_to_step(600).unwrap();
+    assert_eq!(continued.cells(), expected.cells());
+    assert_eq!(continued.step_index(), 600);
+}
+
+#[test]
 fn still_and_reduced_motion_do_not_evolve_after_initial_render() {
     let glyphs = table();
     for (config, background_motion) in [

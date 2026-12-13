@@ -80,11 +80,12 @@ pub struct ExportContext<'a> {
     signal_track: ExportSignalTrack<'a>,
 }
 
-/// Exact fixed-step character output paired with its caller-selected export identity.
+/// Exact fixed-step character output with caller inputs and the producing generator descriptor.
 pub struct ExportedFrame<'a, G: SceneGenerator = ParticleFieldGenerator<'static>> {
     selected_start_timestamp_unix_ms: i64,
     settings_fingerprint: [u8; 32],
     font_identity: [u8; 32],
+    generator_descriptor: &'static crate::descriptor::GeneratorDescriptor,
     step_index: u64,
     signal_track: ExportSignalTrack<'a>,
     replay: ReplayCursor,
@@ -116,6 +117,12 @@ impl<'a, G: SceneGenerator> ExportedFrame<'a, G> {
     #[must_use]
     pub const fn font_identity(&self) -> [u8; 32] {
         self.font_identity
+    }
+
+    /// Identifies the first-party implementation that produced this frame.
+    #[must_use]
+    pub const fn generator_descriptor(&self) -> &'static crate::descriptor::GeneratorDescriptor {
+        self.generator_descriptor
     }
 
     #[must_use]
@@ -291,27 +298,28 @@ impl<'a> ExportContext<'a> {
         budget: &SceneResourceBudget,
         generator: G,
     ) -> Result<ExportedFrame<'a, G>, Error> {
-        if !generator.descriptor().deterministic_export {
+        let generator_descriptor = generator.descriptor();
+        if !generator_descriptor.deterministic_export {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
-        validate_signal_track(generator.descriptor(), self.signal_track)?;
+        validate_signal_track(generator_descriptor, self.signal_track)?;
         let events = self.signal_track.events();
         let particle_count = u64::from(
             self.parameters
                 .max_particles()
                 .min(generator.descriptor().limits.max_particles),
         );
-        let work_per_step = if self.parameters.is_static() || generator.is_static() {
+        let is_static = self.parameters.is_static() || generator.is_static();
+        let simulation_steps = if is_static { 0 } else { step_index };
+        let export_work = generator.additional_export_work_units(dimensions, simulation_steps)?;
+        let work_per_step = if is_static {
             0
+        } else if export_work.is_some() {
+            particle_count.max(1)
         } else {
             // Each exact replay iteration applies a single step, not an interactive catch-up.
-            let generator_step_work = match generator.exact_export_step_work(dimensions)? {
-                Some(work) => work,
-                None => {
-                    generator.additional_work_units_per_advance(dimensions, &self.parameters, 1)?
-                }
-            };
-            generator_step_work
+            generator
+                .additional_work_units_per_advance(dimensions, &self.parameters, 1)?
                 .checked_add(particle_count.max(1))
                 .ok_or(Error::SizeOverflow)?
         };
@@ -319,12 +327,11 @@ impl<'a> ExportContext<'a> {
         let render_passes = 1 + u64::from(advances);
         // Grid, particle and event counts are already bounded. Charge initialization, rendering
         // and both the validation and possible replay of the complete immutable event track.
-        let generator_fixed_work =
-            generator.additional_export_work_units(dimensions, u64::from(advances))?;
-        let fixed_work = (dimensions.cell_count() as u64 + particle_count) * render_passes
+        let fixed_work = ((dimensions.cell_count() as u64 + particle_count) * render_passes
             + particle_count
-            + 2 * events.len() as u64
-            + generator_fixed_work;
+            + 2 * events.len() as u64)
+            .checked_add(export_work.unwrap_or(0))
+            .ok_or(Error::SizeOverflow)?;
         validate_export_work(fixed_work, step_index, work_per_step)?;
 
         let mut runtime = SceneRuntime::try_new(self.parameters, dimensions, generator, budget)?;
@@ -336,6 +343,7 @@ impl<'a> ExportContext<'a> {
             selected_start_timestamp_unix_ms: self.selected_start_timestamp_unix_ms,
             settings_fingerprint: self.settings_fingerprint,
             font_identity: self.font_identity,
+            generator_descriptor,
             step_index,
             signal_track: self.signal_track,
             replay,

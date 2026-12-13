@@ -25,19 +25,11 @@ pub(crate) mod sealed {
     use super::{Error, SceneDimensions};
 
     pub trait Sealed {
-        /// Generator-specific work beyond the shared cell and particle costs.
+        /// Exact generator-specific export work, or None to use the conservative advance bound.
         fn additional_export_work_units(
             &self,
             _dimensions: SceneDimensions,
             _simulation_steps: u64,
-        ) -> Result<u64, Error> {
-            Ok(0)
-        }
-
-        /// Exact per-step work when it is tighter than the interactive per-advance bound.
-        fn exact_export_step_work(
-            &self,
-            _dimensions: SceneDimensions,
         ) -> Result<Option<u64>, Error> {
             Ok(None)
         }
