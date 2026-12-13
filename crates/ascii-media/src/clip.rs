@@ -128,8 +128,8 @@ pub(crate) fn parse_clip_glyph_table_with_poll(
     }
 
     let capacity = declared_count as usize;
-    let mut glyphs = crate::resources::exact_vec(capacity)
-        .map_err(|_| ClipGlyphTableError::AllocationFailed)?;
+    let mut glyphs =
+        crate::resources::exact_vec(capacity).map_err(|_| ClipGlyphTableError::AllocationFailed)?;
 
     let mut offset = 0;
     let mut parsed_count = 0;

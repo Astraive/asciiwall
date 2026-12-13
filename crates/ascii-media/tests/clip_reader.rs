@@ -348,8 +348,8 @@ fn storage_sizes() -> (u64, u64) {
     let retained = (2 * std::mem::size_of::<char>()
         + std::mem::size_of::<ClipFrame>()
         + 2 * std::mem::size_of::<ClipCell>()) as u64;
-    let scratch = (std::mem::size_of::<(i64, u64, usize)>()
-        + std::mem::size_of::<(usize, usize)>()) as u64;
+    let scratch =
+        (std::mem::size_of::<(i64, u64, usize)>() + std::mem::size_of::<(usize, usize)>()) as u64;
     (retained, retained + scratch)
 }
 
@@ -402,9 +402,18 @@ fn concurrent_parses_share_atomic_whole_job_admission() {
     barrier.wait();
     assert_eq!(limits.resources.cpu_bytes_in_use(), retained);
     barrier.wait();
-    let results: Vec<_> = workers.into_iter().map(|worker| worker.join().unwrap()).collect();
+    let results: Vec<_> = workers
+        .into_iter()
+        .map(|worker| worker.join().unwrap())
+        .collect();
     assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
-    assert_eq!(results.iter().filter(|result| matches!(result, Err(ClipReadError::SharedBudgetExceeded))).count(), 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|result| matches!(result, Err(ClipReadError::SharedBudgetExceeded)))
+            .count(),
+        1
+    );
     drop(results);
     assert_eq!(limits.resources.cpu_bytes_in_use(), 0);
 }
@@ -465,7 +474,11 @@ fn image_and_clip_share_retained_capacity_in_both_directions() {
     };
     let image_limits = DecodeLimits::new(
         Budget::new(1 << 20, 1 << 20, 1 << 20),
-        resources.clone(), 1024, 1024, 1 << 20, 1 << 20,
+        resources.clone(),
+        1024,
+        1024,
+        1 << 20,
+        1 << 20,
     );
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png)
@@ -475,7 +488,10 @@ fn image_and_clip_share_retained_capacity_in_both_directions() {
     let frame = decode_image(&mut Cursor::new(&png), &image_limits, &cancel).unwrap();
     assert_eq!(frame.pixels(), &[10, 20, 30]);
     assert_eq!(resources.cpu_bytes_in_use(), 3);
-    assert!(matches!(parse_ascii_clip_with_limits(&bytes, &clip_limits), Err(ClipReadError::SharedBudgetExceeded)));
+    assert!(matches!(
+        parse_ascii_clip_with_limits(&bytes, &clip_limits),
+        Err(ClipReadError::SharedBudgetExceeded)
+    ));
     drop(frame);
     let clip = parse_ascii_clip_with_limits(&bytes, &clip_limits).unwrap();
     assert_eq!(clip.frames()[0].cells().len(), cell_count);

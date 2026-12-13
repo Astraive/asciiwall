@@ -186,8 +186,8 @@ mod tests {
 
     #[test]
     fn exact_vector_handles_layout_and_partial_initialization() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         #[repr(align(64))]
         struct Tracked(Arc<AtomicUsize>);

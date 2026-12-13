@@ -129,12 +129,18 @@ fn enforces_the_documented_glyph_count_limit() {
 
 #[test]
 fn exact_length_and_count_boundaries_preserve_single_cell_policy() {
-    assert_eq!(parse_clip_glyph_table(&[1, 0, b'A'], 1).unwrap().glyphs(), &['A']);
+    assert_eq!(
+        parse_clip_glyph_table(&[1, 0, b'A'], 1).unwrap().glyphs(),
+        &['A']
+    );
     let mut length_32 = vec![32, 0];
     length_32.extend_from_slice(&[b'A'; 32]);
     assert_eq!(
         parse_clip_glyph_table(&length_32, 1),
-        Err(ClipGlyphTableError::MultipleScalars { index: 0, second: 'A' })
+        Err(ClipGlyphTableError::MultipleScalars {
+            index: 0,
+            second: 'A'
+        })
     );
     let mut table = Vec::new();
     for _ in 0..MAX_CLIP_GLYPH_COUNT {
@@ -147,7 +153,8 @@ fn exact_length_and_count_boundaries_preserve_single_cell_policy() {
     assert_eq!(
         parse_clip_glyph_table(&table, MAX_CLIP_GLYPH_COUNT + 1),
         Err(ClipGlyphTableError::GlyphCountLimitExceeded {
-            count: 4097, maximum: 4096,
+            count: 4097,
+            maximum: 4096,
         })
     );
 }
