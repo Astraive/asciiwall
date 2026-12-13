@@ -18,6 +18,16 @@ On resume: refresh topology and capabilities; verify handles; rebase clocks; see
 
 Lock screen is out of scope for v1. Wallpaper is for the logged-in desktop, not login/UAC/secure desktops. No capture or input data should cross the lock boundary. Session switching keeps assignments per user and avoids shared writable IPC endpoints.
 
+`ascii_runtime::session::LifecycleCoordinator` (PWR-002) is the portable safety contract for this lifecycle. It owns the `PauseArbiter`, folds lock, disconnect (fast user switch or remote disconnect) and secure desktop (login, UAC) into independent facts behind the lock reason, and is the only producer of the global invalid-host and host-fault reasons. Every call returns synchronously with the work to do (`LifecycleActions`), so the host acknowledges sleep, lock and logout immediately and never keeps the system awake.
+
+- Presentation gate: decode requests, frames and job completions carry a `LifecycleEpoch`. Lock, suspend, display sleep, disconnect, secure desktop, shell loss and stop close the gate and advance the epoch before the call returns, so `begin_frame`, `admit_decode` and `admit_completion` refuse everything after the notification, including Apply, seek and conversion work started earlier.
+- Observer feeds: closing stops every running feed and requests that window and input histories be cleared and nonessential jobs cancelled. Reopening restarts nothing by itself; the host must call `revalidate_feeds` with freshly verified permissions, and only feeds that were running before the block and are still granted restart. Never-granted or withdrawn feeds stay off.
+- Resume: wake (even one whose suspend notification was missed) and reconnect require `reprobe_completed` with a topology generation newer than the one presented before the block; a reprobe that repeats the old topology is rejected and presentation stays suspended. Reopening rebases the frame clock at the reopen instant (`ResumePlan`), the first frame delta is zero, later deltas are clamped to `max_frame_delta_ns`, and `resume_media_position` restores or realigns media with one seek instead of decoding or simulating the gap.
+- Shell and compositor loss: `host_lost` is an invalid-host pause that retires leases and releases surfaces, with a bounded, doubling, stoppable recovery (`poll_recovery`, `stop_recovery`, `restart_recovery`). A recovery attempt belongs to one epoch, so a stale attempt cannot clear a newer loss; exhausted recovery leaves a host fault rather than retrying forever.
+- Session isolation: writable IPC grants (`authorize_ipc_writer`) are issued only to the owning user session key and are revoked on every disconnect; a switch back needs a reprobe and a fresh grant. Another user, or the same user in another session, is refused (`CrossSession`).
+
+Evidence (Windows 11 x64): `cargo test -p ascii-runtime --test display_lifecycle` (`lifecycle_safety::*`: lock injected during Apply/seek with real observer histories and job scopes; five-hour sleep with changed outputs, stale reprobe rejection, retired leases, clamped deltas and bounded scheduler work; missed suspend notification; every overlap of lock, display sleep, secure desktop and disconnect cleared in several orders; session switch IPC and history isolation; shell loss with stale attempts, exhaustion and stop; exit priority for every stop cause). Fixtures are synthetic. Known limitations: the Windows host already observes WTS lock/disconnect and `TaskbarCreated`, but no desktop application yet forwards those, `WM_POWERBROADCAST` or display power notifications into the coordinator, and the native manual suite (lock/unlock, sleep/resume, display sleep, fast user switch, remote disconnect, shell restart and shutdown during a transition on named hosts) has not been run. macOS and Linux are deferred by user decision.
+
 ## Battery and thermal behavior
 
 Default battery profile reduces FPS and grid density, with an option to use a static snapshot. Low-battery threshold and hysteresis prevent rapid on/off oscillation. A missing battery or thermal sensor is unknown, not a zero reading. Do not require privileged sensors.
@@ -31,6 +41,8 @@ Evidence (Windows 11 x64, Rust 1.100): `cargo test -p ascii-runtime --test power
 ## Shutdown and exit animations
 
 A user-requested stop may play a bounded exit animation while the host is healthy. OS shutdown, forced termination, crash, or permission loss takes the immediate safety path. Never delay logout for cosmetic effects. State this limitation in UI descriptions.
+
+`LifecycleCoordinator::plan_exit` closes the gate for every cause and allows animation only for `StopCause::User` on a healthy, unblocked host with no pending shell recovery; it returns the `HostHealth` to pass to `TransitionController::request_exit`.
 
 Restoring prior static wallpaper is conditional on ownership and consent. If AsciiWall never changed the OS wallpaper setting, destroying its surface should reveal the existing background without rewriting configuration.
 
