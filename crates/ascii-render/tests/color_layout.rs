@@ -68,7 +68,9 @@ const BLACK: [u8; 4] = [0, 0, 0, 255];
 const TRANSPARENT: [u8; 4] = [0, 0, 0, 0];
 
 /// (name, foreground, background, coverage, pinned expected target value).
-const FIXTURES: [(&str, [u8; 4], [u8; 4], u8, [u8; 4]); 8] = [
+type Fixture = (&'static str, [u8; 4], [u8; 4], u8, [u8; 4]);
+
+const FIXTURES: [Fixture; 8] = [
     ("white-on-black", WHITE, BLACK, 255, [255, 255, 255, 255]),
     ("black-on-white", BLACK, WHITE, 255, [0, 0, 0, 255]),
     ("white-on-black-uncovered", WHITE, BLACK, 0, [0, 0, 0, 255]),
