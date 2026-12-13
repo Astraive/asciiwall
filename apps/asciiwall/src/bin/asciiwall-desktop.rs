@@ -1115,6 +1115,8 @@ mod desktop {
         let mut last_topology_check = None;
         let mut attach_retry = NewOutputAttachRetry::default();
         let mut pointer_revision = None;
+        // True once the pointer topology came from the native MON-001 capture.
+        let mut topology_is_native = false;
         let mut last_pointer_topology_check = None;
         let mut last_paused = controls.is_paused();
         let mut overlay: Option<(OutputHalo, Arc<AsciiFrame>)> = None;
@@ -1184,14 +1186,33 @@ mod desktop {
             {
                 let displays = host.display_snapshot();
                 last_pointer_topology_check = Some(now);
-                topology_changed = pointer_revision.is_none_or(|generation| {
+                let revision_changed = pointer_revision.is_none_or(|generation| {
                     topology_revision_changed(generation, displays.revision())
                 });
+                // Prefer the native MON-001 capture (rotation, mirror groups and DPI evidence
+                // from the leased HWNDs) once every display is leased; keep the host's physical
+                // bounds while coverage is incomplete or the native capture is unavailable. A
+                // failed native retry never resets pointer state on its own.
+                let native = ((revision_changed || !topology_is_native)
+                    && coverage == Coverage::Complete
+                    && displays.iter().next().is_some())
+                .then(|| {
+                    host.output_topology(DisplayRoutingMode::PerDisplay, SCENE_COLUMNS, SCENE_ROWS)
+                        .ok()
+                })
+                .flatten()
+                .filter(|native| {
+                    native.generation() == Generation::from_value(displays.revision())
+                });
+                topology_changed = revision_changed || native.is_some();
                 if topology_changed {
-                    *topology = if displays.iter().next().is_some() {
-                        Some(build_pointer_topology(&displays)?)
-                    } else {
-                        None
+                    topology_is_native = native.is_some();
+                    *topology = match native {
+                        Some(native) => Some(native),
+                        None if displays.iter().next().is_some() => {
+                            Some(build_pointer_topology(&displays)?)
+                        }
+                        None => None,
                     };
                     pointer_revision = Some(Generation::from_value(displays.revision()));
                 }
