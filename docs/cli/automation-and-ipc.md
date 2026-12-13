@@ -6,6 +6,8 @@ The CLI talks to the same-user controller over Windows named pipes or Unix-domai
 
 The initial controller owns a single-instance lock. A second UI/CLI instance sends an authenticated Open or command request and exits. A stale lock is repaired only after verifying the previous owner is gone; do not kill an arbitrary PID from a text file.
 
+The Windows library separates create-only controller election from its random pipe route. A trusted launcher must supply the route together with its pinned controller process handle; independently started CLI discovery is not implemented. Do not look up a public or user-writable PID, or use an occupied election as evidence that its claimant is an authentic controller.
+
 ## Message envelope
 
 Canonical fields: `protocol_version`, `session_id`, `request_id`, `generation`, `operation`, optional `expected_revision` when mutating, and bounded `payload`. Generation zero is for controller-wide commands; assignment-scoped messages use the applicable generation. Responses carry matching request ID, success/error, resulting revision where relevant, and result data. Negotiation rejects incompatible major versions before sending large data.
@@ -14,7 +16,7 @@ A four-byte unsigned little-endian length prefix frames each JSON body. Control 
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 4,
   "session_id": "opaque-handshake-session",
   "request_id": "cli-42",
   "generation": 0,
@@ -29,6 +31,14 @@ The display ID is illustrative and local, not a portable hardware identity. A pa
 ## Cancellation and idempotence
 
 Long-running jobs return a job ID and progress events. Ctrl+C requests cancellation, then exits after bounded cleanup. Repeating a request with the same request ID must not duplicate an import/apply operation inside the controller's bounded deduplication window.
+
+In the Windows draft-4 adapter, the request ID is also the job ID. The initiating connection sends `job.cancel` with its current session, a fresh request ID, generation zero, no expected revision, and `{"request_id":"<active-job-id>"}` as the payload. The receipt and original final outcome are separate. A cancellation that lost to publication yields `not_cancellable`; the original final remains authoritative. If that final arrives with the receipt still outstanding, the client returns it and requires a reconnect. Progress is monotonic and may be coalesced, and silence is governed by an absolute job deadline rather than the per-frame I/O timeout. See the [Windows implementation boundary](../architecture/process-model-and-ipc.md#sec-001-windows-implementation-boundary) for limits and remaining launcher/CLI integration. `frame.attach` is a distinct, owned-host-only session, not a CLI operation.
+
+The Windows crate's consumer API is `Client::execute_cancellable`: it is still synchronous, but a local watcher thread can signal its borrowed `CancellationToken` while the call waits. The client sends the fresh-ID control over the original authenticated connection. The controller owns one operation worker and no pending job queue; handlers must poll `JobContext::checkpoint` or its core cancellation token between bounded work units. This does not interrupt an uncooperative blocking call and does not claim production CLI Ctrl+C or desktop wiring.
+
+Headless Windows regressions for blocked-operation cancellation, authorization denial, duplicate control IDs, and commit/cancel terminal races: `cargo test --locked --offline --target x86_64-pc-windows-msvc -p ascii-ipc --test ipc_contract -- --nocapture`.
+
+`succeeded_without_result` retains the committed revision without returning an oversized result. `indeterminate` means publication may have taken effect; read authoritative state before deciding what to do, and do not blindly retry under a different request ID.
 
 Commands that change settings or assignments use revisions. A conflict returns the current revision and safe explanation. Do not overwrite unrelated changes as a convenience fallback.
 
