@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use crate::{
     model::{
-        SemanticValidator, SettingKey, SettingScope, SettingType, SettingValue, TypeViolation,
+        SemanticValidator, SettingDescriptor, SettingKey, SettingScope, SettingValue,
+        TypeViolation, parse_rgba8,
     },
     registry::Registry,
 };
@@ -70,8 +71,8 @@ pub enum ConstraintReason {
     SafetyPolicy,
 }
 
-/// A constraint can cap a numeric request or substitute an explicitly
-/// validated fallback without rewriting the requested value.
+/// A constraint can cap a numeric request, substitute a fallback, or replace
+/// one specific request without changing the requested value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EffectiveConstraint {
     AtMost {
@@ -79,6 +80,11 @@ pub enum EffectiveConstraint {
         reason: ConstraintReason,
     },
     Unavailable {
+        fallback: SettingValue,
+        reason: ConstraintReason,
+    },
+    DisallowValue {
+        value: SettingValue,
         fallback: SettingValue,
         reason: ConstraintReason,
     },
@@ -219,7 +225,7 @@ pub fn resolve_settings(
                     scope: descriptor.scope,
                 });
             }
-            validate_value(key, &descriptor.value_type, value)?;
+            validate_value(descriptor, value)?;
         }
     }
 
@@ -227,12 +233,33 @@ pub fn resolve_settings(
         let Some(descriptor) = registry.get(key) else {
             return Err(ResolveError::UnknownKey(key.clone()));
         };
-        let candidate = match constraint {
-            EffectiveConstraint::AtMost { value, .. } => value,
-            EffectiveConstraint::Unavailable { fallback, .. } => fallback,
+        let (candidate, additional_candidate) = match constraint {
+            EffectiveConstraint::AtMost { value, .. } => (value, None),
+            EffectiveConstraint::Unavailable { fallback, .. } => (fallback, None),
+            EffectiveConstraint::DisallowValue {
+                value, fallback, ..
+            } => {
+                if value == fallback {
+                    return Err(ResolveError::InvalidConstraint(key.clone()));
+                }
+                (value, Some(fallback))
+            }
         };
-        validate_value(key, &descriptor.value_type, candidate)
-            .map_err(|_| ResolveError::InvalidConstraint(key.clone()))?;
+        for candidate in [Some(candidate), additional_candidate]
+            .into_iter()
+            .flatten()
+        {
+            validate_value(descriptor, candidate)
+                .map_err(|_| ResolveError::InvalidConstraint(key.clone()))?;
+        }
+        if let (
+            SemanticValidator::UnavailableFallback(required),
+            EffectiveConstraint::Unavailable { fallback, .. },
+        ) = (&descriptor.semantic_validator, constraint)
+            && fallback != &required.as_setting_value()
+        {
+            return Err(ResolveError::InvalidConstraint(key.clone()));
+        }
     }
 
     let mut resolved = BTreeMap::new();
@@ -248,6 +275,11 @@ pub fn resolve_settings(
             Some(EffectiveConstraint::Unavailable { fallback, reason }) => {
                 (fallback.clone(), Some(*reason))
             }
+            Some(EffectiveConstraint::DisallowValue {
+                value,
+                fallback,
+                reason,
+            }) if &requested == value => (fallback.clone(), Some(*reason)),
             _ => (requested.clone(), None),
         };
         resolved.insert(
@@ -309,17 +341,26 @@ fn requested_value(
     selected
 }
 
-fn validate_value(
-    key: &SettingKey,
-    expected: &SettingType,
+pub(crate) fn validate_value(
+    descriptor: &SettingDescriptor,
     value: &SettingValue,
 ) -> Result<(), ResolveError> {
-    expected
+    descriptor
+        .value_type
         .validates(value)
         .map_err(|violation| ResolveError::InvalidValue {
-            key: key.clone(),
+            key: descriptor.key.clone(),
             violation,
-        })
+        })?;
+    if descriptor.semantic_validator == SemanticValidator::Rgba8
+        && !matches!(value, SettingValue::Text(text) if parse_rgba8(text).is_ok())
+    {
+        return Err(ResolveError::SemanticViolation {
+            key: descriptor.key.clone(),
+            related: None,
+        });
+    }
+    Ok(())
 }
 
 fn is_greater(
@@ -349,7 +390,9 @@ fn validate_semantics(
             &value.effective
         };
         match &descriptor.semantic_validator {
-            SemanticValidator::None => {}
+            SemanticValidator::None
+            | SemanticValidator::Rgba8
+            | SemanticValidator::UnavailableFallback(_) => {}
             SemanticValidator::MustBeTrue => {
                 if !matches!(value, SettingValue::Boolean(true)) {
                     return Err(ResolveError::SemanticViolation {
@@ -358,8 +401,43 @@ fn validate_semantics(
                     });
                 }
             }
-            SemanticValidator::LessThan(other) | SemanticValidator::GreaterThan(other) => {
+            SemanticValidator::MustBeFalse => {
+                if !matches!(value, SettingValue::Boolean(false)) {
+                    return Err(ResolveError::SemanticViolation {
+                        key: descriptor.key.clone(),
+                        related: None,
+                    });
+                }
+            }
+            SemanticValidator::CustomGlyphRepertoire => {
+                if !matches!(value, SettingValue::Text(text) if crate::grid_font::valid_custom_glyphs(text))
+                {
+                    return Err(ResolveError::SemanticViolation {
+                        key: descriptor.key.clone(),
+                        related: None,
+                    });
+                }
+            }
+            SemanticValidator::FontIdentifier => {
+                if !matches!(value, SettingValue::Text(text) if crate::grid_font::valid_font_identifier(text))
+                {
+                    return Err(ResolveError::SemanticViolation {
+                        key: descriptor.key.clone(),
+                        related: None,
+                    });
+                }
+            }
+            SemanticValidator::LessThan(other)
+            | SemanticValidator::GreaterThan(other)
+            | SemanticValidator::AtLeastOnePositive(other)
+            | SemanticValidator::GreaterThanOrZero(other) => {
                 let Some(other_value) = values.get(other) else {
+                    if matches!(
+                        descriptor.semantic_validator,
+                        SemanticValidator::AtLeastOnePositive(_)
+                    ) {
+                        continue;
+                    }
                     return Err(ResolveError::SemanticViolation {
                         key: descriptor.key.clone(),
                         related: Some(other.clone()),
@@ -382,6 +460,11 @@ fn validate_semantics(
                         SettingValue::Integer(right),
                     ) => left > right,
                     (
+                        SemanticValidator::GreaterThanOrZero(_),
+                        SettingValue::Integer(left),
+                        SettingValue::Integer(right),
+                    ) => *left == 0 || left > right,
+                    (
                         SemanticValidator::LessThan(_),
                         SettingValue::Number(left),
                         SettingValue::Number(right),
@@ -391,6 +474,21 @@ fn validate_semantics(
                         SettingValue::Number(left),
                         SettingValue::Number(right),
                     ) => left > right,
+                    (
+                        SemanticValidator::AtLeastOnePositive(_),
+                        SettingValue::Integer(left),
+                        SettingValue::Integer(right),
+                    ) => *left > 0 || *right > 0,
+                    (
+                        SemanticValidator::AtLeastOnePositive(_),
+                        SettingValue::Number(left),
+                        SettingValue::Number(right),
+                    ) => *left > 0.0 || *right > 0.0,
+                    (
+                        SemanticValidator::GreaterThanOrZero(_),
+                        SettingValue::Number(left),
+                        SettingValue::Number(right),
+                    ) => *left == 0.0 || left > right,
                     _ => false,
                 };
                 if !valid {

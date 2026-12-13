@@ -1,6 +1,6 @@
 # Documentation index
 
-**100 Markdown documents**, organized for implementation rather than one enormous specification. All delivered filenames/folders are lowercase kebab-case. Begin with [start here](start-here.md); the application and library repositories are proposed, not created by this pack.
+The frozen inventory contains **100 original source documents**. Later repository and planning guides are not part of that count. Filenames and folders use lowercase kebab-case. Begin with [start here](start-here.md); this index describes the authored pack, not the implementation status of the application or library.
 
 ## Fast paths
 
