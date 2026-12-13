@@ -64,7 +64,7 @@ The v1 freeze is **not granted**; the format stays draft. Evidence gathered so f
 | Windows path tests | Met on Windows 11 x64 (this run). | evidence file |
 | macOS and Linux path tests | Not run. Deferred by user decision; the freeze cannot be granted without them. | none |
 | Clean-machine import | Not run on a separate machine. In-process import from archive bytes alone, with no creator paths or network use, passes. | `pack_is_byte_reproducible_and_validated_for_each_source_kind` |
-| Library catalog verification against final artifacts | Not covered by this gate. It needs the catalog tickets and release artifacts. | none |
+| Library catalog verification against final artifacts | Partial. `cargo test -p ascii-library --test catalog_trust` (27 tests, Windows) verifies signed-catalog agreement with the documentation manifest bytes using test-only keys. No catalog has been verified against final release archives. | `crates/ascii-library/tests/catalog_trust.rs` |
 | Independent validator agreement | Importer accepts every packer output; importer and packer share crate code, so this is not a second implementation. | conformance test |
 
 Observed behavior that the gate records rather than hides:
