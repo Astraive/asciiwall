@@ -356,23 +356,18 @@ impl crate::generator::sealed::Sealed for MatrixRainGenerator<'_> {
         &self,
         dimensions: SceneDimensions,
         simulation_steps: u64,
-    ) -> Result<u64, Error> {
+    ) -> Result<Option<u64>, Error> {
         if self.config.density_q16 == 0 {
-            return Ok(0);
+            return Ok(Some(0));
         }
-        // One column preparation pass; one scan per step; initial and (if moving) final render.
         let columns = u64::from(dimensions.columns());
         let render_passes = 1 + u64::from(simulation_steps != 0);
         let setup_and_render = columns + render_passes * self.column_render_work(dimensions);
         simulation_steps
             .checked_mul(columns)
             .and_then(|work| work.checked_add(setup_and_render))
+            .map(Some)
             .ok_or(Error::SizeOverflow)
-    }
-
-    fn exact_export_step_work(&self, dimensions: SceneDimensions) -> Result<Option<u64>, Error> {
-        // Exact replay scans every column once per step; setup and rendering are fixed work.
-        Ok(Some(u64::from(dimensions.columns())))
     }
 }
 

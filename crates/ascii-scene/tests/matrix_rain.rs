@@ -214,10 +214,7 @@ fn trail_endpoints_clip_each_column_without_reordering_glyphs() {
                     length += 1;
                 }
                 if let (Some(previous), Some(current)) = (*last_offset, offset) {
-                    assert_eq!(
-                        previous, current,
-                        "column {column} changed before recycling"
-                    );
+                    assert_eq!(previous, current, "column {column} changed before recycling");
                 }
                 *last_offset = offset;
                 reached[column] |= offset.is_some();
@@ -355,6 +352,108 @@ fn offline_replay_and_live_time_scale_agree_at_the_same_fixed_step() {
             ));
             assert_eq!(budget.reserved_bytes(), before);
         }
+    }
+}
+
+#[test]
+fn density_zero_and_static_speed_have_no_stream_or_evolution() {
+    let glyphs = table();
+    let dimensions = SceneDimensions::new(320, 48).unwrap();
+    let snapshots = ascii_scene::ApprovedSnapshots::empty();
+    let mut empty = runtime(
+        99,
+        dimensions,
+        MatrixRainConfig::new(0.0, 5.0, 20, 0).unwrap(),
+        &glyphs,
+    );
+    assert!(empty.frame().iter().all(|cell| *cell == ' '));
+    assert_eq!(empty.resource_estimate().generator_scratch_bytes(), 0);
+    let report = empty.advance(Duration::from_secs(60), &snapshots).unwrap();
+    assert_eq!(report.simulation_steps(), 0);
+    assert!(!report.output_refreshed());
+    assert_eq!(empty.simulation_step_count(), 0);
+
+    for preset in MATRIX_RAIN_PRESETS {
+        let generator = || MatrixRainGenerator::new("matrix", preset.config, &glyphs);
+        let parameters = SceneParameters::new(0x0153, 2.0, 2_000, 60, true).unwrap();
+        let mut normal = runtime(0x0153, dimensions, preset.config, &glyphs);
+        let mut fast = SceneRuntime::try_new(parameters, dimensions, generator(), &budget).unwrap();
+        for _ in 0..300 {
+            let elapsed = Duration::from_nanos(16_666_667);
+            normal.advance(elapsed, &snapshots).unwrap();
+            normal.advance(elapsed, &snapshots).unwrap();
+            fast.advance(elapsed, &snapshots).unwrap();
+        }
+        assert_eq!(normal.simulation_step_count(), fast.simulation_step_count());
+        assert_eq!(normal.frame(), fast.frame(), "preset {}", preset.name);
+
+        let export = ExportContext::new(
+            parameters,
+            0,
+            [0; 32],
+            *glyphs.fingerprint(),
+            ExportSignalTrack::IdleFallback,
+        )
+        .unwrap();
+        let offline = export
+            .execute_frame_with(dimensions, 600, &budget, generator())
+            .unwrap();
+        assert_eq!(offline.cells(), normal.frame(), "preset {}", preset.name);
+
+        if preset.config.speed_q16() != 0 {
+            let before = budget.reserved_bytes();
+            assert!(matches!(
+                export.execute_frame_with(dimensions, 3_600, &budget, generator()),
+                Err(Error::BudgetExceeded(BudgetKind::WorkUnits))
+            ));
+            assert_eq!(budget.reserved_bytes(), before);
+        }
+    }
+}
+
+#[test]
+fn static_and_reduced_motion_keep_the_colored_output_frozen() {
+    let glyphs = table();
+    let dimensions = SceneDimensions::new(32, 16).unwrap();
+    let metadata = FrameMetadata::new(GlyphTableId::new(*glyphs.fingerprint()), 0, 1, 0, 16_667);
+    let budget = Budget::new(1_000_000, 0, 1_000_000);
+    let token = CancellationToken::new();
+    let snapshots = ascii_scene::ApprovedSnapshots::empty();
+    for (config, background_motion) in [
+        (MatrixRainConfig::static_motion(), true),
+        (MatrixRainConfig::ambient(), false),
+    ] {
+        let parameters = SceneParameters::new(0x0153, 1.0, 0, 60, background_motion).unwrap();
+        let generator = || MatrixRainGenerator::new("matrix", config, &glyphs);
+        let resources = SceneResourceBudget::default();
+        let mut scene =
+            SceneRuntime::try_new(parameters, dimensions, generator(), &resources).unwrap();
+        let initial = scene.render_ascii_frame(metadata, &budget, &token).unwrap();
+        for _ in 0..600 {
+            let report = scene
+                .advance(Duration::from_nanos(16_666_667), &snapshots)
+                .unwrap();
+            assert_eq!(report.simulation_steps(), 0);
+            assert!(!report.output_refreshed());
+        }
+        assert_eq!(
+            scene.render_ascii_frame(metadata, &budget, &token).unwrap(),
+            initial
+        );
+        let offline = ExportContext::new(
+            parameters,
+            0,
+            [0; 32],
+            *glyphs.fingerprint(),
+            ExportSignalTrack::IdleFallback,
+        )
+        .unwrap()
+        .execute_frame_with(dimensions, 600, &resources, generator())
+        .unwrap();
+        assert_eq!(
+            offline.render_ascii_frame(metadata, &budget, &token).unwrap(),
+            initial
+        );
     }
 }
 
@@ -659,10 +758,7 @@ fn benchmark_nine_dimension_rate_cases_for_each_preset() {
                 } else {
                     3_600
                 };
-                assert_eq!(
-                    sim_steps, expected_steps,
-                    "{preset_name} at {columns}/{fps}"
-                );
+                assert_eq!(sim_steps, expected_steps, "{preset_name} at {columns}/{fps}");
                 assert_eq!(
                     frame_hash(scene.frame()),
                     expected_hash,
