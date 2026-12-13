@@ -4,6 +4,7 @@
 //! system queries. Host adapters provide already-normalized snapshots after capability filtering.
 #![forbid(unsafe_code)]
 
+mod activation;
 mod calibration;
 mod clock_typography;
 mod cube_wireframe;
@@ -26,6 +27,10 @@ mod solid;
 mod starfield;
 mod waves;
 
+pub use activation::{
+    ActivatedNode, ActivationError, ProceduralNodeConfig, activate_from_scene,
+    activate_procedural_node,
+};
 pub use calibration::{CalibrationDiagnostics, render_calibration};
 
 pub use clock_typography::{
