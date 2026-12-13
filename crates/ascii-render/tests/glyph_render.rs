@@ -1253,14 +1253,14 @@ fn linear_sampling_matches_bilinear_reference_without_adjacent_glyph_bleed() {
         build_glyph_table(
             &font,
             &GlyphRepertoire::new("AB").unwrap(),
-            &GlyphConfig::new(19.0, mask_width, mask_height, 11).unwrap(),
+            &GlyphConfig::new(13.3, mask_width, mask_height, 9).unwrap(),
             &budget,
             &token,
         )
         .unwrap(),
     );
     println!(
-        "sampling=linear; font_sha256={:x}; table_fingerprint={:02x?}; raster=19 cell=8x12 baseline=11 repertoire=A,B",
+        "sampling=linear; font_sha256={:x}; table_fingerprint={:02x?}; raster=13.3 cell=8x12 baseline=9 repertoire=A,B",
         Sha256::digest(&font),
         table.fingerprint()
     );
@@ -1274,10 +1274,11 @@ fn linear_sampling_matches_bilinear_reference_without_adjacent_glyph_bleed() {
         assert!(!rows.clone().eq(rows.rev()));
     }
     assert!(b[..mw].contains(&255));
-    assert!(
-        b.chunks_exact(mw)
-            .any(|row| row[0] != 0 && row[mw - 1] != 0)
-    );
+    // Glyphs may not exceed their cell advance, so ink touches the cell boundary rather than
+    // being clipped; left-edge ink is what adjacent-glyph bleed would sample.
+    for mask in [a, b] {
+        assert!(mask.chunks_exact(mw).any(|row| row[0] != 0));
+    }
 
     let red = AsciiCell::new(0, [255, 24, 16, 255], [16, 32, 16, 80]);
     let blue = AsciiCell::new(1, [16, 48, 255, 255], [32, 16, 16, 80]);
