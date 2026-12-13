@@ -2338,8 +2338,7 @@ fn synthetic_motion_and_scene_change_metrics_match_retained_evidence() {
         config_hash,
         "9192795ae357a250499087e804163084cc222b03e0f17ab8c99369c8159a57c0"
     );
-    // The ordered entry is historical v1 evidence, retained as provenance only; v2 needs
-    // remeasurement. Off and diffusion retain their original asserted goldens.
+    // Ordered v2 values were measured on the pinned Windows fixture at 05a7e7d.
     let expected = [
         Metrics {
             mode: DitherMode::Off,
@@ -2357,13 +2356,13 @@ fn synthetic_motion_and_scene_change_metrics_match_retained_evidence() {
                 pattern: OrderedPattern::Bayer8,
                 seed: 23,
             },
-            gradient_tone_mae: 0.32406045685406576,
+            gradient_tone_mae: 0.32495914974730744,
             moving_changed_glyphs: 0,
             moving_flicker_fraction: 0.0,
-            gradient_changed_glyphs_vs_off: 1,
+            gradient_changed_glyphs_vs_off: 2,
             scene_cut_tone_mae: 0.26862744998698074,
             scene_changed_glyphs_vs_off: 0,
-            scene_transition_changed_glyphs: 2,
+            scene_transition_changed_glyphs: 1,
             scene_cut_carryover_frames: 0,
         },
         Metrics {
@@ -2380,8 +2379,7 @@ fn synthetic_motion_and_scene_change_metrics_match_retained_evidence() {
             scene_cut_carryover_frames: 0,
         },
     ];
-    assert_eq!(metrics[0], expected[0]);
-    assert_eq!(metrics[2], expected[2]);
+    assert_eq!(metrics.as_slice(), expected.as_slice());
     println!("CNV-006 evidence fixture_sha256={fixture_hash} config_sha256={config_hash}");
     for metric in &metrics {
         println!("CNV-006 evidence metrics={metric:?}");
@@ -2481,6 +2479,11 @@ fn moving_sequence_and_cut_compare_with_independent_off_oracle() {
         assert_eq!(frames[0], frames[6], "revisited source must retain its phase");
         assert_eq!(frames[1], frames[5], "revisited source must retain its phase");
         assert_eq!(frames[2], frames[4], "revisited source must retain its phase");
+        if mode == (DitherMode::Ordered { pattern: OrderedPattern::Bayer8, seed: 23 }) {
+            assert_eq!(tone_mae, 0.18552287553552707);
+            assert_eq!((motion_changes, baseline_changes, reversals, delta_vs_off), (4, 4, 0, 8));
+            assert_eq!(changes(&frames[6], &frames[7]), 2);
+        }
         println!("CNV-006 sequence mode={mode:?} tone_mae={tone_mae} motion_changes={motion_changes}/72 off_motion_changes={baseline_changes}/72 reversal_cells={reversals}/60 delta_vs_off={delta_vs_off}/120 cut_transition_changes={} cut_mismatches={cut_mismatches:?}", changes(&frames[6], &frames[7]));
     }
 }
