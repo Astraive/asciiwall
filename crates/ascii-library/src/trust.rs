@@ -54,7 +54,7 @@ impl Envelope {
     }
 
     /// Cheap field checks run before any expensive work.
-    fn validate_fields(&self) -> Result<(), Error> {
+    pub(crate) fn validate_fields(&self) -> Result<(), Error> {
         if self.scheme != ED25519_SCHEME {
             return Err(Error::new(
                 ErrorCode::UnsupportedScheme,
@@ -84,7 +84,7 @@ impl Envelope {
         Ok(())
     }
 
-    fn decode_signature(&self) -> Result<Signature, Error> {
+    pub(crate) fn decode_signature(&self) -> Result<Signature, Error> {
         let raw = STANDARD.decode(self.signature.as_bytes()).map_err(|_| {
             Error::new(
                 ErrorCode::SignatureEncoding,
@@ -161,6 +161,34 @@ impl TrustStore {
     pub fn accepted_sequence(&self, catalog_id: &str) -> Option<u64> {
         self.accepted_sequences.get(catalog_id).copied()
     }
+
+    /// Strict Ed25519 over `domain || exact bytes` with the key named by the
+    /// envelope. Used for catalogs and (with another domain) trust roots.
+    pub(crate) fn verify_domain(
+        &self,
+        domain: &[u8],
+        bytes: &[u8],
+        signature: &Envelope,
+    ) -> Result<(), Error> {
+        let decoded = signature.decode_signature()?;
+        let key = self.keys.get(&signature.key_id).ok_or_else(|| {
+            Error::new(
+                ErrorCode::UnknownKey,
+                "$.key_id",
+                "key_id is not in the trust store",
+            )
+        })?;
+        let mut message = Vec::with_capacity(domain.len() + bytes.len());
+        message.extend_from_slice(domain);
+        message.extend_from_slice(bytes);
+        key.verify_strict(&message, &decoded).map_err(|_| {
+            Error::new(
+                ErrorCode::SignatureInvalid,
+                "$.signature",
+                "signature does not match the exact signed bytes",
+            )
+        })
+    }
 }
 
 /// A catalog whose exact bytes verified against a trusted key and whose schema
@@ -211,24 +239,7 @@ pub fn verify_catalog(
         ));
     }
     signature.validate_fields()?;
-    let decoded = signature.decode_signature()?;
-    let key = trust.keys.get(&signature.key_id).ok_or_else(|| {
-        Error::new(
-            ErrorCode::UnknownKey,
-            "$.key_id",
-            "key_id is not in the trust store",
-        )
-    })?;
-    let mut message = Vec::with_capacity(CATALOG_DOMAIN_SEPARATOR.len() + bytes.len());
-    message.extend_from_slice(CATALOG_DOMAIN_SEPARATOR);
-    message.extend_from_slice(bytes);
-    key.verify_strict(&message, &decoded).map_err(|_| {
-        Error::new(
-            ErrorCode::SignatureInvalid,
-            "$.signature",
-            "signature does not match the exact catalog bytes",
-        )
-    })?;
+    trust.verify_domain(CATALOG_DOMAIN_SEPARATOR, bytes, signature)?;
     let catalog = catalog::parse_and_validate(bytes)?;
     if let Some(accepted) = trust.accepted_sequence(&catalog.catalog_id)
         && catalog.sequence < accepted

@@ -494,7 +494,7 @@ fn valid_feature(name: &str) -> bool {
         })
 }
 
-fn host_of(url: &str) -> Option<String> {
+pub(crate) fn host_of(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
     let host = authority
@@ -529,7 +529,7 @@ fn is_repeated_hash(hash: &str) -> bool {
 
 /// Strict RFC 3339 UTC parser: `YYYY-MM-DDTHH:MM:SS[.fraction]Z`, real calendar
 /// dates only, no offsets, no leap seconds. Returns Unix seconds.
-fn parse_utc(value: &str) -> Option<i64> {
+pub(crate) fn parse_utc(value: &str) -> Option<i64> {
     let bytes = value.as_bytes();
     if bytes.len() < 20 || !value.is_ascii() || *bytes.last()? != b'Z' {
         return None;
