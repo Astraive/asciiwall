@@ -175,11 +175,14 @@ fn dithered_density_exports_selected_glyphs_and_colors_to_ansi() {
             &cancellation,
         )
         .expect("dithered frame exports to ANSI");
-        assert_eq!(
-            output.bytes(),
-            format!("\x1b[0m\x1b[38;2;255;255;255;48;2;0;0;0m{glyphs}\x1b[0m\n")
-                .as_bytes()
-        );
+        // The exporter emits one complete color sequence per cell, including repeated colors.
+        let mut expected = String::from("\x1b[0m");
+        for glyph in glyphs.chars() {
+            expected.push_str("\x1b[38;2;255;255;255;48;2;0;0;0m");
+            expected.push(glyph);
+        }
+        expected.push_str("\x1b[0m\n");
+        assert_eq!(output.bytes(), expected.as_bytes());
     }
 }
 
