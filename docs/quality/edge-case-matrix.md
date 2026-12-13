@@ -286,6 +286,10 @@ Manual procedures are in [`tests/platform/desktop_lifecycle.md`](../../tests/pla
 | EC-059 | P0 | Manual pause plus fullscreen then fullscreen ends | Manual pause remains active |
 | EC-060 | P0 | Global memory budget across many sources | Enforce aggregate cap, not only per-worker cap |
 
+### QA-111 scenario status (EC-051 to EC-055)
+
+Manual procedures are in [`tests/platform/displays_resources.md`](../../tests/platform/displays_resources.md). EC-051 through EC-055 are all NOT RUN: each needs a named reviewer and specific multi-display or multi-GPU Windows hardware, and no native result, reviewer receipt or acceptance is claimed. `not-run` receipts are in `tests/evidence/qa-111/`. macOS/Linux variants are deferred by user decision.
+
 ## Archives and packages
 
 | ID | Priority | Condition | Required outcome |
