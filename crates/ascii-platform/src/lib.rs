@@ -53,8 +53,9 @@ pub use observer::{
     WindowsObserverError, WindowsObserverSnapshot,
 };
 pub use pointer::{
-    MAX_POINTER_TRANSITIONS, PointerButton, PointerEvent, PointerEventKind, PointerInputSource,
-    PointerInteraction, PointerLocation, PointerStep,
+    HostPointerEvent, HostPointerKind, HostPointerPosition, MAX_POINTER_TRANSITIONS, PointerButton,
+    PointerEvent, PointerEventKind, PointerInputSource, PointerInteraction, PointerLocation,
+    PointerStep, normalize_pointer,
 };
 #[cfg(windows)]
 pub use probe::{

@@ -19,6 +19,7 @@ mod matrix_rain;
 mod nodes;
 mod noise_field;
 mod params;
+mod pointer;
 mod resource;
 mod simulation;
 mod snapshots;
@@ -82,6 +83,10 @@ pub use noise_field::{
 pub use params::{
     MAX_CATCH_UP_STEPS, MAX_GRID_CELLS, MAX_GRID_DIMENSION, MAX_PARTICLES,
     MAX_RUNTIME_RESOURCE_BYTES, MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters,
+};
+pub use pointer::{
+    MAX_STEP_BUTTON_EVENTS, MAX_TRAIL_POINTS, PointerFeed, PointerInput, PointerReactionConfig,
+    PointerReactionError, PointerReactionStats, PointerReactionStep, PointerReactions, TrailReset,
 };
 pub use resource::{GeneratorPreparationPermit, SceneResourceBudget};
 pub use simulation::{AdvanceReport, FixedStepContext, SimulationLimits};

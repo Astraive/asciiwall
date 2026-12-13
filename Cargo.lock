@@ -202,6 +202,7 @@ dependencies = [
  "ascii-convert",
  "ascii-core",
  "ascii-render",
+ "ascii-scene",
  "pollster 0.3.0",
  "raw-window-handle",
  "wgpu",
