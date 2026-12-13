@@ -8,6 +8,7 @@ mod extract;
 mod install;
 mod manifest;
 mod manifest_semantics;
+mod pack;
 mod scene_registry;
 mod semantic;
 mod settings;
@@ -47,6 +48,10 @@ pub use install::{
     import_archive_detailed, preview_archive, recover_library, verify_installed,
 };
 pub use manifest::*;
+pub use pack::{
+    DirContents, PACKER_VERSION, PackContents, PackControl, PackError, PackErrorCode,
+    PackageDigest, PackedEntry, TOOLCHAIN_PROFILE, pack, pack_controlled,
+};
 pub use scene_registry::{
     EVENT_HORIZON_FEATURE, EVENT_HORIZON_V2_FEATURE, SCENE_EXTENSION_DESCRIPTORS,
     SCENE_EXTENSION_V2_VERSION, SCENE_EXTENSION_VERSION, SCENE_NODE_DESCRIPTORS,
