@@ -9,7 +9,7 @@ use std::{
 };
 
 use ascii_config::{
-    ConfigError, ConstraintReason, Constraints, ControllerStatus, DocumentError,
+    ConfigError, ConstraintReason, ConstraintRule, Constraints, ControllerStatus, DocumentError,
     EffectiveConstraint, InvalidationClass, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, Registry,
     RegistryError, ResolveError, SemanticValidator, SettingChange, SettingDescriptor,
     SettingFallback, SettingKey, SettingLayers, SettingPhase, SettingScope, SettingSource,
@@ -3297,4 +3297,223 @@ fn legacy_scalar(value: &SettingValue) -> String {
         SettingValue::Number(value) => format!("{value:?}"),
         SettingValue::Text(value) => format!("{value:?}"),
     }
+}
+
+#[test]
+fn cfg002_five_layers_resolve_in_ascending_priority_with_attribution() {
+    let registry = registry();
+    let fps = key("playback.fps");
+    let order = [
+        SettingSource::Package,
+        SettingSource::Preset,
+        SettingSource::Assignment,
+        SettingSource::Session,
+    ];
+    let mut layers = SettingLayers::default();
+    let defaults = resolve_settings(&registry, &layers, &Constraints::default()).expect("resolve");
+    assert_eq!(defaults.get(&fps).expect("fps").source(), None);
+    assert_eq!(
+        defaults.get(&fps).expect("fps").effective(),
+        &SettingValue::Integer(30)
+    );
+    for (index, source) in order.into_iter().enumerate() {
+        layers.set(
+            source,
+            fps.clone(),
+            SettingValue::Integer(40 + index as i64),
+        );
+        let resolved =
+            resolve_settings(&registry, &layers, &Constraints::default()).expect("resolve");
+        let value = resolved.get(&fps).expect("fps");
+        assert_eq!(value.source(), Some(source));
+        assert_eq!(value.effective(), &SettingValue::Integer(40 + index as i64));
+        assert_eq!(value.constraint_reason(), None);
+        assert_eq!(value.constraint_rule(), None);
+    }
+    // Every lower layer loses to every higher one, in any insertion order.
+    for low in 0..order.len() {
+        for high in low + 1..order.len() {
+            let mut pair = SettingLayers::default();
+            pair.set(order[high], fps.clone(), SettingValue::Integer(90));
+            pair.set(order[low], fps.clone(), SettingValue::Integer(20));
+            let resolved =
+                resolve_settings(&registry, &pair, &Constraints::default()).expect("resolve");
+            assert_eq!(resolved.get(&fps).expect("fps").source(), Some(order[high]));
+        }
+    }
+    // The application layer is the fifth, authoritative only for A keys.
+    layers.set(
+        SettingSource::Application,
+        key("visibility.covered-threshold"),
+        number(0.95),
+    );
+    let resolved = resolve_settings(&registry, &layers, &Constraints::default()).expect("resolve");
+    assert_eq!(
+        resolved
+            .get_str("visibility.covered-threshold")
+            .expect("threshold")
+            .source(),
+        Some(SettingSource::Application)
+    );
+}
+
+#[test]
+fn cfg002_package_layer_rejects_every_non_portable_key_without_side_effects() {
+    let registry = registry();
+    for (name, scope) in registry
+        .descriptors()
+        .map(|descriptor| (descriptor.key().clone(), descriptor.scope()))
+        .collect::<Vec<_>>()
+    {
+        if scope == SettingScope::P {
+            continue;
+        }
+        let default = registry.get(&name).expect("descriptor").default().clone();
+        let mut layers = SettingLayers::default();
+        layers.set(SettingSource::Package, name.clone(), default);
+        let error = resolve_settings(&registry, &layers, &Constraints::default())
+            .expect_err("package must not carry A/O/S keys");
+        assert!(
+            matches!(error, ResolveError::UnauthorizedSource { source: SettingSource::Package, scope: rejected, .. } if rejected == scope),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn cfg002_policy_cap_retains_request_and_restores_when_cleared_with_named_rule() {
+    let registry = registry();
+    let fps = key("playback.fps");
+    let mut layers = SettingLayers::default();
+    layers.set(
+        SettingSource::Assignment,
+        fps.clone(),
+        SettingValue::Integer(60),
+    );
+    let before = format!("{layers:?}");
+    let mut constraints = Constraints::default();
+    constraints.set_with_rule(
+        fps.clone(),
+        EffectiveConstraint::AtMost {
+            value: SettingValue::Integer(10),
+            reason: ConstraintReason::PowerPolicy,
+        },
+        ConstraintRule::new("power.battery-saver.max-fps", None).expect("rule"),
+    );
+    let capped = resolve_settings(&registry, &layers, &constraints).expect("resolve");
+    let value = capped.get(&fps).expect("fps");
+    assert_eq!(value.requested(), &SettingValue::Integer(60));
+    assert_eq!(value.effective(), &SettingValue::Integer(10));
+    assert_eq!(value.source(), Some(SettingSource::Assignment));
+    assert_eq!(
+        value.constraint_reason(),
+        Some(ConstraintReason::PowerPolicy)
+    );
+    assert_eq!(
+        value.constraint_rule().map(ConstraintRule::rule),
+        Some("power.battery-saver.max-fps")
+    );
+    assert_eq!(
+        format!("{layers:?}"),
+        before,
+        "request layers are never rewritten"
+    );
+
+    constraints.remove(&fps);
+    let restored = resolve_settings(&registry, &layers, &constraints).expect("resolve");
+    let value = restored.get(&fps).expect("fps");
+    assert_eq!(value.effective(), &SettingValue::Integer(60));
+    assert_eq!(value.constraint_reason(), None);
+    assert_eq!(value.constraint_rule(), None);
+
+    // A cap above the request is not an override and reports no rule.
+    constraints.set_with_rule(
+        fps.clone(),
+        EffectiveConstraint::AtMost {
+            value: SettingValue::Integer(120),
+            reason: ConstraintReason::PowerPolicy,
+        },
+        ConstraintRule::new("power.cap", None).expect("rule"),
+    );
+    let loose = resolve_settings(&registry, &layers, &constraints).expect("resolve");
+    assert_eq!(loose.get(&fps).expect("fps").constraint_rule(), None);
+}
+
+#[test]
+fn cfg002_unavailable_capability_names_the_missing_capability_per_control() {
+    let registry = registry();
+    let covered = key("visibility.covered-threshold");
+    let resume = key("visibility.resume-threshold");
+    let mut layers = SettingLayers::default();
+    layers.set(SettingSource::Application, covered.clone(), number(0.95));
+    let mut constraints = Constraints::default();
+    constraints.set_with_rule(
+        covered.clone(),
+        EffectiveConstraint::Unavailable {
+            fallback: number(0.98),
+            reason: ConstraintReason::CapabilityUnavailable,
+        },
+        ConstraintRule::new("capability.unsupported", Some("window-rectangles")).expect("rule"),
+    );
+    let resolved = resolve_settings(&registry, &layers, &constraints).expect("resolve");
+    let affected = resolved.get(&covered).expect("covered");
+    assert_eq!(affected.requested(), &number(0.95));
+    assert_eq!(affected.effective(), &number(0.98));
+    assert_eq!(
+        affected
+            .constraint_rule()
+            .and_then(ConstraintRule::missing_capability),
+        Some("window-rectangles")
+    );
+    for (name, value) in resolved.iter() {
+        if name != &covered {
+            assert_eq!(
+                value.constraint_reason(),
+                None,
+                "{name:?} must be untouched"
+            );
+            assert_eq!(value.constraint_rule(), None);
+        }
+    }
+    assert_eq!(resolved.get(&resume).expect("resume").source(), None);
+    assert_eq!(resolved.len(), registry.len());
+}
+
+#[test]
+fn cfg002_rule_identifiers_are_bounded_and_reset_when_the_constraint_is_replaced() {
+    assert!(ConstraintRule::new("", None).is_none());
+    assert!(ConstraintRule::new("has space", None).is_none());
+    assert!(ConstraintRule::new("line\nbreak", None).is_none());
+    assert!(ConstraintRule::new("ok", Some("")).is_none());
+    assert!(ConstraintRule::new(&"a".repeat(ascii_config::MAX_RULE_ID_BYTES + 1), None).is_none());
+    assert!(ConstraintRule::new(&"a".repeat(ascii_config::MAX_RULE_ID_BYTES), None).is_some());
+
+    let registry = registry();
+    let fps = key("playback.fps");
+    let mut layers = SettingLayers::default();
+    layers.set(
+        SettingSource::Session,
+        fps.clone(),
+        SettingValue::Integer(60),
+    );
+    let mut constraints = Constraints::default();
+    constraints.set_with_rule(
+        fps.clone(),
+        EffectiveConstraint::AtMost {
+            value: SettingValue::Integer(10),
+            reason: ConstraintReason::PowerPolicy,
+        },
+        ConstraintRule::new("old.rule", None).expect("rule"),
+    );
+    constraints.set(
+        fps.clone(),
+        EffectiveConstraint::AtMost {
+            value: SettingValue::Integer(20),
+            reason: ConstraintReason::ResourceLimit,
+        },
+    );
+    let resolved = resolve_settings(&registry, &layers, &constraints).expect("resolve");
+    let value = resolved.get(&fps).expect("fps");
+    assert_eq!(value.effective(), &SettingValue::Integer(20));
+    assert_eq!(value.constraint_rule(), None);
 }

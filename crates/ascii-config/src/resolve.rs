@@ -95,14 +95,73 @@ pub enum EffectiveConstraint {
 #[derive(Clone, Debug, Default)]
 pub struct Constraints {
     values: BTreeMap<SettingKey, EffectiveConstraint>,
+    rules: BTreeMap<SettingKey, ConstraintRule>,
+}
+
+/// Maximum length in bytes of a rule or capability identifier.
+pub const MAX_RULE_ID_BYTES: usize = 128;
+
+/// The exact policy rule that overrode a control, and for capability
+/// constraints the specific missing capability. Identifiers are opaque,
+/// bounded, single-line ASCII labels supplied by the policy owner.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConstraintRule {
+    rule: String,
+    missing_capability: Option<String>,
+}
+
+impl ConstraintRule {
+    /// Builds a rule label; `None` when an identifier is empty, too long or
+    /// contains characters outside `[A-Za-z0-9._:-]`.
+    #[must_use]
+    pub fn new(rule: &str, missing_capability: Option<&str>) -> Option<Self> {
+        let valid = |text: &str| {
+            !text.is_empty()
+                && text.len() <= MAX_RULE_ID_BYTES
+                && text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+        };
+        if !valid(rule) || missing_capability.is_some_and(|name| !valid(name)) {
+            return None;
+        }
+        Some(Self {
+            rule: rule.to_owned(),
+            missing_capability: missing_capability.map(str::to_owned),
+        })
+    }
+
+    #[must_use]
+    pub fn rule(&self) -> &str {
+        &self.rule
+    }
+
+    #[must_use]
+    pub fn missing_capability(&self) -> Option<&str> {
+        self.missing_capability.as_deref()
+    }
 }
 
 impl Constraints {
     pub fn set(&mut self, key: SettingKey, constraint: EffectiveConstraint) {
+        self.rules.remove(&key);
+        self.values.insert(key, constraint);
+    }
+
+    /// Sets a constraint together with the exact rule (and missing capability)
+    /// that is reported by the effective-settings inspector.
+    pub fn set_with_rule(
+        &mut self,
+        key: SettingKey,
+        constraint: EffectiveConstraint,
+        rule: ConstraintRule,
+    ) {
+        self.rules.insert(key.clone(), rule);
         self.values.insert(key, constraint);
     }
 
     pub fn remove(&mut self, key: &SettingKey) -> Option<EffectiveConstraint> {
+        self.rules.remove(key);
         self.values.remove(key)
     }
 }
@@ -114,6 +173,7 @@ pub struct ResolvedValue {
     effective: SettingValue,
     source: Option<SettingSource>,
     constraint: Option<ConstraintReason>,
+    rule: Option<ConstraintRule>,
 }
 
 impl ResolvedValue {
@@ -136,6 +196,13 @@ impl ResolvedValue {
     #[must_use]
     pub const fn constraint_reason(&self) -> Option<ConstraintReason> {
         self.constraint
+    }
+
+    /// The exact overriding rule, when the effective value differs from the
+    /// request and the policy supplied one.
+    #[must_use]
+    pub const fn constraint_rule(&self) -> Option<&ConstraintRule> {
+        self.rule.as_ref()
     }
 }
 
@@ -289,6 +356,7 @@ pub fn resolve_settings(
                 effective,
                 source,
                 constraint: reason,
+                rule: reason.and_then(|_| constraints.rules.get(key).cloned()),
             },
         );
     }
