@@ -10,6 +10,7 @@ Generator descriptors declare a local parameter schema/version, limits, supporte
 
 | Family | Output | Core controls | Interaction hook |
 | --- | --- | --- | --- |
+| Solid | uniform fill | color | none |
 | Digital rain | character streams | density, speed, trail length, color | pointer deflection, click burst (separate operators) |
 | Starfield | particles/cells | depth, velocity, brightness | attraction, warp impulse |
 | Wave field | scalar field | wavelength, phase, amplitude | ripple impulses |
@@ -21,7 +22,7 @@ Generator descriptors declare a local parameter schema/version, limits, supporte
 | Clock typography | character layout | format, alignment, locale | none required |
 | Event Horizon (scene 1.1 extension) | lensed disk, ring, shadow, stars | speed, inclination, roll, horizon, disk extent, brightness, stars, twinkle, colors | none |
 
-These are first-party generators, not third-party downloadable code. The bounded particle field and the incomplete SCN-002 Matrix Rain, SCN-003 starfield, SCN-004 wave-field and SCN-005 noise-field generators, and the SCN-012 Event Horizon extension generator, are implemented in `ascii-scene`; the other families remain proposals. Matrix Rain, starfield, wave and noise can snapshot their current state or an exact offline step into the existing `ascii_core::AsciiFrame` consumed by `ascii_render::Renderer::present`. A community package must select a reviewed generator through a separately owned package contract and cannot provide executable code.
+These are first-party generators, not third-party downloadable code. The bounded particle field, the SCN-007 solid generator, and the incomplete SCN-002 Matrix Rain, SCN-003 starfield, SCN-004 wave-field and SCN-005 noise-field generators, and the SCN-012 Event Horizon extension generator, are implemented in `ascii-scene`; the other families remain proposals. Solid, Matrix Rain, starfield, wave and noise can snapshot their current state or an exact offline step into the existing `ascii_core::AsciiFrame` consumed by `ascii_render::Renderer::present`. A community package must select a reviewed generator through a separately owned package contract and cannot provide executable code.
 
 ### SCN-002 matrix-rain generator (partial; issue remains blocked)
 
@@ -191,6 +192,16 @@ The descriptor identifies implementation version `3` independently of parameter 
 The fixture from Noise #361 source commit `1c452b5` uses the rights-cleared source-generated `synthetic_font(false)`, repertoire `BA `, `GlyphConfig(8.0, 8, 12, 9)`, scene seed `1`, empty approved snapshots, a `32 × 16` grid, and 600 steps at 60 Hz. Its glyph-table fingerprint is `6c6abc84e1246419c3545d76b44487fd28b23cb4e4c6e61406af16e7a87b42f4`. Independent integer reference calculations give v3 row-major scalar-wise FNV-1a-64 cell hashes cloud `477ae98219d05b11`, fine-noise `7117d74079ad893f`, and terrain `126cde4d082a4bc5`; the source fixture asserts these and compares complete grids to its reference. The source coordinator reported analytic smoothstep and seeded-preset tests passing at `3e319dc`; later export provenance changes were not tested there. Historical v1 and v2 outputs do not verify v3.
 
 All successor-head checks, including scene/export snapshot and renderer tests, are unverified. The source branch's v1 timing and sampled process-working-set benchmarks predate v2 and v3 and do not establish current performance or scene-attributable peak allocation. Current performance, memory acceptance and native presentation remain unverified; the ignored 27-case timing and Windows working-set harnesses are measurement tools, not acceptance results.
+
+### SCN-007 solid scene frames (no-animation baseline)
+
+`ascii_scene::SolidGenerator` (`builtin.solid`, implementation version `1`, parameter schema version `1`) is the zero-input fallback and composite base. Its one parameter is a required portable `#RRGGBBAA` color: `SolidConfig::from_hex_rgba` accepts `#` plus exactly eight hexadecimal digits and otherwise fails with `InvalidConfiguration` before any allocation; `SolidConfig::new(u32)` accepts any RGBA value. Presets: `opaque-black` `#000000ff`, `opaque-neutral` `#202020ff`, `transparent` `#00000000`; all are static and their costs are measured below.
+
+The blank glyph is the first glyph of the immutable table whose character is U+0020. A table with no space glyph is rejected at preparation (and at snapshot time) with `InvalidConfiguration`; no other glyph index is substituted. `SceneRuntime::render_ascii_frame` and `ExportedFrame::render_ascii_frame` fill every cell with that glyph and the configured big-endian sRGBA8 as both foreground and background, so alpha is preserved exactly (alpha `00` stays transparent, `ff` stays opaque). Metadata is bound to the glyph table (export also to the selected font identity); the caller supplies byte/work budget and cancellation, and the work cost is one unit per cell.
+
+The generator is always static: it declares no particles, signals, or scratch bytes, performs zero simulation ticks and never refreshes its frame after the initial valid one, whether or not background motion is enabled, so reduced-motion and normal runs are identical. Offline export is deterministic and rejects all recorded signals because none are declared. The configuration is local Rust introspection, not draft-v1 registry validation; the portable `solid` registry kind and native host integration are owned by other tickets.
+
+Evidence (`crates/ascii-scene/tests/solid.rs`): 4x4, 240x68, 1x1 and 1024x1 frames contain exactly the declared glyph and color for seven alpha endpoints and mid values; 60 s idle at 20/30/60 FPS gives zero ticks and zero redraws; a 600-step timeline per preset keeps the state estimate constant; export equals live output. The ignored benchmark (`cargo test -p ascii-scene --test solid benchmark_27_sixty_second_timelines -- --ignored --nocapture`) ran on Windows 11 x64, debug test profile, 60 s per case at 160/240/320 columns (16:9 rows) and 20/30/60 FPS for each preset: `SceneRuntime::advance` p50/p95/p99 were 100 ns, 100 ns, 100 ns except one 200 ns p95/p99 outlier at 240 columns/20 FPS (opaque-neutral), limited by the 100 ns clock resolution; logical state (reusable character frame, excluding allocator overhead and RSS) was 57,600 / 129,600 / 230,400 bytes at 160x90 / 240x135 / 320x180, never exceeded. macOS and Linux runs and native visual acceptance are deferred by user decision.
 
 ### SCN-012 Event Horizon lensed-disk generator (scene 1.1 extension)
 

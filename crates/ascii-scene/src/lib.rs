@@ -16,6 +16,7 @@ mod params;
 mod resource;
 mod simulation;
 mod snapshots;
+mod solid;
 mod starfield;
 mod waves;
 
@@ -56,6 +57,10 @@ pub use simulation::{AdvanceReport, FixedStepContext, SimulationLimits};
 pub use snapshots::{
     ApprovedSnapshots, BatterySnapshot, MAX_APPROVED_BUTTON_EVENTS, NormalizedButtonEvent,
     NormalizedPoint, NormalizedRect, SignalKind, SnapshotCandidates, SnapshotCapabilities,
+};
+pub use solid::{
+    SOLID_DESCRIPTOR, SOLID_NODE_ID, SOLID_PRESETS, SolidConfig, SolidGenerator,
+    SolidPresetDescriptor,
 };
 pub use starfield::{
     STARFIELD_DESCRIPTOR, STARFIELD_PRESETS, StarfieldConfig, StarfieldGenerator,

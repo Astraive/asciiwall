@@ -14,6 +14,7 @@ use crate::params::{
 use crate::resource::{GeneratorPreparationPermit, ResourceReservation, SceneResourceBudget};
 use crate::simulation::{AdvanceReport, FixedStepContext, FixedStepSimulation, SimulationLimits};
 use crate::snapshots::{ApprovedSnapshots, MAX_APPROVED_BUTTON_EVENTS, NormalizedButtonEvent};
+use crate::solid::SolidGenerator;
 use crate::starfield::StarfieldGenerator;
 use crate::waves::WaveFieldGenerator;
 
@@ -465,6 +466,23 @@ impl SceneRuntime<NoiseFieldGenerator<'_>> {
     ///
     /// The metadata must name the immutable glyph table. The caller's budget bounds the owned
     /// snapshot independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<SolidGenerator<'_>> {
+    /// Snapshots the solid fill: the table's blank glyph with the configured sRGBA8 color as both
+    /// foreground and background, alpha preserved. The simulation is not advanced.
+    ///
+    /// Metadata must identify the immutable glyph table; the caller's budget bounds this owned
+    /// frame independently of the reusable character grid.
     pub fn render_ascii_frame(
         &self,
         metadata: FrameMetadata,

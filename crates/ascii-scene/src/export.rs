@@ -13,6 +13,7 @@ use crate::snapshots::{
     ApprovedSnapshots, NormalizedButtonEvent, NormalizedPoint, SignalKind, SnapshotCandidates,
     SnapshotCapabilities,
 };
+use crate::solid::SolidGenerator;
 use crate::starfield::StarfieldGenerator;
 use crate::waves::WaveFieldGenerator;
 
@@ -172,6 +173,24 @@ impl ExportedFrame<'_, NoiseFieldGenerator<'_>> {
     /// Snapshots the exact exported field without replaying or advancing it.
     ///
     /// The metadata must name both the selected export font and the generator's glyph table.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, SolidGenerator<'_>> {
+    /// Snapshots the exact exported solid fill without replaying or advancing it.
+    ///
+    /// Metadata must identify both the selected export font and the generator's glyph table.
     pub fn render_ascii_frame(
         &self,
         metadata: FrameMetadata,
