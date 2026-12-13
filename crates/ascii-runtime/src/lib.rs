@@ -38,6 +38,7 @@
 mod assignment;
 pub mod bake;
 pub mod benchmark;
+pub mod budget_manager;
 mod buffer_pool;
 pub mod cache;
 pub mod cancel;
