@@ -33,20 +33,23 @@ mod desktop {
     };
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-        Graphics::Gdi::{COLOR_WINDOW, HBRUSH},
+        Graphics::Gdi::{COLOR_WINDOW, HBRUSH, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
+            Controls::SetScrollInfo,
             Input::KeyboardAndMouse::{GetFocus, SetFocus},
             WindowsAndMessaging::{
-                AdjustWindowRectEx, BN_CLICKED, BS_PUSHBUTTON, CREATESTRUCTW, CreateWindowExW,
-                DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetNextDlgTabItem,
-                GetWindowLongPtrW, IsDialogMessageW, MB_ICONERROR, MB_OK, MSG, MessageBoxW,
-                PM_REMOVE, PeekMessageW, RegisterClassExW, SW_HIDE, SW_SHOW, SW_SHOWNA,
+                AdjustWindowRectEx, BN_CLICKED, BN_SETFOCUS, BS_NOTIFY, BS_PUSHBUTTON, CREATESTRUCTW, CreateWindowExW,
+                DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetNextDlgTabItem,
+                GetScrollInfo, GetWindowLongPtrW, GetWindowRect, IsDialogMessageW, MB_ICONERROR, MB_OK, MSG, MessageBoxW,
+                PM_REMOVE, PeekMessageW, RegisterClassExW, SCROLLINFO, SB_HORZ, SB_VERT, SIF_ALL, SIF_PAGE, SIF_POS, SIF_RANGE,
+                IsIconic, SW_HIDE, SW_SHOW, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
                 SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE,
-                WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ENDSESSION, WM_NCCREATE, WM_NCDESTROY,
-                WM_QUERYENDSESSION, WM_SETFOCUS, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
-                WS_EX_APPWINDOW, WS_EX_NOPARENTNOTIFY, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP,
-                WS_VISIBLE,
+                WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_EXITSIZEMOVE,
+                WM_HSCROLL, WM_NCCREATE, WM_NCDESTROY, WM_MOUSEWHEEL, WM_QUERYENDSESSION, WM_SETFOCUS,
+                WM_SETTINGCHANGE, WM_SIZE, WM_VSCROLL, WNDCLASSEXW,
+                WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOPARENTNOTIFY, WS_HSCROLL, WS_MINIMIZEBOX,
+                WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
             },
         },
     };
@@ -60,7 +63,7 @@ mod desktop {
     const MAX_WORK_UNITS: u64 = 1_000_000_000;
     const SCENE_COLUMNS: u32 = 120;
     const SCENE_ROWS: u32 = 68;
-    const CONTROL_STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    const CONTROL_STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_HSCROLL | WS_VSCROLL;
     const CONTROL_CLIENT_WIDTH: i32 = 452;
     const CONTROL_CLIENT_HEIGHT: i32 = 350;
     const PAUSE_CONTROL_ID: u16 = 1001;
@@ -1472,7 +1475,23 @@ mod desktop {
         }
     }
 
+    #[derive(Clone, Copy)]
+    struct ControlPlacement {
+        hwnd: HWND,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    }
+
+    const EMPTY_CONTROL: ControlPlacement = ControlPlacement {
+        hwnd: null_mut(), x: 0, y: 0, width: 0, height: 0,
+    };
+
     struct ControlWindowState {
+        controls: [ControlPlacement; 13],
+        scroll_x: i32,
+        scroll_y: i32,
         playback: PlaybackState,
         status_label: HWND,
         pause_button: HWND,
@@ -1545,6 +1564,110 @@ mod desktop {
         status: PlaybackStatus,
     }
 
+    // User32 virtualizes both window and monitor coordinates for this DPI-unaware window.
+    fn fit_axis(start: i32, size: i32, work_start: i32, work_end: i32) -> (i32, i32) {
+        let available = work_end.saturating_sub(work_start).max(1);
+        let size = size.max(1).min(available);
+        (start.clamp(work_start, work_end.saturating_sub(size).max(work_start)), size)
+    }
+
+    fn visible_offset(offset: i32, viewport: i32, start: i32, length: i32, extent: i32) -> i32 {
+        let viewport = viewport.max(0);
+        let target = if start < offset {
+            start
+        } else if start.saturating_add(length) > offset.saturating_add(viewport) {
+            start.saturating_add(length).saturating_sub(viewport)
+        } else {
+            offset
+        };
+        target.clamp(0, extent.saturating_sub(viewport).max(0))
+    }
+
+    unsafe fn fit_control_window(hwnd: HWND) {
+        if unsafe { IsIconic(hwnd) } != 0 { return; }
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let mut bounds: RECT = unsafe { std::mem::zeroed() };
+        if monitor.is_null()
+            || unsafe { GetMonitorInfoW(monitor, &mut info) } == 0
+            || unsafe { GetWindowRect(hwnd, &mut bounds) } == 0
+        {
+            return;
+        }
+        let (x, width) = fit_axis(bounds.left, bounds.right - bounds.left, info.rcWork.left, info.rcWork.right);
+        let (y, height) = fit_axis(bounds.top, bounds.bottom - bounds.top, info.rcWork.top, info.rcWork.bottom);
+        if x != bounds.left || y != bounds.top || width != bounds.right - bounds.left || height != bounds.bottom - bounds.top {
+            unsafe { SetWindowPos(hwnd, null_mut(), x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER) };
+        }
+    }
+
+    unsafe fn layout_controls(hwnd: HWND, state: *mut ControlWindowState) {
+        let mut client: RECT = unsafe { std::mem::zeroed() };
+        if unsafe { GetClientRect(hwnd, &mut client) } == 0 { return; }
+        let width = (client.right - client.left).max(0);
+        let height = (client.bottom - client.top).max(0);
+        let x = unsafe { (*state).scroll_x }.clamp(0, CONTROL_CLIENT_WIDTH.saturating_sub(width).max(0));
+        let y = unsafe { (*state).scroll_y }.clamp(0, CONTROL_CLIENT_HEIGHT.saturating_sub(height).max(0));
+        unsafe { (*state).scroll_x = x; (*state).scroll_y = y; }
+        for (bar, extent, page, pos) in [(SB_HORZ, CONTROL_CLIENT_WIDTH, width, x), (SB_VERT, CONTROL_CLIENT_HEIGHT, height, y)] {
+            let info = SCROLLINFO {
+                cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+                fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+                nMin: 0, nMax: extent - 1, nPage: page as u32, nPos: pos, nTrackPos: 0,
+            };
+            unsafe { SetScrollInfo(hwnd, bar, &info, 1) };
+        }
+        for control in unsafe { (*state).controls } {
+            if !control.hwnd.is_null() {
+                unsafe {
+                    SetWindowPos(control.hwnd, null_mut(), control.x - x, control.y - y,
+                        control.width, control.height, SWP_NOACTIVATE | SWP_NOZORDER);
+                }
+            }
+        }
+    }
+
+    unsafe fn reveal_focused_control(hwnd: HWND, state: *mut ControlWindowState, focused: HWND) {
+        let mut client: RECT = unsafe { std::mem::zeroed() };
+        if focused.is_null() || unsafe { GetClientRect(hwnd, &mut client) } == 0 { return; }
+        for control in unsafe { (*state).controls } {
+            if control.hwnd == focused {
+                unsafe {
+                    (*state).scroll_x = visible_offset((*state).scroll_x, client.right - client.left,
+                        control.x, control.width, CONTROL_CLIENT_WIDTH);
+                    (*state).scroll_y = visible_offset((*state).scroll_y, client.bottom - client.top,
+                        control.y, control.height, CONTROL_CLIENT_HEIGHT);
+                    layout_controls(hwnd, state);
+                }
+                break;
+            }
+        }
+    }
+
+    unsafe fn scroll_control_window(hwnd: HWND, state: *mut ControlWindowState, bar: i32, request: u16) {
+        let mut info = SCROLLINFO {
+            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_ALL,
+            nMin: 0, nMax: 0, nPage: 0, nPos: 0, nTrackPos: 0,
+        };
+        if unsafe { GetScrollInfo(hwnd, bar, &mut info) } == 0 { return; }
+        let position = match request {
+            0 => info.nPos - 24,
+            1 => info.nPos + 24,
+            2 => info.nPos - info.nPage as i32,
+            3 => info.nPos + info.nPage as i32,
+            4 | 5 => info.nTrackPos,
+            6 => info.nMin,
+            7 => info.nMax,
+            _ => return,
+        };
+        unsafe {
+            if bar == SB_HORZ { (*state).scroll_x = position; } else { (*state).scroll_y = position; }
+            layout_controls(hwnd, state);
+        }
+    }
+
     fn privacy_label_text() -> &'static str {
         "Global pointer and mouse-button observation is optional.\r\nNo keyboard capture or screenshots.\r\nNo input injection or replay."
     }
@@ -1583,6 +1706,9 @@ mod desktop {
         fn new() -> io::Result<Self> {
             let class = WindowClass::new()?;
             let mut state = Box::new(ControlWindowState {
+                controls: [EMPTY_CONTROL; 13],
+                scroll_x: 0,
+                scroll_y: 0,
                 playback: PlaybackState::default(),
                 status_label: null_mut(),
                 pause_button: null_mut(),
@@ -1624,7 +1750,11 @@ mod desktop {
             if hwnd.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            unsafe { ShowWindow(hwnd, SW_SHOW) };
+            unsafe {
+                fit_control_window(hwnd);
+                layout_controls(hwnd, &mut *state);
+                ShowWindow(hwnd, SW_SHOW);
+            }
             Ok(Self {
                 class,
                 hwnd,
@@ -1829,7 +1959,7 @@ mod desktop {
                         WS_EX_NOPARENTNOTIFY,
                         button_class.as_ptr(),
                         pointer_text.as_ptr(),
-                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_PUSHBUTTON | BS_NOTIFY) as u32,
                         16,
                         116,
                         420,
@@ -1845,7 +1975,7 @@ mod desktop {
                         WS_EX_NOPARENTNOTIFY,
                         button_class.as_ptr(),
                         pause_text.as_ptr(),
-                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_PUSHBUTTON | BS_NOTIFY) as u32,
                         16,
                         160,
                         120,
@@ -1861,7 +1991,7 @@ mod desktop {
                         WS_EX_NOPARENTNOTIFY,
                         button_class.as_ptr(),
                         stop_text.as_ptr(),
-                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_PUSHBUTTON | BS_NOTIFY) as u32,
                         152,
                         160,
                         140,
@@ -1877,7 +2007,7 @@ mod desktop {
                         WS_EX_NOPARENTNOTIFY,
                         button_class.as_ptr(),
                         retry_text.as_ptr(),
-                        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                        WS_CHILD | WS_TABSTOP | (BS_PUSHBUTTON | BS_NOTIFY) as u32,
                         16,
                         204,
                         160,
@@ -1905,6 +2035,7 @@ mod desktop {
                     )
                 };
                 let mut scene_buttons_created = true;
+                let mut scene_buttons = [null_mut(); 5];
                 for (index, (id, text)) in [
                     (PARTICLES_CONTROL_ID, "Particles"),
                     (MATRIX_CONTROL_ID, "Matrix"),
@@ -1916,12 +2047,13 @@ mod desktop {
                     let button = unsafe {
                         CreateWindowExW(
                             WS_EX_NOPARENTNOTIFY, button_class.as_ptr(), text.as_ptr(),
-                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_PUSHBUTTON | BS_NOTIFY) as u32,
                             16 + index as i32 * 84, 272, 80, 32, hwnd,
                             id as usize as _, instance, null_mut(),
                         )
                     };
                     scene_buttons_created &= !button.is_null();
+                    scene_buttons[index] = button;
                 }
                 if status_label.is_null()
                     || privacy_label.is_null()
@@ -1943,7 +2075,52 @@ mod desktop {
                     (*state_pointer).privacy_label = privacy_label;
                     (*state_pointer).scene_label = scene_label;
                     (*state_pointer).scene_notice = scene_notice;
+                    (*state_pointer).controls = [
+                        ControlPlacement { hwnd: status_label, x: 16, y: 16, width: 420, height: 24 },
+                        ControlPlacement { hwnd: privacy_label, x: 16, y: 44, width: 420, height: 66 },
+                        ControlPlacement { hwnd: pointer_button, x: 16, y: 116, width: 420, height: 32 },
+                        ControlPlacement { hwnd: pause_button, x: 16, y: 160, width: 120, height: 32 },
+                        ControlPlacement { hwnd: stop_button, x: 152, y: 160, width: 140, height: 32 },
+                        ControlPlacement { hwnd: retry_button, x: 16, y: 204, width: 160, height: 32 },
+                        ControlPlacement { hwnd: scene_label, x: 16, y: 244, width: 420, height: 20 },
+                        ControlPlacement { hwnd: scene_notice, x: 16, y: 312, width: 420, height: 24 },
+                        ControlPlacement { hwnd: scene_buttons[0], x: 16, y: 272, width: 80, height: 32 },
+                        ControlPlacement { hwnd: scene_buttons[1], x: 100, y: 272, width: 80, height: 32 },
+                        ControlPlacement { hwnd: scene_buttons[2], x: 184, y: 272, width: 80, height: 32 },
+                        ControlPlacement { hwnd: scene_buttons[3], x: 268, y: 272, width: 80, height: 32 },
+                        ControlPlacement { hwnd: scene_buttons[4], x: 352, y: 272, width: 80, height: 32 },
+                    ];
                 }
+                0
+            }
+            WM_SIZE if wparam != 1 => {
+                unsafe {
+                    fit_control_window(hwnd);
+                    layout_controls(hwnd, state_pointer);
+                    reveal_focused_control(hwnd, state_pointer, GetFocus());
+                }
+                0
+            }
+            WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_EXITSIZEMOVE => {
+                unsafe { fit_control_window(hwnd) };
+                0
+            }
+            WM_HSCROLL | WM_VSCROLL => {
+                let bar = if message == WM_HSCROLL { SB_HORZ } else { SB_VERT };
+                unsafe { scroll_control_window(hwnd, state_pointer, bar, (wparam & 0xffff) as u16) };
+                0
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam >> 16) as u16) as i16;
+                if delta != 0 {
+                    unsafe {
+                        scroll_control_window(hwnd, state_pointer, SB_VERT, if delta > 0 { 0 } else { 1 });
+                    }
+                }
+                0
+            }
+            WM_COMMAND if ((wparam >> 16) & 0xffff) as u32 == BN_SETFOCUS => {
+                unsafe { reveal_focused_control(hwnd, state_pointer, lparam as HWND) };
                 0
             }
             WM_SETFOCUS => {
@@ -2074,6 +2251,25 @@ mod desktop {
         };
         use ascii_scene::ApprovedSnapshots;
         use std::time::{Duration, Instant};
+
+        #[test]
+        fn control_bounds_fit_small_and_negative_origin_work_areas() {
+            assert_eq!(super::fit_axis(100, 470, 0, 683), (100, 470));
+            assert_eq!(super::fit_axis(100, 390, 0, 344), (0, 344));
+            assert_eq!(super::fit_axis(100, 470, -1200, -800), (-1200, 400));
+            assert_eq!(super::fit_axis(-1800, 300, -1600, -800), (-1600, 300));
+            assert_eq!(super::fit_axis(-850, 300, -1600, -800), (-1100, 300));
+        }
+
+        #[test]
+        fn keyboard_focus_scrolls_controls_into_the_viewport() {
+            assert_eq!(super::visible_offset(0, 120, 272, 32, 350), 184);
+            assert_eq!(super::visible_offset(184, 120, 16, 32, 350), 16);
+            assert_eq!(super::visible_offset(16, 120, 100, 32, 350), 16);
+            assert_eq!(super::visible_offset(0, 100, 352, 80, 452), 332);
+            assert_eq!(super::visible_offset(300, 500, 16, 32, 452), 0);
+            assert_eq!(super::visible_offset(0, 20, 272, 32, 350), 284);
+        }
 
         fn fixture_host() -> HostIdentity {
             HostIdentity::new(
