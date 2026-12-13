@@ -55,6 +55,7 @@ pub mod privacy;
 mod queues;
 mod raster_consumer;
 pub mod refresh;
+pub mod rules;
 pub mod scheduler;
 pub mod session;
 pub mod shutdown;
