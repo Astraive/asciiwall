@@ -109,6 +109,31 @@ offscreen test decodes the production PNG and checks the resolved colors and asy
 The ANSI palette notice remains metadata, not a terminal display guarantee. This PNG path does not
 implement ANSI export or desktop integration.
 
+### CNV-005 verification evidence
+
+The main integration of color fitting ran:
+
+```sh
+cargo test --locked -p ascii-convert --test color_fit
+cargo test --locked -p ascii-render --test glyph_render -- --ignored
+```
+
+Result: `color_fit` 27 passed, including the fixed-background, two-color least-squares,
+degenerate-mask, palette-mode, gradient dense-reference, and budget/cancellation cases;
+the opt-in offscreen `glyph_render` suite 8 passed on a local GPU adapter, including
+`fitted_density_png_decodes_resolved_foreground_and_background`. The synthetic color-fit
+configuration hash (`c5784309…e4ebed`) and synthetic font fixture hash
+(`ed96313c…950f93`) are asserted by `synthetic_color_fit_fixture_configuration_hash_is_stable`.
+
+Environment: Windows 11 build 10.0.26300.10248, x86_64; `rustc 1.100.0 (0ef1bc386 2026-11-09)`,
+host `x86_64-pc-windows-msvc`; Cargo `1.100.0 (3acc79c0c 2026-11-05)`.
+
+SHA-256 of the verified sources: `color_fit.rs`
+`d701414ba24d2a3f279bd2db12c93adc11f6d06479cffd5b02157aaf5cfbece2`, `palette.rs`
+`156abe752bb3b43d97f3fc48f8fc07251044e143605df6ffb98c481de7a42ba0`, `tests/color_fit.rs`
+`70b2fad5dae968b81655d5f1b0de75c2c88cf19e06faa02c60dcfdd1fd120b92`, `png_export.rs`
+`7075e27a7c35cc5d205d9018f57fa806e2ac107b4e11f1134ff53387b0954bb0`.
+
 ## Filtering and edges
 
 Area/box sampling is a practical baseline for shrink-heavy conversion. Compare alternatives with thin lines, checkerboards, text, and photographs. Edge enhancement should be bounded and operate before quantization; strong enhancement can introduce halos. Dithering is optional and can increase flicker in video unless its pattern is temporally stable.
