@@ -68,9 +68,12 @@ pub use effects::{
     GLYPH_COLOR_DESCRIPTOR, GLYPH_COLOR_PRESETS, GLYPH_COVERAGE_THRESHOLD, GlitchBurst,
     GlitchConfig, GlitchDescriptor, GlitchPresetDescriptor, GlyphColorConfig, GlyphColorDescriptor,
     GlyphColorPresetDescriptor, INTERVAL_MAX_MS, INTERVAL_MIN_MS, MAX_AFFECTED_CELLS, MAX_BURST_MS,
-    MAX_DISPLACEMENT_CELLS, OPACITY_ONE_Q8, SCANLINES_DESCRIPTOR, SCANLINES_MAX_DPI_SCALE_PERCENT,
-    SCANLINES_MAX_STRENGTH, SCANLINES_PRESETS, ScanlinesConfig, ScanlinesDescriptor,
-    ScanlinesPresetDescriptor, active_burst, apply_glitch, apply_glyph_color, apply_scanlines,
+    MAX_DISPLACEMENT_CELLS, MAX_VIGNETTE_DIMENSION, MAX_VIGNETTE_PIXELS, OPACITY_ONE_Q8,
+    SCANLINES_DESCRIPTOR, SCANLINES_MAX_DPI_SCALE_PERCENT, SCANLINES_MAX_STRENGTH,
+    SCANLINES_PRESETS, ScanlinesConfig, ScanlinesDescriptor, ScanlinesPresetDescriptor,
+    VIGNETTE_BYTES_PER_PIXEL, VIGNETTE_DESCRIPTOR, VIGNETTE_GENTLE_STRENGTH, VIGNETTE_INNER_RADIUS,
+    VIGNETTE_PRESETS, VignetteConfig, VignetteDescriptor, VignettePresetDescriptor, active_burst,
+    apply_glitch, apply_glyph_color, apply_scanlines, apply_vignette, apply_vignette_in_place,
     burst_for_slot, burst_len_ms, composite_cell, composite_frames, opacity_to_q8,
 };
 pub use effects::{

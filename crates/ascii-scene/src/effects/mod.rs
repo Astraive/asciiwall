@@ -6,6 +6,7 @@ mod glyph_color;
 mod glyph_substitution;
 mod scanlines;
 pub mod trails;
+mod vignette;
 
 pub use composite::{
     COMPOSITE_PRESETS, COMPOSITE_RESET, CompositePresetDescriptor, GLYPH_COVERAGE_THRESHOLD,
@@ -31,4 +32,9 @@ pub use scanlines::{
     SCANLINES_DESCRIPTOR, SCANLINES_MAX_DPI_SCALE_PERCENT, SCANLINES_MAX_STRENGTH,
     SCANLINES_PRESETS, ScanlinesConfig, ScanlinesDescriptor, ScanlinesPresetDescriptor,
     apply_scanlines,
+};
+pub use vignette::{
+    MAX_VIGNETTE_DIMENSION, MAX_VIGNETTE_PIXELS, VIGNETTE_BYTES_PER_PIXEL, VIGNETTE_DESCRIPTOR,
+    VIGNETTE_GENTLE_STRENGTH, VIGNETTE_INNER_RADIUS, VIGNETTE_PRESETS, VignetteConfig,
+    VignetteDescriptor, VignettePresetDescriptor, apply_vignette, apply_vignette_in_place,
 };
