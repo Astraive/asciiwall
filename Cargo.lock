@@ -243,6 +243,7 @@ dependencies = [
  "ascii-core",
  "ascii-media",
  "ascii-render",
+ "ascii-runtime",
  "clap",
  "ctrlc",
  "libc",

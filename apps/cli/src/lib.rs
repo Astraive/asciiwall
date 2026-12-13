@@ -108,8 +108,12 @@ fn run_with_cancellation_to(
     };
 
     let json = cli.json;
+    let command = match cli.command {
+        Command::Convert(_) => "convert",
+        Command::Refresh(_) => "refresh",
+    };
     let result = execute(cli, cancellation, stdout);
-    finish_execution(result, |error| report_error(error, json, "convert", stdout))
+    finish_execution(result, |error| report_error(error, json, command, stdout))
 }
 
 fn parse_error_command(args: &[OsString]) -> &'static str {
@@ -142,6 +146,9 @@ fn parse_error_command(args: &[OsString]) -> &'static str {
         if argument == OsStr::new("convert") {
             return "convert";
         }
+        if argument == OsStr::new("refresh") {
+            return "refresh";
+        }
         // The root parser has no positional arguments besides its subcommand. A terminator,
         // unknown option, or non-command token therefore leaves the command unparsed.
         return "asciiwall";
@@ -171,6 +178,14 @@ fn finish_execution(
         Err(ExecutionError::Cli(error)) => report_cli_error(&error),
         Err(ExecutionError::SuccessStatus(error)) => ExitCode::from(error.exit),
     }
+}
+
+/// The scope parsed, but this build has no controller control channel to deliver it to. Report
+/// that explicitly instead of fabricating a refresh.
+fn refresh_unavailable() -> CliError {
+    CliError::capability(
+        "refresh requires a running AsciiWall controller; this build has no controller control channel, so no scope was performed",
+    )
 }
 
 enum ExecutionError {
@@ -288,7 +303,10 @@ fn execute(
         command,
         ..
     } = cli;
-    let Command::Convert(request) = command;
+    let request = match command {
+        Command::Convert(request) => request,
+        Command::Refresh(_) => return Err(refresh_unavailable().into()),
+    };
     #[cfg(windows)]
     let mut offline_io = prepare_offline_io(offline, config.as_deref(), &request)?;
     #[cfg(not(windows))]
@@ -1799,5 +1817,49 @@ mod tests {
             2,
             "cancelled publication must remove its staging file"
         );
+    }
+
+    #[test]
+    fn refresh_scopes_parse_and_report_missing_controller_explicitly() {
+        let cancellation = Arc::new(CancellationToken::new());
+        for scope in ascii_runtime::refresh::RefreshScope::ALL {
+            let mut stdout = Vec::new();
+            let exit = super::run_with_cancellation_to(
+                [
+                    OsString::from("asciiwall"),
+                    OsString::from("--json"),
+                    OsString::from("refresh"),
+                    OsString::from("--scope"),
+                    OsString::from(scope.name()),
+                    OsString::from("--expected-revision"),
+                    OsString::from("7"),
+                ],
+                &cancellation,
+                &mut stdout,
+            );
+            assert_eq!(exit, ExitCode::from(4), "{scope}");
+            let status: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+            assert_eq!(status["command"], "refresh");
+            assert_eq!(status["status"], "error");
+            assert_eq!(status["error"]["code"], "cli.capability-unavailable");
+        }
+        for scope in ["explorer-refresh", "all", "", "REDRAW"] {
+            let mut stdout = Vec::new();
+            let exit = super::run_with_cancellation_to(
+                [
+                    OsString::from("asciiwall"),
+                    OsString::from("--json"),
+                    OsString::from("refresh"),
+                    OsString::from("--scope"),
+                    OsString::from(scope),
+                ],
+                &cancellation,
+                &mut stdout,
+            );
+            assert_eq!(exit, ExitCode::from(2), "{scope:?}");
+            let status: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+            assert_eq!(status["command"], "refresh");
+            assert_eq!(status["error"]["code"], "cli.usage");
+        }
     }
 }
