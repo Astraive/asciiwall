@@ -7,6 +7,7 @@
 extern crate alloc;
 
 mod budget;
+pub mod context;
 pub mod coordinates;
 mod error;
 pub mod events;
