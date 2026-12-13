@@ -277,8 +277,7 @@ impl CoverageThresholds {
     /// Requires `0 < resume_below <= pause_at <= 1`, both finite.
     pub fn validate(&self) -> Result<(), OcclusionError> {
         let ratio = |value: f64| value.is_finite() && value > 0.0 && value <= 1.0;
-        if !ratio(self.pause_at) || !ratio(self.resume_below) || self.resume_below > self.pause_at
-        {
+        if !ratio(self.pause_at) || !ratio(self.resume_below) || self.resume_below > self.pause_at {
             return Err(OcclusionError::InvalidConfig);
         }
         Ok(())
@@ -443,7 +442,10 @@ pub struct CoverageHysteresis {
 
 impl CoverageHysteresis {
     /// Creates an unpaused hysteresis state.
-    pub fn new(thresholds: CoverageThresholds, unknown: UnknownPolicy) -> Result<Self, OcclusionError> {
+    pub fn new(
+        thresholds: CoverageThresholds,
+        unknown: UnknownPolicy,
+    ) -> Result<Self, OcclusionError> {
         thresholds.validate()?;
         Ok(Self {
             thresholds,
@@ -677,7 +679,12 @@ impl OcclusionPolicy {
                 state.asserted_coverage = coverage_paused;
             }
             if state.fullscreen_paused != state.asserted_fullscreen {
-                self.assert_reason(arbiter, PauseReason::Fullscreen, id, state.fullscreen_paused)?;
+                self.assert_reason(
+                    arbiter,
+                    PauseReason::Fullscreen,
+                    id,
+                    state.fullscreen_paused,
+                )?;
                 state.asserted_fullscreen = state.fullscreen_paused;
             }
             self.outputs[index] = state;
