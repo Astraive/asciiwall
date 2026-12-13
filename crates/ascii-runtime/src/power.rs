@@ -133,17 +133,18 @@ impl PauseReason {
     /// heuristics; the global "pause when an app matches" option is [`Self::ApplicationRule`].
     #[must_use]
     pub const fn allows(self, scope: ReasonScope) -> bool {
-        match (self, scope) {
-            (
-                Self::SessionLocked
+        let session_wide = matches!(
+            self,
+            Self::SessionLocked
                 | Self::SystemSuspend
                 | Self::PowerSaver
                 | Self::Battery
-                | Self::Thermal,
-                ReasonScope::Output(_),
-            )
-            | (Self::Fullscreen | Self::Coverage, ReasonScope::Global) => false,
-            _ => true,
+                | Self::Thermal
+        );
+        let output_only = matches!(self, Self::Fullscreen | Self::Coverage);
+        match scope {
+            ReasonScope::Global => !output_only,
+            ReasonScope::Output(_) => !session_wide,
         }
     }
 
