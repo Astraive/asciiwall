@@ -411,6 +411,20 @@ Automated on Windows 11 x64 (headless, CPU-only) via `cargo test -p ascii-librar
 
 No native desktop, GPU or assistive-technology result is claimed. macOS/Linux variants are deferred by user decision.
 
+### QA-119 scenario status (EC-091 to EC-095)
+
+`tests/quality/catalog_distribution_ec091_095.rs` (registered as the `catalog_distribution_ec091_095` test of `ascii-runtime`, which requires the optional `catalog` feature; run `cargo test -p ascii-runtime --features catalog --test catalog_distribution_ec091_095 -- --nocapture`) exercises the scenarios on a Windows 11 x64 headless CPU harness. Fixtures are throwaway Ed25519 keys in a nonproduction trust namespace, synthetic package bytes and reserved `.test` URLs; the network is a scripted `CatalogTransport` or byte buffers, never a real socket. Receipts are in `tests/evidence/qa-119/`; each carries the source, test-binary and fixture SHA-256 values. They are automated regression evidence from `claude-agent`, not independent human review.
+
+| ID | Status | Scope of the evidence |
+|---|---|---|
+| EC-091 | PASS (automated, simulated denial) | Every request fails closed after the bounded attempts (`Connect`, `Timeout`; `Tls` is not retried; cancel stops the loop) with no cache entry. Trust state, installed library and the earlier verified catalog are unchanged, and every `CoreOperation` still accepts local sources. A real firewall-denied run of the desktop app is NOT run (no wallpaper host exists on `main`). |
+| EC-092 | PASS (automated) | 11 bad-signature or untrusted-key cases (attacker key under a trusted id, unknown id, root key as catalog signer, flipped/truncated/garbage signature, replay over other or padded bytes, wrong domain, wrong scheme, untrusted catalog id) are rejected before any install; trust state and library are unchanged; the genuine pair installs and a tampered artifact is still refused. |
+| EC-093 | PASS (automated) | Older sequence gives `Rollback`, reused sequence `SequenceReuse`. An expired or forward-dated catalog reports `Expired`/`NotYetPublished`, `authorize_install` returns `MetadataNotFresh`, entries stay browsable and installed art is byte-identical; a newer catalog restores installs. The "warn" half is the `Freshness` value only; no UI is exercised. |
+| EC-094 | PASS (automated) | 22 hostile redirect targets (unapproved, private/loopback/link-local IPs, `localhost`, other port, look-alike host, credentials, `http`/`ftp`/`file`, protocol-relative, traversal, query) give `RedirectRefused` after exactly one request; the hop limit holds; an approved origin and same-origin path are followed; signed entries naming unapproved or private origins are rejected at verification. |
+| EC-095 | PASS (automated) | Portal HTML in place of the catalog fails the signature gate, in place of a package fails size (and, when padded to the same size, SHA-256) before archive parsing, and is `NotZip` for the archive inspector; 4xx portal statuses, retried 511 and redirects to portal pages are refused; oversized bodies are refused; the library is unchanged. Nothing in the harness executes package content. |
+
+The runtime `CatalogClient` performs no content-type check by design: HTTP 200 portal bytes are handed back and rejected by the signature, size and hash gates. macOS and Linux runs, independent review and any real-network or firewall evidence are deferred or not claimed.
+
 ## CLI and diagnostics
 
 | ID | Priority | Condition | Required outcome |
