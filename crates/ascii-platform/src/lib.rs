@@ -9,6 +9,9 @@ mod observer;
 mod probe;
 #[cfg(windows)]
 mod windows_display;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows_host;
 
 #[cfg(windows)]
 pub use windows_display::{
@@ -47,4 +50,9 @@ pub use probe::{
     Architecture, EnvironmentTuple, GateObservations, GpuBackend, HierarchyObservation,
     HierarchySummary, HostProbeReport, Observation, ObservationReason, ProbeStatus, SessionKind,
     WindowClass, WindowsVersion, probe_host,
+};
+#[cfg(windows)]
+pub use windows_host::{
+    DisplayInfo, DisplaySnapshot, MAX_WINDOWS_HOST_DISPLAYS, WindowsHost, WindowsHostConfig,
+    WindowsHostError,
 };
