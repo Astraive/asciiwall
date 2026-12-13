@@ -20,7 +20,7 @@ macOS: design a signed restricted helper with the minimum entitlements and expli
 
 Linux: investigate namespaces, seccomp, and filesystem restriction mechanisms available on the supported kernel/package combination. A Flatpak package and a custom worker sandbox solve different boundaries. [S46](../research/source-register.md#s46) Absence of a required isolation primitive must be visible, not silently called secure.
 
-macOS and Linux remain design spikes with pass/fail tests. Windows has a restricted-launch slice but no completed or verified sandbox.
+macOS and Linux remain design spikes with pass/fail tests. Windows has a restricted-launch slice but no completed or verified sandbox. The SEC-002 Windows spike ([receipt](../../tests/platform/windows-worker-confinement.md#sec-002-confinement-spike-decision)) is a go for trusted-input decoding in the AppContainer/Job Object runner and a no-go for untrusted community media until network, DNS and nested media I/O denial are recorded. `ascii_media::ConfinementEvidence` derives the visible `IsolationState` (`confined`, `reduced isolation`, `trusted input only`) and refuses untrusted community media unless every check is contained without elevation or broad home access.
 
 ## FFmpeg restriction
 
