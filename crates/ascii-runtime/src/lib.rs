@@ -57,6 +57,7 @@ pub mod outputs;
 pub mod pause;
 pub mod power;
 pub mod privacy;
+pub mod quality;
 mod queues;
 mod raster_consumer;
 pub mod recovery;
