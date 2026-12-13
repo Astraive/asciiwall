@@ -68,6 +68,31 @@ Named manual script for the ignored test `draft_apply::d12_native_walkthrough_ma
 
 A moved local file shows its previous basename and a Locate action. Do not recursively scan the user's drive or upload hashes to find it. A font missing on another machine falls back only with clear notice; portable export should include an approved font or resolve to a built-in choice.
 
+### Implementation status (UIX-005)
+
+`ascii_ui::library` (`crates/ascii-ui/src/library.rs`) implements source and font repair as a portable model. It emits `UiCommand::Repair(RepairCommand)` and has no native widgets. Behavior exercised by `cargo test -p ascii-ui --test editor_model -- --nocapture` (module `source_repair`, 11 tests, run on the Windows development host; macOS and Linux runs are deferred by user decision):
+
+- **Basename only.** `MissingSource` reduces the previous location to its last component as soon as it is built. The full path is not stored. Control and bidi-override characters are removed and the name is limited to 96 characters. Announcements, errors and `Debug` output contain only basenames. A rejection detail from the import service is cut at its first path-like word and replaced with that path's basename.
+- **Locate.** `SourceRepair::locate` emits only `PickReplacement`, which asks the host for its native single-file picker. If the picker is cancelled, nothing is emitted and the reference, its revision and the visible wallpaper stay unchanged. A chosen file reaches the controller only as an opaque `PickedFile` token in one `InspectReplacement`, which goes to the validated import service. The model never holds the chosen file's path.
+- **Failures.** `RepairError` separates a missing file, an invalid replacement (unsupported format, service rejection, or a different media kind than the missing source), permission denial and font incompatibility. Each has a short message and one action. A failure emits nothing. The flow never re-inspects or re-imports a file by itself; only a new Locate does. Repeated, cancelled or superseded completions are ignored.
+- **Last valid wallpaper.** `visible()` stays the last valid wallpaper (or the consented fallback the caller passes in) while the replacement is being validated and saved. A save failure keeps it. Only `repair_saved` for the current ticket changes it.
+- **Where the repair is saved.** A local reference gets `UpdateLocalReference`, which carries the import receipt and the expected revision. A source inside a signed or immutable package gets `CreateRepairVariant`, which names the package version. Package bytes and the user's original files are never edited.
+- **Fonts.** `resolve_font` reuses `ascii_config::validate_font_face`, so there is no system-path fallback. It reports why a font cannot be used: the package declares no font, the declared font is missing on this machine, the declared font is incompatible, the face is not an approved built-in, or the identifier is malformed (for example a path). The fallback must itself be an approved built-in. A substitution is always shown as a notice. `use_builtin_fallback` stores the explicit choice as a local `SetFontOverride`.
+- **Font export.** A redistributable package font is exported with its license and notice (`ExportFont::PackageAsset`). An approved built-in face is exported as is. Any substitute needs a single-use `SubstitutePrompt` approval. This covers a missing or incompatible font and a package font whose license forbids redistribution. The resulting `ExportFont::ApprovedSubstitute` carries the reason and the original package font's notice. Declined or reused approvals are refused.
+- **No discovery.** A structural test checks that `library.rs` uses no filesystem, process, environment, hashing or network APIs, and that `ascii-ui` has no media, library, platform or HTTP dependency. Repair cannot scan directories, hash files or look anything up online.
+
+Not implemented or not verified: native Library/Editor panels, the host file picker and its permission handling, the controller mapping of these commands to the import service and library index, screen-reader announcements, and the manual procedure below.
+
+### Moved-file and missing-font walkthrough (UIX-005, not yet executed)
+
+Run this on a Windows desktop once a native panel hosts `SourceRepair` and `FontRepair`. Record the date, build revision and results here. No result has been recorded.
+
+1. Assign an imported image, then move the file. Reopen the editor and confirm the notice shows only the file name, and the old wallpaper stays visible.
+2. Choose Locate, then cancel. Confirm nothing changed and no further prompt appears.
+3. Choose Locate and pick a file you cannot read, then a different media type, then a supported image. Confirm each error is distinct, the old wallpaper stays until the valid file is saved, and no other files are opened. Use a file-activity monitor to check this.
+4. Open a package that uses `package-font` from a fixture made on another machine without its font. Confirm the substitution notice. Then export, and confirm export asks for approval before it uses a built-in font.
+5. With a screen reader on and network traffic monitored, repeat steps 1 to 3. Confirm announcements contain no folder names and no network requests are made.
+
 ## Export preview
 
 Show the exact exported resolution/grid, frame rate, duration, color mode, source kind, included assets, and license summary. Text export may lose foreground/background richness; baked video loses editable character structure. Warn before changing modes and keep source originals untouched.
