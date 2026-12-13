@@ -119,6 +119,7 @@ dependencies = [
 name = "ascii-convert"
 version = "0.1.0"
 dependencies = [
+ "ascii-config",
  "ascii-core",
  "ascii-media",
  "fontdue",
