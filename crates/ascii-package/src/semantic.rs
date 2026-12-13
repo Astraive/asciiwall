@@ -229,7 +229,7 @@ pub fn validate_scene_capabilities(
     }
 
     let mut feed_decisions = BTreeMap::new();
-    for capability in &inferred {
+    for capability in inferred.union(&required) {
         let status = feeds.status(*capability);
         validate_feed_status(*capability, &status)?;
         feed_decisions.insert(
@@ -282,6 +282,18 @@ pub fn validate_scene_capabilities(
                 });
             }
             pass_through_nodes.push(node_id(node).to_owned());
+        }
+    }
+    // Manifest requirements apply even when no current node consumes the feed.
+    for capability in required.difference(&inferred) {
+        let decision = &feed_decisions[capability];
+        if !decision.effective_available {
+            return Err(SceneSemanticError::MissingRequiredCapability {
+                capability: *capability,
+                status: decision.status.clone(),
+                position_status: None,
+                blocked_by_policy: decision.blocked_by_policy,
+            });
         }
     }
     Ok(SceneCapabilityPlan {
