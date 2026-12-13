@@ -108,6 +108,56 @@ fn slot(table: &GlyphTable, character: char) -> u32 {
 }
 
 #[test]
+fn scalar_matcher_agrees_with_linear_raster_conversion() {
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let settings = settings(
+        &table,
+        &cancellation,
+        GridSizing::fixed_pixel_surface(8, 12),
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    );
+    for value in [0_u8, 32, 64, 128, 192, 255] {
+        // Match the source to the 8x12 output cell so contain fitting adds no letterbox.
+        let pixels = [value; (CELL_WIDTH * CELL_HEIGHT) as usize];
+        let converted = convert_density_detailed(
+            linear_gray_raster(&pixels, CELL_WIDTH, CELL_HEIGHT, CELL_WIDTH as usize),
+            &table,
+            &settings,
+            &budget(),
+            unlimited_raster_resources(),
+        )
+        .unwrap();
+        let matched = ascii_convert::match_coverage(&table, f64::from(value) / 255.0).unwrap();
+        assert_eq!(matched, converted.frame().cells()[0].glyph());
+
+        // A square source is contained in an 8x12 cell, so one third is black letterbox.
+        let square = [value];
+        let letterboxed = convert_density_detailed(
+            linear_gray_raster(&square, 1, 1, 1),
+            &table,
+            &settings,
+            &budget(),
+            unlimited_raster_resources(),
+        )
+        .unwrap();
+        let contained_coverage = f64::from(value) * 2.0 / (255.0 * 3.0);
+        assert_eq!(
+            ascii_convert::match_coverage(&table, contained_coverage).unwrap(),
+            letterboxed.frame().cells()[0].glyph(),
+            "letterboxed input value {value}"
+        );
+    }
+    for invalid in [f64::NAN, f64::INFINITY, -0.01, 1.01] {
+        assert_eq!(
+            ascii_convert::match_coverage(&table, invalid),
+            Err(Error::Malformed(MalformedReason::InvalidConfiguration))
+        );
+    }
+}
+
+#[test]
 fn column_geometry_rounds_half_rows_and_accounts_for_glyph_aspect() {
     let landscape = GridSizing::columns(240)
         .resolve(1920, 1080, 8, 16)
