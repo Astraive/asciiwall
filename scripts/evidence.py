@@ -1531,11 +1531,17 @@ def _write_new_at(directory_fd: int, name: str, content: bytes) -> None:
         raise EvidenceError("cannot write output") from exc
 
 def _write_archive_new(archive: Path, name: str, content: bytes) -> None:
+    if os.name == "nt":
+        try:
+            with evidence_windows.open_directory(archive) as directory:
+                directory.write_new(name, content)
+        except FileExistsError as exc:
+            raise EvidenceError("refusing to overwrite an existing output") from exc
+        except OSError as exc:
+            raise EvidenceError("cannot safely write to the evidence archive") from exc
+        return
     if archive.is_symlink() or not archive.is_dir():
         raise EvidenceError("archive must be an existing non-symlink directory")
-    if os.name == "nt":
-        write_new(archive / name, content)
-        return
     try:
         directory_fd = _open_directory(archive)
     except OSError as exc:

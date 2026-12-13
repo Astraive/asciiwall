@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 if os.name == "nt":
     import evidence_windows
+    import evidence
 
 
 @unittest.skipUnless(os.name == "nt", "Windows handle semantics are required")
@@ -279,6 +280,39 @@ class WindowsEvidenceHandleTests(unittest.TestCase):
                     self.assertEqual(artifact.snapshot(), before)
             self.assertEqual(entry.read_bytes(), b"original")
             self.assertEqual(replacement.read_bytes(), b"outside")
+
+    def test_archive_write_is_anchored_and_exclusive(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            parent = root / "parent"
+            archive = parent / "archive"
+            archive.mkdir(parents=True)
+            original_write = evidence_windows.Directory.write_new
+
+            def write_while_pinned(directory, name, content):
+                with self.assertRaises(OSError):
+                    parent.rename(root / "moved")
+                return original_write(directory, name, content)
+
+            with patch.object(evidence_windows.Directory, "write_new", write_while_pinned):
+                evidence._write_archive_new(archive, "entry", b"original")
+            with self.assertRaises(evidence.EvidenceError):
+                evidence._write_archive_new(archive, "entry", b"replacement")
+            self.assertEqual((archive / "entry").read_bytes(), b"original")
+
+    def test_archive_write_rejects_junction_parent(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "target"
+            (target / "archive").mkdir(parents=True)
+            junction = root / "junction"
+            result = subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(target)],
+                                    capture_output=True, check=False)
+            if result.returncode:
+                self.skipTest("junction creation is unavailable")
+            with self.assertRaises(evidence.EvidenceError):
+                evidence._write_archive_new(junction / "archive", "entry", b"private")
+            self.assertFalse((target / "archive" / "entry").exists())
 
     def test_delete_uses_open_entry_and_preserves_other_hard_link(self):
         with tempfile.TemporaryDirectory() as temporary:

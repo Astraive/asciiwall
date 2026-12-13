@@ -26,6 +26,8 @@ Build attestations can link artifacts to their producing workflow/source context
 
 Verify exact-byte signatures against separately trusted keys, package hashes, monotonically increasing sequences, and expiration policy. [S60](../research/source-register.md#s60) A simple signed catalog does not implement every TUF defense. [S44](../research/source-register.md#s44) Document key compromise, rotation, offline stale metadata, and rollback recovery explicitly.
 
+The key roles, rotation, compromise, stale-metadata and rollback procedures, the limits of this design, and the nonproduction recovery rehearsal are in [catalog key operations](catalog-key-operations.md) (SEC-008).
+
 ## Incident response
 
 Keep the last known valid binary/package available for rollback where format compatibility permits. Publish affected hashes and versions without collecting user media. Test emergency release procedures in a separate nonproduction trust namespace.

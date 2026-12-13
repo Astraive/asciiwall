@@ -27,6 +27,10 @@ Track cold-start/import latency, first-valid-frame latency, conversion and simul
 
 Do not label CPU submission time as GPU execution time. When GPU timestamp queries are unavailable, report the limitation and use end-to-end timing. Report percentile distributions and warmup policy, not one best sample.
 
+### Implemented runtime metrics (PERF-001)
+
+`ascii_runtime::metrics::RuntimeMetrics` records the metrics above and serializes a versioned (`schema_version` 1), content-free JSON report. The nine work categories (decoding, preprocessing, glyph matching, simulation, GPU upload, drawing, composition, IPC, background monitoring) are accounted separately; asynchronous boundaries are spans completed once and attributed only to their opening category. CPU submission and GPU execution are distinct fields on distinct clock domains; GPU execution is reported `unavailable` with a reason unless timestamp queries are declared supported, and a mismatched clock domain is rejected. Timing distributions keep the most recent 4096 samples (nearest-rank p50/p95/p99, with lifetime sample counts and `ns` units); counters saturate. Unreported gauges (resident/GPU memory, allocations, idle wakeups, process count, startup latencies) serialize as `unavailable`, never zero. Reset epochs are explicit: `Cancellation` abandons open spans (counted as cancelled frames), `Generation` clears per-generation windows and counters but keeps resource ledgers, and `Run` clears everything. Reports hold no pixels, raw input, or window names. Actual GPU, allocator, and wakeup sources are supplied by host adapters; none is measured by this portable crate, and no native benchmark evidence is claimed here.
+
 ## Proposed initial budgets
 
 Balanced 30 FPS has a 33.3 ms presentation interval. On a declared reference machine, start with a density-conversion p95 budget of 8 ms and GPU rendering p95 budget of 4 ms, leaving room for decode/IPC/pacing. Structural quality mode may need a different density/FPS target. These targets must be revised from evidence, not treated as universal guarantees.

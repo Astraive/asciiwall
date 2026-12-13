@@ -1,0 +1,1038 @@
+//! Behavior-focused text/ANSI export goldens and terminal-safety regressions.
+//!
+//! Fixture parameters: locally generated TrueType outlines at 8x12 pixels, 8px em, baseline 9;
+//! Fixture `FrameMetadata` uses numeric bidi/ESC sentinels that must never enter output.
+//! The fixture contains no external assets or I/O.
+
+mod support;
+
+use ascii_convert::{
+    ColorFitStrategy, ConversionSettings, DitherMode, EncodedSrgb, ErrorDiffusionKernel,
+    GlyphConfig, GlyphRepertoire, GlyphTable, GridSizing, LinearRgb, NormalizedRasterResources,
+    OrderedPattern, OutputEncoding, Palette, PaletteDefinition, PaletteDistanceSpace,
+    build_glyph_table, convert_density_detailed, decode_srgb, encode_output,
+    is_supported_single_cell_scalar,
+};
+use ascii_core::{
+    AlphaMode, AsciiCell, AsciiFrame, Budget, BudgetKind, CancellationToken, ColorDescription,
+    Error, FrameMetadata, GlyphFailureReason, GlyphTableId, GridSize, MalformedReason, PixelFormat,
+    RasterFrameView, RasterOrientation,
+};
+use ascii_render::{AnsiColorMode, ExportError, ExportTarget, export};
+use support::synthetic_font::synthetic_font;
+
+#[test]
+fn fitted_color_conversion_exports_its_resolved_colors_to_ansi() {
+    let table = build_table(" █");
+    let cancellation = CancellationToken::new();
+    let expected_foreground = [218, 177, 84, 255];
+    let expected_background = [25, 64, 146, 255];
+    let decode_rgb = |[red, green, blue, _]: [u8; 4]| {
+        decode_srgb(
+            EncodedSrgb::new(
+                f64::from(red) / 255.0,
+                f64::from(green) / 255.0,
+                f64::from(blue) / 255.0,
+            )
+            .unwrap(),
+        )
+    };
+    let foreground = decode_rgb(expected_foreground);
+    let background = decode_rgb(expected_background);
+    let palette_colors = [foreground, background];
+    let palette = Palette::new(
+        PaletteDefinition::Fixed(&palette_colors),
+        PaletteDistanceSpace::LinearRgb,
+        &FONT_BUDGET,
+        &cancellation,
+    )
+    .unwrap();
+    let settings = ConversionSettings::new(
+        GridSizing::fixed_pixel_surface(8, 12),
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+        &cancellation,
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .unwrap()
+    .with_color_fit(&palette, ColorFitStrategy::TwoColorLeastSquares);
+    let source_mask = table
+        .glyphs()
+        .iter()
+        .find(|glyph| glyph.character() == '█')
+        .expect("the synthetic fixture contains the block glyph")
+        .mask();
+    let mut pixels = vec![0; 8 * 12 * 3];
+    let (source_pixels, remainder) = pixels.as_chunks_mut::<3>();
+    assert!(remainder.is_empty());
+    for (pixel, &coverage) in source_pixels.iter_mut().zip(source_mask) {
+        let coverage = f64::from(coverage) / 255.0;
+        let source = LinearRgb::new(
+            background.red() + (foreground.red() - background.red()) * coverage,
+            background.green() + (foreground.green() - background.green()) * coverage,
+            background.blue() + (foreground.blue() - background.blue()) * coverage,
+        )
+        .unwrap();
+        pixel.copy_from_slice(&encode_output(source, OutputEncoding::Srgb8).channels());
+    }
+    let converted = convert_density_detailed(
+        RasterFrameView::new(
+            8,
+            12,
+            8 * 3,
+            PixelFormat::rgb8(),
+            ColorDescription::srgb(AlphaMode::Opaque),
+            RasterOrientation::TopDown,
+            &pixels,
+        ),
+        &table,
+        &settings,
+        &FONT_BUDGET,
+        &NormalizedRasterResources::new(FONT_BUDGET.max_raster_bytes()),
+    )
+    .expect("synthetic raster converts with fitted colors");
+    let frame = converted.frame();
+    let cell = frame.cells()[0];
+    let source_glyph_index = table
+        .glyphs()
+        .iter()
+        .position(|glyph| glyph.character() == '█')
+        .expect("the synthetic fixture contains the block glyph");
+    assert_eq!(
+        cell.glyph(),
+        u32::try_from(source_glyph_index).unwrap(),
+        "the source mask has zero reconstruction error before sRGB8 quantization"
+    );
+    assert_eq!(cell.fg_srgba8(), expected_foreground);
+    assert_eq!(cell.bg_srgba8(), expected_background);
+    let output = export(
+        frame,
+        &table,
+        ExportTarget::Ansi(AnsiColorMode::TrueColor),
+        &FONT_BUDGET,
+        &cancellation,
+    )
+    .expect("fitted frame exports to ANSI");
+    assert_eq!(
+        output.bytes(),
+        "\x1b[0m\x1b[38;2;218;177;84;48;2;25;64;146m█\x1b[0m\n".as_bytes()
+    );
+}
+
+#[test]
+fn dithered_density_exports_selected_glyphs_and_colors_to_ansi() {
+    let table = build_table(" █");
+    let cancellation = CancellationToken::new();
+    let pixels = [128; 16 * 12 * 3];
+    let settings = ConversionSettings::new(
+        GridSizing::fixed_pixel_surface(16, 12),
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+        &cancellation,
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .unwrap();
+    for mode in [
+        DitherMode::Ordered {
+            pattern: OrderedPattern::Bayer8,
+            seed: 23,
+        },
+        DitherMode::ErrorDiffusion {
+            kernel: ErrorDiffusionKernel::FloydSteinberg,
+        },
+    ] {
+        let converted = convert_density_detailed(
+            RasterFrameView::new(
+                16,
+                12,
+                16 * 3,
+                PixelFormat::rgb8(),
+                ColorDescription::srgb(AlphaMode::Opaque),
+                RasterOrientation::TopDown,
+                &pixels,
+            ),
+            &table,
+            &settings.with_dither(mode),
+            &FONT_BUDGET,
+            &NormalizedRasterResources::new(FONT_BUDGET.max_raster_bytes()),
+        )
+        .expect("dithered density conversion succeeds");
+        let frame = converted.frame();
+        let glyphs: String = frame
+            .cells()
+            .iter()
+            .map(|cell| {
+                assert_eq!(cell.fg_srgba8(), [255, 255, 255, 255]);
+                assert_eq!(cell.bg_srgba8(), [0, 0, 0, 255]);
+                table.glyphs()[cell.glyph() as usize].character()
+            })
+            .collect();
+        let output = export(
+            frame,
+            &table,
+            ExportTarget::Ansi(AnsiColorMode::TrueColor),
+            &FONT_BUDGET,
+            &cancellation,
+        )
+        .expect("dithered frame exports to ANSI");
+        // The exporter emits one complete color sequence per cell, including repeated colors.
+        let mut expected = String::from("\x1b[0m");
+        for glyph in glyphs.chars() {
+            expected.push_str("\x1b[38;2;255;255;255;48;2;0;0;0m");
+            expected.push(glyph);
+        }
+        expected.push_str("\x1b[0m\n");
+        assert_eq!(output.bytes(), expected.as_bytes());
+    }
+}
+
+const FONT_BUDGET: Budget = Budget::new(1_000_000, 1_000_000, 1_000_000);
+const FG: [u8; 4] = [255, 0, 0, 255];
+const BG: [u8; 4] = [0, 0, 255, 255];
+
+fn config() -> GlyphConfig {
+    GlyphConfig::new(8.0, 8, 12, 9).expect("fixture geometry is valid")
+}
+
+fn build_table(charset: &str) -> GlyphTable {
+    let repertoire =
+        GlyphRepertoire::new(charset).expect("fixture repertoire contains supported scalars");
+    let token = CancellationToken::new();
+    build_glyph_table(
+        &synthetic_font(),
+        &repertoire,
+        &config(),
+        &FONT_BUDGET,
+        &token,
+    )
+    .expect("synthetic repertoire exists in the fixture font")
+}
+
+fn grid_frame(table: &GlyphTable, characters: &[char], columns: u32, rows: u32) -> AsciiFrame {
+    grid_frame_with_colors(table, characters, columns, rows, FG, BG)
+}
+
+fn grid_frame_with_colors(
+    table: &GlyphTable,
+    characters: &[char],
+    columns: u32,
+    rows: u32,
+    foreground: [u8; 4],
+    background: [u8; 4],
+) -> AsciiFrame {
+    let token = CancellationToken::new();
+    let glyph_ids: Vec<u32> = characters
+        .iter()
+        .map(|character| {
+            u32::try_from(
+                table
+                    .glyphs()
+                    .iter()
+                    .position(|glyph| glyph.character() == *character)
+                    .expect("frame glyph exists in the table"),
+            )
+            .expect("fixture glyph index fits")
+        })
+        .collect();
+    let cells = glyph_ids
+        .into_iter()
+        .map(|glyph| AsciiCell::new(glyph, foreground, background))
+        .collect();
+    let table_id = GlyphTableId::new(*table.fingerprint());
+    AsciiFrame::try_new(
+        GridSize::new(columns, rows),
+        FrameMetadata::new(table_id, 0x202e, 0x1b, 900_000, 33_333),
+        cells,
+        u32::try_from(table.glyphs().len()).expect("fixture glyph count fits"),
+        &FONT_BUDGET,
+        &token,
+    )
+    .expect("fixture frame satisfies shared core contracts")
+}
+
+fn valid_fixture() -> (GlyphTable, AsciiFrame) {
+    let table = build_table(" █⠁");
+    let frame = grid_frame(&table, &[' ', '█', '⠁', '⠁', ' ', '█'], 3, 2);
+    (table, frame)
+}
+
+#[test]
+fn text_ansi_golden() {
+    let (table, frame) = valid_fixture();
+    let budget = FONT_BUDGET;
+    let cancellation = CancellationToken::new();
+
+    let text = export(&frame, &table, ExportTarget::Text, &budget, &cancellation)
+        .expect("printable text export succeeds");
+    assert_eq!(text.bytes(), " █⠁\n⠁ █\n".as_bytes());
+    assert_eq!(text.size(), GridSize::new(3, 2));
+    assert_eq!(
+        text.loss_notice(),
+        "Plain text preserves the printable character grid but loses the source font, colors, and motion; character-cell aspect depends on the viewer's font and layout."
+    );
+    assert_eq!(text.terminal_appearance_notice(), None);
+
+    let ansi = export(
+        &frame,
+        &table,
+        ExportTarget::Ansi(AnsiColorMode::TrueColor),
+        &budget,
+        &cancellation,
+    )
+    .expect("true-color ANSI export succeeds");
+    let cell = "\x1b[38;2;255;0;0;48;2;0;0;255m";
+    let expected = format!("\x1b[0m{cell} {cell}█{cell}⠁\x1b[0m\n{cell}⠁{cell} {cell}█\x1b[0m\n");
+    assert_eq!(ansi.bytes(), expected.as_bytes());
+    assert_eq!(ansi.size(), GridSize::new(3, 2));
+    assert_eq!(
+        ansi.loss_notice(),
+        "ANSI true-color output flattens background alpha against black and foreground alpha against the flattened background; it uses direct sRGB color parameters but loses the source font and live effects, and character-cell aspect depends on the terminal font and layout."
+    );
+    assert_eq!(
+        ansi.terminal_appearance_notice(),
+        Some(
+            "Terminal color management and display settings may change the appearance of direct sRGB parameters."
+        )
+    );
+    for (mode, palette_cell) in [
+        (AnsiColorMode::Ansi16, "\x1b[91;104m"),
+        (AnsiColorMode::Ansi256, "\x1b[38;5;9;48;5;12m"),
+    ] {
+        let ansi = export(
+            &frame,
+            &table,
+            ExportTarget::Ansi(mode),
+            &budget,
+            &cancellation,
+        )
+        .expect("resolved ANSI palette is supported");
+        let expected = format!(
+            "\x1b[0m{palette_cell} {palette_cell}█{palette_cell}⠁\x1b[0m\n{palette_cell}⠁{palette_cell} {palette_cell}█\x1b[0m\n"
+        );
+        assert_eq!(ansi.bytes(), expected.as_bytes());
+        let expected_notice = match mode {
+            AnsiColorMode::Ansi16 => {
+                "The terminal's ANSI 16-color palette and color management determine the appearance of quantized colors."
+            }
+            AnsiColorMode::Ansi256 => {
+                "The terminal's ANSI 256-color palette and color management determine the appearance of quantized colors."
+            }
+            AnsiColorMode::TrueColor => unreachable!(),
+        };
+        assert_eq!(ansi.terminal_appearance_notice(), Some(expected_notice));
+    }
+}
+
+#[test]
+fn text_export_uses_the_strict_measured_cell_glyph_table() {
+    let repertoire = GlyphRepertoire::new("█").expect("block glyph is in the strict repertoire");
+    let cancellation = CancellationToken::new();
+    let normal_table = build_glyph_table(
+        &synthetic_font(),
+        &repertoire,
+        &config(),
+        &FONT_BUDGET,
+        &cancellation,
+    )
+    .expect("block glyph advance fits the normal 8px cell");
+    assert_eq!(normal_table.cell_width(), 8);
+
+    let frame = grid_frame(&normal_table, &['█'], 1, 1);
+    let output = export(
+        &frame,
+        &normal_table,
+        ExportTarget::Text,
+        &FONT_BUDGET,
+        &cancellation,
+    )
+    .expect("the validated glyph table reaches text export");
+    assert_eq!(output.bytes(), "█\n".as_bytes());
+
+    let narrow_config =
+        GlyphConfig::new(8.0, 4, 12, 9).expect("fixture geometry is valid for a 4px cell");
+    let narrow_error = build_glyph_table(
+        &synthetic_font(),
+        &repertoire,
+        &narrow_config,
+        &FONT_BUDGET,
+        &cancellation,
+    )
+    .expect_err("FNT-002 rejects the measured over-advance before table export");
+    assert_eq!(
+        narrow_error,
+        Error::Glyph {
+            character: '█',
+            reason: GlyphFailureReason::MultiCellMetrics,
+        }
+    );
+}
+
+#[test]
+fn ansi_alpha_flattening_and_palette_quantization_are_reported() {
+    let table = build_table("█");
+    let frame = grid_frame_with_colors(&table, &['█'], 1, 1, [255, 0, 0, 128], [0, 0, 255, 128]);
+    let cancellation = CancellationToken::new();
+
+    let true_color = export(
+        &frame,
+        &table,
+        ExportTarget::Ansi(AnsiColorMode::TrueColor),
+        &FONT_BUDGET,
+        &cancellation,
+    )
+    .expect("true-color export succeeds");
+    assert_eq!(
+        true_color.bytes(),
+        "\x1b[0m\x1b[38;2;188;0;137;48;2;0;0;188m█\x1b[0m\n".as_bytes()
+    );
+    assert_eq!(
+        true_color.loss_notice(),
+        "ANSI true-color output flattens background alpha against black and foreground alpha against the flattened background; it uses direct sRGB color parameters but loses the source font and live effects, and character-cell aspect depends on the terminal font and layout."
+    );
+
+    let ansi16 = export(
+        &frame,
+        &table,
+        ExportTarget::Ansi(AnsiColorMode::Ansi16),
+        &FONT_BUDGET,
+        &cancellation,
+    )
+    .expect("ANSI16 export succeeds");
+    assert_eq!(ansi16.bytes(), "\x1b[0m\x1b[35;44m█\x1b[0m\n".as_bytes());
+    assert_eq!(
+        ansi16.loss_notice(),
+        "ANSI 16-color output flattens background alpha against black and foreground alpha against the flattened background, then quantizes both colors to the conventional 16-color palette; the terminal palette affects color appearance, the source font and live effects are not preserved, and character-cell aspect depends on the terminal font and layout."
+    );
+
+    let ansi256 = export(
+        &frame,
+        &table,
+        ExportTarget::Ansi(AnsiColorMode::Ansi256),
+        &FONT_BUDGET,
+        &cancellation,
+    )
+    .expect("ANSI256 export succeeds");
+    assert_eq!(
+        ansi256.bytes(),
+        "\x1b[0m\x1b[38;5;126;48;5;19m█\x1b[0m\n".as_bytes()
+    );
+    assert_eq!(
+        ansi256.loss_notice(),
+        "ANSI 256-color output flattens background alpha against black and foreground alpha against the flattened background, then quantizes both colors to the xterm 256-color palette; the terminal palette affects color appearance, the source font and live effects are not preserved, and character-cell aspect depends on the terminal font and layout."
+    );
+}
+
+#[test]
+fn ansi_true_color_alpha_composites_in_linear_light() {
+    let table = build_table("█");
+    let frame = grid_frame_with_colors(&table, &['█'], 1, 1, [255, 0, 0, 128], [0, 0, 255, 128]);
+    let cancellation = CancellationToken::new();
+    let output = export(
+        &frame,
+        &table,
+        ExportTarget::Ansi(AnsiColorMode::TrueColor),
+        &FONT_BUDGET,
+        &cancellation,
+    )
+    .expect("true-color export succeeds");
+
+    assert_eq!(
+        output.bytes(),
+        "\x1b[0m\x1b[38;2;188;0;137;48;2;0;0;188m█\x1b[0m\n".as_bytes()
+    );
+}
+
+#[test]
+fn ansi256_selects_nearest_grayscale_entry_from_exact_channel_sum() {
+    let table = build_table("█");
+    let frame = grid_frame_with_colors(&table, &['█'], 1, 1, [0, 0, 40, 255], [0, 0, 0, 255]);
+    let cancellation = CancellationToken::new();
+    let output = export(
+        &frame,
+        &table,
+        ExportTarget::Ansi(AnsiColorMode::Ansi256),
+        &FONT_BUDGET,
+        &cancellation,
+    )
+    .expect("ANSI256 export succeeds");
+
+    assert_eq!(
+        output.bytes(),
+        "\x1b[0m\x1b[38;5;233;48;5;0m█\x1b[0m\n".as_bytes()
+    );
+}
+
+#[test]
+fn terminal_safety() {
+    let (table, frame) = valid_fixture();
+    let cancellation = CancellationToken::new();
+    for mode in [
+        AnsiColorMode::Ansi16,
+        AnsiColorMode::Ansi256,
+        AnsiColorMode::TrueColor,
+    ] {
+        let output = export(
+            &frame,
+            &table,
+            ExportTarget::Ansi(mode),
+            &FONT_BUDGET,
+            &cancellation,
+        )
+        .expect("resolved ANSI palette is supported");
+        assert_only_glyphs_and_approved_sgr(output.bytes(), mode);
+    }
+
+    let text = export(
+        &frame,
+        &table,
+        ExportTarget::Text,
+        &FONT_BUDGET,
+        &cancellation,
+    )
+    .expect("plain text export succeeds");
+    assert_only_glyphs_and_newlines(text.bytes());
+
+    for character in [' ', '~', '█', '⠁'] {
+        assert!(is_supported_single_cell_scalar(character));
+    }
+    for character in [
+        '\x1b', '\0', '\n', '\u{7f}', '\u{85}', '\u{202e}', '\u{2066}', '\u{200b}', '\u{fe0f}',
+        '\u{200d}', '\u{301}', '界', '😀',
+    ] {
+        let mut encoded = [0; 4];
+        assert!(
+            GlyphRepertoire::new(character.encode_utf8(&mut encoded)).is_err(),
+            "unsafe repertoire scalar accepted: {character:?}"
+        );
+        assert!(
+            !is_supported_single_cell_scalar(character),
+            "unsafe scalar accepted: {character:?}"
+        );
+    }
+}
+
+#[test]
+fn ansi_palette_work_budget_covers_both_color_encoding_passes() {
+    let table = build_table("█");
+    let frame = grid_frame(&table, &['█'], 1, 1);
+    let cancellation = CancellationToken::new();
+    let glyph_work = u64::try_from(table.glyphs().len()).expect("fixture glyph count fits");
+
+    for (mode, work_per_cell) in [(AnsiColorMode::Ansi16, 67), (AnsiColorMode::Ansi256, 75)] {
+        let minimum_work = glyph_work + work_per_cell;
+        let one_unit_short = Budget::new(1_000_000, 1_000_000, minimum_work - 1);
+        assert_eq!(
+            export(
+                &frame,
+                &table,
+                ExportTarget::Ansi(mode),
+                &one_unit_short,
+                &cancellation,
+            ),
+            Err(ExportError::Core(Error::BudgetExceeded(
+                BudgetKind::WorkUnits
+            )))
+        );
+
+        let exact_work = Budget::new(1_000_000, 1_000_000, minimum_work);
+        assert!(
+            export(
+                &frame,
+                &table,
+                ExportTarget::Ansi(mode),
+                &exact_work,
+                &cancellation,
+            )
+            .is_ok()
+        );
+    }
+}
+
+#[test]
+fn invalid_frame_binding_and_glyph_indices_are_rejected_before_export() {
+    let (table, frame) = valid_fixture();
+    let token = CancellationToken::new();
+    let invalid_cells = vec![AsciiCell::new(99, FG, BG)];
+    assert_eq!(
+        AsciiFrame::try_new(
+            GridSize::new(1, 1),
+            FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 2, 0, 1),
+            invalid_cells,
+            u32::try_from(table.glyphs().len()).expect("fixture glyph count fits"),
+            &FONT_BUDGET,
+            &token,
+        ),
+        Err(Error::Malformed(MalformedReason::GlyphIndexOutOfRange))
+    );
+
+    let mismatch_budget = FONT_BUDGET;
+    let mismatch = export(
+        &frame,
+        &build_table("█"),
+        ExportTarget::Text,
+        &mismatch_budget,
+        &token,
+    );
+    assert!(matches!(
+        mismatch,
+        Err(ExportError::Core(Error::Malformed(
+            MalformedReason::GlyphTableMismatch
+        )))
+    ));
+}
+
+#[test]
+fn budget_and_cancellation_fail_without_publishing_partial_bytes() {
+    let (table, frame) = valid_fixture();
+    let token = CancellationToken::new();
+    let constrained_bytes = Budget::new(100, 1_000_000, 1_000_000);
+    assert_eq!(
+        export(
+            &frame,
+            &table,
+            ExportTarget::Ansi(AnsiColorMode::TrueColor),
+            &constrained_bytes,
+            &token,
+        ),
+        Err(ExportError::Core(Error::BudgetExceeded(
+            BudgetKind::FrameBytes
+        )))
+    );
+
+    let constrained_work = Budget::new(1_000_000, 1_000_000, 6);
+    assert_eq!(
+        export(
+            &frame,
+            &table,
+            ExportTarget::Text,
+            &constrained_work,
+            &token,
+        ),
+        Err(ExportError::Core(Error::BudgetExceeded(
+            BudgetKind::WorkUnits
+        )))
+    );
+
+    token.cancel();
+    assert_eq!(
+        export(&frame, &table, ExportTarget::Text, &FONT_BUDGET, &token,),
+        Err(ExportError::Core(Error::Cancelled))
+    );
+}
+
+fn assert_only_glyphs_and_newlines(bytes: &[u8]) {
+    let text = core::str::from_utf8(bytes).expect("export is UTF-8");
+    for character in text.chars() {
+        assert!(character == '\n' || is_fixture_glyph(character));
+        if character != '\n' {
+            assert!(!character.is_control());
+        }
+    }
+    assert!(text.ends_with('\n'));
+}
+
+fn assert_only_glyphs_and_approved_sgr(bytes: &[u8], mode: AnsiColorMode) {
+    let mut cursor = 0usize;
+    let mut reset_count = 0usize;
+    while cursor < bytes.len() {
+        if bytes[cursor] == 0x1b {
+            assert_eq!(
+                bytes.get(cursor + 1),
+                Some(&b'['),
+                "only CSI SGR is allowed"
+            );
+            let start = cursor + 2;
+            let end = bytes[start..]
+                .iter()
+                .position(|byte| *byte == b'm')
+                .map(|relative| start + relative)
+                .expect("SGR has a terminator");
+            let parameters = parse_sgr_parameters(&bytes[start..end]);
+            if parameters == [0] {
+                reset_count += 1;
+            } else {
+                assert!(approved_color_parameters(&parameters, mode));
+            }
+            cursor = end + 1;
+        } else {
+            let suffix = core::str::from_utf8(&bytes[cursor..]).expect("glyph stream is UTF-8");
+            let character = suffix
+                .chars()
+                .next()
+                .expect("nonempty suffix has a character");
+            assert!(character == '\n' || is_fixture_glyph(character));
+            if character != '\n' {
+                assert!(!character.is_control());
+            }
+            cursor += character.len_utf8();
+        }
+    }
+    assert_eq!(
+        reset_count, 3,
+        "the stream starts clean and each row resets terminal attributes"
+    );
+}
+
+fn parse_sgr_parameters(parameters: &[u8]) -> Vec<u16> {
+    assert!(!parameters.is_empty());
+    assert!(
+        parameters
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || *byte == b';')
+    );
+    parameters
+        .split(|byte| *byte == b';')
+        .map(|digits| {
+            core::str::from_utf8(digits)
+                .expect("SGR parameter is ASCII")
+                .parse()
+                .expect("SGR parameter is numeric")
+        })
+        .collect()
+}
+
+fn approved_color_parameters(parameters: &[u16], mode: AnsiColorMode) -> bool {
+    match mode {
+        AnsiColorMode::Ansi16 => {
+            parameters.len() == 2
+                && matches!(parameters[0], 30..=37 | 90..=97)
+                && matches!(parameters[1], 40..=47 | 100..=107)
+        }
+        AnsiColorMode::Ansi256 => {
+            parameters.len() == 6
+                && parameters[0..2] == [38, 5]
+                && parameters[3..5] == [48, 5]
+                && parameters[2] <= 255
+                && parameters[5] <= 255
+        }
+        AnsiColorMode::TrueColor => {
+            parameters.len() == 10
+                && parameters[0..2] == [38, 2]
+                && parameters[5..7] == [48, 2]
+                && parameters[2..5].iter().all(|value| *value <= 255)
+                && parameters[7..10].iter().all(|value| *value <= 255)
+        }
+    }
+}
+
+fn is_fixture_glyph(character: char) -> bool {
+    matches!(character, ' ' | '█' | '⠁')
+}
+
+// ---- PNG still export (VID-011) -------------------------------------------------------------
+// Fixture: the 8x12 synthetic font above rendered by `Renderer::write_png_with_receipt` on a real
+// wgpu adapter (override with ASCIIWALL_WGPU_BACKEND). An unavailable adapter fails the test.
+
+// Concurrent Vulkan device creation/teardown in one process crashed (STATUS_ACCESS_VIOLATION), so
+// tests that own a GPU device hold this lock for their whole body.
+static GPU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn native_device() -> (
+    std::sync::Arc<wgpu::Device>,
+    std::sync::Arc<wgpu::Queue>,
+    wgpu::AdapterInfo,
+) {
+    let backends = match std::env::var("ASCIIWALL_WGPU_BACKEND").as_deref() {
+        Ok("vulkan") => wgpu::Backends::VULKAN,
+        Ok("dx12") => wgpu::Backends::DX12,
+        Ok("metal") => wgpu::Backends::METAL,
+        Ok("gl") => wgpu::Backends::GL,
+        Ok(other) => panic!("unsupported ASCIIWALL_WGPU_BACKEND: {other}"),
+        Err(_) => wgpu::Backends::all(),
+    };
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        ..Default::default()
+    });
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("PNG export evidence requires an adapter; unavailable is not a pass");
+    let info = adapter.get_info();
+    println!(
+        "adapter={info:?}; os={} arch={}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    let (device, queue) = pollster::block_on(adapter.request_device(
+        &wgpu::DeviceDescriptor {
+            label: Some("png export evidence"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_defaults(),
+        },
+        None,
+    ))
+    .expect("PNG export evidence requires a compatible device");
+    (
+        std::sync::Arc::new(device),
+        std::sync::Arc::new(queue),
+        info,
+    )
+}
+
+fn png_renderer(
+    table: &std::sync::Arc<GlyphTable>,
+    token: &std::sync::Arc<CancellationToken>,
+    status: ascii_render::DeviceStatus,
+) -> (ascii_render::Renderer, wgpu::AdapterInfo) {
+    let (device, queue, info) = native_device();
+    let renderer = ascii_render::Renderer::new(
+        device,
+        queue,
+        table.clone(),
+        FONT_BUDGET,
+        token.clone(),
+        status,
+    );
+    (renderer, info)
+}
+
+fn lin(x: f32) -> f32 {
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn enc(x: f32) -> f32 {
+    if x <= 0.0031308 {
+        x * 12.92
+    } else {
+        1.055 * x.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn unorm8(x: f32) -> u8 {
+    (x.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Mirrors the two-pass sRGB-target blend (background pass stored premultiplied, then glyph).
+fn reference_pixel(cell: AsciiCell, coverage: f32) -> [u8; 4] {
+    let (fg, bg) = (cell.fg_srgba8(), cell.bg_srgba8());
+    let fa = f32::from(fg[3]) / 255.0 * coverage;
+    let ba = f32::from(bg[3]) / 255.0;
+    let mut out = [0; 4];
+    for c in 0..3 {
+        let stored = unorm8(enc(lin(f32::from(bg[c]) / 255.0) * ba));
+        let background = lin(f32::from(stored) / 255.0);
+        let foreground = lin(f32::from(fg[c]) / 255.0) * fa;
+        out[c] = unorm8(enc(foreground + background * (1.0 - fa)));
+    }
+    out[3] = unorm8(fa + ba * (1.0 - fa));
+    out
+}
+
+fn png_fixture() -> (std::sync::Arc<GlyphTable>, AsciiFrame) {
+    let table = std::sync::Arc::new(build_table(" █⠁"));
+    let token = CancellationToken::new();
+    let colors: [([u8; 4], [u8; 4]); 4] = [
+        ([255, 0, 0, 255], [0, 0, 255, 255]),
+        ([0, 200, 40, 255], [250, 250, 20, 255]),
+        // Half-transparent foregrounds blend over the opaque cell background in the PNG bytes.
+        ([255, 255, 255, 128], [0, 0, 0, 255]),
+        ([10, 20, 30, 128], [200, 100, 50, 255]),
+    ];
+    let characters = ['█', '⠁', '█', '⠁'];
+    let cells = colors
+        .iter()
+        .zip(characters)
+        .map(|(&(fg, bg), character)| {
+            let glyph = table
+                .glyphs()
+                .iter()
+                .position(|glyph| glyph.character() == character)
+                .expect("glyph exists");
+            AsciiCell::new(u32::try_from(glyph).unwrap(), fg, bg)
+        })
+        .collect();
+    let frame = AsciiFrame::try_new(
+        GridSize::new(2, 2),
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+        cells,
+        u32::try_from(table.glyphs().len()).unwrap(),
+        &FONT_BUDGET,
+        &token,
+    )
+    .expect("fixture frame is valid");
+    (table, frame)
+}
+
+#[test]
+fn png_golden() {
+    let _gpu = GPU_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (table, frame) = png_fixture();
+    let token = std::sync::Arc::new(CancellationToken::new());
+    let (mut renderer, info) = png_renderer(&table, &token, ascii_render::DeviceStatus::new());
+    let mut encoded = Vec::new();
+    let receipt = renderer
+        .write_png_with_receipt(&frame, &info, &mut encoded)
+        .expect("validated PNG export succeeds");
+
+    // Receipt records geometry, font identity, renderer/backend, explicit color target.
+    assert_eq!((receipt.width, receipt.height), (16, 24));
+    assert_eq!((receipt.columns, receipt.rows), (2, 2));
+    assert_eq!((receipt.cell_width, receipt.cell_height), (8, 12));
+    assert_eq!(receipt.font_fingerprint, *table.fingerprint());
+    assert_eq!(receipt.backend, format!("{:?}", info.backend));
+    assert!(receipt.renderer.contains(ascii_render::SHADER_REVISION));
+    assert_eq!(
+        receipt.color_target,
+        ascii_render::PngColorTarget::Srgb8Rgba
+    );
+    assert_eq!(receipt.encoded_bytes, encoded.len() as u64);
+    assert!(receipt.fidelity_note.contains("editability"));
+    assert!(receipt.fidelity_note.contains("motion"));
+    assert_eq!(receipt.fidelity_note, ascii_render::PNG_FIDELITY_NOTE);
+
+    // The decoded stream is exactly 16x24 RGBA8 with no padded-readback bytes: a padded row
+    // pitch (256-byte aligned) would add trailing bytes that decoding would reject or misplace.
+    let mut reader = png::Decoder::new(std::io::Cursor::new(encoded))
+        .read_info()
+        .expect("PNG header decodes");
+    assert_eq!(
+        reader.info().srgb,
+        Some(png::SrgbRenderingIntent::Perceptual)
+    );
+    let mut pixels = vec![0; 16 * 24 * 4];
+    let png_info = reader.next_frame(&mut pixels).expect("PNG pixels decode");
+    reader.finish().expect("PNG stream is complete");
+    assert_eq!((png_info.width, png_info.height), (16, 24));
+    assert_eq!(png_info.line_size, 16 * 4);
+    assert_eq!(png_info.buffer_size(), pixels.len());
+    assert_eq!(png_info.color_type, png::ColorType::Rgba);
+    assert_eq!(png_info.bit_depth, png::BitDepth::Eight);
+
+    let (mut max_delta, mut blended_seen) = (0u8, false);
+    for y in 0..24usize {
+        for x in 0..16usize {
+            let cell = frame.cells()[(y / 12) * 2 + x / 8];
+            let coverage = table.glyphs()[cell.glyph() as usize].mask()[(y % 12) * 8 + x % 8];
+            let expected = reference_pixel(cell, f32::from(coverage) / 255.0);
+            let actual = &pixels[(y * 16 + x) * 4..(y * 16 + x) * 4 + 4];
+            assert_eq!(actual[3], 255, "cell backgrounds are opaque in PNG bytes");
+            blended_seen |= cell.fg_srgba8()[3] < 255 && coverage == 255;
+            for channel in 0..4 {
+                max_delta = max_delta.max(actual[channel].abs_diff(expected[channel]));
+            }
+        }
+    }
+    println!("png_golden max_channel_delta={max_delta}");
+    assert!(
+        max_delta <= 4,
+        "tolerant raster golden exceeded: {max_delta}"
+    );
+    assert!(
+        blended_seen,
+        "fixture must exercise foreground transparency"
+    );
+}
+
+#[test]
+fn png_failures() {
+    let _gpu = GPU_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (table, frame) = png_fixture();
+    let token = std::sync::Arc::new(CancellationToken::new());
+    let (mut renderer, info) = png_renderer(&table, &token, ascii_render::DeviceStatus::new());
+
+    // Zero-sized grids never reach the exporter.
+    assert!(
+        AsciiFrame::try_new(
+            GridSize::new(0, 0),
+            FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+            Vec::new(),
+            3,
+            &FONT_BUDGET,
+            &CancellationToken::new(),
+        )
+        .is_err()
+    );
+
+    // Huge output: exceeds the 2D texture limit, fails before any allocation or commit.
+    let huge_columns = 100_000;
+    let huge = AsciiFrame::try_new(
+        GridSize::new(huge_columns, 1),
+        frame.metadata(),
+        vec![frame.cells()[0]; huge_columns as usize],
+        3,
+        &Budget::new(1 << 40, 1 << 40, 1 << 40),
+        &CancellationToken::new(),
+    );
+    if let Ok(huge) = huge {
+        let mut sink = Vec::new();
+        let result = renderer.write_png_with_receipt(&huge, &info, &mut sink);
+        assert!(result.is_err(), "oversized export must be rejected");
+        assert!(sink.is_empty(), "no partial bytes on rejected size");
+    }
+
+    // Over-budget export fails before allocation and writes nothing.
+    let tiny_token = std::sync::Arc::new(CancellationToken::new());
+    let (device, queue, _) = native_device();
+    let mut tiny = ascii_render::Renderer::new(
+        device,
+        queue,
+        table.clone(),
+        Budget::new(64, 64, 64),
+        tiny_token,
+        ascii_render::DeviceStatus::new(),
+    );
+    let mut sink = Vec::new();
+    assert!(
+        tiny.write_png_with_receipt(&frame, &info, &mut sink)
+            .is_err()
+    );
+    assert!(sink.is_empty());
+
+    // Missing/different font: a frame converted for another glyph table is a typed mismatch,
+    // never a silent rematch or replacement.
+    let other_table = std::sync::Arc::new(build_table(" █"));
+    assert_ne!(other_table.fingerprint(), table.fingerprint());
+    let mut sink = Vec::new();
+    let mut other_renderer =
+        png_renderer(&other_table, &token, ascii_render::DeviceStatus::new()).0;
+    let mismatch = other_renderer.write_png_with_receipt(&frame, &info, &mut sink);
+    assert!(mismatch.is_err(), "frame for another font must not render");
+    assert!(sink.is_empty());
+
+    // A non-opaque background is a typed error, not a silently flattened PNG.
+    let mut translucent = frame.cells().to_vec();
+    translucent[0] = AsciiCell::new(translucent[0].glyph(), [255; 4], [0, 0, 0, 128]);
+    let translucent = AsciiFrame::try_new(
+        frame.size(),
+        frame.metadata(),
+        translucent,
+        3,
+        &FONT_BUDGET,
+        &CancellationToken::new(),
+    )
+    .expect("translucent fixture frame is valid");
+    let mut sink = Vec::new();
+    assert!(matches!(
+        renderer.write_png_with_receipt(&translucent, &info, &mut sink),
+        Err(ascii_render::PngExportError::NonOpaqueBackground)
+    ));
+    assert!(sink.is_empty());
+
+    // Lost device surfaces as a typed outcome and commits nothing.
+    let status = ascii_render::DeviceStatus::new();
+    let (mut lost, _) = png_renderer(&table, &token, status.clone());
+    status.mark_lost();
+    let mut sink = Vec::new();
+    assert!(matches!(
+        lost.write_png_with_receipt(&frame, &info, &mut sink),
+        Err(ascii_render::PngExportError::DeviceLost)
+    ));
+    assert!(sink.is_empty());
+
+    // Cancellation (as VID-014 will observe it) commits nothing.
+    token.cancel();
+    let mut sink = Vec::new();
+    assert!(matches!(
+        renderer.write_png_with_receipt(&frame, &info, &mut sink),
+        Err(ascii_render::PngExportError::Render(_))
+    ));
+    assert!(sink.is_empty());
+}

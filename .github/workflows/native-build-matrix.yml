@@ -1,0 +1,47 @@
+name: Native build matrix
+
+# Layer 2 (untrusted or isolated reviewed code): compile/link/feature checks only.
+# No secrets, no write tokens, no artifact upload into any privileged channel.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-compile:
+    name: Compile (${{ matrix.target }}, ${{ matrix.feature-set }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, feature-set: default }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, feature-set: default }
+          - { os: macos-latest, target: aarch64-apple-darwin, feature-set: default }
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        # Cache namespace is disabled here: untrusted PR caches must never be restored by a
+        # privileged job. Privileged workflows build from a clean checkout without caches.
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: false
+          target: ${{ matrix.target }}
+      - name: Compile and link the workspace default feature set
+        run: cargo check --locked --workspace --all-targets --target ${{ matrix.target }}
+      # Deliberately no unconditional --all-features. The mutually exclusive or native-only
+      # backends (for example ascii-media/video-ffmpeg) get their own job once the restricted
+      # native worker package is pinned; see docs/delivery/ci-and-release.md.
