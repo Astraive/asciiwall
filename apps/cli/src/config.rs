@@ -13,10 +13,7 @@ use std::sync::Arc;
 use ascii_config::{
     ConfigError, ControllerStatus, MAX_CONFIG_BYTES, MAX_SETTING_ENTRIES, Registry, SettingChange,
     SettingDescriptor, SettingKey, SettingScope, SettingSource, SettingType, SettingValue,
-    SettingsController, SettingsSnapshot, conversion_descriptors, display_descriptors,
-    effects_descriptors, export_descriptors, grid_font_descriptors, interaction_descriptors,
-    later_control_descriptors, playback_scene, policy_descriptors, privacy_descriptors,
-    startup_recovery_diagnostics_descriptors, storage_library_descriptors, ui_descriptors,
+    SettingsController, SettingsSnapshot, standard_registry,
 };
 use ascii_runtime::storage::StorageRoots;
 use serde_json::{Map, Value, json};
@@ -28,26 +25,6 @@ use crate::package::Report;
 const SETTINGS_FILE: &str = "settings.toml";
 const MAX_BATCH_BYTES: u64 = 1024 * 1024;
 
-/// Builds the registry containing every source-owned settings domain.
-pub(crate) fn standard_registry() -> Result<Registry, CliError> {
-    let internal = || CliError::io("the settings registry could not be assembled");
-    let mut descriptors: Vec<SettingDescriptor> = Vec::new();
-    descriptors.extend(conversion_descriptors().map_err(|_| internal())?);
-    descriptors.extend(display_descriptors());
-    descriptors.extend(effects_descriptors().map_err(|_| internal())?);
-    descriptors.extend(export_descriptors());
-    descriptors.extend(grid_font_descriptors().map_err(|_| internal())?);
-    descriptors.extend(interaction_descriptors());
-    descriptors.extend(later_control_descriptors());
-    descriptors.extend(playback_scene::descriptors());
-    descriptors.extend(policy_descriptors().map_err(|_| internal())?);
-    descriptors.extend(privacy_descriptors());
-    descriptors.extend(startup_recovery_diagnostics_descriptors());
-    descriptors.extend(storage_library_descriptors());
-    descriptors.extend(ui_descriptors());
-    Registry::new(descriptors).map_err(|_| internal())
-}
-
 /// Runs one config subcommand against `--config` or the platform settings path.
 pub(crate) fn run(
     command: &ConfigCommand,
@@ -55,7 +32,10 @@ pub(crate) fn run(
     config: Option<&Path>,
 ) -> Result<Report, CliError> {
     let path = settings_path(roots, config);
-    let registry = Arc::new(standard_registry()?);
+    let registry = Arc::new(
+        standard_registry()
+            .map_err(|_| CliError::io("the settings registry could not be assembled"))?,
+    );
     let writes = matches!(
         command,
         ConfigCommand::Set { .. } | ConfigCommand::Reset { .. } | ConfigCommand::Apply { .. }
