@@ -3,6 +3,7 @@
 //! UIX-005 evidence: Locate and font repair flows (`source_repair`).
 //! UIX-001 evidence: shell navigation, truthful status, offline first run, tray/close/relaunch,
 //! error categories and phase-based progress (`shell`).
+//! UIX-007 evidence: export review wizard, exact preview and batch receipts (`export_wizard`).
 //!
 //! Run with `cargo test -p ascii-ui --test editor_model -- --nocapture`.
 
@@ -1708,3 +1709,7 @@ mod source_repair;
 
 #[path = "editor_model/shell.rs"]
 mod shell;
+
+/// UIX-007 contract: export review wizard, exact job-plan preview and cancellable batch receipts.
+#[path = "editor_model/export_wizard.rs"]
+mod export_wizard;
