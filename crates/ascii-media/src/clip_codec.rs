@@ -226,7 +226,7 @@ impl<'a> ClipReader<'a> {
         let cell_count = u64::from(columns) * u64::from(rows);
         if cell_count > MAX_CELLS_PER_FRAME {
             return Err(ClipReadError::DecodedLimitExceeded {
-                bytes: cell_count * CELL_LEN as u64,
+                bytes: cell_count.saturating_mul(CELL_LEN as u64),
                 maximum: MAX_CELLS_PER_FRAME * CELL_LEN as u64,
             });
         }
