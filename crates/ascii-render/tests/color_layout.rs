@@ -153,7 +153,7 @@ fn coverage_and_gamma_are_each_applied_once() {
     }
     // Coverage scales foreground alpha only; background alpha is never multiplied by it.
     let half = composite_cell([255, 0, 0, 0], [0, 0, 255, 200], Coverage::from_mask(128));
-    assert_eq!(half.to_target_srgba8(), [0, 0, 255, 200]);
+    assert_eq!(half.to_straight_srgba8(), [0, 0, 255, 200]);
 }
 
 #[test]
