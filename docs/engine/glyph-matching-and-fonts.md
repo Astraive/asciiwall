@@ -150,6 +150,23 @@ equal-density vertical-edge fixture verifies deterministic shape selection, cand
 CNV-005 fitted colors, repeatability, and temporal-weight behavior. It does not claim universal
 perceptual superiority or reproduce a cited paper.
 
+Each shortlisted glyph is reconstructed as `R = B + (F - B)M` with its own fitted foreground and
+background, then scored as `pixel_mse * reconstruction + descriptor_distance * descriptor +
+tone_error * tone + glyph_change * temporal`. Every component is in `[0, 1]`.
+`ReconstructionWeights::new` rejects nonfinite weights, weights outside `[0, 1]`, and sums that
+differ from one by more than `1e-9`; the default is `0.70 / 0.20 / 0.05 / 0.05`. These are
+tunable defaults pending CNV-012 calibration, not universal constants. Equal scores keep the
+lower font glyph index, then glyph-table position.
+
+Main-integration verification: `cargo test --locked -p ascii-convert --test structural_matcher`
+passed 20 tests (CNV-007 shortlist regressions plus the vertical-edge shape, fit-work cap,
+temporal-weight, total-work preflight, and weight-validation cases) on Windows 11 build
+10.0.26300.10248 x86_64, `rustc 1.100.0 (0ef1bc386 2026-11-09)`, host `x86_64-pc-windows-msvc`.
+SHA-256: `structural.rs` `4d24ff99aa9ea386f9999738ef0fea7a73958e591b5b1516631bba47da432292`,
+`tests/structural_matcher.rs` `17cc10ba31f98c2fec71b1e56540161b71d68ac4a8c9f1c6fa6cb4f6eb935405`,
+source-generated font fixture `tests/support/synthetic_font.rs`
+`b77dc05dea837a4abcc03f20d6412290640d22a7885daf8a1783d7da5ab8476b`.
+
 ## Temporal stabilization
 
 A prior glyph can be retained when the new candidate's improvement is smaller than a hysteresis threshold. Make the threshold sensitive to time and local motion so noise is reduced without freezing legitimate changes. Clear history on scene cuts, seek, source change, font/grid change, and decode discontinuity. A global high penalty may look stable while destroying moving detail; measure both stability and reconstruction quality.
