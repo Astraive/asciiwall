@@ -22,6 +22,12 @@ toml = "=0.8.23"
 icu_casemap = "=2.4.0"
 icu_normalizer = "=2.4.0"
 
+[dev-dependencies]
+ascii-config = { path = "../ascii-config" }
+ascii-media = { path = "../ascii-media" }
+gif = { version = "=0.14.0", default-features = false, features = ["std"] }
+sha2 = "=0.10.9"
+
 [[test]]
 name = "capability_fallbacks"
 path = "../../tests/contracts/capability_fallbacks.rs"
@@ -29,3 +35,7 @@ path = "../../tests/contracts/capability_fallbacks.rs"
 [[test]]
 name = "offline_privacy"
 path = "../../tests/security/offline_privacy.rs"
+
+[[test]]
+name = "video_clocks"
+path = "../../tests/quality/video_clocks.rs"
