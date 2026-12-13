@@ -281,6 +281,11 @@ impl<'a> ConversionSettings<'a> {
     pub const fn background(self) -> LinearRgb {
         self.background
     }
+
+    pub(crate) fn palette_storage_bytes(&self) -> Result<u64, Error> {
+        self.color_fit
+            .map_or(Ok(0), |(palette, _)| palette.retained_storage_bytes())
+    }
 }
 
 /// A density conversion failure, retaining the original core or color-normalization error.
@@ -513,41 +518,34 @@ fn prepare_density_sampling(
     )?;
     let grid_budget = validate_grid_budget(size, budget, settings.cancellation)?;
     let glyph_count_u64 = u64::try_from(glyph_records.len()).map_err(|_| Error::SizeOverflow)?;
-    let (matching_work, color_samples_per_cell, palette_storage_bytes) =
-        if let Some((palette, strategy)) = settings.color_fit {
-            let sample_count = u64::from(glyphs.cell_width())
-                .checked_mul(u64::from(glyphs.cell_height()))
-                .ok_or(Error::SizeOverflow)?;
-            let sample_count_usize =
-                usize::try_from(sample_count).map_err(|_| Error::SizeOverflow)?;
-            if sample_count_usize > crate::color_fit::MAX_COLOR_FIT_SAMPLES {
-                return Err(ColorFitError::InvalidPatch.into());
-            }
-            let fit_work = estimate_color_fit_work(sample_count_usize, palette, strategy)?;
-            if fit_work > crate::color_fit::MAX_COLOR_FIT_WORK_UNITS {
-                return Err(
-                    ColorFitError::Core(Error::BudgetExceeded(BudgetKind::WorkUnits)).into(),
-                );
-            }
-            let total_fit_work = fit_work
+    let (matching_work, color_samples_per_cell) = if let Some((palette, strategy)) =
+        settings.color_fit
+    {
+        let sample_count = u64::from(glyphs.cell_width())
+            .checked_mul(u64::from(glyphs.cell_height()))
+            .ok_or(Error::SizeOverflow)?;
+        let sample_count_usize = usize::try_from(sample_count).map_err(|_| Error::SizeOverflow)?;
+        if sample_count_usize > crate::color_fit::MAX_COLOR_FIT_SAMPLES {
+            return Err(ColorFitError::InvalidPatch.into());
+        }
+        let fit_work = estimate_color_fit_work(sample_count_usize, palette, strategy)?;
+        if fit_work > crate::color_fit::MAX_COLOR_FIT_WORK_UNITS {
+            return Err(ColorFitError::Core(Error::BudgetExceeded(BudgetKind::WorkUnits)).into());
+        }
+        let total_fit_work = fit_work
+            .checked_mul(glyph_count_u64)
+            .and_then(|work| work.checked_mul(grid_budget.cell_count()))
+            .ok_or(Error::SizeOverflow)?;
+        (total_fit_work, sample_count)
+    } else {
+        (
+            grid_budget
+                .cell_count()
                 .checked_mul(glyph_count_u64)
-                .and_then(|work| work.checked_mul(grid_budget.cell_count()))
-                .ok_or(Error::SizeOverflow)?;
-            (
-                total_fit_work,
-                sample_count,
-                palette.retained_storage_bytes()?,
-            )
-        } else {
-            (
-                grid_budget
-                    .cell_count()
-                    .checked_mul(glyph_count_u64)
-                    .ok_or(Error::SizeOverflow)?,
-                0,
-                0,
-            )
-        };
+                .ok_or(Error::SizeOverflow)?,
+            0,
+        )
+    };
     let frame_validation_work = grid_budget.work_units();
     let bytes_per_pixel = match preflight_bytes_per_pixel {
         Some(bytes_per_pixel) => bytes_per_pixel,
@@ -563,7 +561,7 @@ fn prepare_density_sampling(
         matching_work,
         frame_validation_work,
         color_samples_per_cell,
-        palette_storage_bytes,
+        settings.palette_storage_bytes()?,
         budget,
     )?;
     Ok((sampling, grid_budget, glyph_count, color_samples_per_cell))

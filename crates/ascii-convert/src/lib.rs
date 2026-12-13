@@ -9,6 +9,7 @@ mod glyphs;
 mod palette;
 
 mod sampling;
+mod structural;
 
 pub use color::{
     Alpha, ColorNormalizationError, ColorNormalizationWarning, EncodedOutputColor, EncodedSrgb,
@@ -30,7 +31,10 @@ pub use font::{
     GlyphRepertoirePreset, GlyphTable, build_glyph_preview, build_glyph_table,
     is_supported_single_cell_scalar,
 };
-pub use glyphs::{Centroid, EdgeOrientation, GlyphBounds, GlyphCellClassification, GlyphMetrics};
+pub use glyphs::{
+    Centroid, EdgeOrientation, GlyphBounds, GlyphCellClassification, GlyphMetrics,
+    GradientDescriptor,
+};
 pub use palette::{
     GradientStop, MAX_GRADIENT_STOPS, MAX_PALETTE_COLORS, MAX_PALETTE_PAIR_RESOLUTION_WORK_UNITS,
     MAX_PALETTE_RESOLUTION_WORK_UNITS, PALETTE_ALGORITHM_VERSION, Palette, PaletteColor,
@@ -39,4 +43,8 @@ pub use palette::{
 pub use sampling::{
     CropRect, FitMode, FitTransform, PatchDescriptors, PatchDimensions, QualityPatches,
     SamplingFilter, SamplingIdentity, SamplingOptions, SamplingPreflight, SamplingRect,
+};
+pub use structural::{
+    MAX_STRUCTURAL_CANDIDATES, ShortlistOptions, StructuralCandidate, StructuralDescriptor,
+    StructuralIdentity, StructuralScratch, StructuralShortlist, StructuralWeights,
 };
