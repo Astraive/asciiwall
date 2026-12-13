@@ -39,6 +39,8 @@ const OBSTACLE_CELLS: usize = OBSTACLE_FIELD_COLUMNS * OBSTACLE_FIELD_ROWS;
 pub const MAX_OBSTACLE_RECTANGLES: usize = 16;
 /// Collision iterations per fixed step never exceed this.
 pub const MAX_COLLISION_ITERATIONS: u32 = 4;
+/// Longest fixed tick (15 Hz) in Q16 seconds.
+const MAX_TICK_Q16: u64 = 4_369;
 const MAX_EMISSION_MILLI: u32 = 1_000_000;
 const MAX_LIFETIME_Q16: u32 = 30 << 16;
 const MIN_LIFETIME_Q16: u32 = 3_277; // 0.05 s
@@ -360,8 +362,10 @@ impl ParticleGardenConfig {
     /// Pool size after the artist cap, the scene cap and the steady-state population bound.
     #[must_use]
     pub fn effective_pool(self, scene_cap: u32) -> u32 {
-        // Steady state is emission x lifetime; allow one slot of rounding headroom.
-        let steady = (u64::from(self.emission_milli) * u64::from(self.lifetime_q16))
+        // Steady state is emission x lifetime. Ages advance in whole ticks (at most 1/15 s), so
+        // allow two ticks of extra lifetime plus one slot of rounding headroom.
+        let steady = (u64::from(self.emission_milli)
+            * (u64::from(self.lifetime_q16) + 2 * MAX_TICK_Q16))
             .div_ceil(1_000 * 65_536)
             + u64::from(self.emission_milli != 0);
         let needed = steady.max(u64::from(self.initial_particles));
@@ -493,7 +497,7 @@ impl<'a> ParticleGardenGenerator<'a> {
         Ok(glyphs)
     }
 
-    fn spawn(&mut self, dimensions: SceneDimensions, random_age: bool) {
+    fn spawn(&mut self, dimensions: SceneDimensions, age_q16: u32) {
         if self.particles.len() >= self.pool {
             self.dropped_spawns = self.dropped_spawns.saturating_add(1);
             return;
@@ -511,17 +515,12 @@ impl<'a> ParticleGardenGenerator<'a> {
         let vx = self.motion_random.below(range).unwrap_or(0) as i32 - half as i32;
         let vy = self.motion_random.below(range).unwrap_or(0) as i32 - half as i32;
         let life = self.config.lifetime_q16;
-        let age = if random_age {
-            self.emission_random.below(life).unwrap_or(0)
-        } else {
-            0
-        };
         self.particles.push(GardenParticle {
             x_q16: x as i32,
             y_q16: y as i32,
             vx_q16: vx,
             vy_q16: vy,
-            age_q16: age,
+            age_q16,
             life_q16: life,
         });
     }
@@ -652,7 +651,22 @@ impl<'a> ParticleGardenGenerator<'a> {
     }
 }
 
-impl crate::generator::sealed::Sealed for ParticleGardenGenerator<'_> {}
+impl crate::generator::sealed::Sealed for ParticleGardenGenerator<'_> {
+    /// Exact-step export replays no window geometry, so it charges the obstacle-field decay
+    /// pass and one collision lookup per pool slot and iteration for every step.
+    fn additional_export_work_units(
+        &self,
+        _dimensions: SceneDimensions,
+        simulation_steps: u64,
+    ) -> Result<Option<u64>, Error> {
+        let pool = u64::from(self.config.effective_pool(u32::MAX));
+        pool.checked_mul(u64::from(self.config.collision_iterations))
+            .and_then(|work| work.checked_add(OBSTACLE_CELLS as u64))
+            .and_then(|per_step| per_step.checked_mul(simulation_steps))
+            .map(Some)
+            .ok_or(Error::SizeOverflow)
+    }
+}
 
 impl SceneGenerator for ParticleGardenGenerator<'_> {
     fn descriptor(&self) -> &'static GeneratorDescriptor {
@@ -721,8 +735,11 @@ impl SceneGenerator for ParticleGardenGenerator<'_> {
         self.motion_random = RandomStream::for_effect(parameters.seed(), self.node_id, "motion")?;
         self.emission_remainder = 0;
         let initial = self.config.initial_particles.min(pool as u32);
-        for _ in 0..initial {
-            self.spawn(dimensions, true);
+        // Evenly staggered ages give the steady-state cohort exactly, so the initial population
+        // never overshoots the pool through random clumping.
+        for index in 0..initial {
+            let age = u64::from(self.config.lifetime_q16) * u64::from(index) / u64::from(initial);
+            self.spawn(dimensions, age as u32);
         }
         self.dropped_spawns = 0;
         Ok(())
@@ -814,7 +831,7 @@ impl SceneGenerator for ParticleGardenGenerator<'_> {
         let emit = self.emission_remainder / per_particle;
         self.emission_remainder %= per_particle;
         for _ in 0..emit {
-            self.spawn(dimensions, false);
+            self.spawn(dimensions, 0);
         }
     }
     fn is_static(&self) -> bool {
