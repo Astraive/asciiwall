@@ -24,7 +24,11 @@ icu_normalizer = "=2.4.0"
 
 [dev-dependencies]
 ascii-config = { path = "../ascii-config" }
+ascii-library = { path = "../ascii-library" }
 ascii-media = { path = "../ascii-media" }
+ascii-package = { path = "../ascii-package" }
+base64 = "=0.22.1"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
 gif = { version = "=0.14.0", default-features = false, features = ["std"] }
 sha2 = "=0.10.9"
 
@@ -51,3 +55,8 @@ path = "../../tests/quality/settings_transactions_ec086_090.rs"
 [[test]]
 name = "ux_accessibility"
 path = "../../tests/quality/ux_accessibility.rs"
+
+[[test]]
+name = "catalog_distribution_ec091_095"
+path = "../../tests/quality/catalog_distribution_ec091_095.rs"
+required-features = ["catalog"]
