@@ -200,7 +200,32 @@ pub fn print_help(text: &str, stdout: &mut impl Write) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::strip_terminal_controls;
+    use super::{CliError, strip_terminal_controls};
+    use crate::error::ExitCategory;
+
+    #[test]
+    fn every_constructor_matches_the_frozen_taxonomy() {
+        let errors = [
+            CliError::usage("m"),
+            CliError::validation("m"),
+            CliError::capability("m"),
+            CliError::permission("m"),
+            CliError::media("m"),
+            CliError::graphics("m"),
+            CliError::io("m"),
+            CliError::cancelled("m"),
+            CliError::resource("m"),
+            CliError::conflict("c.x", "m"),
+            CliError::integrity("c.x", "m"),
+            CliError::network("c.x", "m"),
+            CliError::capability_detail("m".into(), None),
+        ];
+        for error in errors {
+            let category = ExitCategory::from_exit_code(error.exit).expect("assigned exit code");
+            assert_eq!(category.name(), error.category, "{}", error.code);
+            assert_ne!(category, ExitCategory::Ok);
+        }
+    }
 
     #[test]
     fn strips_sgr_osc_clipboard_c1_and_bidi_controls() {

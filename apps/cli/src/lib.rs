@@ -10,6 +10,7 @@ pub mod convert;
 mod diagnostic;
 mod diagnostic_report;
 mod doctor;
+pub mod error;
 pub mod font;
 pub mod library;
 pub mod output;
