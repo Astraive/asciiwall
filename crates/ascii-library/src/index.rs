@@ -56,6 +56,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, ErrorCode},
+    rebuild::{RebuildReport, scan_committed},
     variants::{ActivationGuard, Changes, OVERLAY_FILE, Overlay, load_overlay},
 };
 
@@ -77,7 +78,7 @@ pub const MAX_TAG_BYTES: usize = 64;
 const LOCK_FILE: &str = "index.lock";
 const CORRUPT_FILE: &str = "library-index.json.corrupt";
 const TEMP_PREFIX: &str = "library-index.json.tmp-";
-const PACKAGES_DIR: &str = "packages";
+pub(crate) const PACKAGES_DIR: &str = "packages";
 const RECEIPT_VERSION: u32 = 1;
 const LOCK_STALE: Duration = Duration::from_secs(60);
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -187,16 +188,6 @@ pub enum IndexFault {
 
 /// Failure-injection hook (test and diagnostics only).
 pub type IndexHook = Arc<dyn Fn(IndexPhase) -> IndexFault + Send + Sync>;
-
-/// Outcome of rebuilding the index from committed trees.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct RebuildReport {
-    pub indexed: usize,
-    /// Trees whose bytes no longer match their receipt; left untouched and not indexed.
-    pub damaged: usize,
-    /// Trees whose ID and version collide with an already indexed other hash.
-    pub conflicting: usize,
-}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -407,7 +398,7 @@ fn load_index(dir: &Path) -> Result<Loaded, Error> {
     parse_index(&bytes)
 }
 
-fn entry_from_receipt(
+pub(crate) fn entry_from_receipt(
     receipt: &ImportReceipt,
     ownership: Ownership,
     original_path: Option<String>,
@@ -437,7 +428,7 @@ fn entry_from_receipt(
 }
 
 /// Only the committed `packages/<sha256>` location is ever indexed.
-fn check_receipt_shape(receipt: &ImportReceipt) -> Result<(), Error> {
+pub(crate) fn check_receipt_shape(receipt: &ImportReceipt) -> Result<(), Error> {
     if receipt.location.starts_with(".staging") || receipt.location.contains("/.staging") {
         return Err(err(
             ErrorCode::StagedReceipt,
@@ -927,57 +918,8 @@ impl Library {
         self.write_atomic(OVERLAY_FILE, &bytes)
     }
 
-    /// Builds entries from every verified committed tree; read-only on package bytes.
     fn scan_committed(&self, previous: &Entries) -> (Entries, RebuildReport) {
-        let mut report = RebuildReport::default();
-        let mut entries = Entries::new();
-        let packages = self.root.path().join(PACKAGES_DIR);
-        let mut names: Vec<String> = fs::read_dir(&packages)
-            .map(|rd| {
-                rd.flatten()
-                    .filter_map(|e| e.file_name().into_string().ok())
-                    .filter(|n| is_digest(n))
-                    .collect()
-            })
-            .unwrap_or_default();
-        names.sort();
-        for name in names {
-            let Ok(receipt) = verify_installed(&self.root, &name) else {
-                report.damaged += 1;
-                continue;
-            };
-            if check_receipt_shape(&receipt).is_err() || entries.len() >= MAX_INDEX_ENTRIES {
-                report.damaged += 1;
-                continue;
-            }
-            let key = (
-                receipt.metadata.id.clone(),
-                receipt.metadata.version.clone(),
-            );
-            if entries.contains_key(&key) {
-                report.conflicting += 1;
-                continue;
-            }
-            let kept = previous
-                .get(&key)
-                .filter(|old| old.archive_sha256 == receipt.archive_sha256);
-            let entry = match kept {
-                Some(old) => {
-                    let mut e = entry_from_receipt(
-                        &receipt,
-                        old.ownership,
-                        old.original_path.clone(),
-                        old.tags.clone(),
-                    );
-                    e.last_used_day = old.last_used_day;
-                    e
-                }
-                None => entry_from_receipt(&receipt, Ownership::ManagedCopy, None, Vec::new()),
-            };
-            entries.insert(key, entry);
-            report.indexed += 1;
-        }
-        (entries, report)
+        scan_committed(&self.root, previous)
     }
 
     /// Atomic replace: temp file in the same folder, `sync_all`, rename. A failure at

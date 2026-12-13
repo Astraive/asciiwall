@@ -19,6 +19,7 @@ mod download;
 mod error;
 mod index;
 mod persist;
+mod rebuild;
 mod trust;
 mod trust_root;
 mod variants;
@@ -36,7 +37,7 @@ pub use error::{Error, ErrorCode};
 pub use index::{
     INDEX_DIR, INDEX_FILE, INDEX_SCHEMA_VERSION, IndexFault, IndexHook, IndexPhase, InstallOptions,
     Library, LibraryEntry, LibraryQuery, MAX_INDEX_BYTES, MAX_INDEX_ENTRIES, MAX_TAG_BYTES,
-    MAX_TAGS, Ownership, RebuildReport, SortKey, Validity,
+    MAX_TAGS, Ownership, SortKey, Validity,
 };
 pub use persist::{
     CatalogStatus, LoadedTrust, MAX_ACCEPTED_CATALOGS, MAX_RECOVERY_REASON_BYTES,
@@ -44,6 +45,7 @@ pub use persist::{
     MIN_RECOVERY_REASON_BYTES, RecoveryKind, RecoveryReceipt, RecoveryRequest, TRUST_STATE_FILE,
     TRUST_STATE_SCHEMA_VERSION, TrustStateStore,
 };
+pub use rebuild::{MAX_REPORT_ITEMS, RebuildItem, RebuildReport, RebuildStatus};
 pub use trust::{
     CATALOG_DOMAIN_SEPARATOR, ED25519_SCHEME, Envelope, MAX_ENVELOPE_BYTES, MAX_KEY_ID_BYTES,
     SIGNATURE_BASE64_BYTES, SIGNATURE_BYTES, TrustStore, TrustedCatalog, verify_catalog,
