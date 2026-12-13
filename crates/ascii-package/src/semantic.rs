@@ -229,12 +229,12 @@ pub fn validate_scene_capabilities(
     }
 
     let mut feed_decisions = BTreeMap::new();
-    for capability in &inferred {
+    for capability in inferred.union(&required) {
         let status = feeds.status(*capability);
         validate_feed_status(*capability, &status)?;
         feed_decisions.insert(
             *capability,
-            feed_decision(status, policy.observation_disabled),
+            feed_decision(*capability, status, policy.observation_disabled),
         );
     }
 
@@ -282,6 +282,18 @@ pub fn validate_scene_capabilities(
                 });
             }
             pass_through_nodes.push(node_id(node).to_owned());
+        }
+    }
+    // Manifest requirements apply even when no current node consumes the feed.
+    for capability in required.difference(&inferred) {
+        let decision = &feed_decisions[capability];
+        if !decision.effective_available {
+            return Err(SceneSemanticError::MissingRequiredCapability {
+                capability: *capability,
+                status: decision.status.clone(),
+                position_status: None,
+                blocked_by_policy: decision.blocked_by_policy,
+            });
         }
     }
     Ok(SceneCapabilityPlan {
@@ -618,12 +630,19 @@ fn feed_available(status: &SceneFeedStatus) -> bool {
     status.state == SceneFeedState::Supported && status.usable
 }
 
-fn feed_decision(status: SceneFeedStatus, observation_disabled: bool) -> SceneFeedDecision {
+fn feed_decision(
+    capability: Capability,
+    status: SceneFeedStatus,
+    observation_disabled: bool,
+) -> SceneFeedDecision {
     let available_before_policy = feed_available(&status);
+    let blocked_by_policy = available_before_policy
+        && observation_disabled
+        && !matches!(capability, Capability::LocalClock);
     SceneFeedDecision {
         status,
-        effective_available: available_before_policy && !observation_disabled,
-        blocked_by_policy: available_before_policy && observation_disabled,
+        effective_available: available_before_policy && !blocked_by_policy,
+        blocked_by_policy,
     }
 }
 
