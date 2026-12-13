@@ -31,6 +31,18 @@ Do not claim equivalent results when the same visual label operates in different
 - Reduced motion does not affect this operator (it is stateless and time-independent); saved seed/palette are never altered.
 - No p95 timing or GPU-tolerance claims are made; the output is a pure CPU function and fixtures compare exact cell hashes.
 
+### glitch contract (FX-008)
+
+`glitch` is an engine effect/preset at the character-effect stage, not a draft-v1 graph node (`GLITCH_DESCRIPTOR.is_graph_node == false`). It is implemented in `crates/ascii-scene/src/effects/glitch.rs` and is a pure function of `(input frame, config, timeline time, reduced-motion flag, Budget)`, so wallpaper, preview and deterministic bake produce identical cells.
+
+- Config (registry keys `effects.glitch.*` are consumed, not owned): `enabled` (default false), `strength` finite `0..=1` (default 0.1, stored as milli-units), `interval_ms` integer `100..=60000` (default 3000) and an independent `u32` seed. Invalid values are rejected before any allocation.
+- Schedule: the timeline is cut into `interval_ms` slots; slot `k` holds one burst of `min(120, interval/2)` ms at a SplitMix64-derived jitter inside the slot. The schedule depends only on seed and time, never on frame rate, and there are no timers, callbacks or queues, so interval bounds cannot grow a queue.
+- Burst content: `ceil(cells * strength * 0.25)` cells (at least 1, at most 2048) are either substituted from `#%&*+/<=>?@\|~` (non-blank cells only) or replaced by the input cell at most 4 columns away in the same row, never leaving the grid. Colors are never brightened, so there is no full-screen flash (a visual-comfort bound, not a medical flash-safety claim).
+- Identity: disabled or zero strength, reduced motion, and times outside a burst return the input unchanged. The effect keeps no history and no offscreen target; the only logical allocation is the output frame (12 bytes per cell, 0 when identity), checked against `Budget::max_frame_bytes` before allocation.
+- Reduced motion: the flag is read on every call, so enabling it mid-burst yields the unmodified immutable cells on the next frame; disabling resumes the same deterministic burst. Seed and palette are never altered.
+- Presets (`GLITCH_PRESETS`): `off`, `safe-default` (registry defaults, off until enabled), `restrained` (enabled, 0.05 every 5000 ms), `reduced-motion` (no glitch). Tooltips ship in the descriptors.
+- Evidence: fixtures on 4x4 and 240x68 grids (plus 1-column grids) with exact cell hashes over a 600-step run; no p95 timing or GPU-tolerance claims are made.
+
 ## Ordering and state
 
 Graph order is explicit, stable, and included in cache keys. A temporal effect owns history tagged by source generation, grid size, font table, and timeline epoch. Any incompatible change resets or migrates that history deliberately. Trail buffers must decay while active and be cleared on privacy/session boundaries.
