@@ -36,6 +36,11 @@ jobs:
       - name: Parse workflow and issue-form YAML
         run: |
           ruby -ryaml -e 'Dir.glob(".github/**/*.{yml,yaml}").sort.each { |f| YAML.safe_load(File.read(f, encoding: "UTF-8")); puts "YAML OK: #{f}" }'
+      - name: Enforce workflow trust separation and exercise release-input verification
+        run: |
+          python scripts/check-workflows.py
+          python scripts/test_check_workflows.py
+          python scripts/test_release_manifest.py
       - name: Parse all repository PowerShell scripts without executing them
         shell: pwsh
         run: ./scripts/check-powershell.ps1
