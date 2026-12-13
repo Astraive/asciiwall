@@ -1589,14 +1589,20 @@ mod desktop {
         let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
         info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         let mut bounds: RECT = unsafe { std::mem::zeroed() };
+        let mut desired = RECT {
+            left: 0, top: 0, right: CONTROL_CLIENT_WIDTH, bottom: CONTROL_CLIENT_HEIGHT,
+        };
         if monitor.is_null()
             || unsafe { GetMonitorInfoW(monitor, &mut info) } == 0
             || unsafe { GetWindowRect(hwnd, &mut bounds) } == 0
+            || unsafe { AdjustWindowRectEx(&mut desired, CONTROL_STYLE, 0, WS_EX_APPWINDOW) } == 0
         {
             return;
         }
-        let (x, width) = fit_axis(bounds.left, bounds.right - bounds.left, info.rcWork.left, info.rcWork.right);
-        let (y, height) = fit_axis(bounds.top, bounds.bottom - bounds.top, info.rcWork.top, info.rcWork.bottom);
+        // The actual size may already have been reduced for a smaller monitor. Always
+        // recompute the preferred size so moving back to a larger work area restores it.
+        let (x, width) = fit_axis(bounds.left, desired.right - desired.left, info.rcWork.left, info.rcWork.right);
+        let (y, height) = fit_axis(bounds.top, desired.bottom - desired.top, info.rcWork.top, info.rcWork.bottom);
         if x != bounds.left || y != bounds.top || width != bounds.right - bounds.left || height != bounds.bottom - bounds.top {
             unsafe { SetWindowPos(hwnd, null_mut(), x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER) };
         }
@@ -2259,6 +2265,19 @@ mod desktop {
             assert_eq!(super::fit_axis(100, 470, -1200, -800), (-1200, 400));
             assert_eq!(super::fit_axis(-1800, 300, -1600, -800), (-1600, 300));
             assert_eq!(super::fit_axis(-850, 300, -1600, -800), (-1100, 300));
+        }
+
+        #[test]
+        fn control_bounds_restore_preferred_size_after_work_area_grows() {
+            let desired_width = 470;
+            let desired_height = 390;
+            let (x, width) = super::fit_axis(100, desired_width, -400, 0);
+            let (y, height) = super::fit_axis(100, desired_height, -300, 0);
+            assert_eq!((x, y, width, height), (-400, -300, 400, 300));
+
+            let (x, width) = super::fit_axis(x, desired_width, -1200, 0);
+            let (y, height) = super::fit_axis(y, desired_height, -900, 0);
+            assert_eq!((x, y, width, height), (-470, -390, 470, 390));
         }
 
         #[test]
