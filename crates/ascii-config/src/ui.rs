@@ -263,7 +263,8 @@ pub fn multi_output_apply_needs_confirmation(
 
 /// `system` or a bounded BCP 47-shaped tag: a 2-3 letter language subtag
 /// followed by `-` separated alphanumeric subtags of 1-8 ASCII characters.
-pub(crate) fn valid_locale_tag(tag: &str) -> bool {
+#[must_use]
+pub fn valid_locale_tag(tag: &str) -> bool {
     if tag == "system" {
         return true;
     }

@@ -95,5 +95,5 @@ pub use store::{PersistStage, StoreError, StoreOperation};
 pub use ui::{
     CloseBehavior, LanguageFallback, LanguageResolution, SystemPreference,
     accessibility_preference_active, close_behavior, multi_output_apply_needs_confirmation,
-    resolve_language, ui_descriptors,
+    resolve_language, ui_descriptors, valid_locale_tag,
 };
