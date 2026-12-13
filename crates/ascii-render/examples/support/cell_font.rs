@@ -16,7 +16,7 @@ pub const CELL_FONT_CHARACTERS: &str = " .-=#/\\|+*'~";
 /// Characters provided by [`cell_font_v2`]: the v1 set plus a wider density ramp. The v1 font
 /// bytes, and so the Event Horizon v1 preview glyph table, are unchanged.
 #[allow(dead_code)]
-pub const CELL_FONT_V2_CHARACTERS: &str = " .-=#/\\|+*'~:;,_\"^ox%@";
+pub const CELL_FONT_V2_CHARACTERS: &str = " .-=#/\\|+*'~:;,_\"ox";
 
 /// Quadrilateral around the segment `(x0, y0)-(x1, y1)` with the given stroke width.
 fn stroke(x0: i16, y0: i16, x1: i16, y1: i16, width: i16) -> Quad {
@@ -37,15 +37,6 @@ fn stroke(x0: i16, y0: i16, x1: i16, y1: i16, width: i16) -> Quad {
         point(x1, y1, -1.0),
         point(x1, y1, 1.0),
         point(x0, y0, 1.0),
-    ]
-}
-
-fn ring(x0: i16, y0: i16, x1: i16, y1: i16, width: i16) -> Vec<Quad> {
-    vec![
-        rect(x0, y0, x1, y0 + width),
-        rect(x0, y1 - width, x1, y1),
-        rect(x0, y0, x0 + width, y1),
-        rect(x1 - width, y0, x1, y1),
     ]
 }
 
@@ -89,19 +80,17 @@ fn glyph_outline(character: char) -> Vec<Quad> {
             stroke(80, 420, 300, 740, 110),
             stroke(300, 740, 520, 420, 110),
         ],
-        'o' => ring(110, 0, 490, 500, 95),
-        'x' => vec![stroke(100, 0, 500, 500, 110), stroke(100, 500, 500, 0, 110)],
-        '%' => vec![
-            rect(70, 540, 230, 700),
-            rect(370, 0, 530, 160),
-            stroke(60, 0, 540, 700, 90),
+        'o' => vec![
+            rect(200, 0, 400, 95),
+            rect(200, 405, 400, 500),
+            rect(100, 110, 195, 390),
+            rect(405, 110, 500, 390),
+            stroke(150, 70, 220, 20, 100),
+            stroke(380, 20, 450, 70, 100),
+            stroke(150, 430, 220, 480, 100),
+            stroke(380, 480, 450, 430, 100),
         ],
-        '@' => {
-            let mut quads = ring(40, -40, 560, 720, 90);
-            quads.push(rect(200, 200, 400, 480));
-            quads.push(rect(400, 200, 560, 290));
-            quads
-        }
+        'x' => vec![stroke(100, 0, 500, 500, 110), stroke(100, 500, 500, 0, 110)],
         _ => vec![rect(100, 0, 500, 700)],
     }
 }

@@ -79,7 +79,7 @@ const U_MAX_STORED: u16 = u16::MAX - 1;
 /// Below this `b - b_crit` the strong-deflection logarithm is more accurate than the table.
 const STRONG_DEFLECTION_SPAN: f64 = 0.05;
 /// `ln(216 (7 - 4 sqrt 3)) - pi`: the Schwarzschild strong-deflection constant (Bozza 2002).
-const STRONG_DEFLECTION_OFFSET: f64 = -0.400_230_105_646_444_6;
+const STRONG_DEFLECTION_OFFSET: f64 = -0.400_230_039_755_256_06;
 const LN_2: f64 = core::f64::consts::LN_2;
 const SQRT_2: f64 = core::f64::consts::SQRT_2;
 const SQRT_3: f64 = 1.732_050_807_568_877_2;
@@ -92,16 +92,27 @@ const RHO_SCALE: f64 = 256.0;
 const RATE_TABLE_LEN: usize = 256;
 const RATE_BUCKET_SHIFT: u32 = 6;
 const LEVELS: usize = 16;
-const GLYPH_CLASSES: usize = 6;
+const GLYPH_CLASSES: usize = 8;
 const CLASS_NONE: u8 = 0;
 const CLASS_HORIZONTAL: u8 = 1;
 const CLASS_VERTICAL: u8 = 2;
 const CLASS_DIAGONAL_POSITIVE: u8 = 3;
 const CLASS_DIAGONAL_NEGATIVE: u8 = 4;
 const CLASS_STAR: u8 = 5;
+/// Horizontal structure sitting low in the cell (glyph ink centroid near the bottom).
+const CLASS_HORIZONTAL_LOW: u8 = 6;
+/// Horizontal structure sitting high in the cell.
+const CLASS_HORIZONTAL_HIGH: u8 = 7;
+/// Sub-cell luminance centroid offset (in cells) beyond which a partly lit horizontal cell uses
+/// a low or high glyph.
+const CENTROID_SHIFT: f64 = 0.17;
+/// Mean-to-peak gain of the integrated photon ring inside one cell.
+const RING_COVERAGE_GAIN: f64 = 2.5;
+const STAR_CHARACTERS: [char; 4] = ['.', '\'', '+', '*'];
 const FLAG_CLASS_MASK: u8 = 0b111;
 const FLAG_STAR: u8 = 1 << 3;
 const FLAG_SHADOW: u8 = 1 << 4;
+const FLAG_RING: u8 = 1 << 5;
 const TINT_CODES: usize = 253;
 const SRGB_ENTRIES: usize = 4_097;
 const ONE_Q12: u64 = 4_096;
@@ -210,7 +221,7 @@ const PARAMETERS: &[ParameterDescriptor] = &[
         kind: ParameterKind::FiniteFloat,
         minimum: Some(1.0),
         maximum: Some(30.0),
-        default: ParameterDefault::Float(7.0),
+        default: ParameterDefault::Float(6.0),
         description: "Observer elevation above the disk plane in degrees; small values look edge-on.",
     },
     ParameterDescriptor {
@@ -237,7 +248,7 @@ const PARAMETERS: &[ParameterDescriptor] = &[
         kind: ParameterKind::FiniteFloat,
         minimum: Some(0.05),
         maximum: Some(0.4),
-        default: ParameterDefault::Float(0.15),
+        default: ParameterDefault::Float(0.2),
         description: "Shadow radius as a fraction of the grid's shorter visual axis.",
     },
     ParameterDescriptor {
@@ -255,7 +266,7 @@ const PARAMETERS: &[ParameterDescriptor] = &[
         kind: ParameterKind::FiniteFloat,
         minimum: Some(10.0),
         maximum: Some(60.0),
-        default: ParameterDefault::Float(36.0),
+        default: ParameterDefault::Float(20.0),
         description: "Outer disk edge in gravitational radii; at least 4 beyond the inner edge.",
     },
     ParameterDescriptor {
@@ -264,7 +275,7 @@ const PARAMETERS: &[ParameterDescriptor] = &[
         kind: ParameterKind::FiniteFloat,
         minimum: Some(1_500.0),
         maximum: Some(30_000.0),
-        default: ParameterDefault::Float(7_000.0),
+        default: ParameterDefault::Float(5_200.0),
         description: "Peak rest-frame disk temperature in kelvin (Novikov-Thorne profile).",
     },
     ParameterDescriptor {
@@ -273,7 +284,7 @@ const PARAMETERS: &[ParameterDescriptor] = &[
         kind: ParameterKind::FiniteFloat,
         minimum: Some(0.0),
         maximum: Some(1.0),
-        default: ParameterDefault::Float(0.6),
+        default: ParameterDefault::Float(0.8),
         description: "Strength of Doppler beaming and gravitational redshift; one is physical.",
     },
     ParameterDescriptor {
@@ -564,14 +575,14 @@ impl EventHorizonV2Config {
     pub const fn default_preset() -> Self {
         Self {
             speed_q16: uq16(3_000),
-            inclination_q16: uq16(7_000),
+            inclination_q16: uq16(6_000),
             roll_q16: q16(-4_000),
             spin: EventHorizonSpin::Counterclockwise,
-            horizon_q16: uq16(150),
+            horizon_q16: uq16(200),
             disk_inner_q16: uq16(6_000),
-            disk_outer_q16: uq16(36_000),
-            temperature_q16: uq16(7_000_000),
-            beaming_q16: uq16(600),
+            disk_outer_q16: uq16(20_000),
+            temperature_q16: uq16(5_200_000),
+            beaming_q16: uq16(800),
             exposure_q16: uq16(1_000),
             stars_q16: uq16(350),
             twinkle_q16: uq16(500),
@@ -584,10 +595,10 @@ impl EventHorizonV2Config {
     pub const fn calm() -> Self {
         Self {
             speed_q16: uq16(1_200),
-            inclination_q16: uq16(12_000),
+            inclination_q16: uq16(10_000),
             roll_q16: q16(-3_000),
-            horizon_q16: uq16(140),
-            disk_outer_q16: uq16(32_000),
+            horizon_q16: uq16(180),
+            disk_outer_q16: uq16(18_000),
             temperature_q16: uq16(6_000_000),
             beaming_q16: uq16(450),
             exposure_q16: uq16(800),
@@ -602,10 +613,10 @@ impl EventHorizonV2Config {
     pub const fn intense() -> Self {
         Self {
             speed_q16: uq16(7_000),
-            inclination_q16: uq16(5_000),
+            inclination_q16: uq16(4_000),
             roll_q16: q16(-6_000),
-            horizon_q16: uq16(170),
-            disk_outer_q16: uq16(44_000),
+            horizon_q16: uq16(190),
+            disk_outer_q16: uq16(28_000),
             temperature_q16: uq16(10_000_000),
             beaming_q16: uq16(1_000),
             exposure_q16: uq16(1_400),
@@ -785,7 +796,7 @@ struct CellRecord {
     glow: u8,
     /// Observed-temperature code indexing the blackbody color table.
     tint: u8,
-    /// Bits 0..=2 glyph class, bit 3 star, bit 4 fully inside the shadow.
+    /// Bits 0..=2 glyph class, bit 3 star, bit 4 fully inside the shadow, bit 5 photon ring.
     flags: u8,
 }
 
@@ -1073,13 +1084,18 @@ struct Camera<'t> {
     star_cell: f64,
     star_radius: f64,
     star_threshold: u64,
+    ring_width: f64,
     seed: u64,
 }
 
 /// Visual brightness of the flux peak seen at `g = 1` and unit exposure, before tone mapping.
-const PEAK_LUMINANCE: f64 = 2.2;
+const PEAK_LUMINANCE: f64 = 3.6;
 /// Einstein radius of the background lens in units of the shadow radius.
 const EINSTEIN_RADIUS_IN_SHADOWS: f64 = 2.3;
+/// Images of order three and above, as a fraction of the disk's inner surface brightness.
+const PHOTON_RING_GAIN: f64 = 1.6;
+/// Radius whose emission the photon-ring images carry, in units of the inner edge.
+const PHOTON_RING_SOURCE: f64 = 1.3;
 
 impl Camera<'_> {
     /// Traces the photon arriving at disk-frame image coordinates `(x, y)` (in M, `y` up).
@@ -1119,6 +1135,34 @@ impl Camera<'_> {
         }
         Hit::Sky {
             star: self.star(x, y, b),
+        }
+    }
+
+    /// Orders three and above pile up exponentially close to `b_crit` (each about `e^-pi`
+    /// narrower); below cell resolution they are integrated as one continuous ring just outside
+    /// the shadow that keeps the disk's Doppler asymmetry.
+    fn photon_ring(&self, x: f64, y: f64) -> Option<Hit> {
+        let b = (x * x + y * y).sqrt();
+        let distance = b - CRITICAL_IMPACT;
+        if !(0.0..self.ring_width).contains(&distance) {
+            return None;
+        }
+        let falloff = 1.0 - distance / self.ring_width;
+        match self.emit(2, self.inner * PHOTON_RING_SOURCE, x, turns(y, x)) {
+            Hit::Disk {
+                order,
+                r,
+                azimuth,
+                luminance,
+                temperature,
+            } => Some(Hit::Disk {
+                order,
+                r,
+                azimuth,
+                luminance: luminance * PHOTON_RING_GAIN * falloff * falloff,
+                temperature,
+            }),
+            _ => None,
         }
     }
 
@@ -1193,9 +1237,54 @@ struct Accumulator {
     brightest: [(f64, u16); 3],
     shadow: u32,
     star: Option<(f64, u64)>,
+    ring: Option<(f64, f64, f64, u16)>,
+    ring_sum: f64,
+    centroid_sum: f64,
+    centroid_weight: f64,
+    lit: u32,
 }
 
 impl Accumulator {
+    /// The integrated photon ring is narrower than a cell; its coverage is boosted (up to its
+    /// peak) so it reads as a continuous line instead of fading where it crosses a cell corner.
+    fn add_ring(&mut self, hit: Hit) {
+        if let Hit::Disk {
+            r,
+            azimuth,
+            luminance,
+            temperature,
+            ..
+        } = hit
+        {
+            self.ring_sum += luminance;
+            if self.ring.is_none_or(|best| luminance > best.0) {
+                self.ring = Some((luminance, r, temperature, azimuth));
+            }
+        }
+    }
+
+    /// Records where in the cell a lit sample sits (`offset` in cells, down positive).
+    fn weigh(&mut self, luminance: f64, offset: f64) {
+        if luminance > 0.0 {
+            self.centroid_sum += luminance * offset;
+            self.centroid_weight += luminance;
+            self.lit += 1;
+        }
+    }
+
+    fn finish_ring(&mut self, samples: f64) {
+        if let Some((peak, r, temperature, azimuth)) = self.ring {
+            let total = (self.ring_sum * RING_COVERAGE_GAIN).min(peak * samples);
+            self.add(Hit::Disk {
+                order: 2,
+                r,
+                azimuth,
+                luminance: total,
+                temperature,
+            });
+        }
+    }
+
     fn add(&mut self, hit: Hit) {
         match hit {
             Hit::Shadow => self.shadow += 1,
@@ -1335,53 +1424,81 @@ impl<'a> EventHorizonV2Generator<'a> {
             .iter()
             .map(|record| f64::from(record.mean_coverage()))
             .fold(0.0, f64::max);
+        // Stars prefer point-like characters when the table has them, densest last.
+        let star_points: Vec<u32> = STAR_CHARACTERS
+            .iter()
+            .filter_map(|wanted| {
+                records
+                    .iter()
+                    .position(|record| record.character() == *wanted)
+                    .and_then(|position| u32::try_from(position).ok())
+            })
+            .collect();
         for class in 0..GLYPH_CLASSES {
             for level in 0..LEVELS {
                 let index = if level == 0 || maximum <= 0.0 {
                     blank
+                } else if class == usize::from(CLASS_STAR) && star_points.len() >= 2 {
+                    star_points[(level - 1) * star_points.len() / (LEVELS - 1)]
                 } else {
-                    let scale = if class == usize::from(CLASS_STAR) {
-                        0.75
-                    } else {
-                        1.0
-                    };
-                    let target = maximum * scale * level as f64 / (LEVELS - 1) as f64;
-                    let mut best: Option<(f64, u32)> = None;
-                    for (position, record) in records.iter().enumerate() {
-                        let coverage = f64::from(record.mean_coverage());
-                        if !(coverage > 0.0) {
-                            continue;
-                        }
-                        let edges = record.edge_orientation();
-                        let fractions = [
-                            f64::from(edges.horizontal()),
-                            f64::from(edges.vertical()),
-                            f64::from(edges.diagonal_positive()),
-                            f64::from(edges.diagonal_negative()),
-                        ];
-                        let (weight, affinity) = match class as u8 {
-                            CLASS_HORIZONTAL => (0.6, fractions[0]),
-                            CLASS_VERTICAL => (0.6, fractions[1]),
-                            CLASS_DIAGONAL_POSITIVE => (0.6, fractions[2]),
-                            CLASS_DIAGONAL_NEGATIVE => (0.6, fractions[3]),
-                            _ => {
-                                let peak = fractions.iter().copied().fold(0.0, f64::max);
-                                (0.25, 1.0 - (peak - 0.25).max(0.0) / 0.75)
-                            }
-                        };
-                        let score = (coverage - target).abs() / maximum + weight * (1.0 - affinity);
-                        let position = u32::try_from(position).map_err(|_| Error::SizeOverflow)?;
-                        if best.is_none_or(|(best_score, _)| score < best_score) {
-                            best = Some((score, position));
-                        }
-                    }
-                    best.map_or(blank, |(_, position)| position)
+                    self.best_glyph(class as u8, level, maximum)?
+                        .unwrap_or(blank)
                 };
                 self.glyphs[class][level] = index;
                 self.characters[class][level] = records[index as usize].character();
             }
         }
         Ok(())
+    }
+
+    /// Scores coverage distance plus edge-orientation mismatch; oriented classes only accept
+    /// glyphs whose measured edges mostly run in that direction when any exist.
+    fn best_glyph(&self, class: u8, level: usize, maximum: f64) -> Result<Option<u32>, Error> {
+        let target = maximum * level as f64 / (LEVELS - 1) as f64;
+        let mut best: Option<(bool, f64, u32)> = None;
+        for (position, record) in self.glyph_table.glyphs().iter().enumerate() {
+            let coverage = f64::from(record.mean_coverage());
+            if !(coverage > 0.0) {
+                continue;
+            }
+            let edges = record.edge_orientation();
+            let fractions = [
+                f64::from(edges.horizontal()),
+                f64::from(edges.vertical()),
+                f64::from(edges.diagonal_positive()),
+                f64::from(edges.diagonal_negative()),
+            ];
+            // Ink centroid from the top edge, as a fraction of the cell height.
+            let height = f64::from(self.glyph_table.cell_height().max(1));
+            let centroid = record
+                .centroid()
+                .map_or(0.5, |centroid| f64::from(centroid.y()) / height);
+            let (weight, affinity) = match class {
+                CLASS_HORIZONTAL_LOW => (0.6, (2.0 * centroid - 1.0).clamp(0.0, 1.0)),
+                CLASS_HORIZONTAL_HIGH => (0.6, (1.0 - 2.0 * centroid).clamp(0.0, 1.0)),
+                CLASS_HORIZONTAL => (0.5, fractions[0]),
+                CLASS_VERTICAL => (0.5, fractions[1]),
+                CLASS_DIAGONAL_POSITIVE => (0.5, fractions[2]),
+                CLASS_DIAGONAL_NEGATIVE => (0.5, fractions[3]),
+                _ => {
+                    let peak = fractions.iter().copied().fold(0.0, f64::max);
+                    (0.25, 1.0 - (peak - 0.25).max(0.0) / 0.75)
+                }
+            };
+            let aligned = class == CLASS_NONE || class == CLASS_STAR || affinity >= 0.3;
+            let score = (coverage - target).abs() / maximum + weight * (1.0 - affinity);
+            let position = u32::try_from(position).map_err(|_| Error::SizeOverflow)?;
+            let better = match best {
+                None => true,
+                Some((best_aligned, best_score, _)) => {
+                    (aligned && !best_aligned) || (aligned == best_aligned && score < best_score)
+                }
+            };
+            if better {
+                best = Some((aligned, score, position));
+            }
+        }
+        Ok(best.map(|(_, _, position)| position))
     }
 
     fn encode_luminance(&self, value: f64) -> u8 {
@@ -1451,8 +1568,9 @@ impl<'a> EventHorizonV2Generator<'a> {
             },
             lens_distance: einstein * einstein / 4.0,
             star_cell: 2.4 * scale,
-            star_radius: 0.6 * scale,
+            star_radius: 0.28 * scale,
             star_threshold: u64::from(self.config.stars_q16) * 0x4ccc_cccc >> 16,
+            ring_width: (0.45 * scale).max(0.2),
             seed: self.seed,
         };
         let samples = self.samples_per_axis;
@@ -1465,11 +1583,10 @@ impl<'a> EventHorizonV2Generator<'a> {
                 screen_y * roll_cos - screen_x * roll_sin,
             )
         };
-        let trace_screen = |column: f64, row: f64| {
+        let image_point = |column: f64, row: f64| {
             let screen_x = (column - center_x) * column_scale;
             let screen_y = (center_y - row) * scale;
-            let (x, y) = disk_frame(screen_x, screen_y);
-            camera.trace(x, y)
+            disk_frame(screen_x, screen_y)
         };
         for row in 0..rows {
             for column in 0..columns {
@@ -1478,9 +1595,25 @@ impl<'a> EventHorizonV2Generator<'a> {
                     for sx in 0..samples {
                         let fx = f64::from(column) + (f64::from(sx) + 0.5) / f64::from(samples);
                         let fy = f64::from(row) + (f64::from(sy) + 0.5) / f64::from(samples);
-                        accumulator.add(trace_screen(fx, fy));
+                        let (x, y) = image_point(fx, fy);
+                        let hit = camera.trace(x, y);
+                        let offset = (f64::from(sy) + 0.5) / f64::from(samples) - 0.5;
+                        // The opaque primary image hides the ring; everything else shows it.
+                        if !matches!(hit, Hit::Disk { order: 0, .. })
+                            && let Some(ring) = camera.photon_ring(x, y)
+                        {
+                            if let Hit::Disk { luminance, .. } = ring {
+                                accumulator.weigh(luminance, offset);
+                            }
+                            accumulator.add_ring(ring);
+                        }
+                        if let Hit::Disk { luminance, .. } = hit {
+                            accumulator.weigh(luminance, offset);
+                        }
+                        accumulator.add(hit);
                     }
                 }
+                accumulator.finish_ring(sample_count);
                 let (cx, cy) = (f64::from(column) + 0.5, f64::from(row) + 0.5);
                 let mut cell = CellRecord::default();
                 // The brightest disk image is animated; other images stay as static glow.
@@ -1499,8 +1632,13 @@ impl<'a> EventHorizonV2Generator<'a> {
                     if cell.disk != 0 {
                         cell.rho = ((r * RHO_SCALE).round() as u32).clamp(1, 0xffff) as u16;
                         cell.angle = accumulator.brightest[order].1;
-                        let class = streak_class(&trace_screen, cx, cy, order, r, aspect);
-                        cell.flags |= class;
+                        // Disk images read as horizontal streaks along their orbits; the thin
+                        // photon ring follows its own tangent.
+                        cell.flags |= if order == 2 {
+                            FLAG_RING | ring_class(cx, cy, center_x, center_y, aspect)
+                        } else {
+                            CLASS_HORIZONTAL
+                        };
                     }
                 }
                 if total > 0.0 {
@@ -1532,6 +1670,18 @@ impl<'a> EventHorizonV2Generator<'a> {
                 if accumulator.shadow == samples * samples {
                     cell.flags |= FLAG_SHADOW;
                 }
+                // A partly lit cell whose light sits low or high picks a low or high glyph.
+                if cell.flags & FLAG_CLASS_MASK == CLASS_HORIZONTAL
+                    && accumulator.lit < samples * samples
+                    && accumulator.centroid_weight > 0.0
+                {
+                    let centroid = accumulator.centroid_sum / accumulator.centroid_weight;
+                    if centroid > CENTROID_SHIFT {
+                        cell.flags = (cell.flags & !FLAG_CLASS_MASK) | CLASS_HORIZONTAL_LOW;
+                    } else if centroid < -CENTROID_SHIFT {
+                        cell.flags = (cell.flags & !FLAG_CLASS_MASK) | CLASS_HORIZONTAL_HIGH;
+                    }
+                }
                 cell.tint = tint_code(tint_temperature);
                 self.cells.push(cell);
             }
@@ -1546,7 +1696,7 @@ impl<'a> EventHorizonV2Generator<'a> {
         turns as u16
     }
 
-    /// Streak texture in Q12 (about 0.22..1.72): long along orbits, fine across radii.
+    /// Streak texture in Q12: long along orbits, fine across radii.
     fn texture(&self, rho: u16, theta: u16) -> u64 {
         let octaves = self.config.quality.texture_octaves();
         let mut sum = u64::from(value_noise(self.seed, rho, theta, 150, 36)) * 5;
@@ -1559,8 +1709,11 @@ impl<'a> EventHorizonV2Generator<'a> {
             sum += u64::from(value_noise(self.seed ^ 0x2545_f491, rho, theta, 22, 290)) * 2;
             weight += 2;
         }
+        // Stretch the octave average (which clusters near one half) and cube it, so most gas is
+        // dim and a few filaments are hot: factor 0.12..2.32, mean near 0.6.
         let t = (sum / weight) >> 4; // 0..=4095
-        901 + t * t * 6_144 / (4_095 * 4_095)
+        let stretched = (t * 9 / 5).saturating_sub(1_638).min(4_095);
+        492 + stretched * stretched / 4_095 * stretched * 9_011 / (4_095 * 4_095)
     }
 
     /// Glyph index, character-grid character and straight sRGBA8 foreground of one cell.
@@ -1588,21 +1741,26 @@ impl<'a> EventHorizonV2Generator<'a> {
         }
         luminance += glow;
         let display = tone(luminance);
-        let level = usize::from(self.srgb[display as usize]) * LEVELS / 256;
+        let class = usize::from(cell.flags & FLAG_CLASS_MASK).min(GLYPH_CLASSES - 1);
+        // Density follows perceived (sRGB) lightness; star points follow linear brightness.
+        let level = if class == usize::from(CLASS_STAR) {
+            (display as usize * LEVELS / (ONE_Q12 as usize + 1)).min(LEVELS - 1)
+        } else {
+            usize::from(self.srgb[display as usize]) * LEVELS / 256
+        };
         if level == 0 {
             let blank = usize::from(CLASS_NONE);
             return (self.glyphs[blank][0], self.characters[blank][0], BACKGROUND);
         }
-        let class = usize::from(cell.flags & FLAG_CLASS_MASK).min(GLYPH_CLASSES - 1);
         let color = self.colors[usize::from(cell.tint).min(TINT_CODES - 1)];
         let mut toned = [0u64; 3];
         for channel in 0..3 {
             toned[channel] = tone(luminance * u64::from(color[channel]) / ONE_Q12);
         }
         // Glyph density carries most of the brightness, so lift the foreground toward full
-        // brightness while keeping its hue: at most 2.5x, never past white.
+        // brightness while keeping its hue: at most 1.3x, never past white.
         let peak = toned.iter().copied().max().unwrap_or(0).max(1);
-        let lift = (ONE_Q12 * ONE_Q12 / peak).min(ONE_Q12 * 5 / 2);
+        let lift = (ONE_Q12 * ONE_Q12 / peak).min(ONE_Q12 * 13 / 10);
         let mut rgba = [0, 0, 0, 255];
         for channel in 0..3 {
             let lifted = (toned[channel] * lift / ONE_Q12).min(ONE_Q12);
@@ -1681,41 +1839,6 @@ impl<'a> EventHorizonV2Generator<'a> {
     }
 }
 
-/// Streak orientation from the image-space gradient of the disk radius: streaks run along
-/// orbits, perpendicular to the gradient.
-fn streak_class(
-    trace: &impl Fn(f64, f64) -> Hit,
-    column: f64,
-    row: f64,
-    order: usize,
-    r: f64,
-    aspect: f64,
-) -> u8 {
-    let probe = |dc: f64, dr: f64| match trace(column + dc, row + dr) {
-        Hit::Disk {
-            order: hit,
-            r: radius,
-            ..
-        } if hit == order => Some(radius),
-        _ => None,
-    };
-    let derivative = |minus: Option<f64>, plus: Option<f64>| match (minus, plus) {
-        (Some(a), Some(b)) => b - a,
-        (None, Some(b)) => 2.0 * (b - r),
-        (Some(a), None) => 2.0 * (r - a),
-        (None, None) => 0.0,
-    };
-    // Per-cell derivatives; columns are narrower than rows, so scale to visual units.
-    let gx = derivative(probe(-0.5, 0.0), probe(0.5, 0.0)) / aspect;
-    let gy = derivative(probe(0.0, -0.5), probe(0.0, 0.5));
-    if gx == 0.0 && gy == 0.0 {
-        return CLASS_HORIZONTAL;
-    }
-    // Gradient in y-down cell units -> streak direction (perpendicular).
-    let (dx, dy) = (-gy, gx);
-    classify_direction(dx, dy)
-}
-
 /// Tangent of the photon ring around the frame center.
 fn ring_class(column: f64, row: f64, center_x: f64, center_y: f64, aspect: f64) -> u8 {
     let (rx, ry) = ((column - center_x) * aspect, row - center_y);
@@ -1726,9 +1849,10 @@ fn ring_class(column: f64, row: f64, center_x: f64, center_y: f64, aspect: f64) 
 /// same diagonal convention as the glyph edge metrics (positive slope in y-down coordinates).
 fn classify_direction(dx: f64, dy: f64) -> u8 {
     let (ax, ay) = (dx.abs(), dy.abs());
-    if ay <= ax * 0.414 {
+    // Streaks read best as horizontal runs: only clearly steep directions change class.
+    if ay <= ax * 0.84 {
         CLASS_HORIZONTAL
-    } else if ax <= ay * 0.414 {
+    } else if ax <= ay * 0.27 {
         CLASS_VERTICAL
     } else if dx * dy > 0.0 {
         CLASS_DIAGONAL_POSITIVE
@@ -1910,7 +2034,7 @@ mod tests {
         let far = table.deflection(40.0);
         assert!((far - 4.0 / 40.0).abs() < 0.02, "{far}");
         assert!(table.deflection(CRITICAL_IMPACT + 0.01) > table.deflection(CRITICAL_IMPACT + 1.0));
-        // Periapsis of a b = 10 photon: 1/u_p solves b^2 = r^3/(r - 2), r_p ~ 7.85.
+        // Periapsis of a b = 10 photon: r^3 - 100 r + 200 = 0 gives r_p ~ 8.77.
         let mut max_u: f64 = 0.0;
         for column in 0..LUT_COLUMNS {
             let phi = column as f64 * LUT_SWEEP / (LUT_COLUMNS - 1) as f64;
@@ -1919,7 +2043,7 @@ mod tests {
             }
         }
         let periapsis = 1.0 / max_u;
-        assert!((periapsis - 7.85).abs() < 0.1, "{periapsis}");
+        assert!((periapsis - 8.77).abs() < 0.1, "{periapsis}");
     }
 
     #[test]
