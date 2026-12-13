@@ -350,6 +350,20 @@ EC-071 through EC-075 are automated and PASS on Windows 11 x64 (headless, CPU-on
 | EC-079 | P0 | Clip glyph ID out of range | Reject frame; never index atlas unchecked |
 | EC-080 | P0 | Compressed clip expands past declared cap | Stop decompression, reject frame |
 
+### QA-116 scenario status (EC-076 to EC-080)
+
+`tests/quality/scenes_clips_ec076_080.rs` (registered as the `scenes_clips_ec076_080` test of `ascii-package`; run `cargo test -p ascii-package --test scenes_clips_ec076_080 -- --nocapture`) exercises the scenarios on a Windows 11 x64 headless CPU harness with source-generated fixtures only. Receipts are in `tests/evidence/qa-116/`; each carries the source, test-binary and fixture SHA-256 values. They are automated regression evidence from `claude-agent`, not independent human review.
+
+| ID | Status | Scope of the evidence |
+|---|---|---|
+| EC-076 | PASS (automated) | `validate_scene` rejects unknown, shader and script node kinds and unknown top-level shader/script/plugin members as `Structural`, and an unsupported `scene_version` as `UnsupportedSceneVersion`; a registered node is accepted as the control. |
+| EC-077 | PASS (automated) | Bad magic, version 0/2, unknown flag bits and a non-zero reserved header word are rejected by both `parse_ascii_clip_with_limits` and `ClipReader::open` with header-level errors while every byte after the header is corrupt; truncated headers are refused. |
+| EC-078 | PASS (automated) | Eleven mutations (glyph/index offsets and frame/glyph counts at the top of their ranges, payload offset plus length wrap, stored/raw length and dimensions at `u32::MAX`) are all rejected by checked validation. This scenario found a debug-build overflow panic in `ClipReader::open` when building the `DecodedLimitExceeded` error for `u32::MAX` x `u32::MAX` dimensions; it is fixed with `saturating_mul`, matching the eager parser. |
+| EC-079 | PASS (automated) | Glyph indexes 3, 4096 and `u32::MAX` against a three-glyph table reject the frame (`GlyphIndexOutOfBounds`, core `GlyphIndexOutOfRange`) without indexing; neighbouring frames still decode; the eager parser refuses the clip; index 2 is accepted. |
+| EC-080 | PASS (automated) | A 3 MiB zero-run zstd bomb stored in a frame declaring 48 raw bytes stops at the cap (`DecompressionOverrun`), publishes nothing, leaves the memory ledger unchanged and the next compressed frame reads. The eager parser has no decompressor and refuses zstd-declaring clips. |
+
+macOS and Linux runs are deferred by user decision. No native, GPU, assistive-technology or independent-review evidence is claimed.
+
 ## Settings and transactions
 
 | ID | Priority | Condition | Required outcome |
