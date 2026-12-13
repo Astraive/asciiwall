@@ -39,8 +39,8 @@ const SOURCE: SceneNodeDescriptor = SceneNodeDescriptor {
     input: None,
     output: ScenePortType::CharacterFrame,
     capability: None,
-    embeds_conversion: false,
     additional_capabilities: NO_ADDITIONAL_CAPABILITIES,
+    embeds_conversion: false,
 };
 const UNARY: SceneNodeDescriptor = SceneNodeDescriptor {
     kind: "",
@@ -48,8 +48,8 @@ const UNARY: SceneNodeDescriptor = SceneNodeDescriptor {
     input: Some(ScenePortType::CharacterFrame),
     output: ScenePortType::CharacterFrame,
     capability: None,
-    embeds_conversion: false,
     additional_capabilities: NO_ADDITIONAL_CAPABILITIES,
+    embeds_conversion: false,
 };
 
 /// Exact v1 built-in kind order, shared by schema and semantic validation.
