@@ -10,7 +10,7 @@ A package can be syntactically valid but incompatible with the installed engine,
 
 Validate format first; compare engine minimum using a SemVer parser; resolve source-implied and declared engine features; validate scene/clip versions; confirm supported codecs and budgets; compute required/optional platform capabilities; then derive effective settings and fallbacks.
 
-Unknown required feature means no activation. Unknown optional visual extension is not silently executed; v1's closed schema rejects unknown fields. A package using a new node kind must use the appropriate updated format/feature declaration, even if its metadata says it works on an old engine.
+Unknown required feature means no activation. Unknown optional visual extension is not silently executed; v1's closed schema rejects unknown fields. A package using a new node kind must use the appropriate updated format/feature declaration, even if its metadata says it works on an old engine. The first such extension is scene version `1.1` with the `event-horizon` node and engine feature `scene-event-horizon-v1` (SCN-012): the node implies the feature, the manifest must also declare it, and a host lacking either the feature or scene 1.1 reports `feature-unknown` / `scene-version-unsupported` instead of activating. See [scene schema](scene-schema.md#scene-11-extension-event-horizon-scn-012).
 
 ## Fallbacks
 

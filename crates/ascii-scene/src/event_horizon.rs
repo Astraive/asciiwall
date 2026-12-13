@@ -39,6 +39,8 @@ const EVENT_HORIZON_FIXED_BYTES: u64 = (RATE_TABLE_LEN * core::mem::size_of::<u3
     + core::mem::size_of::<u64>() * 2) as u64;
 /// Declared per-cell work for one colored or character refresh (two noise octaves, palette).
 const WORK_UNITS_PER_CELL: u64 = 12;
+/// Declared per-cell work for building the geometry record once during preparation.
+const PREPARE_WORK_UNITS_PER_CELL: u64 = 4;
 const EVENT_HORIZON_PARAMETER_SCHEMA_VERSION: u32 = 1;
 pub const EVENT_HORIZON_NODE_ID: &str = "builtin.event-horizon.default";
 
@@ -706,10 +708,12 @@ impl crate::generator::sealed::Sealed for EventHorizonGenerator<'_> {
         dimensions: SceneDimensions,
         simulation_steps: u64,
     ) -> Result<Option<u64>, Error> {
-        // Preparation plus the initial refresh, and one final refresh when steps are replayed.
-        let refreshes = 2 + u64::from(simulation_steps != 0);
+        // Geometry preparation, the initial refresh, and one final refresh when steps replay.
+        let cells = u64::try_from(dimensions.cell_count()).map_err(|_| Error::SizeOverflow)?;
+        let refreshes = 1 + u64::from(simulation_steps != 0);
         Self::per_refresh_work(dimensions)?
             .checked_mul(refreshes)
+            .and_then(|work| work.checked_add(cells.checked_mul(PREPARE_WORK_UNITS_PER_CELL)?))
             .map(Some)
             .ok_or(Error::SizeOverflow)
     }

@@ -755,6 +755,24 @@ A scene is a bounded graph of built-in operations, not a program with file/netwo
 }
 ```
 
+## Scene 1.1 extension: `event-horizon` (SCN-012)
+
+[`scene-1.1.json`](../../crates/ascii-package/schemas/scene-1.1.json) (`urn:asciiwall:schema:scene:1.1`) is scene 1.0 plus one reviewed extension branch, the `event-horizon` source node. Everything else is byte-for-byte the 1.0 contract; `crates/ascii-package/tests/scene_extensions.rs` fails if the two schemas drift. `validate_scene` selects the validator from `scene_version`: `1.0` keeps rejecting `event-horizon` as an unknown kind, `1.1` accepts it, and any other version is `UnsupportedSceneVersion`.
+
+| Parameter | Type | Bounds | Default preset |
+| --- | --- | --- | --- |
+| `speed` | number | 0..10 inner-disk turns per minute | 4 |
+| `inclination` | number | 1..30 degrees above the disk plane | 4 |
+| `roll` | number | -20..20 degrees in-frame tilt | -6 |
+| `horizon` | number | 0.05..0.4 shadow radius / shorter visual axis | 0.17 |
+| `disk_extent` | number | 1.5..12 outer disk radius in shadow radii | 6 |
+| `brightness` | number | 0.1..2 | 1 |
+| `stars` | number | 0..1 (1 = 3% of sky cells) | 0.35 |
+| `twinkle` | number | 0..1 | 0.5 |
+| `core_color`, `rim_color` | `#RRGGBBAA` | exactly eight hex digits | `#fff4e2ff`, `#e0782cff` |
+
+All ten parameters are required and no others are allowed. The node is a zero-input source with a character-frame output, consumes no capability feed and declares no signals. Its registry descriptor (`SCENE_EXTENSION_DESCRIPTORS`) names scene version `1.1` and the required engine feature `scene-event-horizon-v1`. `PackageFacts::from_manifest` adds that feature to the implied features, so a host without it reports `feature-unknown`, and `validate_scene_semantics` additionally rejects a manifest that does not list it in `engine.features_required` (`UndeclaredExtensionFeature`), so hosts that only compare declared features also fail closed. The node is motion-sensitive and is suppressed by reduced-motion policy like the other animated generators.
+
 ## Graph semantics
 
 All node IDs are unique. Every edge references existing nodes; the output references one existing node. Graphs must be acyclic after sorting and all nodes must contribute to the selected output, preventing hidden unreachable work. Resource allocation is computed before execution.
