@@ -5,6 +5,7 @@ mod compatibility;
 mod content_role;
 mod export;
 mod extract;
+mod install;
 mod manifest;
 mod manifest_semantics;
 mod scene_registry;
@@ -38,6 +39,12 @@ pub use export::{
 pub use extract::{
     CancelToken, ExtractError, ExtractErrorCode, ExtractLimits, ExtractOptions, SCENE_PATH,
     STREAM_BUFFER_BYTES, StagedFile, StagedPackage, extract_archive,
+};
+pub use install::{
+    CompatibilitySummary, FaultAction, ImportDisposition, ImportError, ImportErrorCode, ImportHook,
+    ImportOptions, ImportOutcome, ImportPhase, ImportReceipt, ImportTrust, LibraryRoot,
+    PackageMetadata, RECEIPT_FILE, ReceiptFile, RecoveryReport, display_safe, import_archive,
+    import_archive_detailed, preview_archive, recover_library, verify_installed,
 };
 pub use manifest::*;
 pub use scene_registry::{
