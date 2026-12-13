@@ -66,6 +66,7 @@ pub mod rules;
 pub mod scheduler;
 pub mod session;
 pub mod shutdown;
+pub mod signals;
 pub mod source_watch;
 pub mod startup;
 pub mod storage;
