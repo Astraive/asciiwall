@@ -377,26 +377,69 @@ fn wave_export_validates_tracks_and_identifies_descriptor_and_schema() {
     let parameters = SceneParameters::new(0x0155, 1.0, 0, 60, true).unwrap();
     let budget = SceneResourceBudget::default();
     let descriptor = &WAVE_FIELD_DESCRIPTOR;
-    assert_eq!((descriptor.id, descriptor.version, descriptor.parameter_schema_version),
-        ("builtin.wave-field", 2, 1));
+    assert_eq!(
+        (
+            descriptor.id,
+            descriptor.version,
+            descriptor.parameter_schema_version
+        ),
+        ("builtin.wave-field", 2, 1)
+    );
     assert!(descriptor.deterministic_export);
     assert!(descriptor.supported_signals.is_empty());
-    let schema: Vec<_> = descriptor.parameters.iter()
+    let schema: Vec<_> = descriptor
+        .parameters
+        .iter()
         .map(|p| (p.name, p.kind, p.minimum, p.maximum, p.default))
         .collect();
-    assert_eq!(schema, vec![
-        ("amplitude", ParameterKind::FiniteFloat, Some(0.0), Some(10.0), ParameterDefault::Float(0.5)),
-        ("frequency", ParameterKind::FiniteFloat, Some(0.0), Some(20.0), ParameterDefault::Float(2.0)),
-        ("speed", ParameterKind::FiniteFloat, Some(0.0), Some(10.0), ParameterDefault::Float(0.5)),
-        ("color", ParameterKind::ColorRgba, None, None, ParameterDefault::ColorRgba(0x66cc_ffff)),
-    ]);
+    assert_eq!(
+        schema,
+        vec![
+            (
+                "amplitude",
+                ParameterKind::FiniteFloat,
+                Some(0.0),
+                Some(10.0),
+                ParameterDefault::Float(0.5)
+            ),
+            (
+                "frequency",
+                ParameterKind::FiniteFloat,
+                Some(0.0),
+                Some(20.0),
+                ParameterDefault::Float(2.0)
+            ),
+            (
+                "speed",
+                ParameterKind::FiniteFloat,
+                Some(0.0),
+                Some(10.0),
+                ParameterDefault::Float(0.5)
+            ),
+            (
+                "color",
+                ParameterKind::ColorRgba,
+                None,
+                None,
+                ParameterDefault::ColorRgba(0x66cc_ffff)
+            ),
+        ]
+    );
 
-    for track in [ExportSignalTrack::IdleFallback, ExportSignalTrack::Recorded(&[])] {
-        let export = ExportContext::new(parameters, 123, [7; 32], *glyphs.fingerprint(), track)
+    for track in [
+        ExportSignalTrack::IdleFallback,
+        ExportSignalTrack::Recorded(&[]),
+    ] {
+        let export =
+            ExportContext::new(parameters, 123, [7; 32], *glyphs.fingerprint(), track).unwrap();
+        let frame = export
+            .execute_frame_with(
+                dimensions,
+                60,
+                &budget,
+                WaveFieldGenerator::new(&glyphs, WaveFieldConfig::calm()),
+            )
             .unwrap();
-        let frame = export.execute_frame_with(
-            dimensions, 60, &budget, WaveFieldGenerator::new(&glyphs, WaveFieldConfig::calm()),
-        ).unwrap();
         assert_eq!(frame.generator_descriptor().id, descriptor.id);
         assert_eq!(frame.generator_descriptor().version, descriptor.version);
         assert_eq!(frame.generator_descriptor().parameter_schema_version, 1);
@@ -406,19 +449,33 @@ fn wave_export_validates_tracks_and_identifies_descriptor_and_schema() {
     }
     for kind in [
         RecordedEventKind::PointerPosition(NormalizedPoint::new(1, 2)),
-        RecordedEventKind::PointerButton { button: 1, pressed: true },
-        RecordedEventKind::PointerButton { button: 1, pressed: false },
+        RecordedEventKind::PointerButton {
+            button: 1,
+            pressed: true,
+        },
+        RecordedEventKind::PointerButton {
+            button: 1,
+            pressed: false,
+        },
     ] {
         // Events beyond the requested frame must not evade track validation.
         for step in [0, 61] {
             let events = [RecordedEvent::new(step, kind)];
             let export = ExportContext::new(
-                parameters, 0, [0; 32], *glyphs.fingerprint(), ExportSignalTrack::Recorded(&events),
-            ).unwrap();
+                parameters,
+                0,
+                [0; 32],
+                *glyphs.fingerprint(),
+                ExportSignalTrack::Recorded(&events),
+            )
+            .unwrap();
             let before = budget.reserved_bytes();
             assert!(matches!(
                 export.execute_frame_with(
-                    dimensions, 60, &budget, WaveFieldGenerator::new(&glyphs, WaveFieldConfig::calm()),
+                    dimensions,
+                    60,
+                    &budget,
+                    WaveFieldGenerator::new(&glyphs, WaveFieldConfig::calm()),
                 ),
                 Err(Error::Malformed(MalformedReason::InvalidConfiguration))
             ));
@@ -439,12 +496,19 @@ fn colored_wave_frames_match_character_output_and_offline_replay() {
         for color in [0x12a4_e3ff, 0x12a4_e3b7, 0x12a4_e300] {
             let config = WaveFieldConfig::new(10.0, 1.0, speed, color).unwrap();
             let mut live = SceneRuntime::try_new(
-                parameters, dimensions, WaveFieldGenerator::new(&glyphs, config),
+                parameters,
+                dimensions,
+                WaveFieldGenerator::new(&glyphs, config),
                 &SceneResourceBudget::default(),
-            ).unwrap();
+            )
+            .unwrap();
             let initial = live.frame().to_vec();
             for _ in 0..60 {
-                live.advance(Duration::from_nanos(16_666_667), &ApprovedSnapshots::empty()).unwrap();
+                live.advance(
+                    Duration::from_nanos(16_666_667),
+                    &ApprovedSnapshots::empty(),
+                )
+                .unwrap();
             }
             if speed == 0.0 || !background_motion {
                 assert_eq!(live.frame(), initial);
@@ -453,28 +517,64 @@ fn colored_wave_frames_match_character_output_and_offline_replay() {
             }
             let metadata = FrameMetadata::new(table_id, 60, 42, 1_000_000, 16_667);
             let frame = live.render_ascii_frame(metadata, &budget, &token).unwrap();
-            validate_frame(&frame, table_id, glyphs.glyphs().len() as u32, &budget, &token).unwrap();
+            validate_frame(
+                &frame,
+                table_id,
+                glyphs.glyphs().len() as u32,
+                &budget,
+                &token,
+            )
+            .unwrap();
             assert_eq!(frame.size(), dimensions.grid_size());
             assert_eq!(frame.metadata(), metadata);
             assert_eq!(frame.cells().len(), live.frame().len());
             for (cell, &character) in frame.cells().iter().zip(live.frame()) {
                 assert_eq!(cell.fg_srgba8(), color.to_be_bytes());
                 assert_eq!(cell.bg_srgba8(), [0; 4]);
-                let index = glyphs.glyphs().iter().position(|glyph| glyph.character() == character).unwrap();
+                let index = glyphs
+                    .glyphs()
+                    .iter()
+                    .position(|glyph| glyph.character() == character)
+                    .unwrap();
                 assert_eq!(cell.glyph() as usize, index);
             }
             let export = ExportContext::new(
-                parameters, 123, [7; 32], *glyphs.fingerprint(), ExportSignalTrack::IdleFallback,
-            ).unwrap();
-            let offline = export.execute_frame_with(
-                dimensions, 60, &SceneResourceBudget::default(), WaveFieldGenerator::new(&glyphs, config),
-            ).unwrap();
+                parameters,
+                123,
+                [7; 32],
+                *glyphs.fingerprint(),
+                ExportSignalTrack::IdleFallback,
+            )
+            .unwrap();
+            let offline = export
+                .execute_frame_with(
+                    dimensions,
+                    60,
+                    &SceneResourceBudget::default(),
+                    WaveFieldGenerator::new(&glyphs, config),
+                )
+                .unwrap();
             assert_eq!(offline.cells(), live.frame());
-            assert_eq!(offline.render_ascii_frame(metadata, &budget, &token).unwrap(), frame);
-            let repeated = export.execute_frame_with(
-                dimensions, 60, &SceneResourceBudget::default(), WaveFieldGenerator::new(&glyphs, config),
-            ).unwrap();
-            assert_eq!(repeated.render_ascii_frame(metadata, &budget, &token).unwrap(), frame);
+            assert_eq!(
+                offline
+                    .render_ascii_frame(metadata, &budget, &token)
+                    .unwrap(),
+                frame
+            );
+            let repeated = export
+                .execute_frame_with(
+                    dimensions,
+                    60,
+                    &SceneResourceBudget::default(),
+                    WaveFieldGenerator::new(&glyphs, config),
+                )
+                .unwrap();
+            assert_eq!(
+                repeated
+                    .render_ascii_frame(metadata, &budget, &token)
+                    .unwrap(),
+                frame
+            );
         }
     }
     let config = WaveFieldConfig::new(0.0, 1.0, 0.0, 0x12a4_e3b7).unwrap();
@@ -492,8 +592,12 @@ fn colored_wave_frames_enforce_identity_limits_and_cancellation() {
     let parameters = SceneParameters::new(1, 1.0, 0, 60, true).unwrap();
     let config = WaveFieldConfig::calm();
     let live = SceneRuntime::try_new(
-        parameters, dimensions, WaveFieldGenerator::new(&glyphs, config), &SceneResourceBudget::default(),
-    ).unwrap();
+        parameters,
+        dimensions,
+        WaveFieldGenerator::new(&glyphs, config),
+        &SceneResourceBudget::default(),
+    )
+    .unwrap();
     let table_id = GlyphTableId::new(*glyphs.fingerprint());
     let other_id = GlyphTableId::new([0; 32]);
     let metadata = FrameMetadata::new(table_id, 0, 1, 0, 16_667);
@@ -503,18 +607,42 @@ fn colored_wave_frames_enforce_identity_limits_and_cancellation() {
     let work = cells * (glyphs.glyphs().len() as u64 + 2);
     let budget = Budget::new(bytes, 0, work);
     let token = CancellationToken::new();
-    let export = |identity| ExportContext::new(
-        parameters, 0, [0; 32], identity, ExportSignalTrack::IdleFallback,
-    ).unwrap().execute_frame_with(
-        dimensions, 0, &SceneResourceBudget::default(), WaveFieldGenerator::new(&glyphs, config),
-    ).unwrap();
+    let export = |identity| {
+        ExportContext::new(
+            parameters,
+            0,
+            [0; 32],
+            identity,
+            ExportSignalTrack::IdleFallback,
+        )
+        .unwrap()
+        .execute_frame_with(
+            dimensions,
+            0,
+            &SceneResourceBudget::default(),
+            WaveFieldGenerator::new(&glyphs, config),
+        )
+        .unwrap()
+    };
     let offline = export(*glyphs.fingerprint());
     let wrong_export = export(*other_id.as_bytes());
     let mismatch = Error::Malformed(MalformedReason::GlyphTableMismatch);
-    assert_eq!(live.render_ascii_frame(wrong_metadata, &budget, &token), Err(mismatch));
-    assert_eq!(offline.render_ascii_frame(wrong_metadata, &budget, &token), Err(mismatch));
-    assert_eq!(wrong_export.render_ascii_frame(metadata, &budget, &token), Err(mismatch));
-    assert_eq!(wrong_export.render_ascii_frame(wrong_metadata, &budget, &token), Err(mismatch));
+    assert_eq!(
+        live.render_ascii_frame(wrong_metadata, &budget, &token),
+        Err(mismatch)
+    );
+    assert_eq!(
+        offline.render_ascii_frame(wrong_metadata, &budget, &token),
+        Err(mismatch)
+    );
+    assert_eq!(
+        wrong_export.render_ascii_frame(metadata, &budget, &token),
+        Err(mismatch)
+    );
+    assert_eq!(
+        wrong_export.render_ascii_frame(wrong_metadata, &budget, &token),
+        Err(mismatch)
+    );
     for result in [
         live.render_ascii_frame(metadata, &Budget::new(bytes - 1, 0, work), &token),
         offline.render_ascii_frame(metadata, &Budget::new(bytes - 1, 0, work), &token),
@@ -528,10 +656,18 @@ fn colored_wave_frames_enforce_identity_limits_and_cancellation() {
         assert_eq!(result, Err(Error::BudgetExceeded(BudgetKind::WorkUnits)));
     }
     live.render_ascii_frame(metadata, &budget, &token).unwrap();
-    offline.render_ascii_frame(metadata, &budget, &token).unwrap();
+    offline
+        .render_ascii_frame(metadata, &budget, &token)
+        .unwrap();
     token.cancel();
-    assert_eq!(live.render_ascii_frame(metadata, &budget, &token), Err(Error::Cancelled));
-    assert_eq!(offline.render_ascii_frame(metadata, &budget, &token), Err(Error::Cancelled));
+    assert_eq!(
+        live.render_ascii_frame(metadata, &budget, &token),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(
+        offline.render_ascii_frame(metadata, &budget, &token),
+        Err(Error::Cancelled)
+    );
 }
 
 #[test]

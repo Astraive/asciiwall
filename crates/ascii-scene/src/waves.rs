@@ -257,8 +257,8 @@ impl<'a> WaveFieldGenerator<'a> {
         let phase = (horizontal + vertical + u64::from(self.phase_q16)) as u16;
         let wave = i64::from(sine_q15(phase));
         let scale = 32_767_i64 * 10 * Q16 as i64;
-        let coverage = (scale + wave * i64::from(self.config.amplitude_q16)) as f64
-            / (2 * scale) as f64;
+        let coverage =
+            (scale + wave * i64::from(self.config.amplitude_q16)) as f64 / (2 * scale) as f64;
         match_coverage(self.glyph_table, coverage)
     }
 
@@ -273,19 +273,22 @@ impl<'a> WaveFieldGenerator<'a> {
             return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
         }
         let grid = validate_grid_budget(dimensions.grid_size(), budget, cancellation)?;
-        let glyph_count = u32::try_from(self.glyph_table.glyphs().len())
-            .map_err(|_| Error::SizeOverflow)?;
+        let glyph_count =
+            u32::try_from(self.glyph_table.glyphs().len()).map_err(|_| Error::SizeOverflow)?;
         if glyph_count == 0 {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
-        let work = grid.work_units()
+        let work = grid
+            .work_units()
             .checked_mul(u64::from(glyph_count) + 2)
             .ok_or(Error::SizeOverflow)?;
         if work > budget.max_work_units() {
             return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
         }
         let mut cells = Vec::new();
-        cells.try_reserve_exact(grid.cell_count_usize()).map_err(|_| Error::AllocationFailed)?;
+        cells
+            .try_reserve_exact(grid.cell_count_usize())
+            .map_err(|_| Error::AllocationFailed)?;
         let color = self.config.color_rgba.to_be_bytes();
         let columns = u64::from(dimensions.columns());
         let rows = u64::from(dimensions.rows());
@@ -298,7 +301,14 @@ impl<'a> WaveFieldGenerator<'a> {
                 cells.push(AsciiCell::new(glyph, color, [0; 4]));
             }
         }
-        AsciiFrame::try_new(dimensions.grid_size(), metadata, cells, glyph_count, budget, cancellation)
+        AsciiFrame::try_new(
+            dimensions.grid_size(),
+            metadata,
+            cells,
+            glyph_count,
+            budget,
+            cancellation,
+        )
     }
 }
 
@@ -309,8 +319,8 @@ impl crate::generator::sealed::Sealed for WaveFieldGenerator<'_> {
         simulation_steps: u64,
     ) -> Result<Option<u64>, Error> {
         let cells = u64::try_from(dimensions.cell_count()).map_err(|_| Error::SizeOverflow)?;
-        let glyphs = u64::try_from(self.glyph_table.glyphs().len())
-            .map_err(|_| Error::SizeOverflow)?;
+        let glyphs =
+            u64::try_from(self.glyph_table.glyphs().len()).map_err(|_| Error::SizeOverflow)?;
         cells
             .checked_mul(glyphs)
             .and_then(|work| work.checked_mul(1 + u64::from(simulation_steps != 0)))
@@ -405,7 +415,8 @@ impl SceneGenerator for WaveFieldGenerator<'_> {
         let rows = u64::from(dimensions.rows());
         for row in 0..dimensions.rows() {
             for column in 0..dimensions.columns() {
-                let index = self.glyph_index(column, row, columns, rows)
+                let index = self
+                    .glyph_index(column, row, columns, rows)
                     .expect("validated wave coverage and glyph table");
                 let cell_index = row as usize * columns as usize + column as usize;
                 output[cell_index] = glyphs[index as usize].character();
