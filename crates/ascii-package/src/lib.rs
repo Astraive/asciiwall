@@ -1,6 +1,7 @@
 //! Shared draft v1 package contracts. Structural validation is deliberately
 //! separate from archive, graph, compatibility, and capability semantics.
 mod archive;
+mod export;
 mod manifest;
 mod manifest_semantics;
 mod scene_registry;
@@ -14,6 +15,11 @@ pub use archive::{
     MANIFEST_PATH, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES, MAX_ASSET_BYTES, MAX_EXPANDED_BYTES,
     MAX_FONT_BYTES, MAX_PATH_CHARS, MAX_PATH_COMPONENTS, MAX_PREVIEW_BYTES, PathError,
     inspect_archive, validate_portable_path,
+};
+pub use export::{
+    BakedAlternative, BakedKind, BlockCode, EditabilityLoss, ExportBlock, ExportPlan,
+    ExportPurpose, MetadataPreview, PackOptions, PackageSource, PlannedFile, Redistribution,
+    RepairAction, Review, Role, SourceFile, SourceMode, plan_export,
 };
 pub use manifest::*;
 pub use scene_registry::{
