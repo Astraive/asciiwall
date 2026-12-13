@@ -22,7 +22,7 @@ impl CharCell {
         bg: [0; 4],
     };
 
-    const fn is_blank(self) -> bool {
+    pub(crate) const fn is_blank(self) -> bool {
         (self.ch == ' ' && self.bg[3] == 0) || (self.fg[3] == 0 && self.bg[3] == 0)
     }
 }
@@ -70,6 +70,10 @@ impl CharFrame {
     #[must_use]
     pub fn cells(&self) -> &[CharCell] {
         &self.cells
+    }
+
+    pub(crate) fn cells_mut(&mut self) -> &mut [CharCell] {
+        &mut self.cells
     }
 
     /// Stable FNV-1a hash of the grid and every cell, for determinism comparisons.
@@ -188,10 +192,13 @@ pub(crate) fn op_for(node: &SceneNode) -> Result<NodeOp, Error> {
                 path: params.path.clone(),
             }
         }
-        SceneNode::GlyphColor { params, .. } => NodeOp::GlyphColor {
-            color: parse_color(&params.color)?,
-            strength_q8: q8(params.strength)?,
-        },
+        SceneNode::GlyphColor { params, .. } => {
+            let config = crate::effects::GlyphColorConfig::parse(&params.color, params.strength)?;
+            NodeOp::GlyphColor {
+                color: config.color(),
+                strength_q8: config.strength_q8(),
+            }
+        }
         SceneNode::PointerForce { .. }
         | SceneNode::ClickRipple { .. }
         | SceneNode::WindowAvoid { .. } => NodeOp::Reaction {
@@ -247,16 +254,6 @@ fn lerp_color(from: [u8; 4], to: [u8; 4], weight_q8: u16) -> [u8; 4] {
         lerp(from[2], to[2], weight_q8),
         lerp(from[3], to[3], weight_q8),
     ]
-}
-
-pub(crate) fn glyph_color(input: &CharFrame, color: [u8; 4], strength_q8: u16) -> CharFrame {
-    let mut out = input.clone();
-    for cell in &mut out.cells {
-        if !cell.is_blank() {
-            cell.fg = lerp_color(cell.fg, color, strength_q8);
-        }
-    }
-    out
 }
 
 /// Blends `input` over the decayed `history`; the result becomes the next history.

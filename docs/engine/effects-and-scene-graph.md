@@ -20,6 +20,17 @@ A package contains data selecting built-in node kinds and validated parameters. 
 
 Do not claim equivalent results when the same visual label operates in different spaces. A pixel-space ripple on baked video is not a character-grid ripple.
 
+### glyph-color contract (FX-002)
+
+`glyph-color` is a unary character-space operator (slot 0 only) implemented in `crates/ascii-scene/src/effects/glyph_color.rs` and shared by wallpaper, preview and deterministic bake. It is a character tint, not a post-raster color filter.
+
+- Config: `color` is required `#RRGGBBAA`; `strength` is a required finite number in `0..=1`. Anything else is rejected before any allocation.
+- Blend rule: for each non-blank cell, foreground RGB moves toward the tint RGB by weight `w = strength * tint_alpha` in Q8 (`out = (in*(256-w) + tint*w + 128) >> 8`). Glyph identity, foreground alpha, backgrounds and blank cells are preserved; grid size and timing are unchanged.
+- Identity: strength 0 or a fully transparent tint returns the input unchanged. The operator keeps no history and uses no offscreen target; its only logical allocation is the output frame (12 bytes per cell, 0 when identity).
+- Presets: `neutral` (`#ffffffff`, 0), `soft-tint` (`#66ccffff`, 0.25), `full-tint` (`#66ccffff`, 1). Descriptors and tooltips are exposed as `GLYPH_COLOR_DESCRIPTOR` / `GLYPH_COLOR_PRESETS`; CFG owns persistence and UI binding.
+- Reduced motion does not affect this operator (it is stateless and time-independent); saved seed/palette are never altered.
+- No p95 timing or GPU-tolerance claims are made; the output is a pure CPU function and fixtures compare exact cell hashes.
+
 ## Ordering and state
 
 Graph order is explicit, stable, and included in cache keys. A temporal effect owns history tagged by source generation, grid size, font table, and timeline epoch. Any incompatible change resets or migrates that history deliberately. Trail buffers must decay while active and be cleared on privacy/session boundaries.
