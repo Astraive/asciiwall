@@ -1,16 +1,26 @@
 use std::time::Duration;
 
-use ascii_core::{Error, MalformedReason};
+use ascii_core::{AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, MalformedReason};
 
+use crate::clock_typography::ClockTypographyGenerator;
+use crate::cube_wireframe::CubeWireframeGenerator;
 use crate::descriptor::{GENERATOR_DESCRIPTOR, GeneratorDescriptor, ResourceEstimate};
 use crate::determinism::{MAX_NODE_ID_BYTES, RandomStream};
+use crate::event_horizon::EventHorizonGenerator;
+use crate::fire::FireGenerator;
+use crate::matrix_rain::MatrixRainGenerator;
+use crate::noise_field::NoiseFieldGenerator;
 use crate::params::{
     MAX_ACCELERATION_Q16, MAX_PARTICLE_LIFETIME_TICKS as MAX_LIFETIME_TICKS, MAX_PARTICLES,
     MAX_VELOCITY_Q16, SceneDimensions, SceneParameters,
 };
+use crate::particle_garden::{ParticleGardenGenerator, ParticleView};
 use crate::resource::{GeneratorPreparationPermit, ResourceReservation, SceneResourceBudget};
 use crate::simulation::{AdvanceReport, FixedStepContext, FixedStepSimulation, SimulationLimits};
-use crate::snapshots::ApprovedSnapshots;
+use crate::snapshots::{ApprovedSnapshots, MAX_APPROVED_BUTTON_EVENTS, NormalizedButtonEvent};
+use crate::solid::SolidGenerator;
+use crate::starfield::StarfieldGenerator;
+use crate::waves::WaveFieldGenerator;
 
 const Q16_ONE: i32 = 1 << 16;
 const INITIAL_MAX_SPEED_Q16: i32 = 4 * Q16_ONE;
@@ -19,8 +29,19 @@ const MIN_LIFETIME_TICKS: u32 = 120;
 
 pub const STARFIELD_NODE_ID: &str = "builtin.particle-field.default";
 
-mod sealed {
-    pub trait Sealed {}
+pub(crate) mod sealed {
+    use super::{Error, SceneDimensions};
+
+    pub trait Sealed {
+        /// Exact generator-specific export work, or None to use the conservative advance bound.
+        fn additional_export_work_units(
+            &self,
+            _dimensions: SceneDimensions,
+            _simulation_steps: u64,
+        ) -> Result<Option<u64>, Error> {
+            Ok(None)
+        }
+    }
 }
 /// Sealed first-party execution contract driven by the bounded `SceneRuntime`.
 #[allow(private_bounds)]
@@ -29,6 +50,24 @@ pub trait SceneGenerator: sealed::Sealed {
     fn node_id(&self) -> &str;
     /// Returns checked logical scratch storage without allocating.
     fn scratch_bytes(&self, parameters: &SceneParameters) -> Result<u64, Error>;
+    /// Returns checked logical scratch storage for the selected grid without allocating.
+    fn scratch_bytes_for_dimensions(
+        &self,
+        parameters: &SceneParameters,
+        dimensions: SceneDimensions,
+    ) -> Result<u64, Error> {
+        let _ = dimensions;
+        self.scratch_bytes(parameters)
+    }
+    /// Returns checked bounded work beyond the shared frame/particle estimate.
+    fn additional_work_units_per_advance(
+        &self,
+        _dimensions: SceneDimensions,
+        _parameters: &SceneParameters,
+        _max_catch_up_steps: u8,
+    ) -> Result<u64, Error> {
+        Ok(0)
+    }
     /// Prepares bounded buffers; the runtime-only permit proves resources were reserved first.
     fn prepare(
         &mut self,
@@ -44,6 +83,15 @@ pub trait SceneGenerator: sealed::Sealed {
         parameters: &SceneParameters,
         snapshots: &ApprovedSnapshots<'_>,
     );
+    /// Reports and clears whether `step` changed what `render` would draw. Generators that cannot
+    /// tell conservatively report true, which refreshes the output after every simulation step.
+    fn take_output_dirty(&mut self) -> bool {
+        true
+    }
+    /// Returns true when this generator has no evolving state at its current configuration.
+    fn is_static(&self) -> bool {
+        false
+    }
     /// Writes into caller-owned output storage without allocating.
     fn render(&self, dimensions: SceneDimensions, output: &mut [char]);
 }
@@ -268,11 +316,17 @@ impl<G: SceneGenerator> SceneRuntime<G> {
         if generator.node_id().is_empty() || generator.node_id().len() > MAX_NODE_ID_BYTES {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
-        let scratch_bytes = generator.scratch_bytes(&parameters)?;
-        let resource_estimate = parameters.estimate_resources(
+        let scratch_bytes = generator.scratch_bytes_for_dimensions(&parameters, dimensions)?;
+        let additional_work_units = generator.additional_work_units_per_advance(
+            dimensions,
+            &parameters,
+            limits.max_catch_up_steps(),
+        )?;
+        let resource_estimate = parameters.estimate_resources_with_additional_work(
             dimensions,
             scratch_bytes,
             limits.max_catch_up_steps(),
+            additional_work_units,
         )?;
         let reservation = budget.reserve(resource_estimate.total_bytes())?;
 
@@ -304,39 +358,52 @@ impl<G: SceneGenerator> SceneRuntime<G> {
         elapsed: Duration,
         snapshots: &ApprovedSnapshots<'_>,
     ) -> Result<AdvanceReport, Error> {
-        let report = self.simulation.advance(elapsed, self.parameters)?;
-        for context in self
-            .simulation
-            .contexts(report, self.parameters.simulation_hz())
-        {
-            self.generator
-                .step(context, self.dimensions, &self.parameters, snapshots);
+        let report = if self.generator.is_static() {
+            self.simulation.freeze()
+        } else {
+            self.simulation.advance(elapsed, self.parameters)?
+        };
+        if !self.generator.is_static() {
+            for context in self
+                .simulation
+                .contexts(report, self.parameters.simulation_hz())
+            {
+                self.generator
+                    .step(context, self.dimensions, &self.parameters, snapshots);
+            }
         }
-        let output_refreshed = report.simulation_steps() > 0;
+        let output_refreshed = report.simulation_steps() > 0
+            && !self.generator.is_static()
+            && self.generator.take_output_dirty();
         if output_refreshed {
             self.generator.render(self.dimensions, &mut self.frame);
         }
         Ok(report.with_output_refreshed(output_refreshed))
     }
 
-    pub(crate) fn advance_exact_steps_with<'snapshot, F>(
+    pub(crate) fn advance_exact_steps_with<F>(
         &mut self,
         requested_steps: u64,
         mut snapshots_for_step: F,
     ) -> Result<(), Error>
     where
-        F: FnMut(u64) -> ApprovedSnapshots<'snapshot>,
+        F: for<'snapshot> FnMut(
+            u64,
+            &'snapshot mut [NormalizedButtonEvent],
+        ) -> ApprovedSnapshots<'snapshot>,
     {
-        let simulation_steps = if self.parameters.is_static() {
+        let simulation_steps = if self.parameters.is_static() || self.generator.is_static() {
             0
         } else {
             requested_steps
         };
+        let mut button_events =
+            [NormalizedButtonEvent::new(0, false); MAX_APPROVED_BUTTON_EVENTS + 1];
         for context in self
             .simulation
             .advance_exact_steps(simulation_steps, self.parameters.simulation_hz())?
         {
-            let snapshots = snapshots_for_step(context.step_index());
+            let snapshots = snapshots_for_step(context.step_index(), &mut button_events);
             self.generator
                 .step(context, self.dimensions, &self.parameters, &snapshots);
         }
@@ -384,6 +451,217 @@ impl<G: SceneGenerator> SceneRuntime<G> {
     #[must_use]
     pub fn frame_storage_capacity(&self) -> usize {
         self.frame.capacity()
+    }
+}
+
+impl SceneRuntime<MatrixRainGenerator<'_>> {
+    /// Snapshots the current Matrix Rain state as a renderer-ready frame.
+    ///
+    /// The caller supplies frame timing and generation in `metadata`, whose glyph-table identity
+    /// must match the generator's immutable table. The output uses configured sRGBA8 foreground
+    /// on trail cells and a transparent background. The caller's `budget` bounds this owned
+    /// snapshot independently of the reusable character frame; the simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<NoiseFieldGenerator<'_>> {
+    /// Snapshots the current field with its configured sRGBA foreground and transparent background.
+    ///
+    /// The metadata must name the immutable glyph table. The caller's budget bounds the owned
+    /// snapshot independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<FireGenerator<'_>> {
+    /// Snapshots the current heat field: heat-ramped sRGBA foreground on a transparent
+    /// background. Metadata must identify the immutable glyph table; the simulation is not
+    /// advanced and the caller's budget bounds the owned frame.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+
+    /// Current heat field, every value within `0..=FIRE_HEAT_MAX`.
+    #[must_use]
+    pub fn heat(&self) -> &[u16] {
+        self.generator.heat()
+    }
+
+    /// Actual logical bytes held by the heat and random-stream buffers.
+    #[must_use]
+    pub fn state_bytes(&self) -> u64 {
+        self.generator.state_bytes()
+    }
+}
+
+impl SceneRuntime<ClockTypographyGenerator<'_>> {
+    /// Snapshots the current text or clock with its configured sRGBA foreground and a
+    /// transparent background. Metadata must name the immutable glyph table; the simulation is
+    /// not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<SolidGenerator<'_>> {
+    /// Snapshots the solid fill: the table's blank glyph with the configured sRGBA8 color as both
+    /// foreground and background, alpha preserved. The simulation is not advanced.
+    ///
+    /// Metadata must identify the immutable glyph table; the caller's budget bounds this owned
+    /// frame independently of the reusable character grid.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<WaveFieldGenerator<'_>> {
+    /// Snapshots the current measured-coverage field with its configured sRGBA foreground.
+    ///
+    /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
+    /// frame independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<CubeWireframeGenerator<'_>> {
+    /// Snapshots the current wireframe with the configured sRGBA foreground on wire cells.
+    ///
+    /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
+    /// frame independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<EventHorizonGenerator<'_>> {
+    /// Snapshots the current scene with per-cell palette colors on an opaque black background.
+    ///
+    /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
+    /// frame independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<ParticleGardenGenerator<'_>> {
+    /// Live particles, never above `pool_capacity`.
+    #[must_use]
+    pub fn live_count(&self) -> u32 {
+        self.generator.live_count()
+    }
+
+    /// Effective pool after the artist cap, scene cap and steady-state bound.
+    #[must_use]
+    pub const fn pool_capacity(&self) -> u32 {
+        self.generator.pool_capacity()
+    }
+
+    /// Spawns dropped because the pool was full since activation.
+    #[must_use]
+    pub const fn dropped_spawns(&self) -> u64 {
+        self.generator.dropped_spawns()
+    }
+
+    /// Strongest remaining obstacle constraint (0 once withdrawn geometry has faded).
+    #[must_use]
+    pub fn obstacle_strength_max(&self) -> u16 {
+        self.generator.obstacle_strength_max()
+    }
+
+    pub fn particles(&self) -> impl Iterator<Item = ParticleView> + '_ {
+        self.generator.particles()
+    }
+
+    /// Snapshots the current garden as a renderer-ready frame without advancing simulation.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<StarfieldGenerator<'_>> {
+    /// Returns the artist's requested star count before applying the scene cap.
+    #[must_use]
+    pub const fn requested_count(&self) -> u32 {
+        self.generator.requested_count()
+    }
+
+    /// Returns the prepared particle count after applying the scene cap.
+    #[must_use]
+    pub const fn effective_count(&self) -> u32 {
+        self.generator.effective_count()
+    }
+
+    /// Snapshots the current starfield as a renderer-ready frame without advancing simulation.
+    ///
+    /// The metadata's glyph-table identity must match the immutable table. Projected stars use
+    /// the configured sRGBA8 foreground, with transparent background and unoccupied cells.
+    /// The caller's `budget` bounds the owned frame independently of the reusable character grid.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
     }
 }
 

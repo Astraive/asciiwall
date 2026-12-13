@@ -4,14 +4,47 @@
 //! system queries. Host adapters provide already-normalized snapshots after capability filtering.
 #![forbid(unsafe_code)]
 
+mod activation;
+mod calibration;
+mod clock_typography;
+mod cube_wireframe;
 mod descriptor;
 mod determinism;
+mod event_horizon;
+mod executor;
 mod export;
+mod fire;
 mod generator;
+mod graph;
+mod matrix_rain;
+mod nodes;
+mod noise_field;
 mod params;
+mod particle_garden;
 mod resource;
 mod simulation;
 mod snapshots;
+mod solid;
+mod starfield;
+mod waves;
+
+pub use activation::{
+    ActivatedNode, ActivationError, ProceduralNodeConfig, activate_from_scene,
+    activate_procedural_node,
+};
+pub use calibration::{CalibrationDiagnostics, render_calibration};
+
+pub use clock_typography::{
+    CLOCK_TYPOGRAPHY_DESCRIPTOR, CLOCK_TYPOGRAPHY_MAX_SCALE, CLOCK_TYPOGRAPHY_MAX_TEXT_SCALARS,
+    CLOCK_TYPOGRAPHY_MAX_TIMESTAMP_MS, CLOCK_TYPOGRAPHY_NODE_ID, CLOCK_TYPOGRAPHY_PRESETS,
+    CLOCK_TYPOGRAPHY_UTC_OFFSET_MINUTES, ClockAlignment, ClockFormat, ClockLocale,
+    ClockTypographyConfig, ClockTypographyGenerator, ClockTypographyPresetDescriptor,
+};
+
+pub use cube_wireframe::{
+    CUBE_WIREFRAME_DESCRIPTOR, CUBE_WIREFRAME_NODE_ID, CUBE_WIREFRAME_PRESETS, CubeWireframeConfig,
+    CubeWireframeControls, CubeWireframeGenerator, CubeWireframePresetDescriptor,
+};
 
 pub use descriptor::{
     GENERATOR_DESCRIPTOR, GeneratorDescriptor, GeneratorLimits, MotionPolicy, ParameterDefault,
@@ -22,20 +55,63 @@ pub use determinism::{
     MAX_NODE_ID_BYTES, PRNG_ALGORITHM, RandomStream, SEED_DERIVATION, derive_effect_seed,
     derive_node_seed,
 };
+pub use event_horizon::{
+    EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,
+    EVENT_HORIZON_PRESETS, EventHorizonConfig, EventHorizonGenerator, EventHorizonPresetDescriptor,
+};
+pub use executor::{
+    ExecutionContext, FrameSourceProvider, NoSources, SceneExecutor, SourceRequest,
+};
 pub use export::{
     ExportContext, ExportSignalTrack, ExportedFrame, MAX_RECORDED_EVENTS, RecordedEvent,
     RecordedEventKind,
 };
+pub use fire::{
+    FIRE_ALGORITHM, FIRE_COOLING_STEP_MAX, FIRE_DESCRIPTOR, FIRE_FUEL_ZERO_DECAY,
+    FIRE_FUEL_ZERO_QUIET_STEPS, FIRE_HEAT_MAX, FIRE_NODE_ID, FIRE_PRESETS, FIRE_STILL_SETTLE_STEPS,
+    FIRE_VISIBLE_HEAT, FireConfig, FireGenerator, FirePresetDescriptor,
+};
 pub use generator::{ParticleFieldGenerator, STARFIELD_NODE_ID, SceneGenerator, SceneRuntime};
+pub use graph::{
+    CacheContext, CompileDiagnostic, CompiledNode, CostEstimate, FitFailure, SceneDocument,
+    SceneProgram, compile_scene, compile_scene_diagnosed, compile_scene_with_registry,
+};
+pub use matrix_rain::{
+    MATRIX_RAIN_DESCRIPTOR, MATRIX_RAIN_PRESETS, MatrixRainConfig, MatrixRainGenerator,
+    MatrixRainPresetDescriptor,
+};
+pub use nodes::{CharCell, CharFrame, NodeOp};
+pub use noise_field::{
+    NOISE_ALGORITHM, NOISE_FIELD_DESCRIPTOR, NOISE_FIELD_NODE_ID, NOISE_FIELD_PRESETS,
+    NoiseFieldConfig, NoiseFieldGenerator, NoiseFieldPresetDescriptor, TerrainControls,
+};
 pub use params::{
     MAX_CATCH_UP_STEPS, MAX_GRID_CELLS, MAX_GRID_DIMENSION, MAX_PARTICLES,
     MAX_RUNTIME_RESOURCE_BYTES, MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters,
 };
+pub use particle_garden::{
+    MAX_COLLISION_ITERATIONS, MAX_OBSTACLE_RECTANGLES, OBSTACLE_FIELD_COLUMNS, OBSTACLE_FIELD_ROWS,
+    PARTICLE_GARDEN_DESCRIPTOR, PARTICLE_GARDEN_NODE_ID, PARTICLE_GARDEN_PRESETS,
+    ParticleGardenConfig, ParticleGardenControls, ParticleGardenGenerator,
+    ParticleGardenPresetDescriptor, ParticleView,
+};
 pub use resource::{GeneratorPreparationPermit, SceneResourceBudget};
 pub use simulation::{AdvanceReport, FixedStepContext, SimulationLimits};
 pub use snapshots::{
-    ApprovedSnapshots, BatterySnapshot, NormalizedButtonEvent, NormalizedPoint, NormalizedRect,
-    SignalKind, SnapshotCandidates, SnapshotCapabilities,
+    ApprovedSnapshots, BatterySnapshot, MAX_APPROVED_BUTTON_EVENTS, NormalizedButtonEvent,
+    NormalizedPoint, NormalizedRect, SignalKind, SnapshotCandidates, SnapshotCapabilities,
+};
+pub use solid::{
+    SOLID_DESCRIPTOR, SOLID_NODE_ID, SOLID_PRESETS, SolidConfig, SolidGenerator,
+    SolidPresetDescriptor,
+};
+pub use starfield::{
+    STARFIELD_DESCRIPTOR, STARFIELD_PRESETS, StarfieldConfig, StarfieldGenerator,
+    StarfieldPresetDescriptor,
+};
+pub use waves::{
+    WAVE_FIELD_DESCRIPTOR, WAVE_FIELD_NODE_ID, WAVE_FIELD_PRESETS, WaveFieldConfig,
+    WaveFieldGenerator, WaveFieldPresetDescriptor,
 };
 
 pub use ascii_core::Error;

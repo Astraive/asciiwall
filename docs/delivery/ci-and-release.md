@@ -13,6 +13,23 @@
 
 Untrusted PRs never receive signing keys or release-write credentials. Do not execute PR checkout with privileged `pull_request_target`. [S43](../research/source-register.md#s43) Separate caches/artifact channels by trust context and revalidate what enters signing.
 
+## Workflow implementation map
+
+| Layer | Workflow | Notes |
+|---|---|---|
+| Pull request | `repository-checks.yml`, `security-analysis.yml` | `contents: read`, no secrets, no caches shared with privileged jobs. `scripts/check-workflows.py` lints trust rules. |
+| Native build matrix | `native-build-matrix.yml` | Compile/link of the default feature set per target triple; caches disabled. |
+| Protected integration | `protected-integration.yml` | Push to `main`/dispatch only, `protected-integration` environment. |
+| Release preparation | `release-prepare.yml` | Protected ref only; locked build, `--remap-path-prefix`, fixed `SOURCE_DATE_EPOCH`, `scripts/release_manifest.py generate`. |
+| Signing/publication | `release-sign-publish.yml` | Manual, `release-signing` environment; re-verifies the manifest digest and every artifact hash (`release_manifest.py verify`) before attesting. Key operations are not implemented yet (REL-003 to REL-006). |
+| Library release | `library-release.yml` | Separate workflow and environment; fails until the library tickets implement it. |
+
+Feature jobs: only the default feature set is compiled per target. Backends such as `ascii-media/video-ffmpeg` need the pinned native worker package and get dedicated jobs when it exists; `--all-features` is rejected by the lint. The `wgpu` and `raw-window-handle` versions (and future `egui`) are exact-pinned in Cargo.toml and must be bumped together in one reviewed change; git/branch dependencies are not allowed.
+
+The reproducibility figure is measured by diffing manifests from independent builds; the manifest records toolchain, `Cargo.lock` hash, features, targets and per-file SHA-256.
+
+Environments (`protected-integration`, `release-preparation`, `release-signing`, `library-release`) and their required reviewers must be configured in repository settings by a maintainer; the workflows name them but do not create them. Not yet done: pinned cargo-audit/cargo-deny with an advisory DB timestamp (REL-002/REL-009) and the sandbox fork-PR exercise.
+
 ## Suggested development commands
 
 These are future-repository commands after the relevant crates/tests exist:

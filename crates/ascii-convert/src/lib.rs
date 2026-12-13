@@ -1,13 +1,25 @@
 //! Bounded CPU density conversion, font rasterization, immutable glyph-table primitives, shared geometry, color normalization, and alpha compositing.
 
+mod adjustments;
 mod color;
+mod color_fit;
+mod contour;
 mod density;
+mod dither;
 mod font;
+mod font_portability;
 mod font_preflight;
 mod glyphs;
+mod palette;
 
 mod sampling;
+mod structural;
+mod temporal;
 
+pub use adjustments::{
+    AdjustmentError, AdjustmentSettings, ArtisticAdjustments, EdgeSettings,
+    adjustment_invalidation, apply_adjustments,
+};
 pub use color::{
     Alpha, ColorNormalizationError, ColorNormalizationWarning, EncodedOutputColor, EncodedSrgb,
     InvalidColorSample, LinearPremultipliedRgba, LinearRgb, Luminance, NormalizedRaster,
@@ -15,16 +27,49 @@ pub use color::{
     SRGB_TRANSFER_CONTINUITY_TOLERANCE, UnsupportedColorReason, decode_srgb, encode_output,
     encode_srgb, normalize_raster,
 };
+pub use color_fit::{
+    COLOR_FIT_ALGORITHM_VERSION, ColorFit, ColorFitError, ColorFitStrategy, MAX_COLOR_FIT_SAMPLES,
+    MAX_COLOR_FIT_WORK_UNITS, estimate_color_fit_work, fit_color_patch,
+};
+pub use contour::{ContourConversion, ContourIdentity, ContourOptions, convert_contour};
 pub use density::{
     ConversionSettings, DensityConversion, DensityConversionError, GridSizing, convert_density,
-    convert_density_detailed,
+    convert_density_detailed, convert_structural, match_coverage, preflight_sampling,
+};
+pub use dither::{
+    DitherCacheIdentity, DitherMode, ErrorDiffusionKernel, MAX_DITHER_WORK_UNITS, OrderedPattern,
 };
 pub use font::{
-    GlyphConfig, GlyphRecord, GlyphRepertoire, GlyphTable, build_glyph_table,
-    is_supported_single_cell_scalar,
+    GlyphConfig, GlyphPreview, GlyphPreviewStatus, GlyphRecord, GlyphRepertoire,
+    GlyphRepertoirePreset, GlyphTable, build_glyph_preview, build_glyph_table,
+    is_supported_single_cell_scalar, measure_cell_width,
 };
-pub use glyphs::{Centroid, EdgeOrientation, GlyphBounds, GlyphMetrics};
+pub use font_portability::{
+    ExportAlternative, ExportIssue, ExportIssueKind, FontChangeMode, FontChangePlan,
+    FontDependency, FontLicense, FontProfile, FontSource, PortableFontReceipt, ReceiptEntry,
+    RedistributionPermission, ReplacementRejection, STYLISTIC_REUSE_LABEL, plan_font_change,
+    plan_portable_export, validate_replacement,
+};
+pub use glyphs::{
+    Centroid, EdgeOrientation, GlyphBounds, GlyphCellClassification, GlyphMetrics,
+    GradientDescriptor,
+};
+pub use palette::{
+    GradientStop, MAX_GRADIENT_STOPS, MAX_PALETTE_COLORS, MAX_PALETTE_PAIR_RESOLUTION_WORK_UNITS,
+    MAX_PALETTE_RESOLUTION_WORK_UNITS, PALETTE_ALGORITHM_VERSION, Palette, PaletteColor,
+    PaletteColorPair, PaletteDefinition, PaletteDistanceSpace, PaletteError, PaletteKind,
+};
 pub use sampling::{
     CropRect, FitMode, FitTransform, PatchDescriptors, PatchDimensions, QualityPatches,
-    SamplingFilter, SamplingIdentity, SamplingOptions, SamplingRect,
+    SamplingFilter, SamplingIdentity, SamplingOptions, SamplingPreflight, SamplingRect,
+};
+pub use structural::{
+    MAX_STRUCTURAL_CANDIDATES, ReconstructionWeights, ShortlistOptions, StructuralCandidate,
+    StructuralDescriptor, StructuralIdentity, StructuralScratch, StructuralShortlist,
+    StructuralWeights,
+};
+pub use temporal::{
+    MAX_TEMPORAL_CELLS, MAX_TEMPORAL_HISTORY_GAP_NS, MAX_TEMPORAL_WORK_UNITS,
+    TEMPORAL_HYSTERESIS_RAMP_NS, TemporalCandidate, TemporalFrameContext, TemporalOptions,
+    TemporalReset, TemporalScratch,
 };

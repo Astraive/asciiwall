@@ -7,16 +7,33 @@
 extern crate alloc;
 
 mod budget;
+pub mod context;
+pub mod coordinates;
 mod error;
+pub mod events;
 mod frame;
+mod generation;
+mod ids;
 
 pub use budget::{Budget, CancellationToken, GridBudget, validate_grid_budget};
-pub use error::{BudgetKind, Error, MalformedReason, UnsupportedReason};
+pub use error::{BudgetKind, Error, GlyphFailureReason, MalformedReason, UnsupportedReason};
 pub use frame::{
-    AlphaMode, AsciiCell, AsciiFrame, ColorDescription, ColorPrimaries, FrameMetadata,
-    GlyphTableId, PixelChannels, PixelFormat, RasterFrameView, RasterOrientation, TransferFunction,
-    ValidatedRasterFrameView, validate_frame, validate_raster_frame,
+    AlphaMode, AsciiCell, AsciiFrame, ColorDescription, ColorPrimaries, ColorRange, FrameMetadata,
+    GlyphTableId, PixelChannels, PixelFormat, RasterFrameView, RasterOrientation, SourceProfile,
+    TransferFunction, ValidatedRasterFrameView, validate_frame, validate_raster_frame,
 };
+pub use generation::Generation;
+pub use ids::{
+    AssignmentBinding, AssignmentBindingConflict, AssignmentId, CONTENT_DIGEST_BYTES,
+    ContentDigest, DecodeError, ForkLineage, ID_BYTES, IdentityError, MonitorFallbackMatch,
+    MonitorId, MonitorIdentity, PACKAGE_RELEASE_WIRE_BYTES, PackageId, PackageRelease,
+    PackageVersion, ReleaseConflict,
+};
+/// Returns whether a scalar belongs to the strict, supported single-cell v1 repertoire.
+#[must_use]
+pub const fn is_supported_single_cell_scalar(character: char) -> bool {
+    matches!(character as u32, 0x20..=0x7e | 0x2580..=0x259f | 0x2800..=0x28ff)
+}
 #[cfg(test)]
 extern crate std;
 /// The dimensions of an ASCII cell grid.

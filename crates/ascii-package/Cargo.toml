@@ -1,0 +1,42 @@
+[package]
+name = "ascii-package"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+ascii-config = { path = "../ascii-config" }
+ascii-core = { path = "../ascii-core" }
+crc32fast = "=1.5.5"
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+jsonschema = { version = "=0.33.0", default-features = false }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+sha2 = "=0.10.9"
+
+[dev-dependencies]
+ascii-runtime = { path = "../ascii-runtime" }
+ascii-media = { path = "../ascii-media", features = ["clip-zstd"] }
+ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
+
+[[test]]
+name = "settings_transactions"
+path = "../../tests/quality/settings_transactions.rs"
+
+[[test]]
+name = "archive_packages"
+path = "../../tests/quality/archive_packages.rs"
+
+[[test]]
+name = "scenes_clips"
+path = "../../tests/quality/scenes_clips.rs"
+
+[[test]]
+name = "archive_transport"
+path = "../../tests/quality/archive_transport.rs"
+
+[[test]]
+name = "scenes_clips_ec076_080"
+path = "../../tests/quality/scenes_clips_ec076_080.rs"

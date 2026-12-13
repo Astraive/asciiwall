@@ -4,6 +4,8 @@
 
 This is the proposed control registry, not a list of settings already implemented. Defaults are design choices. `P` means a portable visual default that a package may suggest; `A` means application/user policy; `O` means local output assignment; `S` means temporary session state. No package can set A/O/S controls. Later controls are explicitly excluded from the stable v1 portable schema.
 
+The `ascii-config` crate implements the ten source-owned Privacy descriptors as a registry fragment under CFG-009; CFG-010 likewise adds the six local-output `display.*` descriptors through `display_descriptors()`; CFG-012 adds the thirteen `accessibility.*`/`ui.*` application descriptors through `ui_descriptors()`; CFG-013 adds the thirteen `storage.*` and `library.*` application-policy descriptors through `storage_library_descriptors()`; CFG-014 adds the ten `startup.*`, `recovery.*` and `diagnostics.*` descriptors through `startup_recovery_diagnostics_descriptors()`; CFG-015 adds the seven application-policy `export.*` descriptors through `export_descriptors()`; CFG-016 reserves the eight later `audio.*`, `signals.cpu.*` and `playlist.*` application descriptors (phase `Later`) through `later_control_descriptors()`; this document remains the normative proposed registry, not evidence of a populated application registry or UI controls.
+
 All numbers are finite. JSON rejects NaN/Infinity; UI and TOML parsing must reject them too. Bounds are validation limits, not promises of affordable performance at the maximum. Cross-field and global resource constraints still apply. A disabled capability retains the requested value but reports the effective fallback.
 
 Change classes describe invalidation: uniform, scene/runtime, conversion, atlas, decoder, scheduler, surface, observer, controller, UI, job, or restart. Expensive changes are prepared off-thread and swapped transactionally. No dynamic control writes directly to an unsafe native handle.
@@ -43,7 +45,7 @@ Change classes describe invalidation: uniform, scene/runtime, conversion, atlas,
 
 | Key | Default | Type / constraints | Scope / change / phase | Meaning / capability |
 |---|---|---|---|---|
-| `conversion.matcher` | `"density"` | string; density, structural | P / conversion / v1 | Structure-aware mode has a larger compute budget. Capability: none. |
+| `conversion.matcher` | `"density"` | string; density, structural, contour | P / conversion / v1 | Density is the fast tone baseline; structural and contour spend more work on shape/oriented edges. Contour suppresses configured low-contrast texture and may lose tone fidelity. Capability: none. |
 | `conversion.sample` | `"area"` | string; area, bilinear | P / conversion / v1 | Downsampling strategy. Capability: none. |
 | `conversion.brightness` | `0` | number; -1 to 1 | P / conversion / v1 | Luminance offset before matching. Capability: none. |
 | `conversion.contrast` | `1` | number; 0 to 4 | P / conversion / v1 | Contrast gain in normalized working space. Capability: none. |

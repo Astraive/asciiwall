@@ -31,9 +31,18 @@ jobs:
           python-version: '3.12'
       - name: Check Markdown, JSON, local links, fences, and repository file policy
         run: python scripts/check-repository.py
+      - name: Audit requirement traceability
+        run: python scripts/check-traceability.py
       - name: Parse workflow and issue-form YAML
         run: |
           ruby -ryaml -e 'Dir.glob(".github/**/*.{yml,yaml}").sort.each { |f| YAML.safe_load(File.read(f, encoding: "UTF-8")); puts "YAML OK: #{f}" }'
+      - name: Enforce workflow trust separation and exercise release-input verification
+        run: |
+          python scripts/check-workflows.py
+          python scripts/test_check_workflows.py
+          python scripts/test_release_manifest.py
+          python scripts/test_license_ledger.py
+          python scripts/license_ledger.py check
       - name: Parse all repository PowerShell scripts without executing them
         shell: pwsh
         run: ./scripts/check-powershell.ps1
@@ -60,6 +69,29 @@ jobs:
           export PR_COMMIT_BODIES
           python scripts/check-conventions.py --coauthor-check-env PR_COMMIT_BODIES
 
+  offline-evidence:
+    name: Offline evidence (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Run offline evidence tests
+        run: python scripts/test_evidence.py
+      - name: Exercise NTFS evidence handles
+        if: runner.os == 'Windows'
+        run: python scripts/test_evidence_windows.py
+
   core-portability:
     name: Portable core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -73,6 +105,22 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check out the pinned QA-004 recorder dependency
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 341 && matrix.os == 'ubuntu-latest'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Astraive/asciiwall
+          ref: fb20e84ec196c421b954b90985dc2217a35767c6
+          path: .qa004-evidence-recorder
+          persist-credentials: false
+      - name: Set up Python for hosted evidence
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 341 && matrix.os == 'ubuntu-latest'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check QA-102 evidence result attribution
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 341 && matrix.os == 'ubuntu-latest'
+        run: python scripts/test_qa_102_ci_evidence.py
       - name: Install pinned Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       - name: Record installed compiler versions
@@ -87,5 +135,47 @@ jobs:
         run: cargo check --locked --package ascii-core --no-default-features
       - name: Run core-only tests
         run: cargo test --locked --package ascii-core --no-default-features
+      - name: Run settings package tests
+        run: cargo test --locked --package ascii-config
+      - name: Run package contract tests
+        run: cargo test --locked --package ascii-package
+      - name: Run ascii-convert tests
+        run: cargo test --locked --package ascii-convert
+      - name: Run portable ascii-media image tests
+        run: cargo test --locked --package ascii-media
+      - name: Run CLI tests
+        run: cargo test --locked --package asciiwall-cli
+      - name: Run converter input-conversion regressions
+        run: cargo test --locked --package ascii-convert --test qa_102_input_conversion
+      - name: Record and validate QA-102 portable component evidence
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 341 && matrix.os == 'ubuntu-latest'
+        env:
+          QA102_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python scripts/record_qa_102_ci_evidence.py \
+            --recorder .qa004-evidence-recorder/scripts/evidence.py \
+            --output-dir artifacts/qa-102-hosted-evidence
+      - name: Upload QA-102 hosted component evidence
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 341 && matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: qa-102-hosted-component-evidence
+          path: artifacts/qa-102-hosted-evidence
+          if-no-files-found: error
+          retention-days: 30
       - name: Inspect core dependency boundary
         run: cargo tree --locked --package ascii-core --edges all
+
+  windows-host-probe:
+    name: Windows host hierarchy probe
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - name: Run non-disruptive host-probe and injected hierarchy tests
+        run: cargo test --locked --package ascii-platform

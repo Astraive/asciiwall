@@ -8,18 +8,29 @@
 use core::fmt;
 
 use ascii_core::{
-    AsciiCell, AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, GlyphTableId, GridSize,
-    MalformedReason, RasterFrameView, UnsupportedReason, validate_grid_budget,
+    AsciiCell, AsciiFrame, Budget, BudgetKind, CancellationToken, Error, FrameMetadata,
+    GlyphTableId, GridBudget, GridSize, MalformedReason, RasterFrameView, UnsupportedReason,
+    validate_grid_budget,
 };
 
 use crate::color::{
     ColorNormalizationError, ColorNormalizationWarning, LinearRgb, NormalizedRasterResources,
     OutputEncoding, encode_output, normalize_raster,
 };
+use crate::color_fit::{ColorFitError, ColorFitStrategy, estimate_color_fit_work, fit_color_patch};
+use crate::dither::{DitherCacheIdentity, DitherMode, DitherState, cache_identity, estimate_work};
 use crate::font::GlyphTable;
+use crate::palette::{Palette, PaletteError, PaletteKind};
+#[cfg(test)]
+use crate::sampling::SampleCancellationPoll;
 use crate::sampling::{
-    FitMode, FitTransform, QualityPatches, SamplingError, SamplingIdentity, SamplingOptions,
-    preflight_sampling_source, prepare_sampling,
+    FitMode, FitTransform, PatchDimensions, QualityPatches, SamplingError, SamplingIdentity,
+    SamplingOptions, SamplingPlan, SamplingPreflight, preflight_sampling_source, prepare_sampling,
+};
+use crate::structural::{
+    MAX_STRUCTURAL_CANDIDATES, ReconstructionInput, ReconstructionWeights, ShortlistOptions,
+    StructuralDescriptor, StructuralScratch, StructuralWeights, rerank_candidates,
+    shortlist_grid_work_bound,
 };
 const CANCELLATION_CELL_INTERVAL: usize = 32;
 const CANCELLATION_GLYPH_INTERVAL: usize = 64;
@@ -115,7 +126,7 @@ impl GridSizing {
         }
         Ok(size)
     }
-    fn resolve_for_sampling(
+    pub(crate) fn resolve_for_sampling(
         self,
         source_width: u32,
         source_height: u32,
@@ -142,7 +153,7 @@ impl GridSizing {
         if !rows.is_finite() {
             return Err(Error::SizeOverflow);
         }
-        let rounded_rows = (rows + 0.5).floor();
+        let rounded_rows = rows.round();
         if rounded_rows > f64::from(u32::MAX) {
             return Err(Error::SizeOverflow);
         }
@@ -178,7 +189,8 @@ impl GridSizing {
     }
 }
 
-/// Validated identity, sizing, sampling, cancellation, and luminance-polarity settings.
+/// Validated identity, sizing, sampling, reconstruction, dither, cancellation, and luminance-polarity
+/// settings.
 #[derive(Clone, Copy, Debug)]
 pub struct ConversionSettings<'a> {
     sizing: GridSizing,
@@ -186,7 +198,10 @@ pub struct ConversionSettings<'a> {
     cancellation: &'a CancellationToken,
     foreground: LinearRgb,
     background: LinearRgb,
+    color_fit: Option<(&'a Palette, ColorFitStrategy)>,
     sampling: SamplingOptions,
+    reconstruction_weights: ReconstructionWeights,
+    dither: DitherMode,
 }
 
 impl<'a> ConversionSettings<'a> {
@@ -214,8 +229,25 @@ impl<'a> ConversionSettings<'a> {
             cancellation,
             foreground,
             background,
+            color_fit: None,
             sampling: SamplingOptions::default(),
+            dither: DitherMode::Off,
+            reconstruction_weights: ReconstructionWeights::new(0.70, 0.20, 0.05, 0.05)?,
         })
+    }
+
+    /// Enables candidate-specific reconstruction against this validated palette.
+    ///
+    /// Each glyph candidate is fit and scored with its own palette-resolved foreground/background
+    /// colors; the selected explicit colors are written directly into output cells.
+    #[must_use]
+    pub const fn with_color_fit(
+        mut self,
+        palette: &'a Palette,
+        strategy: ColorFitStrategy,
+    ) -> Self {
+        self.color_fit = Some((palette, strategy));
+        self
     }
 
     /// Selects the shared fit, filter, and optional retained patch policy.
@@ -223,6 +255,37 @@ impl<'a> ConversionSettings<'a> {
     pub const fn with_sampling(mut self, sampling: SamplingOptions) -> Self {
         self.sampling = sampling;
         self
+    }
+
+    pub(crate) const fn color_fit_enabled(self) -> bool {
+        self.color_fit.is_some()
+    }
+
+    /// Selects the finite weighted objective used when reranking structural candidates.
+    #[must_use]
+    pub const fn with_reconstruction_weights(mut self, weights: ReconstructionWeights) -> Self {
+        self.reconstruction_weights = weights;
+        self
+    }
+
+    /// Returns the reconstruction weights used for structural candidate matching.
+    #[must_use]
+    pub const fn reconstruction_weights(self) -> ReconstructionWeights {
+        self.reconstruction_weights
+    }
+
+    /// Selects deterministic density-coverage quantization. Dithering is not applied to
+    /// candidate-specific color fitting or structural reranking; such combinations are rejected.
+    #[must_use]
+    pub const fn with_dither(mut self, dither: DitherMode) -> Self {
+        self.dither = dither;
+        self
+    }
+
+    /// Returns the configured density-coverage quantization policy.
+    #[must_use]
+    pub const fn dither(self) -> DitherMode {
+        self.dither
     }
 
     /// Returns the fit, filter, and optional retained patch policy.
@@ -260,6 +323,11 @@ impl<'a> ConversionSettings<'a> {
     pub const fn background(self) -> LinearRgb {
         self.background
     }
+
+    pub(crate) fn palette_storage_bytes(&self) -> Result<u64, Error> {
+        self.color_fit
+            .map_or(Ok(0), |(palette, _)| palette.retained_storage_bytes())
+    }
 }
 
 /// A density conversion failure, retaining the original core or color-normalization error.
@@ -270,6 +338,8 @@ pub enum DensityConversionError {
     /// Raster normalization failed; nested raster, HDR, and invalid-sample distinctions remain
     /// available in the original normalization error.
     ColorNormalization(ColorNormalizationError),
+    /// Candidate-specific palette validation, fit, or budget failure.
+    ColorFit(ColorFitError),
 }
 
 impl fmt::Display for DensityConversionError {
@@ -281,6 +351,9 @@ impl fmt::Display for DensityConversionError {
                     formatter,
                     "density conversion color normalization failed: {error}"
                 )
+            }
+            Self::ColorFit(error) => {
+                write!(formatter, "density conversion color fit failed: {error}")
             }
         }
     }
@@ -299,6 +372,12 @@ impl From<ColorNormalizationError> for DensityConversionError {
         Self::ColorNormalization(error)
     }
 }
+impl From<ColorFitError> for DensityConversionError {
+    fn from(error: ColorFitError) -> Self {
+        Self::ColorFit(error)
+    }
+}
+
 impl From<SamplingError> for DensityConversionError {
     fn from(error: SamplingError) -> Self {
         match error {
@@ -309,7 +388,7 @@ impl From<SamplingError> for DensityConversionError {
 }
 
 impl DensityConversionError {
-    fn into_core(self) -> Error {
+    pub(crate) fn into_core(self) -> Error {
         match self {
             Self::Core(error)
             | Self::ColorNormalization(ColorNormalizationError::Raster(error)) => error,
@@ -317,6 +396,12 @@ impl DensityConversionError {
                 Error::Unsupported(UnsupportedReason::ColorDescription)
             }
             Self::ColorNormalization(ColorNormalizationError::InvalidSample(_)) => {
+                Error::Malformed(MalformedReason::InvalidConfiguration)
+            }
+            Self::ColorFit(ColorFitError::Core(error))
+            | Self::ColorFit(ColorFitError::Palette(PaletteError::Core(error))) => error,
+            Self::ColorFit(ColorFitError::InvalidPatch)
+            | Self::ColorFit(ColorFitError::Palette(PaletteError::InvalidDefinition)) => {
                 Error::Malformed(MalformedReason::InvalidConfiguration)
             }
         }
@@ -332,7 +417,12 @@ pub struct DensityConversion {
     transform: FitTransform,
     patches: Option<QualityPatches>,
     sampling_identity: SamplingIdentity,
+    dither_cache_identity: DitherCacheIdentity,
     normalization_warning: Option<ColorNormalizationWarning>,
+    palette_kind: Option<PaletteKind>,
+    palette_cache_identity: Option<[u8; 32]>,
+    color_fit_strategy: Option<ColorFitStrategy>,
+    terminal_appearance_notice: Option<&'static str>,
 }
 
 impl DensityConversion {
@@ -360,16 +450,52 @@ impl DensityConversion {
         self.sampling_identity
     }
 
+    /// Returns the stable cache identity of mode, kernel/pattern, and ordered phase seed.
+    #[must_use]
+    pub const fn dither_cache_identity(&self) -> DitherCacheIdentity {
+        self.dither_cache_identity
+    }
+
     /// Returns any warning emitted when unknown input color metadata was assumed to be sRGB.
     #[must_use]
     pub const fn normalization_warning(&self) -> Option<ColorNormalizationWarning> {
         self.normalization_warning
     }
 
-    /// Consumes the result and returns its ASCII frame.
+    /// Returns the palette mode used for fitting, if enabled.
+    #[must_use]
+    pub const fn palette_kind(&self) -> Option<PaletteKind> {
+        self.palette_kind
+    }
+
+    /// Returns the stable identity of the palette contents and matching semantics.
+    #[must_use]
+    pub const fn palette_cache_identity(&self) -> Option<[u8; 32]> {
+        self.palette_cache_identity
+    }
+
+    /// Returns the candidate-specific color-fitting strategy, if enabled.
+    #[must_use]
+    pub const fn color_fit_strategy(&self) -> Option<ColorFitStrategy> {
+        self.color_fit_strategy
+    }
+
+    /// Returns the ANSI terminal-appearance caveat for ANSI palette output.
+    #[must_use]
+    pub const fn terminal_appearance_notice(&self) -> Option<&'static str> {
+        self.terminal_appearance_notice
+    }
+
+    /// Consumes the result and returns its converted frame.
     #[must_use]
     pub fn into_frame(self) -> AsciiFrame {
         self.frame
+    }
+
+    pub(crate) fn into_contour_parts(
+        self,
+    ) -> (AsciiFrame, Option<QualityPatches>, SamplingIdentity) {
+        (self.frame, self.patches, self.sampling_identity)
     }
 }
 
@@ -391,34 +517,270 @@ pub fn convert_density(
         .map_err(DensityConversionError::into_core)
 }
 
-/// Converts a raster into a bounded frame plus the shared geometry and optional quality patches.
+/// Preflights density sampling for a conversion cache lookup without reading raster pixels,
+/// reserving normalized-raster resources, or allocating output.
 ///
-/// Raster orientation, transfer decoding, and alpha normalization happen before fitting. Sampling
-/// then integrates each destination cell's actual pixel footprint in linear light, composites
-/// alpha over the configured background, and matches the result to measured glyph mean coverage.
-/// Exact coverage-distance ties use font glyph index, Unicode scalar, then table position.
-///
-/// `budget` caps per-operation peak bytes and work; its raster-byte ceiling counts the borrowed input
-/// extent plus normalized output once. `resources` separately caps normalized output retained by
-/// concurrent operations, with each reservation released when its temporary normalized raster drops.
-/// Optional whole-grid patch storage is checked before allocation. Fixed-surface pixels not covered
-/// by the floor-sized grid remain explicit right/bottom leftovers and are not part of the returned
-/// display transform.
-pub fn convert_density_detailed(
+/// This performs the same early validation as [`convert_density_detailed`]: cancellation, glyph
+/// table identity, raster metadata and row-stride arithmetic, grid and fit geometry, and the
+/// per-operation frame-byte, aggregate raster-byte, and work budgets. Success does not validate
+/// backing length or sample contents, acquire shared resources, or guarantee conversion can
+/// complete. The result supplies only the sampling component of a cache key.
+pub fn preflight_sampling(
     input: RasterFrameView<'_>,
     glyphs: &GlyphTable,
     settings: &ConversionSettings<'_>,
     budget: &Budget,
-    resources: &NormalizedRasterResources,
-) -> Result<DensityConversion, DensityConversionError> {
+) -> Result<SamplingPreflight, DensityConversionError> {
+    let (sampling, _, _, _) = prepare_density_sampling(&input, glyphs, *settings, budget)?;
+    Ok(*sampling.preflight())
+}
+
+/// Converts a raster by shortlist screening followed by explicit glyph-mask reconstruction.
+///
+/// Sampling, normalization, patch storage, candidate shortlist, and output allocation share the
+/// same `Budget` and cancellation token. With palette fitting enabled, each shortlisted glyph is
+/// fit and scored with its own resolved foreground/background colors before reranking.
+pub fn convert_structural(
+    input: RasterFrameView<'_>,
+    glyphs: &GlyphTable,
+    settings: &ConversionSettings<'_>,
+    previous: Option<&AsciiFrame>,
+    budget: &Budget,
+) -> Result<AsciiFrame, Error> {
     let settings = *settings;
+    if settings.dither != DitherMode::Off {
+        return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+    }
+    if settings.cancellation.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    if settings.metadata.glyph_table_id() != GlyphTableId::new(*glyphs.fingerprint()) {
+        return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+    }
+    if glyphs.glyphs().is_empty() {
+        return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+    }
+    if let Some(previous) = previous
+        && previous.metadata().glyph_table_id() != settings.metadata.glyph_table_id()
+    {
+        return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+    }
+
+    let patch_dimensions = PatchDimensions::new(glyphs.cell_width(), glyphs.cell_height())?;
+    let sampling = SamplingOptions::new(
+        settings.sampling.fit(),
+        settings.sampling.filter(),
+        Some(patch_dimensions),
+    );
+    let mut structural_settings = settings.with_sampling(sampling);
+    structural_settings.color_fit = None;
+    let resources = NormalizedRasterResources::new(budget.max_raster_bytes());
+    let bytes_per_pixel = preflight_sampling_source(&input)
+        .map_err(|error| DensityConversionError::from(error).into_core())?;
+    let size = settings.sizing.resolve_for_sampling(
+        input.width(),
+        input.height(),
+        glyphs.cell_width(),
+        glyphs.cell_height(),
+        sampling,
+    )?;
+    let grid_budget = validate_grid_budget(size, budget, settings.cancellation)?;
+    let cell_count = grid_budget.cell_count_usize();
+    if previous.is_some_and(|frame| frame.size() != size) {
+        return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+    }
+    let candidate_count = glyphs.glyphs().len().min(64).min(MAX_STRUCTURAL_CANDIDATES);
+    let glyph_count = u32::try_from(glyphs.glyphs().len()).map_err(|_| Error::SizeOverflow)?;
+    let shortlist_options =
+        ShortlistOptions::new(candidate_count, StructuralWeights::new(0.34, 0.33, 0.33)?)?;
+    let foreground_luminance = settings.foreground.luminance().value();
+    let background_luminance = settings.background.luminance().value();
+    let sample_count =
+        usize::try_from(patch_dimensions.sample_count()).map_err(|_| Error::SizeOverflow)?;
+    let sample_count_u64 = u64::try_from(sample_count).map_err(|_| Error::SizeOverflow)?;
+    let fit_work_per_candidate = settings
+        .color_fit
+        .map(|(palette, strategy)| estimate_color_fit_work(sample_count, palette, strategy))
+        .transpose()
+        .map_err(|error| DensityConversionError::ColorFit(error).into_core())?
+        .unwrap_or(0);
+    if fit_work_per_candidate > crate::color_fit::MAX_COLOR_FIT_WORK_UNITS {
+        return Err(
+            DensityConversionError::ColorFit(ColorFitError::Core(Error::BudgetExceeded(
+                BudgetKind::WorkUnits,
+            )))
+            .into_core(),
+        );
+    }
+    let palette_storage_bytes = settings
+        .color_fit
+        .map(|(palette, _)| palette.retained_storage_bytes())
+        .transpose()?
+        .unwrap_or(0);
+    let rerank_work = sample_count_u64
+        .checked_mul(4)
+        .and_then(|work| work.checked_add(fit_work_per_candidate))
+        .and_then(|work| work.checked_mul(u64::try_from(candidate_count).ok()?))
+        .and_then(|work| work.checked_mul(grid_budget.cell_count()))
+        .ok_or(Error::SizeOverflow)?;
+    let shortlist_work = shortlist_grid_work_bound(
+        glyphs.glyphs().len(),
+        candidate_count,
+        patch_dimensions,
+        grid_budget.cell_count(),
+    )?;
+    let structural_matching_work = rerank_work
+        .checked_add(shortlist_work)
+        .ok_or(Error::SizeOverflow)?;
+    let scratch_minimum_bytes =
+        StructuralScratch::candidate_storage_minimum_bytes(candidate_count)?;
+    let mut scratch = StructuralScratch::default();
+    let structural_sampling = prepare_sampling(
+        &input,
+        bytes_per_pixel,
+        size,
+        glyphs.cell_width(),
+        glyphs.cell_height(),
+        sampling,
+        structural_matching_work,
+        grid_budget.work_units(),
+        sample_count_u64,
+        palette_storage_bytes,
+        scratch_minimum_bytes,
+        || scratch.reserve_candidate_storage(candidate_count, budget, settings.cancellation),
+        budget,
+    )
+    .map_err(|error| DensityConversionError::from(error).into_core())?;
+    // Reserve all structural-phase work before giving density matching only the remainder.
+    let density_work_limit = budget
+        .max_work_units()
+        .checked_sub(structural_sampling.work_units())
+        .ok_or(Error::BudgetExceeded(BudgetKind::WorkUnits))?;
+    let density_budget = Budget::new(
+        budget.max_frame_bytes(),
+        budget.max_raster_bytes(),
+        density_work_limit,
+    );
+    let conversion = convert_density_detailed_impl(
+        input,
+        glyphs,
+        &structural_settings,
+        &density_budget,
+        &resources,
+        #[cfg(test)]
+        None,
+    )
+    .map_err(DensityConversionError::into_core)?;
+    let DensityConversion {
+        frame,
+        patches,
+        sampling_identity,
+        ..
+    } = conversion;
+    if frame.size() != size {
+        return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+    }
+    drop(frame);
+    let patches = patches.ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
+    let normalized = normalize_raster(input, budget, settings.cancellation, &resources)
+        .map_err(|error| DensityConversionError::ColorNormalization(error).into_core())?;
+    let mut color_samples = Vec::new();
+    color_samples
+        .try_reserve_exact(sample_count)
+        .map_err(|_| Error::AllocationFailed)?;
+    if color_samples.capacity() != sample_count {
+        return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+    }
+    let mut cells = reserve_output_cells(cell_count, settings.cancellation)?;
+    for cell_index in 0..cell_count {
+        if cell_index.is_multiple_of(CANCELLATION_CELL_INTERVAL)
+            && settings.cancellation.is_cancelled()
+        {
+            return Err(Error::Cancelled);
+        }
+        let samples = patches
+            .luminance_for_cell(cell_index)
+            .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
+        let descriptor = StructuralDescriptor::from_luminance(
+            samples,
+            patch_dimensions,
+            foreground_luminance,
+            background_luminance,
+            budget,
+            settings.cancellation,
+        )?;
+        let shortlist = scratch.shortlist(
+            &descriptor,
+            glyphs,
+            sampling_identity,
+            shortlist_options,
+            budget,
+            settings.cancellation,
+        )?;
+        let columns = usize::try_from(size.columns()).map_err(|_| Error::SizeOverflow)?;
+        let column = u32::try_from(cell_index % columns).map_err(|_| Error::SizeOverflow)?;
+        let row = u32::try_from(cell_index / columns).map_err(|_| Error::SizeOverflow)?;
+        structural_sampling.sample_color_patch(
+            &normalized,
+            column,
+            row,
+            glyphs.cell_width(),
+            glyphs.cell_height(),
+            settings.background,
+            settings.cancellation,
+            &mut color_samples,
+        )?;
+        let previous_glyph = previous
+            .and_then(|frame| frame.cells().get(cell_index))
+            .map(|cell| cell.glyph());
+        let selected = rerank_candidates(
+            ReconstructionInput {
+                samples,
+                color_samples: &color_samples,
+                dimensions: patch_dimensions,
+                descriptor: &descriptor,
+                glyphs,
+                candidates: shortlist.candidates(),
+                foreground: settings.foreground,
+                background: settings.background,
+                foreground_luminance,
+                background_luminance,
+                color_fit: settings.color_fit,
+                previous_glyph,
+                weights: settings.reconstruction_weights,
+            },
+            budget,
+            settings.cancellation,
+        )
+        .map_err(|error| DensityConversionError::ColorFit(error).into_core())?;
+        cells.push(AsciiCell::new(
+            selected.candidate.table_position(),
+            output_color(selected.foreground),
+            output_color(selected.background),
+        ));
+    }
+    AsciiFrame::try_new(
+        size,
+        settings.metadata,
+        cells,
+        glyph_count,
+        budget,
+        settings.cancellation,
+    )
+}
+
+fn prepare_density_sampling(
+    input: &RasterFrameView<'_>,
+    glyphs: &GlyphTable,
+    settings: ConversionSettings<'_>,
+    budget: &Budget,
+) -> Result<(SamplingPlan, GridBudget, u32, u64), DensityConversionError> {
     if settings.cancellation.is_cancelled() {
         return Err(Error::Cancelled.into());
     }
     if settings.metadata.glyph_table_id() != GlyphTableId::new(*glyphs.fingerprint()) {
         return Err(Error::Malformed(MalformedReason::GlyphTableMismatch).into());
     }
-
     let glyph_records = glyphs.glyphs();
     if glyph_records.is_empty() {
         return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
@@ -432,7 +794,7 @@ pub fn convert_density_detailed(
         if input.width() == 0 || input.height() == 0 {
             return Err(Error::Malformed(MalformedReason::EmptyDimensions).into());
         }
-        Some(preflight_sampling_source(&input)?)
+        Some(preflight_sampling_source(input)?)
     } else {
         None
     };
@@ -445,17 +807,69 @@ pub fn convert_density_detailed(
     )?;
     let grid_budget = validate_grid_budget(size, budget, settings.cancellation)?;
     let glyph_count_u64 = u64::try_from(glyph_records.len()).map_err(|_| Error::SizeOverflow)?;
-    let matching_work = grid_budget
-        .cell_count()
-        .checked_mul(glyph_count_u64)
+    let (mut matching_work, color_samples_per_cell, palette_storage_bytes) =
+        if let Some((palette, strategy)) = settings.color_fit {
+            let sample_count = u64::from(glyphs.cell_width())
+                .checked_mul(u64::from(glyphs.cell_height()))
+                .ok_or(Error::SizeOverflow)?;
+            let sample_count_usize =
+                usize::try_from(sample_count).map_err(|_| Error::SizeOverflow)?;
+            if sample_count_usize > crate::color_fit::MAX_COLOR_FIT_SAMPLES {
+                return Err(ColorFitError::InvalidPatch.into());
+            }
+            let fit_work = estimate_color_fit_work(sample_count_usize, palette, strategy)?;
+            if fit_work > crate::color_fit::MAX_COLOR_FIT_WORK_UNITS {
+                return Err(
+                    ColorFitError::Core(Error::BudgetExceeded(BudgetKind::WorkUnits)).into(),
+                );
+            }
+            let total_fit_work = fit_work
+                .checked_mul(glyph_count_u64)
+                .and_then(|work| work.checked_mul(grid_budget.cell_count()))
+                .ok_or(Error::SizeOverflow)?;
+            (
+                total_fit_work,
+                sample_count,
+                palette.retained_storage_bytes()?,
+            )
+        } else {
+            (
+                grid_budget
+                    .cell_count()
+                    .checked_mul(glyph_count_u64)
+                    .ok_or(Error::SizeOverflow)?,
+                0,
+                0,
+            )
+        };
+    let dither_work = estimate_work(
+        settings.dither,
+        usize::try_from(size.columns()).map_err(|_| Error::SizeOverflow)?,
+        usize::try_from(size.rows()).map_err(|_| Error::SizeOverflow)?,
+    )?;
+    if dither_work > crate::dither::MAX_DITHER_WORK_UNITS {
+        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits).into());
+    }
+    matching_work = matching_work
+        .checked_add(dither_work)
         .ok_or(Error::SizeOverflow)?;
+    let dither_scratch_bytes = if matches!(settings.dither, DitherMode::ErrorDiffusion { .. }) {
+        u64::from(size.columns())
+            .checked_add(2)
+            .and_then(|width| {
+                width.checked_mul(2 * u64::try_from(core::mem::size_of::<f64>()).ok()?)
+            })
+            .ok_or(Error::SizeOverflow)?
+    } else {
+        0
+    };
     let frame_validation_work = grid_budget.work_units();
     let bytes_per_pixel = match preflight_bytes_per_pixel {
         Some(bytes_per_pixel) => bytes_per_pixel,
-        None => preflight_sampling_source(&input)?,
+        None => preflight_sampling_source(input)?,
     };
     let sampling = prepare_sampling(
-        &input,
+        input,
         bytes_per_pixel,
         size,
         glyphs.cell_width(),
@@ -463,13 +877,92 @@ pub fn convert_density_detailed(
         settings.sampling,
         matching_work,
         frame_validation_work,
+        color_samples_per_cell,
+        palette_storage_bytes,
+        dither_scratch_bytes,
+        || Ok(dither_scratch_bytes),
         budget,
+    )?;
+    Ok((sampling, grid_budget, glyph_count, color_samples_per_cell))
+}
+
+/// Converts a raster into a bounded frame plus the shared geometry and optional quality patches.
+///
+/// Raster orientation, transfer decoding, and alpha normalization precede sampling. In the default
+/// mode, linear-light cell luminance selects a glyph and the configured colors are retained. With
+/// color fitting enabled, the converter samples one cell-sized linear-RGB patch, fits each glyph
+/// mask against its own resolved foreground/background pair, and emits the winning colors directly.
+/// The detailed result carries palette identity and the ANSI appearance caveat.
+///
+/// `budget` caps per-operation peak bytes and work; its raster-byte ceiling includes the borrowed
+/// input extent, normalized output, quality/color sample buffers, and retained palette data.
+/// `resources` separately caps normalized output retained by concurrent operations, with each
+/// reservation released when its temporary normalized raster drops. Candidate fitting, sampling,
+/// and frame validation work is checked before allocations. Fixed-surface pixels not covered by
+/// the floor-sized grid remain explicit right/bottom leftovers outside the returned transform.
+pub fn convert_density_detailed(
+    input: RasterFrameView<'_>,
+    glyphs: &GlyphTable,
+    settings: &ConversionSettings<'_>,
+    budget: &Budget,
+    resources: &NormalizedRasterResources,
+) -> Result<DensityConversion, DensityConversionError> {
+    convert_density_detailed_impl(
+        input,
+        glyphs,
+        settings,
+        budget,
+        resources,
+        #[cfg(test)]
+        None,
+    )
+}
+
+fn convert_density_detailed_impl(
+    input: RasterFrameView<'_>,
+    glyphs: &GlyphTable,
+    settings: &ConversionSettings<'_>,
+    budget: &Budget,
+    resources: &NormalizedRasterResources,
+    #[cfg(test)] sample_cancel_poll: Option<&SampleCancellationPoll<'_>>,
+) -> Result<DensityConversion, DensityConversionError> {
+    let settings = *settings;
+    if settings.color_fit.is_some() && settings.dither != DitherMode::Off {
+        return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
+    }
+    let (sampling, grid_budget, glyph_count, color_samples_per_cell) =
+        prepare_density_sampling(&input, glyphs, settings, budget)?;
+    let size = sampling.preflight().grid_size();
+    let glyph_records = glyphs.glyphs();
+    let mut dither = DitherState::new(
+        settings.dither,
+        usize::try_from(size.columns()).map_err(|_| Error::SizeOverflow)?,
+        usize::try_from(size.rows()).map_err(|_| Error::SizeOverflow)?,
+        budget,
+        settings.cancellation,
     )?;
 
     let normalized = normalize_raster(input, budget, settings.cancellation, resources)?;
     let normalization_warning = normalized.warning();
     let mut patches =
         sampling.allocate_patches(grid_budget.cell_count_usize(), settings.cancellation)?;
+    let mut color_samples = if settings.color_fit.is_some() {
+        if settings.cancellation.is_cancelled() {
+            return Err(Error::Cancelled.into());
+        }
+        let sample_count =
+            usize::try_from(color_samples_per_cell).map_err(|_| Error::SizeOverflow)?;
+        let mut samples = Vec::new();
+        samples
+            .try_reserve_exact(sample_count)
+            .map_err(|_| Error::AllocationFailed)?;
+        if samples.capacity() != sample_count {
+            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes).into());
+        }
+        Some(samples)
+    } else {
+        None
+    };
     let foreground_luminance = settings.foreground.luminance().value();
     let background_luminance = settings.background.luminance().value();
     let luminance_span = foreground_luminance - background_luminance;
@@ -486,39 +979,130 @@ pub fn convert_density_detailed(
             {
                 return Err(Error::Cancelled.into());
             }
-            let (target_luminance, descriptors) = if let Some(patches) = patches.as_mut() {
-                let patch_output = patches.luminance_for_cell_mut(index)?;
-                sampling.sample_cell(
-                    &normalized,
-                    column,
-                    row,
-                    glyphs.cell_width(),
-                    glyphs.cell_height(),
-                    settings.background,
-                    settings.cancellation,
-                    Some(patch_output),
-                )?
-            } else {
-                sampling.sample_cell(
-                    &normalized,
-                    column,
-                    row,
-                    glyphs.cell_width(),
-                    glyphs.cell_height(),
-                    settings.background,
-                    settings.cancellation,
-                    None,
-                )?
-            };
+            let (target_luminance, descriptors) =
+                if settings.color_fit.is_some() && patches.is_none() {
+                    (0.0, None)
+                } else if let Some(patches) = patches.as_mut() {
+                    let patch_output = patches.luminance_for_cell_mut(index)?;
+                    sampling.sample_cell(
+                        &normalized,
+                        column,
+                        row,
+                        glyphs.cell_width(),
+                        glyphs.cell_height(),
+                        settings.background,
+                        settings.cancellation,
+                        Some(patch_output),
+                        #[cfg(test)]
+                        sample_cancel_poll,
+                    )?
+                } else {
+                    sampling.sample_cell(
+                        &normalized,
+                        column,
+                        row,
+                        glyphs.cell_width(),
+                        glyphs.cell_height(),
+                        settings.background,
+                        settings.cancellation,
+                        None,
+                        #[cfg(test)]
+                        sample_cancel_poll,
+                    )?
+                };
             if let (Some(patches), Some(descriptor)) = (patches.as_mut(), descriptors) {
                 patches.push_descriptor(descriptor);
             }
-            let target_coverage =
-                ((target_luminance - background_luminance) / luminance_span).clamp(0.0, 1.0);
-            let glyph = best_glyph(glyph_records.iter(), target_coverage, || {
-                settings.cancellation.is_cancelled()
-            })?;
-            cells.push(AsciiCell::new(glyph, foreground, background));
+            if let Some((palette, strategy)) = settings.color_fit {
+                let samples = color_samples
+                    .as_mut()
+                    .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
+                sampling.sample_color_patch(
+                    &normalized,
+                    column,
+                    row,
+                    glyphs.cell_width(),
+                    glyphs.cell_height(),
+                    settings.background,
+                    settings.cancellation,
+                    samples,
+                )?;
+                let mut best: Option<(usize, f64, u16, u32, crate::color_fit::ColorFit)> = None;
+                for (table_position, glyph) in glyph_records.iter().enumerate() {
+                    if table_position.is_multiple_of(CANCELLATION_GLYPH_INTERVAL)
+                        && settings.cancellation.is_cancelled()
+                    {
+                        return Err(Error::Cancelled.into());
+                    }
+                    let fit = fit_color_patch(
+                        samples,
+                        glyph.mask(),
+                        palette,
+                        strategy,
+                        budget,
+                        settings.cancellation,
+                    )?;
+                    let score = fit.mean_squared_error();
+                    let glyph_key = (glyph.glyph_index(), glyph.character() as u32);
+                    let replace = match best {
+                        None => true,
+                        Some((_, best_score, best_glyph_index, best_scalar, _)) => {
+                            score < best_score
+                                || (score == best_score
+                                    && glyph_key < (best_glyph_index, best_scalar))
+                        }
+                    };
+                    if replace {
+                        best = Some((
+                            table_position,
+                            score,
+                            glyph.glyph_index(),
+                            glyph.character() as u32,
+                            fit,
+                        ));
+                    }
+                }
+                let (table_position, _, _, _, fit) =
+                    best.ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
+                let glyph = u32::try_from(table_position).map_err(|_| Error::SizeOverflow)?;
+                cells.push(AsciiCell::new(
+                    glyph,
+                    output_color(fit.foreground().color()),
+                    output_color(fit.background().color()),
+                ));
+            } else {
+                let target_coverage =
+                    ((target_luminance - background_luminance) / luminance_span).clamp(0.0, 1.0);
+                let target_coverage = dither.adjusted(
+                    usize::try_from(row).map_err(|_| Error::SizeOverflow)?,
+                    usize::try_from(column).map_err(|_| Error::SizeOverflow)?,
+                    target_coverage,
+                )?;
+                let glyph = if let Some(threshold) = dither.ordered_threshold(
+                    usize::try_from(row).map_err(|_| Error::SizeOverflow)?,
+                    usize::try_from(column).map_err(|_| Error::SizeOverflow)?,
+                ) {
+                    ordered_glyph(glyph_records.iter(), target_coverage, threshold, || {
+                        settings.cancellation.is_cancelled()
+                    })?
+                } else {
+                    best_glyph(glyph_records.iter(), target_coverage, || {
+                        settings.cancellation.is_cancelled()
+                    })?
+                };
+                let selected_coverage = glyph_records
+                    .get(usize::try_from(glyph).map_err(|_| Error::SizeOverflow)?)
+                    .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?
+                    .mean_coverage();
+                dither.record(
+                    usize::try_from(row).map_err(|_| Error::SizeOverflow)?,
+                    usize::try_from(column).map_err(|_| Error::SizeOverflow)?,
+                    target_coverage,
+                    f64::from(selected_coverage),
+                    settings.cancellation,
+                )?;
+                cells.push(AsciiCell::new(glyph, foreground, background));
+            }
         }
     }
 
@@ -533,12 +1117,25 @@ pub fn convert_density_detailed(
         budget,
         settings.cancellation,
     )?;
+    let palette_kind = settings.color_fit.map(|(palette, _)| palette.kind());
+    let palette_cache_identity = settings
+        .color_fit
+        .map(|(palette, _)| *palette.cache_identity());
+    let color_fit_strategy = settings.color_fit.map(|(_, strategy)| strategy);
+    let terminal_appearance_notice = settings
+        .color_fit
+        .and_then(|(palette, _)| palette.terminal_appearance_notice());
     Ok(DensityConversion {
         frame,
         transform: sampling.transform(),
         patches,
         sampling_identity: sampling.identity(),
+        dither_cache_identity: cache_identity(settings.dither),
         normalization_warning,
+        palette_kind,
+        palette_cache_identity,
+        color_fit_strategy,
+        terminal_appearance_notice,
     })
 }
 
@@ -560,6 +1157,16 @@ fn reserve_output_cells(
 fn output_color(color: LinearRgb) -> [u8; 4] {
     let channels = encode_output(color, OutputEncoding::Srgb8).channels();
     [channels[0], channels[1], channels[2], u8::MAX]
+}
+
+/// Selects the nearest measured glyph coverage using the same tie-breaking as raster conversion.
+/// `target_coverage` must be finite and in the inclusive range 0..=1.
+/// The returned index addresses `glyphs.glyphs()`. Work is linear in the repertoire size.
+pub fn match_coverage(glyphs: &GlyphTable, target_coverage: f64) -> Result<u32, Error> {
+    if !target_coverage.is_finite() || !(0.0..=1.0).contains(&target_coverage) {
+        return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+    }
+    best_glyph(glyphs.glyphs().iter(), target_coverage, || false)
 }
 
 fn best_glyph<'a>(
@@ -599,11 +1206,76 @@ fn best_glyph<'a>(
     u32::try_from(table_position).map_err(|_| Error::SizeOverflow)
 }
 
+fn ordered_glyph<'a>(
+    glyphs: impl Iterator<Item = &'a crate::font::GlyphRecord>,
+    target: f64,
+    threshold: f64,
+    mut is_cancelled: impl FnMut() -> bool,
+) -> Result<u32, Error> {
+    type Candidate = (usize, f64, u16, u32);
+    let mut lower: Option<Candidate> = None;
+    let mut upper: Option<Candidate> = None;
+    for (position, glyph) in glyphs.enumerate() {
+        if position.is_multiple_of(CANCELLATION_GLYPH_INTERVAL) && is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let coverage = f64::from(glyph.mean_coverage());
+        if !coverage.is_finite() || !(0.0..=1.0).contains(&coverage) {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        let key = (glyph.glyph_index(), glyph.character() as u32);
+        let candidate = (position, coverage, key.0, key.1);
+        if coverage <= target
+            && lower.is_none_or(|(_, value, glyph, scalar)| {
+                coverage > value || (coverage == value && key < (glyph, scalar))
+            })
+        {
+            lower = Some(candidate);
+        }
+        if coverage >= target
+            && upper.is_none_or(|(_, value, glyph, scalar)| {
+                coverage < value || (coverage == value && key < (glyph, scalar))
+            })
+        {
+            upper = Some(candidate);
+        }
+    }
+    let selected = match (lower, upper) {
+        (Some(low), Some(high)) => {
+            if target - low.1 > threshold * (high.1 - low.1) {
+                high
+            } else {
+                low
+            }
+        }
+        (Some(candidate), None) | (None, Some(candidate)) => candidate,
+        (None, None) => return Err(Error::Malformed(MalformedReason::InvalidConfiguration)),
+    };
+    u32::try_from(selected.0).map_err(|_| Error::SizeOverflow)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CANCELLATION_GLYPH_INTERVAL, best_glyph, reserve_output_cells};
+    use std::mem::size_of;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::{
+        CANCELLATION_GLYPH_INTERVAL, ConversionSettings, DensityConversionError, GridSizing,
+        best_glyph, convert_density_detailed_impl, convert_structural, reserve_output_cells,
+    };
+    use crate::color::{LinearPremultipliedRgba, LinearRgb, NormalizedRasterResources};
     use crate::font::{GlyphConfig, GlyphRepertoire, build_glyph_table};
-    use ascii_core::{Budget, CancellationToken, Error};
+    use crate::sampling::{
+        CropRect, FitMode, PatchDescriptors, PatchDimensions, QualityPatches, SamplingFilter,
+        SamplingOptions,
+    };
+    use crate::structural::StructuralScratch;
+    use ascii_core::{
+        AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, ColorPrimaries, Error,
+        FrameMetadata, GlyphTableId, PixelFormat, RasterFrameView, RasterOrientation,
+        TransferFunction,
+    };
 
     #[allow(dead_code)]
     mod synthetic_font {
@@ -611,6 +1283,90 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/support/synthetic_font.rs"
         ));
+    }
+
+    #[test]
+    fn crop_sizing_rounds_values_just_below_half_down() {
+        let sizing = GridSizing::columns(1);
+        let options = |bottom| {
+            SamplingOptions::new(
+                FitMode::CustomCrop(CropRect::new(0.0, 0.0, 1.0, bottom).unwrap()),
+                SamplingFilter::Box,
+                None,
+            )
+        };
+        let below_half = f64::from_bits(0.5_f64.to_bits() - 1);
+        assert!(
+            sizing
+                .resolve_for_sampling(1, 1, 1, 1, options(below_half))
+                .is_err()
+        );
+        assert_eq!(
+            sizing
+                .resolve_for_sampling(1, 1, 1, 1, options(0.5))
+                .unwrap()
+                .rows(),
+            1
+        );
+    }
+
+    #[test]
+    fn structural_raster_budget_includes_actual_shortlist_capacity() {
+        let cancellation = CancellationToken::new();
+        let table = build_glyph_table(
+            &synthetic_font::synthetic_font(false),
+            &GlyphRepertoire::new("BA").unwrap(),
+            &GlyphConfig::new(8.0, 8, 12, 9).unwrap(),
+            &Budget::new(1_000_000, 2_000_000, 2_000_000),
+            &cancellation,
+        )
+        .unwrap();
+        let settings = ConversionSettings::new(
+            GridSizing::fixed_pixel_surface(8, 12),
+            FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 3, 1, 0, 1),
+            &cancellation,
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+        )
+        .unwrap();
+        let pixels = vec![128; 8 * 12];
+        let raster = RasterFrameView::new(
+            8,
+            12,
+            8,
+            PixelFormat::gray8(),
+            ColorDescription::srgb(AlphaMode::Opaque),
+            RasterOrientation::TopDown,
+            &pixels,
+        );
+        let candidate_count = table.glyphs().len().min(64);
+        let scratch_bytes = {
+            let mut scratch = StructuralScratch::default();
+            scratch
+                .reserve_candidate_storage(
+                    candidate_count,
+                    &Budget::new(1_000_000, 2_000_000, 2_000_000),
+                    &cancellation,
+                )
+                .unwrap()
+        };
+        let sample_count = 8_u64 * 12;
+        let normalized_bytes =
+            sample_count * u64::try_from(size_of::<LinearPremultipliedRgba>()).unwrap();
+        let patch_bytes = sample_count * u64::try_from(size_of::<f32>()).unwrap()
+            + u64::try_from(size_of::<PatchDescriptors>()).unwrap()
+            + u64::try_from(size_of::<QualityPatches>()).unwrap();
+        let color_bytes = sample_count * u64::try_from(size_of::<LinearRgb>()).unwrap()
+            + u64::try_from(size_of::<Vec<LinearRgb>>()).unwrap();
+        let exact_raster_bytes = 96 + normalized_bytes + patch_bytes + color_bytes + scratch_bytes;
+        let exact_budget = Budget::new(1_000_000, exact_raster_bytes, 2_000_000);
+
+        assert!(convert_structural(raster, &table, &settings, None, &exact_budget).is_ok());
+        let one_under = Budget::new(1_000_000, exact_raster_bytes - 1, 2_000_000);
+        assert_eq!(
+            convert_structural(raster, &table, &settings, None, &one_under).err(),
+            Some(Error::BudgetExceeded(BudgetKind::RasterBytes))
+        );
     }
 
     #[test]
@@ -649,5 +1405,97 @@ mod tests {
             reserve_output_cells(usize::MAX, &cancellation).err(),
             Some(Error::Cancelled)
         );
+    }
+    #[test]
+    fn in_flight_quality_patch_cancellation_releases_raster_reservation() {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+
+        let cancellation = CancellationToken::new();
+        let table = build_glyph_table(
+            &synthetic_font::synthetic_font(false),
+            &GlyphRepertoire::new("BA ").unwrap(),
+            &GlyphConfig::new(8.0, 8, 12, 9).unwrap(),
+            &Budget::new(1_000_000, 2_000_000, 2_000_000),
+            &cancellation,
+        )
+        .unwrap();
+        let settings = ConversionSettings::new(
+            GridSizing::fixed_pixel_surface(8, 12),
+            FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 0, 0, 1),
+            &cancellation,
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+        )
+        .unwrap()
+        .with_sampling(SamplingOptions::new(
+            FitMode::Contain,
+            SamplingFilter::Box,
+            Some(PatchDimensions::new(64, 64).unwrap()),
+        ));
+        let pixels = [u8::MAX; 6];
+        let raster = RasterFrameView::new(
+            2,
+            3,
+            2,
+            PixelFormat::gray8(),
+            ColorDescription::new(
+                ColorPrimaries::Srgb,
+                TransferFunction::Linear,
+                AlphaMode::Opaque,
+            ),
+            RasterOrientation::TopDown,
+            &pixels,
+        );
+        let resources = NormalizedRasterResources::new(u64::MAX);
+        let cancellation_ref = &cancellation;
+        let resources_ref = &resources;
+        let (sampling_started_tx, sampling_started_rx) = mpsc::sync_channel(0);
+        let (cancelled_tx, cancelled_rx) = mpsc::sync_channel(0);
+
+        let result = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                sampling_started_rx
+                    .recv_timeout(TIMEOUT)
+                    .expect("sampling reaches the synchronized cancellation point");
+                assert!(resources_ref.retained_bytes_in_use() > 0);
+                cancellation_ref.cancel();
+                cancelled_tx
+                    .send(())
+                    .expect("conversion is waiting for cancellation");
+            });
+
+            let sample_cancel_poll = |index: usize, output: &[f32]| {
+                if index == 256 {
+                    assert!(resources.retained_bytes_in_use() > 0);
+                    assert_eq!(output.len(), 4096);
+                    assert!(output[..index].iter().all(|value| *value > 0.0));
+                    assert_eq!(output[index], 0.0);
+                    sampling_started_tx
+                        .send(())
+                        .expect("cancellation thread is ready");
+                    cancelled_rx
+                        .recv_timeout(TIMEOUT)
+                        .expect("cancellation thread cancels without blocking indefinitely");
+                    true
+                } else {
+                    false
+                }
+            };
+
+            convert_density_detailed_impl(
+                raster,
+                &table,
+                &settings,
+                &Budget::new(64_000_000, 128_000_000, u64::MAX),
+                &resources,
+                Some(&sample_cancel_poll),
+            )
+        });
+
+        assert!(matches!(
+            result,
+            Err(DensityConversionError::Core(Error::Cancelled))
+        ));
+        assert_eq!(resources.retained_bytes_in_use(), 0);
     }
 }
