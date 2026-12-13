@@ -3,6 +3,7 @@
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
+    mpsc::sync_channel,
 };
 
 use ascii_convert::GlyphTable;
@@ -11,6 +12,7 @@ use ascii_core::{
     MalformedReason, validate_frame,
 };
 
+use crate::png_export::{ExportLayout, PngExportError};
 use crate::surface::{
     PresentOutcome, RecoverableReason, RenderTarget, SkippedReason, TargetKey, TargetKind,
     cached_outcome, surface_error,
@@ -309,9 +311,9 @@ struct InFlight {
 
 /// A renderer bound to one host-provided device, queue, immutable font table and budget.
 ///
-/// No device, surface, full-resolution intermediate target or readback is created here. At most
-/// one submission from this renderer is in flight: a subsequent changed scene waits for it before
-/// replacing resources or enqueueing more writes. The host must use the matching device/queue.
+/// Ordinary presentation does not create a device, surface, full-resolution target, or readback.
+/// At most one submission from this renderer is in flight: a subsequent changed scene waits for it
+/// before replacing resources or enqueueing writes. The host must use the matching device/queue.
 pub struct Renderer {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
@@ -368,6 +370,152 @@ impl Renderer {
         self.stats
     }
 
+    /// Renders an opaque density frame at its native grid size and writes an sRGB RGBA8 PNG.
+    ///
+    /// Use a dedicated renderer for exports: its atlas and cell resources are reusable, but a
+    /// PNG export invalidates its presentation cache. This blocks for GPU readback and never
+    /// takes the original source image. Budget checks cover the renderer, offscreen attachment,
+    /// padded readback, and encoder scratch, not storage retained by the supplied output writer.
+    /// On error or cancellation the writer may contain an incomplete PNG; discard it.
+    pub fn write_png(
+        &mut self,
+        frame: &AsciiFrame,
+        output: impl std::io::Write,
+    ) -> Result<(), PngExportError> {
+        if self.cancellation.is_cancelled() {
+            return Err(ascii_core::Error::Cancelled.into());
+        }
+        if self.status.is_lost() {
+            return Err(PngExportError::DeviceLost);
+        }
+        let width = frame
+            .size()
+            .columns()
+            .checked_mul(self.table.cell_width())
+            .ok_or(ascii_core::Error::SizeOverflow)?;
+        let height = frame
+            .size()
+            .rows()
+            .checked_mul(self.table.cell_height())
+            .ok_or(ascii_core::Error::SizeOverflow)?;
+        let limits = self.device.limits();
+        let layout = ExportLayout::new(
+            width,
+            height,
+            frame.size().cell_count(),
+            &limits,
+            self.budget,
+        )?;
+        let glyph_count = self.validate(frame)?;
+        let plan = plan(
+            PlanInput {
+                size: frame.size(),
+                glyph_count,
+                glyph_width: self.table.cell_width(),
+                glyph_height: self.table.cell_height(),
+                target_size: (width, height),
+            },
+            &limits,
+            &layout.render_budget,
+        )?;
+        self.ensure_frame_capacity(plan.cell_bytes)?;
+        for (index, cell) in frame.cells().iter().enumerate() {
+            if index.is_multiple_of(POLL_INTERVAL) && self.cancellation.is_cancelled() {
+                return Err(ascii_core::Error::Cancelled.into());
+            }
+            if cell.bg_srgba8()[3] != u8::MAX {
+                return Err(PngExportError::NonOpaqueBackground);
+            }
+        }
+        if self.cancellation.is_cancelled() {
+            return Err(ascii_core::Error::Cancelled.into());
+        }
+        if self.status.is_lost() {
+            return Err(PngExportError::DeviceLost);
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ascii PNG attachment"),
+            size: layout.extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ascii PNG readback"),
+            size: layout.readback_bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let target = RenderTarget::texture(&texture, 0, 0);
+        let outcome = self.submit(frame, &target, plan, Some((&readback, layout.row_pitch)))?;
+        if outcome == PresentOutcome::Recoverable(RecoverableReason::DeviceLost) {
+            return Err(PngExportError::DeviceLost);
+        }
+        let InFlight {
+            submission,
+            _atlas_staging: atlas_staging,
+        } = self
+            .in_flight
+            .take()
+            .expect("export submitted render and copy");
+        let mapped = readback.slice(..);
+        let (sender, receiver) = sync_channel(1);
+        mapped.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        let _ = self
+            .device
+            .poll(wgpu::Maintain::WaitForSubmissionIndex(submission));
+        drop(atlas_staging);
+        drop(texture);
+        if self.cancellation.is_cancelled() {
+            return Err(ascii_core::Error::Cancelled.into());
+        }
+        if self.status.is_lost() {
+            return Err(PngExportError::DeviceLost);
+        }
+        receiver
+            .try_recv()
+            .map_err(|_| PngExportError::Readback)?
+            .map_err(|_| PngExportError::Readback)?;
+        let result = layout.encode(&mapped.get_mapped_range(), output, &self.cancellation);
+        readback.unmap();
+        result
+    }
+
+    fn validate(&self, frame: &AsciiFrame) -> Result<u32, Error> {
+        let glyph_count = u32::try_from(self.table.glyphs().len())
+            .map_err(|_| ascii_core::Error::SizeOverflow)?;
+        validate_frame(
+            frame,
+            GlyphTableId::new(*self.table.fingerprint()),
+            glyph_count,
+            &self.budget,
+            &self.cancellation,
+        )?;
+        Ok(glyph_count)
+    }
+
+    fn ensure_frame_capacity(&self, requested: u64) -> Result<(), Error> {
+        // Bounds include retained capacity when grids shrink. A submission's staging bytes may
+        // coexist with retained allocations, but never with another submission.
+        let current_cpu_capacity =
+            u64::try_from(self.packed.capacity()).map_err(|_| ascii_core::Error::SizeOverflow)?;
+        let current_gpu_capacity = self
+            .resources
+            .as_ref()
+            .map_or(0, |resources| resources.capacity);
+        ensure_frame_budget(
+            current_cpu_capacity,
+            current_gpu_capacity,
+            requested,
+            &self.budget,
+        )
+    }
+
     /// Validates and submits the baseline background and instanced-glyph passes.
     pub fn present(
         &mut self,
@@ -384,15 +532,7 @@ impl Renderer {
         if let Some(outcome) = cached_outcome(false, target.surface_status, &mut self.last) {
             return Ok(outcome);
         }
-        let glyph_count = u32::try_from(self.table.glyphs().len())
-            .map_err(|_| ascii_core::Error::SizeOverflow)?;
-        validate_frame(
-            frame,
-            GlyphTableId::new(*self.table.fingerprint()),
-            glyph_count,
-            &self.budget,
-            &self.cancellation,
-        )?;
+        let glyph_count = self.validate(frame)?;
         if target.width == 0 || target.height == 0 {
             self.last = None;
             return Ok(PresentOutcome::Skipped(SkippedReason::ZeroSized));
@@ -425,6 +565,16 @@ impl Renderer {
         {
             return Err(Error::UnsupportedTarget);
         }
+        self.submit(frame, target, plan, None)
+    }
+
+    fn submit(
+        &mut self,
+        frame: &AsciiFrame,
+        target: &RenderTarget<'_>,
+        plan: Plan,
+        readback: Option<(&wgpu::Buffer, u32)>,
+    ) -> Result<PresentOutcome, Error> {
         let mut same_cells = self.packed_valid && self.packed.len() == plan.cell_bytes as usize;
         if same_cells {
             for (index, (cell, bytes)) in frame
@@ -445,25 +595,13 @@ impl Renderer {
         if self.cancellation.is_cancelled() {
             return Err(ascii_core::Error::Cancelled.into());
         }
-        let unchanged = same_cells && self.last == Some((target.key(), frame.size()));
-        if let Some(outcome) = cached_outcome(unchanged, None, &mut self.last) {
-            return Ok(outcome);
+        if readback.is_none() {
+            let unchanged = same_cells && self.last == Some((target.key(), frame.size()));
+            if let Some(outcome) = cached_outcome(unchanged, None, &mut self.last) {
+                return Ok(outcome);
+            }
+            self.ensure_frame_capacity(plan.cell_bytes)?;
         }
-
-        // Bounds include retained capacity when grids shrink. A submission's staging bytes may
-        // coexist with retained allocations, but never with another submission.
-        let current_cpu_capacity =
-            u64::try_from(self.packed.capacity()).map_err(|_| ascii_core::Error::SizeOverflow)?;
-        let current_gpu_capacity = self
-            .resources
-            .as_ref()
-            .map_or(0, |resources| resources.capacity);
-        ensure_frame_budget(
-            current_cpu_capacity,
-            current_gpu_capacity,
-            plan.cell_bytes,
-            &self.budget,
-        )?;
         if !same_cells {
             self.last = None;
             self.packed_valid = false;
@@ -657,6 +795,20 @@ impl Renderer {
             pass.set_pipeline(&resources.glyph);
             pass.draw(0..6, 0..plan.count);
         }
+        if let Some((buffer, row_pitch)) = readback {
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                wgpu::ImageCopyBuffer {
+                    buffer,
+                    layout: wgpu::ImageDataLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row_pitch),
+                        rows_per_image: Some(target.height),
+                    },
+                },
+                texture.size(),
+            );
+        }
         self.in_flight = Some(InFlight {
             submission: self.queue.submit(Some(encoder.finish())),
             _atlas_staging: atlas_staging,
@@ -668,7 +820,7 @@ impl Renderer {
             frame.present();
         }
         self.packed_valid = true;
-        self.last = Some((target.key(), frame.size()));
+        self.last = readback.is_none().then(|| (target.key(), frame.size()));
         Ok(PresentOutcome::Presented { suboptimal })
     }
 

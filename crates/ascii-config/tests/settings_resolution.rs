@@ -13,8 +13,8 @@ use ascii_config::{
     EffectiveConstraint, InvalidationClass, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, Registry,
     RegistryError, ResolveError, SemanticValidator, SettingChange, SettingDescriptor,
     SettingFallback, SettingKey, SettingLayers, SettingPhase, SettingScope, SettingSource,
-    SettingType, SettingValue, SettingsController, TypeViolation, privacy_descriptors,
-    resolve_settings,
+    SettingType, SettingValue, SettingsController, TypeViolation, effects_descriptors,
+    effects_policy_constraints, privacy_descriptors, resolve_settings,
 };
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -750,12 +750,20 @@ fn synthetic_privacy_migrations_preserve_absence_defaults_and_explicit_choices()
         ("privacy.pointer-observation", "false", "true"),
         ("privacy.button-observation", "false", "true"),
         ("privacy.window-observation", "false", "true"),
-        ("privacy.interaction-scope", "\"desktop-only\"", "\"global-observed\""),
+        (
+            "privacy.interaction-scope",
+            "\"desktop-only\"",
+            "\"global-observed\"",
+        ),
         ("privacy.observe-right-click", "false", "true"),
         ("privacy.observe-middle-click", "false", "true"),
         ("privacy.observe-wheel", "false", "true"),
         ("privacy.network-enabled", "false", "true"),
-        ("privacy.diagnostics-detail", "\"redacted\"", "\"explicit-full\""),
+        (
+            "privacy.diagnostics-detail",
+            "\"redacted\"",
+            "\"explicit-full\"",
+        ),
         // The reserved policy has no valid non-default choice in v1.
         ("privacy.crash-upload", "false", "false"),
     ];
@@ -769,9 +777,16 @@ fn synthetic_privacy_migrations_preserve_absence_defaults_and_explicit_choices()
             );
             fs::write(&path, old.as_bytes()).unwrap();
             let controller = SettingsController::open(&path, registry()).unwrap();
-            assert_eq!(controller.status().unwrap(), ControllerStatus::Ready, "{name}");
+            assert_eq!(
+                controller.status().unwrap(),
+                ControllerStatus::Ready,
+                "{name}"
+            );
             let migrated = controller.snapshot().unwrap();
-            let descriptor = privacy_descriptors().into_iter().find(|d| d.key() == &key(name)).unwrap();
+            let descriptor = privacy_descriptors()
+                .into_iter()
+                .find(|d| d.key() == &key(name))
+                .unwrap();
             let expected = match literal {
                 None => descriptor.default().clone(),
                 Some(value) if value == default_literal => descriptor.default().clone(),
@@ -781,29 +796,59 @@ fn synthetic_privacy_migrations_preserve_absence_defaults_and_explicit_choices()
                 _ => unreachable!(),
             };
             assert_eq!(migrated.revision(), 5, "{name}");
-            assert_eq!(migrated.overrides().get(&key(name)), literal.map(|_| &expected), "{name}");
+            assert_eq!(
+                migrated.overrides().get(&key(name)),
+                literal.map(|_| &expected),
+                "{name}"
+            );
             let resolved = migrated.effective().get_str(name).unwrap();
             assert_eq!(resolved.requested(), &expected, "{name}");
             assert_eq!(resolved.effective(), &expected, "{name}");
-            assert_eq!(resolved.source(), literal.map(|_| SettingSource::Application), "{name}");
+            assert_eq!(
+                resolved.source(),
+                literal.map(|_| SettingSource::Application),
+                "{name}"
+            );
             assert_eq!(resolved.constraint_reason(), None, "{name}");
-            assert_eq!(fs::read(path.with_file_name("settings.toml.bak")).unwrap(), old.as_bytes());
+            assert_eq!(
+                fs::read(path.with_file_name("settings.toml.bak")).unwrap(),
+                old.as_bytes()
+            );
 
             let reopened = SettingsController::open(&path, registry()).unwrap();
-            assert_eq!(reopened.snapshot().unwrap().as_ref(), migrated.as_ref(), "{name}");
+            assert_eq!(
+                reopened.snapshot().unwrap().as_ref(),
+                migrated.as_ref(),
+                "{name}"
+            );
             let before = fs::read(&path).unwrap();
-            assert!(matches!(
-                reopened.apply_batch(4, &[(key(name), SettingChange::Reset)]),
-                Err(ConfigError::Conflict { expected: 4, current: 5 })
-            ), "{name}");
+            assert!(
+                matches!(
+                    reopened.apply_batch(4, &[(key(name), SettingChange::Reset)]),
+                    Err(ConfigError::Conflict {
+                        expected: 4,
+                        current: 5
+                    })
+                ),
+                "{name}"
+            );
             assert_eq!(fs::read(&path).unwrap(), before, "{name}");
-            assert_eq!(reopened.snapshot().unwrap().as_ref(), migrated.as_ref(), "{name}");
-            let reset = reopened.apply_batch(5, &[(key(name), SettingChange::Reset)]).unwrap();
+            assert_eq!(
+                reopened.snapshot().unwrap().as_ref(),
+                migrated.as_ref(),
+                "{name}"
+            );
+            let reset = reopened
+                .apply_batch(5, &[(key(name), SettingChange::Reset)])
+                .unwrap();
             assert!(!reset.overrides().contains_key(&key(name)), "{name}");
             let value = reset.effective().get_str(name).unwrap();
             assert_eq!(value.requested(), descriptor.default(), "{name}");
             assert_eq!(value.source(), None, "{name}");
-            let after_reopen = SettingsController::open(&path, registry()).unwrap().snapshot().unwrap();
+            let after_reopen = SettingsController::open(&path, registry())
+                .unwrap()
+                .snapshot()
+                .unwrap();
             assert_eq!(after_reopen.as_ref(), reset.as_ref(), "{name}");
         }
     }
@@ -821,13 +866,20 @@ fn portable_privacy_grant_attempts_are_rejected_before_value_semantics() {
         };
         for source in [SettingSource::Package, SettingSource::Preset] {
             let mut layers = SettingLayers::default();
-            layers.set(SettingSource::Application, descriptor.key().clone(), descriptor.default().clone());
+            layers.set(
+                SettingSource::Application,
+                descriptor.key().clone(),
+                descriptor.default().clone(),
+            );
             layers.set(source, descriptor.key().clone(), attempted.clone());
-            assert!(matches!(
-                resolve_settings(&registry, &layers, &Constraints::default()),
-                Err(ResolveError::UnauthorizedSource { key: denied, source: denied_source, scope: SettingScope::A })
-                    if denied == *descriptor.key() && denied_source == source
-            ), "{name} from {source:?}");
+            assert!(
+                matches!(
+                    resolve_settings(&registry, &layers, &Constraints::default()),
+                    Err(ResolveError::UnauthorizedSource { key: denied, source: denied_source, scope: SettingScope::A })
+                        if denied == *descriptor.key() && denied_source == source
+                ),
+                "{name} from {source:?}"
+            );
         }
     }
 }
@@ -1055,6 +1107,565 @@ fn batch_validation_is_atomic_and_stale_revision_returns_current_revision() {
         })
     ));
     assert_eq!(controller.snapshot().unwrap().revision(), 1);
+}
+
+#[test]
+fn invalid_custom_glyph_batch_preserves_snapshot_and_disk() {
+    let directory = TestDirectory::new();
+    let path = directory.config();
+    let registry = Arc::new(Registry::new(ascii_config::grid_font_descriptors().unwrap()).unwrap());
+    let controller = SettingsController::open(&path, registry.clone()).unwrap();
+    let before = controller.snapshot().unwrap();
+    let changes = [
+        (
+            key("grid.columns"),
+            SettingChange::Set(SettingValue::Integer(300)),
+        ),
+        (
+            key("charset.custom"),
+            SettingChange::Set(SettingValue::text("\n")),
+        ),
+    ];
+
+    assert!(matches!(
+        controller.apply_batch(before.revision(), &changes),
+        Err(ConfigError::Resolution(ResolveError::SemanticViolation { key: rejected, .. }))
+            if rejected == key("charset.custom")
+    ));
+    assert_eq!(controller.snapshot().unwrap().as_ref(), before.as_ref());
+    assert!(!path.exists());
+
+    let valid = [
+        (
+            key("grid.columns"),
+            SettingChange::Set(SettingValue::Integer(300)),
+        ),
+        (
+            key("charset.custom"),
+            SettingChange::Set(SettingValue::text("#.")),
+        ),
+    ];
+    let committed = controller.apply_batch(before.revision(), &valid).unwrap();
+    assert_eq!(committed.revision(), before.revision() + 1);
+    let reopened = SettingsController::open(&path, registry)
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    assert_eq!(
+        reopened
+            .effective()
+            .get_str("charset.custom")
+            .unwrap()
+            .requested(),
+        &SettingValue::text("#.")
+    );
+    assert_eq!(
+        reopened
+            .effective()
+            .get_str("grid.columns")
+            .unwrap()
+            .requested(),
+        &SettingValue::Integer(300)
+    );
+}
+
+#[test]
+fn invalid_font_path_batch_preserves_existing_configuration() {
+    let directory = TestDirectory::new();
+    let path = directory.config();
+    let registry = Arc::new(Registry::new(ascii_config::grid_font_descriptors().unwrap()).unwrap());
+    let controller = SettingsController::open(&path, registry).unwrap();
+    let before = controller
+        .apply_batch(
+            0,
+            &[(
+                key("grid.columns"),
+                SettingChange::Set(SettingValue::Integer(256)),
+            )],
+        )
+        .unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let changes = [
+        (
+            key("grid.columns"),
+            SettingChange::Set(SettingValue::Integer(300)),
+        ),
+        (
+            key("font.face"),
+            SettingChange::Set(SettingValue::text("C:\\fonts\\bad.ttf")),
+        ),
+    ];
+
+    assert!(matches!(
+        controller.apply_batch(before.revision(), &changes),
+        Err(ConfigError::Resolution(ResolveError::SemanticViolation { key: rejected, .. }))
+            if rejected == key("font.face")
+    ));
+    assert_eq!(controller.snapshot().unwrap().as_ref(), before.as_ref());
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn grid_font_settings_enforce_consumer_boundaries() {
+    let registry = Registry::new(ascii_config::grid_font_descriptors().unwrap()).unwrap();
+    let cases = [
+        (
+            "grid.columns",
+            SettingValue::Integer(32),
+            SettingValue::Integer(1024),
+            SettingValue::Integer(31),
+        ),
+        (
+            "grid.rows",
+            SettingValue::Integer(0),
+            SettingValue::Integer(1024),
+            SettingValue::Integer(1025),
+        ),
+        ("grid.cell-aspect", number(0.0), number(4.0), number(4.1)),
+        (
+            "grid.fit",
+            SettingValue::text("contain"),
+            SettingValue::text("stretch"),
+            SettingValue::text("invalid"),
+        ),
+        ("grid.anchor-x", number(0.0), number(1.0), number(-0.1)),
+        ("grid.anchor-y", number(0.0), number(1.0), number(1.1)),
+        (
+            "grid.padding-cells",
+            SettingValue::Integer(0),
+            SettingValue::Integer(64),
+            SettingValue::Integer(65),
+        ),
+        (
+            "font.face",
+            SettingValue::text("builtin-mono"),
+            SettingValue::text("package-font"),
+            SettingValue::text("C:\\font.ttf"),
+        ),
+        (
+            "font.pixel-size",
+            SettingValue::Integer(6),
+            SettingValue::Integer(128),
+            SettingValue::Integer(5),
+        ),
+        ("font.line-spacing", number(0.5), number(3.0), number(3.1)),
+        (
+            "font.letter-spacing",
+            number(-2.0),
+            number(8.0),
+            number(-2.1),
+        ),
+        (
+            "font.antialias",
+            SettingValue::Boolean(false),
+            SettingValue::Boolean(true),
+            SettingValue::text("true"),
+        ),
+        (
+            "charset.mode",
+            SettingValue::text("ascii"),
+            SettingValue::text("braille"),
+            SettingValue::text("invalid"),
+        ),
+        (
+            "charset.custom",
+            SettingValue::text("#"),
+            SettingValue::text("██"),
+            SettingValue::text("\n"),
+        ),
+        (
+            "charset.invert",
+            SettingValue::Boolean(false),
+            SettingValue::Boolean(true),
+            SettingValue::Integer(1),
+        ),
+    ];
+
+    for (name, first, second, invalid) in cases {
+        let setting_key = key(name);
+        for valid in [first, second] {
+            let mut layers = SettingLayers::default();
+            layers.set(SettingSource::Package, setting_key.clone(), valid.clone());
+            let settings = resolve_settings(&registry, &layers, &Constraints::default())
+                .unwrap_or_else(|error| panic!("{name}: valid request rejected: {error}"));
+            assert_eq!(
+                settings.get(&setting_key).unwrap().requested(),
+                &valid,
+                "{name}"
+            );
+        }
+        let mut layers = SettingLayers::default();
+        layers.set(SettingSource::Package, setting_key, invalid);
+        assert!(
+            resolve_settings(&registry, &layers, &Constraints::default()).is_err(),
+            "{name}"
+        );
+    }
+}
+
+// The TOML literals are synthetic v1 inputs, not claims about deployed historical defaults.
+fn grid_font_persistence_cases() -> Vec<(
+    &'static str,
+    SettingValue,
+    SettingValue,
+    &'static str,
+    &'static str,
+    SettingValue,
+)> {
+    vec![
+        (
+            "grid.columns",
+            SettingValue::Integer(240),
+            SettingValue::Integer(300),
+            "240",
+            "300",
+            SettingValue::Integer(31),
+        ),
+        (
+            "grid.rows",
+            SettingValue::Integer(0),
+            SettingValue::Integer(100),
+            "0",
+            "100",
+            SettingValue::Integer(1025),
+        ),
+        (
+            "grid.cell-aspect",
+            number(0.0),
+            number(1.5),
+            "0.0",
+            "1.5",
+            number(4.1),
+        ),
+        (
+            "grid.fit",
+            SettingValue::text("contain"),
+            SettingValue::text("cover"),
+            "\"contain\"",
+            "\"cover\"",
+            SettingValue::text("invalid"),
+        ),
+        (
+            "grid.anchor-x",
+            number(0.5),
+            number(0.25),
+            "0.5",
+            "0.25",
+            number(-0.1),
+        ),
+        (
+            "grid.anchor-y",
+            number(0.5),
+            number(0.75),
+            "0.5",
+            "0.75",
+            number(1.1),
+        ),
+        (
+            "grid.padding-cells",
+            SettingValue::Integer(0),
+            SettingValue::Integer(4),
+            "0",
+            "4",
+            SettingValue::Integer(65),
+        ),
+        (
+            "font.face",
+            SettingValue::text("builtin-mono"),
+            SettingValue::text("package-font"),
+            "\"builtin-mono\"",
+            "\"package-font\"",
+            SettingValue::text("C:\\font.ttf"),
+        ),
+        (
+            "font.pixel-size",
+            SettingValue::Integer(16),
+            SettingValue::Integer(24),
+            "16",
+            "24",
+            SettingValue::Integer(5),
+        ),
+        (
+            "font.line-spacing",
+            number(1.0),
+            number(1.5),
+            "1.0",
+            "1.5",
+            number(3.1),
+        ),
+        (
+            "font.letter-spacing",
+            number(0.0),
+            number(2.0),
+            "0.0",
+            "2.0",
+            number(-2.1),
+        ),
+        (
+            "font.antialias",
+            SettingValue::Boolean(true),
+            SettingValue::Boolean(false),
+            "true",
+            "false",
+            SettingValue::text("true"),
+        ),
+        (
+            "charset.mode",
+            SettingValue::text("ascii"),
+            SettingValue::text("blocks"),
+            "\"ascii\"",
+            "\"blocks\"",
+            SettingValue::text("invalid"),
+        ),
+        (
+            "charset.custom",
+            SettingValue::text(" .:-=+*#%@"),
+            SettingValue::text("#."),
+            "\" .:-=+*#%@\"",
+            "\"#.\"",
+            SettingValue::text("\n"),
+        ),
+        (
+            "charset.invert",
+            SettingValue::Boolean(false),
+            SettingValue::Boolean(true),
+            "false",
+            "true",
+            SettingValue::Integer(1),
+        ),
+    ]
+}
+
+#[test]
+fn grid_font_each_override_round_trips_and_reset_exposes_package() {
+    let registry = Arc::new(Registry::new(ascii_config::grid_font_descriptors().unwrap()).unwrap());
+    for (name, default, alternate, _, _, _) in grid_font_persistence_cases() {
+        let directory = TestDirectory::new();
+        let path = directory.config();
+        let setting_key = key(name);
+        let controller = SettingsController::open(&path, registry.clone()).unwrap();
+        let initial = controller.snapshot().unwrap();
+        assert!(!initial.overrides().contains_key(&setting_key), "{name}");
+        assert_eq!(
+            initial.effective().get(&setting_key).unwrap().requested(),
+            &default,
+            "{name}"
+        );
+        assert_eq!(
+            initial.effective().get(&setting_key).unwrap().source(),
+            None,
+            "{name}"
+        );
+
+        // An explicit default is not absence: it must override a package suggestion.
+        controller
+            .apply_batch(
+                0,
+                &[(setting_key.clone(), SettingChange::Set(default.clone()))],
+            )
+            .unwrap();
+        let reopened = SettingsController::open(&path, registry.clone()).unwrap();
+        let explicit = reopened.snapshot().unwrap();
+        assert_eq!(
+            explicit.overrides().get(&setting_key),
+            Some(&default),
+            "{name}"
+        );
+        assert_eq!(
+            explicit.effective().get(&setting_key).unwrap().source(),
+            Some(SettingSource::Assignment),
+            "{name}"
+        );
+        let mut layers = SettingLayers::default();
+        layers.set(
+            SettingSource::Package,
+            setting_key.clone(),
+            alternate.clone(),
+        );
+        layers.set(
+            SettingSource::Assignment,
+            setting_key.clone(),
+            explicit.overrides()[&setting_key].clone(),
+        );
+        let resolved = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+        assert_eq!(
+            resolved.get(&setting_key).unwrap().requested(),
+            &default,
+            "{name}"
+        );
+        assert_eq!(
+            resolved.get(&setting_key).unwrap().source(),
+            Some(SettingSource::Assignment),
+            "{name}"
+        );
+
+        let updated = reopened
+            .apply_batch(
+                explicit.revision(),
+                &[(setting_key.clone(), SettingChange::Set(alternate.clone()))],
+            )
+            .unwrap();
+        let reopened = SettingsController::open(&path, registry.clone()).unwrap();
+        assert_eq!(
+            reopened.snapshot().unwrap().overrides().get(&setting_key),
+            Some(&alternate),
+            "{name}"
+        );
+        let reset = reopened
+            .apply_batch(
+                updated.revision(),
+                &[(setting_key.clone(), SettingChange::Reset)],
+            )
+            .unwrap();
+        assert!(!reset.overrides().contains_key(&setting_key), "{name}");
+        let reopened = SettingsController::open(&path, registry.clone())
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert!(!reopened.overrides().contains_key(&setting_key), "{name}");
+        assert_eq!(
+            reopened.effective().get(&setting_key).unwrap().requested(),
+            &default,
+            "{name}"
+        );
+        assert_eq!(
+            reopened.effective().get(&setting_key).unwrap().source(),
+            None,
+            "{name}"
+        );
+        layers.remove(SettingSource::Assignment, &setting_key);
+        let package = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+        assert_eq!(
+            package.get(&setting_key).unwrap().requested(),
+            &alternate,
+            "{name}"
+        );
+        assert_eq!(
+            package.get(&setting_key).unwrap().source(),
+            Some(SettingSource::Package),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn grid_font_each_synthetic_v1_migration_preserves_explicit_and_absent() {
+    let registry = Arc::new(Registry::new(ascii_config::grid_font_descriptors().unwrap()).unwrap());
+    for (name, default, alternate, default_toml, alternate_toml, _) in grid_font_persistence_cases()
+    {
+        for (literal, expected) in [
+            (Some(default_toml), Some(&default)),
+            (Some(alternate_toml), Some(&alternate)),
+            (None, None),
+        ] {
+            let directory = TestDirectory::new();
+            let path = directory.config();
+            let setting_key = key(name);
+            let assignment = literal
+                .map(|value| format!("\"{name}\" = {value}\n"))
+                .unwrap_or_default();
+            let legacy = format!("schema_version = 1\nrevision = 4\n[settings]\n{assignment}");
+            fs::write(&path, legacy.as_bytes()).unwrap();
+            let migrated = SettingsController::open(&path, registry.clone())
+                .unwrap()
+                .snapshot()
+                .unwrap();
+            assert_eq!(migrated.revision(), 5, "{name}");
+            assert_eq!(migrated.overrides().get(&setting_key), expected, "{name}");
+            let value = migrated.effective().get(&setting_key).unwrap();
+            assert_eq!(value.requested(), expected.unwrap_or(&default), "{name}");
+            assert_eq!(
+                value.source(),
+                expected.map(|_| SettingSource::Assignment),
+                "{name}"
+            );
+            assert_eq!(
+                fs::read(path.with_file_name("settings.toml.bak")).unwrap(),
+                legacy.as_bytes(),
+                "{name}"
+            );
+            let reopened = SettingsController::open(&path, registry.clone())
+                .unwrap()
+                .snapshot()
+                .unwrap();
+            assert_eq!(reopened.as_ref(), migrated.as_ref(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn grid_font_each_invalid_mixed_batch_and_stale_write_preserve_disk() {
+    let registry = Arc::new(Registry::new(ascii_config::grid_font_descriptors().unwrap()).unwrap());
+    for (name, _, alternate, _, _, invalid) in grid_font_persistence_cases() {
+        let directory = TestDirectory::new();
+        let path = directory.config();
+        let setting_key = key(name);
+        let companion = if name == "grid.columns" {
+            key("grid.rows")
+        } else {
+            key("grid.columns")
+        };
+        let companion_value = if name == "grid.columns" {
+            SettingValue::Integer(100)
+        } else {
+            SettingValue::Integer(300)
+        };
+        let controller = SettingsController::open(&path, registry.clone()).unwrap();
+        let before = controller
+            .apply_batch(0, &[(setting_key.clone(), SettingChange::Set(alternate))])
+            .unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let error = controller
+            .apply_batch(
+                before.revision(),
+                &[
+                    (
+                        companion.clone(),
+                        SettingChange::Set(companion_value.clone()),
+                    ),
+                    (setting_key.clone(), SettingChange::Set(invalid)),
+                ],
+            )
+            .unwrap_err();
+        match error {
+            ConfigError::InvalidPersistentValue { key: rejected, .. }
+            | ConfigError::Resolution(ResolveError::SemanticViolation { key: rejected, .. }) => {
+                assert_eq!(rejected, setting_key, "{name}")
+            }
+            other => panic!("{name}: unexpected rejection: {other:?}"),
+        }
+        assert_eq!(
+            controller.snapshot().unwrap().as_ref(),
+            before.as_ref(),
+            "{name}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes, "{name}");
+        assert!(
+            matches!(
+                controller.apply_batch(0, &[(companion, SettingChange::Set(companion_value))]),
+                Err(ConfigError::Conflict {
+                    expected: 0,
+                    current: 1
+                })
+            ),
+            "{name}"
+        );
+        assert_eq!(
+            controller.snapshot().unwrap().as_ref(),
+            before.as_ref(),
+            "{name}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes, "{name}");
+        assert_eq!(
+            SettingsController::open(&path, registry.clone())
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .as_ref(),
+            before.as_ref(),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -1767,4 +2378,923 @@ fn oversized_registered_string_is_rejected_without_publishing_snapshot() {
     assert_eq!(controller.snapshot().unwrap().as_ref(), before.as_ref());
     assert_eq!(changes, original_changes);
     assert_eq!(fs::read(path).unwrap().as_slice(), &original[..]);
+}
+
+#[test]
+fn playback_loop_bounds_validate_requested_and_effective_values() {
+    let registry = Registry::new(ascii_config::playback_scene::descriptors()).unwrap();
+    let start = key("playback.loop-start-ms");
+    let end = key("playback.loop-end-ms");
+    let layers = |start_value, end_value| {
+        let mut layers = SettingLayers::default();
+        layers.set(
+            SettingSource::Package,
+            start.clone(),
+            SettingValue::Integer(start_value),
+        );
+        layers.set(
+            SettingSource::Package,
+            end.clone(),
+            SettingValue::Integer(end_value),
+        );
+        layers
+    };
+    let violation = |result| {
+        assert!(matches!(
+            result,
+            Err(ResolveError::SemanticViolation { key, related: Some(related) })
+                if key == end && related == start
+        ));
+    };
+
+    for end_value in [100, 99] {
+        violation(resolve_settings(
+            &registry,
+            &layers(100, end_value),
+            &Constraints::default(),
+        ));
+    }
+    for end_value in [0, 101] {
+        let resolved =
+            resolve_settings(&registry, &layers(100, end_value), &Constraints::default())
+                .expect("natural end or a later explicit end is valid");
+        let value = resolved.get(&end).unwrap();
+        assert_eq!(value.requested(), &SettingValue::Integer(end_value));
+        assert_eq!(value.effective(), &SettingValue::Integer(end_value));
+        assert_eq!(value.source(), Some(SettingSource::Package));
+    }
+
+    let mut constraints = Constraints::default();
+    constraints.set(
+        end.clone(),
+        EffectiveConstraint::Unavailable {
+            fallback: SettingValue::Integer(101),
+            reason: ConstraintReason::ResourceLimit,
+        },
+    );
+    // A valid fallback cannot make an invalid request acceptable.
+    violation(resolve_settings(&registry, &layers(100, 100), &constraints));
+
+    for fallback in [100, 99] {
+        constraints.set(
+            end.clone(),
+            EffectiveConstraint::Unavailable {
+                fallback: SettingValue::Integer(fallback),
+                reason: ConstraintReason::ResourceLimit,
+            },
+        );
+        violation(resolve_settings(&registry, &layers(100, 101), &constraints));
+    }
+    constraints.set(
+        end.clone(),
+        EffectiveConstraint::Unavailable {
+            fallback: SettingValue::Integer(0),
+            reason: ConstraintReason::ResourceLimit,
+        },
+    );
+    let resolved = resolve_settings(&registry, &layers(100, 101), &constraints).unwrap();
+    let value = resolved.get(&end).unwrap();
+    assert_eq!(value.requested(), &SettingValue::Integer(101));
+    assert_eq!(value.effective(), &SettingValue::Integer(0));
+    assert_eq!(value.source(), Some(SettingSource::Package));
+    assert_eq!(
+        value.constraint_reason(),
+        Some(ConstraintReason::ResourceLimit)
+    );
+}
+
+// These v1 documents are synthetic migration inputs, not historical defaults.
+#[test]
+fn cfg006_synthetic_migration_reopen_reset_and_package_provenance() {
+    let cases = [
+        (
+            "playback.fps",
+            "30",
+            SettingValue::Integer(30),
+            "60",
+            SettingValue::Integer(60),
+        ),
+        ("playback.speed", "1.0", number(1.0), "1.5", number(1.5)),
+        (
+            "playback.loop",
+            "true",
+            SettingValue::Boolean(true),
+            "false",
+            SettingValue::Boolean(false),
+        ),
+        (
+            "playback.loop-start-ms",
+            "0",
+            SettingValue::Integer(0),
+            "100",
+            SettingValue::Integer(100),
+        ),
+        (
+            "playback.loop-end-ms",
+            "0",
+            SettingValue::Integer(0),
+            "100",
+            SettingValue::Integer(100),
+        ),
+        (
+            "playback.resume",
+            "\"continue\"",
+            SettingValue::text("continue"),
+            "\"restart\"",
+            SettingValue::text("restart"),
+        ),
+        (
+            "playback.loop-transition-ms",
+            "0",
+            SettingValue::Integer(0),
+            "100",
+            SettingValue::Integer(100),
+        ),
+        (
+            "scene.seed",
+            "1",
+            SettingValue::Integer(1),
+            "42",
+            SettingValue::Integer(42),
+        ),
+        ("scene.time-scale", "1.0", number(1.0), "0.0", number(0.0)),
+        (
+            "scene.max-particles",
+            "2000",
+            SettingValue::Integer(2_000),
+            "500",
+            SettingValue::Integer(500),
+        ),
+        (
+            "scene.simulation-hz",
+            "60",
+            SettingValue::Integer(60),
+            "30",
+            SettingValue::Integer(30),
+        ),
+        (
+            "scene.background-motion",
+            "true",
+            SettingValue::Boolean(true),
+            "false",
+            SettingValue::Boolean(false),
+        ),
+    ];
+    let registry = Arc::new(Registry::new(ascii_config::playback_scene::descriptors()).unwrap());
+    for (name, default_toml, default, alternate_toml, alternate) in cases {
+        for (literal, expected) in [
+            (None, &default),
+            (Some(default_toml), &default),
+            (Some(alternate_toml), &alternate),
+        ] {
+            let directory = TestDirectory::new();
+            let path = directory.config();
+            let entry = literal
+                .map(|value| format!("\"{name}\" = {value}\n"))
+                .unwrap_or_default();
+            let old = format!(
+                "# Synthetic pre-release data; not deployed history.\nschema_version = 1\nrevision = 4\n[settings]\n{entry}"
+            );
+            fs::write(&path, old.as_bytes()).unwrap();
+            let controller = SettingsController::open(&path, registry.clone()).unwrap();
+            assert_eq!(
+                controller.status().unwrap(),
+                ControllerStatus::Ready,
+                "{name}"
+            );
+            let migrated = controller.snapshot().unwrap();
+            assert_eq!(migrated.revision(), 5, "{name}");
+            assert_eq!(
+                fs::read(path.with_file_name("settings.toml.bak")).unwrap(),
+                old.as_bytes()
+            );
+            assert_eq!(
+                migrated.overrides().get(&key(name)),
+                literal.map(|_| expected),
+                "{name}"
+            );
+            let setting = migrated.effective().get_str(name).unwrap();
+            assert_eq!(setting.requested(), expected, "{name}");
+            assert_eq!(setting.effective(), expected, "{name}");
+            assert_eq!(
+                setting.source(),
+                literal.map(|_| SettingSource::Assignment),
+                "{name}"
+            );
+            drop(controller);
+            let controller = SettingsController::open(&path, registry.clone()).unwrap();
+            assert_eq!(
+                controller.snapshot().unwrap().as_ref(),
+                migrated.as_ref(),
+                "{name}"
+            );
+
+            // Combine the persisted assignment with a package suggestion using
+            // the real resolver; the controller itself does not ingest packages.
+            let mut layers = SettingLayers::default();
+            layers.set(SettingSource::Package, key(name), alternate.clone());
+            if let Some(value) = migrated.overrides().get(&key(name)) {
+                layers.set(SettingSource::Assignment, key(name), value.clone());
+            }
+            let resolved = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+            let setting = resolved.get_str(name).unwrap();
+            assert_eq!(
+                setting.requested(),
+                if literal.is_some() {
+                    expected
+                } else {
+                    &alternate
+                },
+                "{name}"
+            );
+            assert_eq!(
+                setting.source(),
+                Some(if literal.is_some() {
+                    SettingSource::Assignment
+                } else {
+                    SettingSource::Package
+                }),
+                "{name}"
+            );
+
+            let reset = controller
+                .apply_batch(5, &[(key(name), SettingChange::Reset)])
+                .unwrap();
+            assert!(!reset.overrides().contains_key(&key(name)), "{name}");
+            assert_eq!(
+                reset.effective().get_str(name).unwrap().requested(),
+                &default,
+                "{name}"
+            );
+            drop(controller);
+            let reopened = SettingsController::open(&path, registry.clone())
+                .unwrap()
+                .snapshot()
+                .unwrap();
+            assert_eq!(reopened.as_ref(), reset.as_ref(), "{name}");
+            let mut package_only = SettingLayers::default();
+            package_only.set(SettingSource::Package, key(name), alternate.clone());
+            let resolved =
+                resolve_settings(&registry, &package_only, &Constraints::default()).unwrap();
+            assert_eq!(
+                resolved.get_str(name).unwrap().requested(),
+                &alternate,
+                "{name}"
+            );
+            assert_eq!(
+                resolved.get_str(name).unwrap().source(),
+                Some(SettingSource::Package),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cfg006_loop_batches_rollback_and_stale_writes_leave_disk_and_snapshot_unchanged() {
+    let directory = TestDirectory::new();
+    let path = directory.config();
+    let registry = Arc::new(Registry::new(ascii_config::playback_scene::descriptors()).unwrap());
+    let controller = SettingsController::open(&path, registry.clone()).unwrap();
+    let initial = controller
+        .apply_batch(
+            0,
+            &[
+                (
+                    key("playback.loop-start-ms"),
+                    SettingChange::Set(SettingValue::Integer(100)),
+                ),
+                (
+                    key("playback.loop-end-ms"),
+                    SettingChange::Set(SettingValue::Integer(200)),
+                ),
+            ],
+        )
+        .unwrap();
+    let bytes = fs::read(&path).unwrap();
+    for end in [99, 100] {
+        assert!(matches!(
+            controller.apply_batch(
+                1,
+                &[
+                    (
+                        key("playback.fps"),
+                        SettingChange::Set(SettingValue::Integer(60))
+                    ),
+                    (
+                        key("playback.loop-end-ms"),
+                        SettingChange::Set(SettingValue::Integer(end))
+                    ),
+                ]
+            ),
+            Err(ConfigError::Resolution(
+                ResolveError::SemanticViolation { .. }
+            ))
+        ));
+        assert_eq!(controller.snapshot().unwrap().as_ref(), initial.as_ref());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    assert!(matches!(
+        controller.apply_batch(
+            0,
+            &[(
+                key("playback.loop-end-ms"),
+                SettingChange::Set(SettingValue::Integer(0))
+            )]
+        ),
+        Err(ConfigError::Conflict {
+            expected: 0,
+            current: 1
+        })
+    ));
+    assert_eq!(controller.snapshot().unwrap().as_ref(), initial.as_ref());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let natural = controller
+        .apply_batch(
+            1,
+            &[
+                (
+                    key("playback.loop-start-ms"),
+                    SettingChange::Set(SettingValue::Integer(86_400_000)),
+                ),
+                (
+                    key("playback.loop-end-ms"),
+                    SettingChange::Set(SettingValue::Integer(0)),
+                ),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        natural
+            .effective()
+            .get_str("playback.loop-end-ms")
+            .unwrap()
+            .requested(),
+        &SettingValue::Integer(0)
+    );
+    drop(controller);
+    assert_eq!(
+        SettingsController::open(&path, registry)
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .as_ref(),
+        natural.as_ref()
+    );
+}
+
+#[test]
+fn cfg006_nonfinite_toml_is_read_only_and_preserved() {
+    let registry = Arc::new(Registry::new(ascii_config::playback_scene::descriptors()).unwrap());
+    for name in ["playback.speed", "scene.time-scale"] {
+        for literal in ["nan", "inf", "-inf"] {
+            let directory = TestDirectory::new();
+            let path = directory.config();
+            let original =
+                format!("schema_version = 2\nrevision = 7\n[settings]\n\"{name}\" = {literal}\n");
+            fs::write(&path, original.as_bytes()).unwrap();
+            let controller = SettingsController::open(&path, registry.clone()).unwrap();
+            assert!(
+                matches!(
+                    controller.status().unwrap(),
+                    ControllerStatus::ReadOnlyUnclassifiableDocument(ConfigError::Document(
+                        DocumentError::NonFiniteNumber
+                    ))
+                ),
+                "{name}={literal}"
+            );
+            let snapshot = controller.snapshot().unwrap();
+            assert_eq!(snapshot.revision(), 0);
+            assert!(matches!(
+                controller.apply_batch(
+                    snapshot.revision(),
+                    &[(
+                        key("playback.fps"),
+                        SettingChange::Set(SettingValue::Integer(60))
+                    )]
+                ),
+                Err(ConfigError::ReadOnlyUnclassifiableDocument)
+            ));
+            assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn every_effect_setting_persists_reopens_resets_and_rejects_stale_revisions() {
+    for (name, default, requested) in effects_cases() {
+        let directory = TestDirectory::new();
+        let path = directory.config();
+        let setting_key = key(name);
+        let registry = effects_registry();
+        let controller = SettingsController::open(&path, registry.clone()).unwrap();
+
+        let written = controller
+            .apply_batch(
+                0,
+                &[(setting_key.clone(), SettingChange::Set(requested.clone()))],
+            )
+            .unwrap();
+        assert_eq!(written.revision(), 1, "{name}");
+        let resolved = written.effective().get_str(name).unwrap();
+        assert_eq!(resolved.requested(), &requested, "{name}");
+        assert_eq!(resolved.effective(), &requested, "{name}");
+        assert_eq!(resolved.source(), Some(SettingSource::Assignment), "{name}");
+
+        let mut layered = SettingLayers::default();
+        layered.set(SettingSource::Package, setting_key.clone(), default.clone());
+        layered.set(
+            SettingSource::Assignment,
+            setting_key.clone(),
+            requested.clone(),
+        );
+        let before_reset = resolve_settings(&registry, &layered, &Constraints::default()).unwrap();
+        let before_reset = before_reset.get(&setting_key).unwrap();
+        assert_eq!(before_reset.requested(), &requested, "{name}");
+        assert_eq!(before_reset.effective(), &requested, "{name}");
+        assert_eq!(
+            before_reset.source(),
+            Some(SettingSource::Assignment),
+            "{name}"
+        );
+
+        assert!(matches!(
+            controller.apply_batch(
+                0,
+                &[(setting_key.clone(), SettingChange::Set(default.clone()))],
+            ),
+            Err(ConfigError::Conflict {
+                expected: 0,
+                current: 1
+            })
+        ));
+        assert_eq!(
+            controller.snapshot().unwrap().as_ref(),
+            written.as_ref(),
+            "{name}"
+        );
+        drop(controller);
+
+        let reopened = SettingsController::open(&path, registry.clone()).unwrap();
+        let persisted = reopened.snapshot().unwrap();
+        assert_eq!(persisted.revision(), 1, "{name}");
+        assert_eq!(
+            persisted.overrides().get(&setting_key),
+            Some(&requested),
+            "{name}"
+        );
+        let persisted_value = persisted.effective().get_str(name).unwrap();
+        assert_eq!(persisted_value.requested(), &requested, "{name}");
+        assert_eq!(
+            persisted_value.source(),
+            Some(SettingSource::Assignment),
+            "{name}"
+        );
+        let reset = reopened
+            .apply_batch(1, &[(setting_key.clone(), SettingChange::Reset)])
+            .unwrap();
+        assert_eq!(reset.revision(), 2, "{name}");
+        assert!(!reset.overrides().contains_key(&setting_key), "{name}");
+        let reset_value = reset.effective().get_str(name).unwrap();
+        assert_eq!(reset_value.requested(), &default, "{name}");
+        assert_eq!(reset_value.effective(), &default, "{name}");
+        assert_eq!(reset_value.source(), None, "{name}");
+
+        let mut package_only = SettingLayers::default();
+        package_only.set(SettingSource::Package, setting_key.clone(), default.clone());
+        let after_reset =
+            resolve_settings(&registry, &package_only, &Constraints::default()).unwrap();
+        let after_reset = after_reset.get(&setting_key).unwrap();
+        assert_eq!(after_reset.requested(), &default, "{name}");
+        assert_eq!(after_reset.effective(), &default, "{name}");
+        assert_eq!(after_reset.source(), Some(SettingSource::Package), "{name}");
+        drop(reopened);
+
+        let reset_reopened = SettingsController::open(&path, registry).unwrap();
+        let reset_persisted = reset_reopened.snapshot().unwrap();
+        assert_eq!(reset_persisted.revision(), 2, "{name}");
+        assert!(
+            !reset_persisted.overrides().contains_key(&setting_key),
+            "{name}"
+        );
+        let reset_value = reset_persisted.effective().get_str(name).unwrap();
+        assert_eq!(reset_value.requested(), &default, "{name}");
+        assert_eq!(reset_value.source(), None, "{name}");
+    }
+}
+
+#[test]
+fn effects_invalid_mixed_batch_preserves_existing_file() {
+    let directory = TestDirectory::new();
+    let path = directory.config();
+    let registry = effects_registry();
+    let controller = SettingsController::open(&path, registry.clone()).unwrap();
+    let seeded = controller
+        .apply_batch(
+            0,
+            &[(
+                key("effects.scanlines.enabled"),
+                SettingChange::Set(SettingValue::Boolean(true)),
+            )],
+        )
+        .unwrap();
+    let original_bytes = fs::read(&path).unwrap();
+    let changes = [
+        (
+            key("effects.glitch.enabled"),
+            SettingChange::Set(SettingValue::Boolean(true)),
+        ),
+        (
+            key("effects.trails.decay"),
+            SettingChange::Set(SettingValue::Number(1.0)),
+        ),
+    ];
+
+    assert!(matches!(
+        controller.apply_batch(seeded.revision(), &changes),
+        Err(ConfigError::InvalidPersistentValue {
+            key: invalid_key,
+            violation: TypeViolation::OutOfRange,
+        }) if invalid_key == key("effects.trails.decay")
+    ));
+    let unchanged = controller.snapshot().unwrap();
+    assert_eq!(unchanged.as_ref(), seeded.as_ref());
+    assert!(
+        unchanged
+            .overrides()
+            .contains_key(&key("effects.scanlines.enabled"))
+    );
+    assert!(
+        !unchanged
+            .overrides()
+            .contains_key(&key("effects.glitch.enabled"))
+    );
+    assert_eq!(
+        fs::read(&path).unwrap().as_slice(),
+        original_bytes.as_slice()
+    );
+    drop(controller);
+
+    let reopened = SettingsController::open(&path, registry).unwrap();
+    assert_eq!(reopened.snapshot().unwrap().as_ref(), seeded.as_ref());
+    assert_eq!(
+        fs::read(&path).unwrap().as_slice(),
+        original_bytes.as_slice()
+    );
+}
+
+#[test]
+fn synthetic_v1_migration_preserves_every_effect_override_and_absence() {
+    for (name, _, requested) in effects_cases() {
+        let directory = TestDirectory::new();
+        let path = directory.config();
+        let legacy = format!(
+            "schema_version = 1\nrevision = 8\nsettings = {{ {name:?} = {} }}\n",
+            legacy_scalar(&requested)
+        );
+        fs::write(&path, legacy.as_bytes()).unwrap();
+
+        let migrated = SettingsController::open(&path, effects_registry()).unwrap();
+        let snapshot = migrated.snapshot().unwrap();
+        assert_eq!(snapshot.revision(), 9, "{name}");
+        assert_eq!(
+            fs::read(path.with_file_name("settings.toml.bak"))
+                .unwrap()
+                .as_slice(),
+            legacy.as_bytes()
+        );
+        assert_eq!(
+            snapshot.overrides().get(&key(name)),
+            Some(&requested),
+            "{name}"
+        );
+        let resolved = snapshot.effective().get_str(name).unwrap();
+        assert_eq!(resolved.requested(), &requested, "{name}");
+        assert_eq!(resolved.source(), Some(SettingSource::Assignment), "{name}");
+    }
+
+    let directory = TestDirectory::new();
+    let path = directory.config();
+    let legacy = b"schema_version = 1\nrevision = 3\nsettings = {}\n";
+    fs::write(&path, legacy).unwrap();
+    let migrated = SettingsController::open(&path, effects_registry()).unwrap();
+    let snapshot = migrated.snapshot().unwrap();
+    assert_eq!(snapshot.revision(), 4);
+    assert!(snapshot.overrides().is_empty());
+    for (name, default, _) in effects_cases() {
+        let resolved = snapshot.effective().get_str(name).unwrap();
+        assert_eq!(resolved.requested(), &default, "{name}");
+        assert_eq!(resolved.effective(), &default, "{name}");
+        assert_eq!(resolved.source(), None, "{name}");
+    }
+}
+
+#[test]
+fn package_effect_requests_keep_provenance_through_capability_and_motion_fallbacks() {
+    let registry = effects_registry();
+    let cases = effects_cases();
+    let mut layers = SettingLayers::default();
+    for (name, _, requested) in &cases {
+        layers.set(SettingSource::Package, key(name), requested.clone());
+    }
+
+    let unconstrained = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+    let constrained = resolve_settings(
+        &registry,
+        &layers,
+        &effects_policy_constraints(false, true, false),
+    )
+    .unwrap();
+    for (name, _, requested) in cases {
+        let plain = unconstrained.get_str(name).unwrap();
+        assert_eq!(plain.requested(), &requested, "{name}");
+        assert_eq!(plain.effective(), &requested, "{name}");
+        assert_eq!(plain.source(), Some(SettingSource::Package), "{name}");
+        assert_eq!(plain.constraint_reason(), None, "{name}");
+
+        let (effective, reason) = match name {
+            "effects.bloom.enabled" => (
+                SettingValue::Boolean(false),
+                Some(ConstraintReason::CapabilityUnavailable),
+            ),
+            "effects.glitch.enabled" => (
+                SettingValue::Boolean(false),
+                Some(ConstraintReason::AccessibilityPolicy),
+            ),
+            "transition.in" | "transition.out" => (
+                SettingValue::text("none"),
+                Some(ConstraintReason::AccessibilityPolicy),
+            ),
+            "transition.duration-ms" => (
+                SettingValue::Integer(0),
+                Some(ConstraintReason::AccessibilityPolicy),
+            ),
+            "transition.on-resume" => (
+                SettingValue::Boolean(false),
+                Some(ConstraintReason::AccessibilityPolicy),
+            ),
+            _ => (requested.clone(), None),
+        };
+        let policy_resolved = constrained.get_str(name).unwrap();
+        assert_eq!(policy_resolved.requested(), &requested, "{name}");
+        assert_eq!(policy_resolved.effective(), &effective, "{name}");
+        assert_eq!(
+            policy_resolved.source(),
+            Some(SettingSource::Package),
+            "{name}"
+        );
+        assert_eq!(policy_resolved.constraint_reason(), reason, "{name}");
+    }
+}
+
+#[test]
+fn disabling_flashes_replaces_only_glitch_transition_requests() {
+    let registry = effects_registry();
+    for (incoming, outgoing, effective_in, effective_out, reason_in, reason_out) in [
+        (
+            "glitch",
+            "radial",
+            "fade",
+            "radial",
+            Some(ConstraintReason::AccessibilityPolicy),
+            None,
+        ),
+        (
+            "cascade",
+            "glitch",
+            "cascade",
+            "fade",
+            None,
+            Some(ConstraintReason::AccessibilityPolicy),
+        ),
+    ] {
+        let mut layers = SettingLayers::default();
+        layers.set(
+            SettingSource::Package,
+            key("transition.in"),
+            SettingValue::text(incoming),
+        );
+        layers.set(
+            SettingSource::Package,
+            key("transition.out"),
+            SettingValue::text(outgoing),
+        );
+        let settings = resolve_settings(
+            &registry,
+            &layers,
+            &effects_policy_constraints(true, false, true),
+        )
+        .unwrap();
+
+        for (setting, requested, effective, reason) in [
+            ("transition.in", incoming, effective_in, reason_in),
+            ("transition.out", outgoing, effective_out, reason_out),
+        ] {
+            let resolved = settings.get_str(setting).unwrap();
+            assert_eq!(
+                resolved.requested(),
+                &SettingValue::text(requested),
+                "{setting}"
+            );
+            assert_eq!(
+                resolved.effective(),
+                &SettingValue::text(effective),
+                "{setting}"
+            );
+            assert_eq!(resolved.source(), Some(SettingSource::Package), "{setting}");
+            assert_eq!(resolved.constraint_reason(), reason, "{setting}");
+        }
+    }
+}
+
+#[test]
+fn disallowed_value_rejects_forbidden_fallback_regardless_of_request() {
+    let registry = effects_registry();
+    let setting_key = key("transition.in");
+    let mut constraints = Constraints::default();
+    constraints.set(
+        setting_key.clone(),
+        EffectiveConstraint::DisallowValue {
+            value: SettingValue::text("glitch"),
+            fallback: SettingValue::text("glitch"),
+            reason: ConstraintReason::AccessibilityPolicy,
+        },
+    );
+
+    for request in ["glitch", "cascade"] {
+        let mut layers = SettingLayers::default();
+        layers.set(
+            SettingSource::Package,
+            setting_key.clone(),
+            SettingValue::text(request),
+        );
+        assert_eq!(
+            resolve_settings(&registry, &layers, &constraints).unwrap_err(),
+            ResolveError::InvalidConstraint(setting_key.clone()),
+            "{request}"
+        );
+    }
+}
+#[test]
+fn assignment_snapshot_composes_over_distinct_package_value_and_reset_reveals_it() {
+    let directory = TestDirectory::new();
+    let registry = effects_registry();
+    let setting_key = key("transition.duration-ms");
+    let package_value = SettingValue::Integer(1800);
+    let controller = SettingsController::open(directory.config(), registry.clone()).unwrap();
+    let assigned = controller
+        .apply_batch(
+            0,
+            &[(
+                setting_key.clone(),
+                SettingChange::Set(SettingValue::Integer(1200)),
+            )],
+        )
+        .unwrap();
+
+    // The consumer composes controller-owned assignment overrides with the
+    // separately supplied package layer; SettingsController does not load packages.
+    let mut active_layers = SettingLayers::default();
+    active_layers.set(
+        SettingSource::Package,
+        setting_key.clone(),
+        package_value.clone(),
+    );
+    for (key, value) in assigned.overrides() {
+        active_layers.set(SettingSource::Assignment, key.clone(), value.clone());
+    }
+    let active = resolve_settings(&registry, &active_layers, &Constraints::default()).unwrap();
+    let active_value = active.get(&setting_key).unwrap();
+    assert_eq!(active_value.requested(), &SettingValue::Integer(1200));
+    assert_eq!(active_value.source(), Some(SettingSource::Assignment));
+
+    let reset = controller
+        .apply_batch(
+            assigned.revision(),
+            &[(setting_key.clone(), SettingChange::Reset)],
+        )
+        .unwrap();
+    let mut reset_layers = SettingLayers::default();
+    reset_layers.set(
+        SettingSource::Package,
+        setting_key.clone(),
+        package_value.clone(),
+    );
+    for (key, value) in reset.overrides() {
+        reset_layers.set(SettingSource::Assignment, key.clone(), value.clone());
+    }
+    let after_reset = resolve_settings(&registry, &reset_layers, &Constraints::default()).unwrap();
+    let reset_value = after_reset.get(&setting_key).unwrap();
+    assert_eq!(reset_value.requested(), &package_value);
+    assert_eq!(reset_value.effective(), &package_value);
+    assert_eq!(reset_value.source(), Some(SettingSource::Package));
+    assert_eq!(
+        registry.get(&setting_key).unwrap().default(),
+        &SettingValue::Integer(350)
+    );
+}
+fn effects_registry() -> Arc<Registry> {
+    Arc::new(
+        Registry::new(effects_descriptors().expect("CFG-007 descriptors"))
+            .expect("valid CFG-007 registry"),
+    )
+}
+
+fn effects_cases() -> Vec<(&'static str, SettingValue, SettingValue)> {
+    vec![
+        (
+            "effects.glitch.enabled",
+            SettingValue::Boolean(false),
+            SettingValue::Boolean(true),
+        ),
+        (
+            "effects.glitch.strength",
+            SettingValue::Number(0.1),
+            SettingValue::Number(0.75),
+        ),
+        (
+            "effects.glitch.interval-ms",
+            SettingValue::Integer(3000),
+            SettingValue::Integer(250),
+        ),
+        (
+            "effects.scanlines.enabled",
+            SettingValue::Boolean(false),
+            SettingValue::Boolean(true),
+        ),
+        (
+            "effects.scanlines.strength",
+            SettingValue::Number(0.1),
+            SettingValue::Number(0.4),
+        ),
+        (
+            "effects.bloom.enabled",
+            SettingValue::Boolean(false),
+            SettingValue::Boolean(true),
+        ),
+        (
+            "effects.bloom.strength",
+            SettingValue::Number(0.2),
+            SettingValue::Number(1.25),
+        ),
+        (
+            "effects.trails.enabled",
+            SettingValue::Boolean(false),
+            SettingValue::Boolean(true),
+        ),
+        (
+            "effects.trails.decay",
+            SettingValue::Number(0.8),
+            SettingValue::Number(0.4),
+        ),
+        (
+            "effects.vignette",
+            SettingValue::Number(0.0),
+            SettingValue::Number(0.7),
+        ),
+        (
+            "effects.noise",
+            SettingValue::Number(0.0),
+            SettingValue::Number(0.2),
+        ),
+        (
+            "transition.in",
+            SettingValue::text("fade"),
+            SettingValue::text("cascade"),
+        ),
+        (
+            "transition.out",
+            SettingValue::text("fade"),
+            SettingValue::text("radial"),
+        ),
+        (
+            "transition.duration-ms",
+            SettingValue::Integer(350),
+            SettingValue::Integer(0),
+        ),
+        (
+            "transition.easing",
+            SettingValue::text("ease-in-out"),
+            SettingValue::text("linear"),
+        ),
+        (
+            "transition.direction",
+            SettingValue::text("left-to-right"),
+            SettingValue::text("bottom-to-top"),
+        ),
+        (
+            "transition.on-resume",
+            SettingValue::Boolean(false),
+            SettingValue::Boolean(true),
+        ),
+    ]
+}
+
+fn legacy_scalar(value: &SettingValue) -> String {
+    match value {
+        SettingValue::Boolean(value) => value.to_string(),
+        SettingValue::Integer(value) => value.to_string(),
+        SettingValue::Number(value) => format!("{value:?}"),
+        SettingValue::Text(value) => format!("{value:?}"),
+    }
 }
