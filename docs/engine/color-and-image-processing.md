@@ -23,7 +23,7 @@ the exact profile-specific normalization failure.
 
 ## Image preprocessing order
 
-Decode within limits and apply display orientation once in the decoder; then interpret source color metadata, decide alpha compositing background, select crop/contain/cover, resample, and apply artistic adjustments such as exposure, contrast, gamma, saturation, and edge emphasis. Distinguish physical color conversion from user-selected artistic distortion.
+Decode within limits and apply display orientation once in the decoder; then interpret source color metadata and alpha, normalize transfer/range, select and publish one contain/cover/custom-crop transform, and resample. Apply artistic adjustments such as exposure, contrast, gamma, saturation, and edge emphasis only after fitting/resampling. The published source/display mapping is shared by sampling and any preview or pointer consumer, with letterbox and crop rejection derived from its exact rectangles rather than a second crop approximation. Distinguish physical color conversion from user-selected artistic distortion.
 
 The IMG-001 `ascii-media` decoder applies display orientation once and returns top-down pixels, as described below. `ascii-convert` accepts these top-down raster inputs and never transforms orientation. The decoder rejects unsupported color metadata rather than converting profiles; `ascii-convert` then performs the linear-light normalization described above. A normalized raster is owned linear-premultiplied RGBA, and raster size, stride, input extent, output allocation size, work, and cancellation are checked before and during normalization.
 
@@ -81,13 +81,72 @@ black. Ordinary opaque wallpaper continues to use its existing opaque-background
 
 ## Palettes
 
-Support original per-cell color, monochrome foreground/background, fixed palettes, ANSI-16, ANSI-256, and user gradients. Palette matching space is a configurable algorithm choice; do not confuse a named terminal palette with the actual colors a user's terminal may display. PNG export uses explicit colors, while ANSI export is subject to terminal interpretation.
+`ConversionSettings::with_color_fit` adds color fitting to the existing density conversion; leaving it unset preserves density-only output. The validated palette modes are original sampled color, an explicit monochrome pair, an ordered fixed palette, canonical xterm ANSI-16/ANSI-256 colors, and a user gradient. `PaletteDistanceSpace::LinearRgb` compares squared Euclidean distance in linear-light RGB. `PaletteDistanceSpace::EncodedSrgb` compares normalized sRGB8 output bytes after quantization. Fixed and ANSI ties select the earliest palette entry.
 
-Background/foreground separation can be a single fixed background for speed or a two-color cell fit for quality. The latter must evaluate the character mask and color solution together; selecting a glyph only by average brightness then changing both colors can undermine its meaning.
+Gradient stops are finite, lie in `[0, 1]`, are strictly increasing, and must include positions `0` and `1`. Positions are unique, while repeated colors at distinct positions are valid. Gradients interpolate in linear-light RGB. Linear-RGB matching projects onto every segment; encoded-sRGB matching uses bounded global search and returns a result within `1e-6` of the global minimum, retaining the earliest segment for ties within that search tolerance. If bounded work cannot establish the tolerance, resolution fails rather than returning an unchecked approximation. Empty, malformed, nonfinite, unordered, or over-limit definitions return typed errors.
+
+Color fitting compares each glyph using its own mask and resolved colors. For row-major cell samples `C(p)` and byte coverage `M(p) = coverage(p) / 255`, it minimizes mean squared error across pixels and linear RGB channels for `R(p) = B + (F - B)M(p)`. Fixed-background fitting holds the requested background fixed (or resolves it to the selected palette) and solves the foreground. Two-color least squares solves each channel with foreground and background clamped to `[0, 1]`; empty, full, and near-degenerate masks deterministically use the sampled channel mean for both colors. A glyph is selected only after scoring its fitted colors, with stable glyph-index/Unicode tie-breaking.
+
+Palette storage, source sampling, candidate fitting, and frame construction are preflighted against checked operation budgets; cancellation or a failed limit publishes no partial frame. Fixed palettes are capped at 4,096 colors, gradients at 128 stops, and one color-fit patch at 65,536 samples, with lower effective limits where the work budget requires them. A detailed conversion retains the palette kind and cache identity, selected strategy, and—when using ANSI palettes—a notice that names in the xterm table do not determine actual terminal appearance.
+
+CNV-008's `convert_structural` reuses this same fitting implementation for each shortlisted glyph;
+it compares candidates using each one's fitted foreground/background pair, rather than fitting one
+winner after structural selection. The structural operation preflights aggregate candidate-fit work
+along with sampling, shortlist, and reconstruction work.
+
+The color-fit regression pins its synthetic configuration and shared font-fixture source. The
+source SHA-256 for `crates/ascii-convert/tests/support/synthetic_font.rs` is
+`b77dc05dea837a4abcc03f20d6412290640d22a7885daf8a1783d7da5ab8476b`; the source pin covers
+fixture provenance, not generated-font behavior.
+
+The frame stores explicit resolved sRGBA8 foreground and background colors. `ascii-render`'s
+`Renderer::write_png` uses those colors and the glyph masks in the normal render passes, not the
+source image. It renders one pixel per glyph-mask sample into an owned offscreen sRGB RGBA8
+attachment, reads it back in the same submission, and streams top-down scanlines without their GPU
+row padding to the pinned `png` 0.18.0 encoder. Density conversion supplies opaque backgrounds;
+the exporter rejects non-opaque backgrounds rather than writing premultiplied pixels to PNG.
+
+Construct a dedicated renderer on the caller's device and queue for synchronous exports. It can
+reuse its atlas, pipelines, and cells across exports without disturbing a live presenter. Before
+allocating the attachment or readback, the exporter checks the grid × glyph dimensions, device
+texture/buffer limits, and the operation budget. The raster charge covers the attachment's
+logical RGBA8 byte extent, padded mapped readback, codec scratch, and the normal renderer's atlas
+and staging footprint. Driver and caller-owned output storage are outside that accounting. Callers
+must discard incomplete output on cancellation or error; no storage or path policy is imposed by
+the renderer. The opt-in `fitted_density_png_decodes_resolved_foreground_and_background`
+offscreen test decodes the production PNG and checks the resolved colors and asymmetric coverage.
+
+The ANSI palette notice remains metadata, not a terminal display guarantee. This PNG path does not
+implement ANSI export or desktop integration.
+
+### CNV-005 verification evidence
+
+The main integration of color fitting ran:
+
+```sh
+cargo test --locked -p ascii-convert --test color_fit
+cargo test --locked -p ascii-render --test glyph_render -- --ignored
+```
+
+Result: `color_fit` 27 passed, including the fixed-background, two-color least-squares,
+degenerate-mask, palette-mode, gradient dense-reference, and budget/cancellation cases;
+the opt-in offscreen `glyph_render` suite 8 passed on a local GPU adapter, including
+`fitted_density_png_decodes_resolved_foreground_and_background`. The synthetic color-fit
+configuration hash (`c5784309…e4ebed`) and synthetic font fixture hash
+(`ed96313c…950f93`) are asserted by `synthetic_color_fit_fixture_configuration_hash_is_stable`.
+
+Environment: Windows 11 build 10.0.26300.10248, x86_64; `rustc 1.100.0 (0ef1bc386 2026-11-09)`,
+host `x86_64-pc-windows-msvc`; Cargo `1.100.0 (3acc79c0c 2026-11-05)`.
+
+SHA-256 of the verified sources: `color_fit.rs`
+`d701414ba24d2a3f279bd2db12c93adc11f6d06479cffd5b02157aaf5cfbece2`, `palette.rs`
+`156abe752bb3b43d97f3fc48f8fc07251044e143605df6ffb98c481de7a42ba0`, `tests/color_fit.rs`
+`70b2fad5dae968b81655d5f1b0de75c2c88cf19e06faa02c60dcfdd1fd120b92`, `png_export.rs`
+`7075e27a7c35cc5d205d9018f57fa806e2ac107b4e11f1134ff53387b0954bb0`.
 
 ## Filtering and edges
 
-Area/box sampling is a practical baseline for shrink-heavy conversion. Compare alternatives with thin lines, checkerboards, text, and photographs. Edge enhancement should be bounded and operate before quantization; strong enhancement can introduce halos. Dithering is optional and can increase flicker in video unless its pattern is temporally stable.
+Area/box sampling is the explainable baseline and integrates normalized pixel-square overlap weights over the actual destination-cell footprint in linear light. CNV-003 proposes no alternate reconstruction filter. Any future alternate must be compared using deterministic rights-cleared synthetic thin-line, checkerboard, text, and photo fixtures with grid, font, and crop fixed; publish fixture/configuration hashes and retain the box outputs as the reference. Edge enhancement should be bounded and operate before quantization; strong enhancement can introduce halos. Dithering is optional and can increase flicker in video unless its pattern is temporally stable.
 
 ## Input coverage
 

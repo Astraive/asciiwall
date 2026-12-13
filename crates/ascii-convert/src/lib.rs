@@ -1,12 +1,16 @@
 //! Bounded CPU density conversion, font rasterization, immutable glyph-table primitives, shared geometry, color normalization, and alpha compositing.
 
 mod color;
+mod color_fit;
 mod density;
 mod font;
 mod font_preflight;
 mod glyphs;
+mod palette;
 
 mod sampling;
+mod structural;
+mod temporal;
 
 pub use color::{
     Alpha, ColorNormalizationError, ColorNormalizationWarning, EncodedOutputColor, EncodedSrgb,
@@ -15,16 +19,39 @@ pub use color::{
     SRGB_TRANSFER_CONTINUITY_TOLERANCE, UnsupportedColorReason, decode_srgb, encode_output,
     encode_srgb, normalize_raster,
 };
+pub use color_fit::{
+    COLOR_FIT_ALGORITHM_VERSION, ColorFit, ColorFitError, ColorFitStrategy, MAX_COLOR_FIT_SAMPLES,
+    MAX_COLOR_FIT_WORK_UNITS, estimate_color_fit_work, fit_color_patch,
+};
 pub use density::{
     ConversionSettings, DensityConversion, DensityConversionError, GridSizing, convert_density,
-    convert_density_detailed,
+    convert_density_detailed, convert_structural, match_coverage, preflight_sampling,
 };
 pub use font::{
-    GlyphConfig, GlyphRecord, GlyphRepertoire, GlyphTable, build_glyph_table,
+    GlyphConfig, GlyphPreview, GlyphPreviewStatus, GlyphRecord, GlyphRepertoire,
+    GlyphRepertoirePreset, GlyphTable, build_glyph_preview, build_glyph_table,
     is_supported_single_cell_scalar,
 };
-pub use glyphs::{Centroid, EdgeOrientation, GlyphBounds, GlyphMetrics};
+pub use glyphs::{
+    Centroid, EdgeOrientation, GlyphBounds, GlyphCellClassification, GlyphMetrics,
+    GradientDescriptor,
+};
+pub use palette::{
+    GradientStop, MAX_GRADIENT_STOPS, MAX_PALETTE_COLORS, MAX_PALETTE_PAIR_RESOLUTION_WORK_UNITS,
+    MAX_PALETTE_RESOLUTION_WORK_UNITS, PALETTE_ALGORITHM_VERSION, Palette, PaletteColor,
+    PaletteColorPair, PaletteDefinition, PaletteDistanceSpace, PaletteError, PaletteKind,
+};
 pub use sampling::{
     CropRect, FitMode, FitTransform, PatchDescriptors, PatchDimensions, QualityPatches,
-    SamplingFilter, SamplingIdentity, SamplingOptions, SamplingRect,
+    SamplingFilter, SamplingIdentity, SamplingOptions, SamplingPreflight, SamplingRect,
+};
+pub use structural::{
+    MAX_STRUCTURAL_CANDIDATES, ReconstructionWeights, ShortlistOptions, StructuralCandidate,
+    StructuralDescriptor, StructuralIdentity, StructuralScratch, StructuralShortlist,
+    StructuralWeights,
+};
+pub use temporal::{
+    MAX_TEMPORAL_CELLS, MAX_TEMPORAL_HISTORY_GAP_NS, MAX_TEMPORAL_WORK_UNITS,
+    TEMPORAL_HYSTERESIS_RAMP_NS, TemporalCandidate, TemporalFrameContext, TemporalOptions,
+    TemporalReset, TemporalScratch,
 };

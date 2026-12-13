@@ -64,8 +64,9 @@ Once application and host development starts, follow [docs/delivery/contributor-
 1. **Test-first loop:** write a focused failing test, confirm the intended failure, implement the minimal complete behavior, and run targeted plus affected regression checks.
 2. **Architectural boundaries:** keep `ascii-core` free of UI, native host, FFmpeg, and network dependencies; `.asciiwall` v1 packages are strictly declarative data (never executable scripts or arbitrary shaders); desktop shell bridges never decode untrusted media.
 3. **Platform evidence:** native desktop behavior requires manual reproduction and an exact environment tuple (OS build, session/compositor, GPU/driver, capabilities), never mock-only claims.
-4. **Privacy and rights:** never commit personal media, proprietary fonts, tokens/secrets, or unredacted host paths. Any third-party dependency, font, codec build flag, or fixture requires verified license and notice records ([docs/library/licensing-and-attribution.md](docs/library/licensing-and-attribution.md)).
-5. **Security reports:** never open a public PR or issue for an undisclosed vulnerability; follow [SECURITY.md](SECURITY.md).
+4. **Shared contracts:** changes to frame/settings/package/IPC contracts update every consumer and conformance fixture, state the version decision, keep migrations separate from unrelated visual changes, and add capabilities instead of changing existing meaning. Parser/FFI/IPC/release changes need specialist review ([docs/delivery/contributor-workflow.md](docs/delivery/contributor-workflow.md#shared-contract-migration-discipline)).
+5. **Privacy and rights:** never commit personal media, proprietary fonts, tokens/secrets, or unredacted host paths. Any third-party dependency, font, codec build flag, or fixture requires verified license and notice records ([docs/library/licensing-and-attribution.md](docs/library/licensing-and-attribution.md)).
+6. **Security reports:** never open a public PR or issue for an undisclosed vulnerability; follow [SECURITY.md](SECURITY.md).
 
 ## Related Policies
 

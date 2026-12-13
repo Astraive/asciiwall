@@ -4,7 +4,18 @@ mod capability;
 mod events;
 mod host;
 #[cfg(windows)]
+mod observer;
+#[cfg(windows)]
 mod probe;
+#[cfg(windows)]
+mod windows_display;
+
+#[cfg(windows)]
+pub use windows_display::{
+    MAX_WINDOWS_OUTPUTS, WindowsDisplayError, WindowsOutputBounds, WindowsOutputDescriptor,
+    WindowsSurfaceWindow, build_windows_topology, ensure_windows_generation,
+    enumerate_active_windows_topology,
+};
 
 pub use capability::{
     AdapterVersion, CAPABILITY_CONTRACT_VERSION, CapabilityAvailability, CapabilityChange,
@@ -23,6 +34,13 @@ pub use events::{
 pub use host::{
     HostAdapter, ReconciliationError, SurfaceLease, SurfaceLeaseError, SurfaceLeaseRegistry,
     SurfaceLeaseRetirementBatch, SurfaceRetirementReason,
+};
+#[cfg(windows)]
+pub use observer::{
+    DesktopClickBatch, DesktopClickObservation, DesktopHitClassification, FullscreenCandidate,
+    MAX_DESKTOP_CLICK_OBSERVATIONS, MAX_FULLSCREEN_OBSERVATIONS, MAX_WINDOWS_OBSERVED,
+    ObservedWindowBounds, WindowBoundsSource, WindowsObserver, WindowsObserverConsent,
+    WindowsObserverError, WindowsObserverSnapshot,
 };
 #[cfg(windows)]
 pub use probe::{

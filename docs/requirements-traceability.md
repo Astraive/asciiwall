@@ -24,7 +24,7 @@ Crosswalk from [product requirements traceability](product/requirements-traceabi
 
 | Req ID | Product obligation | Work units | Owning epic(s) & key tasks | Failure coverage |
 |---|---|---|---|---|
-| `R01` | Original Rust ASCII conversion | `E02`, `E03`, `E04` | `FNT-EPIC`, `CNV-EPIC` (`CNV-001`–`012`) | `EC-001`–`010` |
+| `R01` | Original Rust ASCII conversion | `E01`, `E02`, `E03`, `E04` | `COR-EPIC`, `FNT-EPIC`, `CNV-EPIC` (`CNV-001`–`012`) | `EC-001`–`010` |
 | `R02` | Procedural scenes without source media | `E07` | `SCN-EPIC` (`SCN-001`–`011`) | `EC-071`–`076` |
 | `R03` | Images, alpha, color, crop, orientation | `E03`, `E05` | `IMG-EPIC` (`IMG-001`–`004`), `CNV-002`–`005` | `EC-002`–`010` |
 | `R04` | Live video with VFR, seek, and loops | `E08`, `E09` | `VID-EPIC` (`VID-001`–`006`) | `EC-021`–`030` |
