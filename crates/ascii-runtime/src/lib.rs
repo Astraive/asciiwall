@@ -40,6 +40,7 @@ pub mod bake;
 pub mod benchmark;
 mod buffer_pool;
 pub mod cache;
+pub mod cancel;
 pub mod capabilities;
 #[cfg(feature = "catalog")]
 pub mod catalog;
@@ -56,6 +57,7 @@ mod raster_consumer;
 pub mod refresh;
 pub mod scheduler;
 pub mod session;
+pub mod shutdown;
 pub mod storage;
 pub mod transition;
 pub mod windows;

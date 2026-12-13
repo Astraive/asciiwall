@@ -32,14 +32,45 @@ Application -> assignment -> source/decode job -> frame/conversion/export job. C
 
 Permission revocation cancels observer work immediately and clears sensitive history; it does not wait for a visual transition. Stop has higher priority than cosmetic scene events.
 
+**COR-006 status (Windows and portable scope):** `ascii-runtime::cancel` implements the hierarchy. A `CancelScope` wraps the `ascii-core::CancellationToken` that conversion and the Windows host already accept, and only the documented nesting is allowed (application -> assignment -> source -> frame/conversion/export job, with observers below the application or an assignment). `cancel` records the first reason, cancels the scope's token, and then cancels every live descendant before it returns. A cancelled scope refuses new children. `invalidate_children` advances the child `Generation` and cancels the previous generation while the parent stays live. Output is published only through `CancelScope::commit`, whose short closure runs inside the token's commit gate after every ancestor's cancellation and generation are checked. A noninterruptible operation can therefore finish, but its stale output is dropped as `CommitOutcome::Discarded`, and no descendant commits once `cancel` returns. `ObserverRegistry::revoke` cancels the observers for one permission and clears their bounded `SensitiveHistory` before it returns, without consulting any transition. Cancelling an observer's parent clears its history the same way. `PriorityInbox` delivers Stop, then revocation, then state, then cosmetic events. An accepted Stop discards queued cosmetic events and refuses new ones. `Supervisor` reports a worker for termination after 2 s without a heartbeat, or 500 ms after its cancellation was first observed (`SupervisorPolicy::DEFAULT`), and cancels its scope so late output is discarded. The host performs the actual process or thread termination.
+
 ## Shutdown sequence
 
 Stop accepting commands; mark assignments stopping; cancel nonessential jobs; unsubscribe observers; request host detach on the appropriate native thread; drain or abandon bounded in-flight buffers safely; terminate unresponsive workers; persist already validated state; close IPC and controller resources.
 
 Normal exit may run a short transition if healthy, but shutdown/lock/crash paths do not guarantee one. Do not block logout waiting for media export or GPU completion indefinitely. A host detects controller-channel loss and leaves the desktop in a safe state.
 
+**COR-006 status (Windows and portable scope):** `ascii-runtime::shutdown::ShutdownSequence` runs the phases above in this order: `StopCommands`, `MarkStopping`, `CancelJobs`, `UnsubscribeObservers`, `DetachNative`, `DrainSlots`, `TerminateWorkers`, `PersistState`, `CloseIpc`. It then cancels the application root. Each waiting phase gets a deadline from `GracePeriods`, clamped to the total budget, so an earlier overrun cannot extend later phases. A `ShutdownHost` must return by each deadline and must run detach on each surface's native owner thread. The report records any overrun instead of hiding it. Controller loss skips persistence because the controller owns saved state.
+
+| Phase budget | Normal | Logout | Controller lost |
+|---|---|---|---|
+| Job cancellation | 500 ms | 200 ms | 200 ms |
+| Export finalization | 1000 ms | 0 (abandoned) | 0 (abandoned) |
+| Native detach | 1000 ms | 500 ms | 500 ms |
+| Slot drain | 250 ms | 100 ms | 100 ms |
+| GPU completion | 500 ms | 100 ms | 100 ms |
+| Worker termination | 500 ms | 200 ms | 200 ms |
+| Persist validated state | 1000 ms | 500 ms | skipped |
+| Total sequence / resource baseline | 5000 ms | 2000 ms | 1500 ms |
+
+The Windows `asciiwall-desktop` app (`apps/asciiwall/src/shutdown.rs`) runs this sequence on its UI thread, which owns its surfaces. It uses the logout periods after `WM_ENDSESSION`. Shutdown cancels the assignment token shared by the renderer and `WindowsHost`, revokes the pointer observer, and detaches every surface through `WindowsHost::detach`, which enforces the owner thread. It then fails if any surface lease remains. Remaining limitation: Windows may end the process as soon as `WM_ENDSESSION` returns, so the desktop's logout sequence is best effort. It is bounded, but it is not guaranteed to finish. macOS and Linux hosts are deferred by user decision.
+
 ## Leak and race tests
 
 Repeated Apply/Stop, font changes during transition, output hotplug, media-worker crash, device loss, cancelled export, and controller death must return resource counts to baseline within the defined grace period. Track owned native windows, threads, decoder instances, shared buffers, atlas pages, and file handles in diagnostic builds.
+
+`ascii-runtime::shutdown::ResourceLedger` counts native windows, threads, decoders, shared buffers, atlas pages, and file handles through RAII `TrackedGuard`s. `ShutdownReport::returned_to_baseline` compares the counts with a captured baseline at the end of the bounded sequence. `cargo test -p ascii-runtime --test cancellation_shutdown` covers these cases with a fake monotonic clock:
+
+- a cancelled export whose noninterruptible write finishes late;
+- generation supersession;
+- concurrent commits racing cancellation;
+- pointer revocation during an in-flight transition;
+- concurrent records racing revocation;
+- Stop ordering over cosmetic events;
+- hung and cancellation-ignoring workers;
+- normal and logout shutdown with an export that never finishes and a GPU slot that never completes;
+- an overrunning host;
+- controller death during an output hotplug;
+- a deliberate leak.
 
 Memory budgeting counts simultaneous old/new scenes during transitions and both CPU/GPU copies. An LRU cache entry with an active lease cannot be freed until consumers release it, but cache ownership must not keep a stopped wallpaper alive forever.
