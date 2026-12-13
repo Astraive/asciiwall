@@ -13,4 +13,9 @@ pub use png_export::PngExportError;
 pub use renderer::{
     AtlasCache, AtlasSamplingMode, DeviceStatus, Error, PresenterStats, Renderer, SHADER_REVISION,
 };
-pub use surface::{PresentOutcome, RecoverableReason, RenderTarget, SkippedReason};
+pub use surface::{
+    AlphaPreference, CapabilityError, FallbackMode, Generation, GpuUnavailable, Migration,
+    PresentOutcome, RecoverableReason, RecoveryAction, RecoveryEvent, RecoveryPolicy,
+    RecoveryStats, RenderTarget, SafeAssignment, SkippedReason, SurfaceRecovery, SurfaceSelection,
+    required_device_limits,
+};
