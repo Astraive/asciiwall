@@ -2,3 +2,7 @@
 /.issues/
 __pycache__/
 *.py[cod]
+
+# Cargo build output (per-worktree target dirs)
+/target/
+
