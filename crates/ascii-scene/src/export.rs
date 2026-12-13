@@ -318,13 +318,8 @@ impl<'a> ExportContext<'a> {
             particle_count.max(1)
         } else {
             // Each exact replay iteration applies a single step, not an interactive catch-up.
-            let generator_step_work = match generator.exact_export_step_work(dimensions)? {
-                Some(work) => work,
-                None => {
-                    generator.additional_work_units_per_advance(dimensions, &self.parameters, 1)?
-                }
-            };
-            generator_step_work
+            generator
+                .additional_work_units_per_advance(dimensions, &self.parameters, 1)?
                 .checked_add(particle_count.max(1))
                 .ok_or(Error::SizeOverflow)?
         };

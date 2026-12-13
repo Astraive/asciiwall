@@ -520,8 +520,7 @@ fn dynamic_export_can_continue_from_step_zero() {
         0,
         RecordedEventKind::PointerPosition(ascii_scene::NormalizedPoint::new(0, 0)),
     )];
-    let expected =
-        execute_starfield_export(&events, &glyphs, parameters, dimensions, 600, &budget);
+    let expected = execute_starfield_export(&events, &glyphs, parameters, dimensions, 600, &budget);
     let mut continued =
         execute_starfield_export(&events, &glyphs, parameters, dimensions, 0, &budget);
     continued.advance_to_step(600).unwrap();

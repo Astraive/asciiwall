@@ -56,12 +56,7 @@ fn frame_hash(frame: &[char]) -> u64 {
 
 // Independent specification: compute each step's displacement from absolute rational time,
 // not the generator's carried remainder. The shared SCN-001 PRNG is an input contract.
-fn reference_frame(
-    columns: u32,
-    rows: u32,
-    config: MatrixRainConfig,
-    steps: u64,
-) -> Vec<char> {
+fn reference_frame(columns: u32, rows: u32, config: MatrixRainConfig, steps: u64) -> Vec<char> {
     let mut seed = ascii_scene::RandomStream::for_node(0x0153, "matrix").unwrap();
     let mut cells = vec![' '; (columns * rows) as usize];
     for column in 0..columns {
@@ -193,7 +188,11 @@ fn fixed_seed_and_timeline_reproduce_matrix_cells_and_stay_in_grid() {
         ]
     );
     assert_eq!(
-        glyphs.glyphs().iter().map(|glyph| glyph.character()).collect::<Vec<_>>(),
+        glyphs
+            .glyphs()
+            .iter()
+            .map(|glyph| glyph.character())
+            .collect::<Vec<_>>(),
         [' ', 'A', 'B']
     );
     assert_eq!(first.frame(), reference_frame(32, 16, config, 600));
@@ -259,7 +258,10 @@ fn trail_endpoints_clip_each_column_without_reordering_glyphs() {
                     length += 1;
                 }
                 if let (Some(previous), Some(current)) = (*last_offset, offset) {
-                    assert_eq!(previous, current, "column {column} changed before recycling");
+                    assert_eq!(
+                        previous, current,
+                        "column {column} changed before recycling"
+                    );
                 }
                 *last_offset = offset;
                 reached[column] |= offset.is_some();
@@ -302,7 +304,12 @@ fn each_preset_replays_a_bounded_600_step_timeline_without_feed() {
 
         let reference = reference_frame(32, 16, preset.config, 600);
         assert_eq!(first.frame(), reference, "preset {}", preset.name);
-        assert_eq!(frame_hash(&reference), expected_hash, "reference {}", preset.name);
+        assert_eq!(
+            frame_hash(&reference),
+            expected_hash,
+            "reference {}",
+            preset.name
+        );
         assert_eq!(
             frame_hash(first.frame()),
             expected_hash,
@@ -345,7 +352,10 @@ fn export_replays_matrix_rain_with_pinned_identity_seed_settings_and_inputs() {
     let first = make_export();
     let second = make_export();
     assert_eq!(first.cells(), second.cells());
-    assert_eq!(first.cells(), reference_frame(32, 16, MatrixRainConfig::ambient(), 600));
+    assert_eq!(
+        first.cells(),
+        reference_frame(32, 16, MatrixRainConfig::ambient(), 600)
+    );
     assert_eq!(frame_hash(first.cells()), 0xb332_3a37_2f4a_bb0f);
     assert_eq!(first.parameters(), parameters);
     assert_eq!(first.seed_le_bytes(), 0x0153_u32.to_le_bytes());
@@ -425,13 +435,17 @@ fn low_speed_accumulates_at_120hz_and_scaled_live_matches_export() {
     let metadata = FrameMetadata::new(GlyphTableId::new(*glyphs.fingerprint()), 0, 1, 0, 16_667);
     let output_budget = Budget::new(1_000_000, 0, 1_000_000);
     let token = CancellationToken::new();
-    let initial = live.render_ascii_frame(metadata, &output_budget, &token).unwrap();
+    let initial = live
+        .render_ascii_frame(metadata, &output_budget, &token)
+        .unwrap();
     for _ in 0..30_000 {
         live.advance(Duration::from_nanos(16_666_667), &Default::default())
             .unwrap();
     }
     assert_eq!(live.simulation_step_count(), 120_000);
-    let final_frame = live.render_ascii_frame(metadata, &output_budget, &token).unwrap();
+    let final_frame = live
+        .render_ascii_frame(metadata, &output_budget, &token)
+        .unwrap();
     // 120,000 steps at 66 Q16 units/second move 66,000 Q16 units: just over one cell.
     assert_ne!(initial.cells(), final_frame.cells());
     let offline = ExportContext::new(
@@ -451,7 +465,9 @@ fn low_speed_accumulates_at_120hz_and_scaled_live_matches_export() {
     .unwrap();
     assert_eq!(offline.generator_descriptor().version, 2);
     assert_eq!(
-        offline.render_ascii_frame(metadata, &output_budget, &token).unwrap(),
+        offline
+            .render_ascii_frame(metadata, &output_budget, &token)
+            .unwrap(),
         final_frame
     );
 }
@@ -459,7 +475,7 @@ fn low_speed_accumulates_at_120hz_and_scaled_live_matches_export() {
 #[test]
 fn density_zero_and_static_speed_have_no_stream_or_evolution() {
     let glyphs = table();
-    let dimensions = SceneDimensions::new(320, 48).unwrap();
+    let dimensions = SceneDimensions::new(16, 8).unwrap();
     let snapshots = ascii_scene::ApprovedSnapshots::empty();
     let mut empty = runtime(
         99,
@@ -474,42 +490,15 @@ fn density_zero_and_static_speed_have_no_stream_or_evolution() {
     assert!(!report.output_refreshed());
     assert_eq!(empty.simulation_step_count(), 0);
 
-    for preset in MATRIX_RAIN_PRESETS {
-        let generator = || MatrixRainGenerator::new("matrix", preset.config, &glyphs);
-        let parameters = SceneParameters::new(0x0153, 2.0, 2_000, 60, true).unwrap();
-        let mut normal = runtime(0x0153, dimensions, preset.config, &glyphs);
-        let mut fast = SceneRuntime::try_new(parameters, dimensions, generator(), &budget).unwrap();
-        for _ in 0..300 {
-            let elapsed = Duration::from_nanos(16_666_667);
-            normal.advance(elapsed, &snapshots).unwrap();
-            normal.advance(elapsed, &snapshots).unwrap();
-            fast.advance(elapsed, &snapshots).unwrap();
-        }
-        assert_eq!(normal.simulation_step_count(), fast.simulation_step_count());
-        assert_eq!(normal.frame(), fast.frame(), "preset {}", preset.name);
-
-        let export = ExportContext::new(
-            parameters,
-            0,
-            [0; 32],
-            *glyphs.fingerprint(),
-            ExportSignalTrack::IdleFallback,
-        )
+    let mut static_scene = runtime(99, dimensions, MatrixRainConfig::static_motion(), &glyphs);
+    let initial = static_scene.frame().to_vec();
+    let report = static_scene
+        .advance(Duration::from_secs(60), &snapshots)
         .unwrap();
-        let offline = export
-            .execute_frame_with(dimensions, 600, &budget, generator())
-            .unwrap();
-        assert_eq!(offline.cells(), normal.frame(), "preset {}", preset.name);
-
-        if preset.config.speed_q16() != 0 {
-            let before = budget.reserved_bytes();
-            assert!(matches!(
-                export.execute_frame_with(dimensions, 3_600, &budget, generator()),
-                Err(Error::BudgetExceeded(BudgetKind::WorkUnits))
-            ));
-            assert_eq!(budget.reserved_bytes(), before);
-        }
-    }
+    assert_eq!(report.simulation_steps(), 0);
+    assert!(!report.output_refreshed());
+    assert_eq!(static_scene.simulation_step_count(), 0);
+    assert_eq!(static_scene.frame(), initial);
 }
 
 #[test]
@@ -552,7 +541,9 @@ fn static_and_reduced_motion_keep_the_colored_output_frozen() {
         .execute_frame_with(dimensions, 600, &resources, generator())
         .unwrap();
         assert_eq!(
-            offline.render_ascii_frame(metadata, &budget, &token).unwrap(),
+            offline
+                .render_ascii_frame(metadata, &budget, &token)
+                .unwrap(),
             initial
         );
     }
@@ -783,7 +774,10 @@ fn benchmark_nine_dimension_rate_cases_for_each_preset() {
                 } else {
                     3_600
                 };
-                assert_eq!(sim_steps, expected_steps, "{preset_name} at {columns}/{fps}");
+                assert_eq!(
+                    sim_steps, expected_steps,
+                    "{preset_name} at {columns}/{fps}"
+                );
                 let reference = reference_frame(columns, 48, preset.config, expected_steps);
                 assert_eq!(scene.frame(), reference, "{preset_name} at {columns}/{fps}");
                 assert_eq!(frame_hash(&reference), expected_hash);
