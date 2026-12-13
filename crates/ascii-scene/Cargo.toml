@@ -8,4 +8,6 @@ publish = false
 
 [dependencies]
 ascii-core = { path = "../ascii-core" }
+ascii-config = { path = "../ascii-config" }
 ascii-convert = { path = "../ascii-convert" }
+ascii-package = { path = "../ascii-package" }
