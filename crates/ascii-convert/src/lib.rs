@@ -1,5 +1,6 @@
 //! Bounded CPU density conversion, font rasterization, immutable glyph-table primitives, shared geometry, color normalization, and alpha compositing.
 
+mod adjustments;
 mod color;
 mod color_fit;
 mod density;
@@ -12,6 +13,10 @@ mod sampling;
 mod structural;
 mod temporal;
 
+pub use adjustments::{
+    AdjustmentError, AdjustmentSettings, ArtisticAdjustments, EdgeSettings,
+    adjustment_invalidation, apply_adjustments,
+};
 pub use color::{
     Alpha, ColorNormalizationError, ColorNormalizationWarning, EncodedOutputColor, EncodedSrgb,
     InvalidColorSample, LinearPremultipliedRgba, LinearRgb, Luminance, NormalizedRaster,

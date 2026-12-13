@@ -75,6 +75,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Added `ascii-package` draft v1 manifest/scene models, checked-in local Draft 2020-12 schemas, bounded schema-backed validation with duplicate-key rejection, declared-asset inventory reconciliation, portable-setting drift checks, exact fixtures, and package contract tests ([PKG-001](docs/package/manifest-schema.md)).
 
+- Added caller-budgeted, cancellable linear-light artistic adjustments with a single output buffer and quantified edge response against the no-enhancement baseline (`[CNV-004]`).
+
 ### Changed
 
 - Hardened portable handoff ownership: live completion tokens own a strong pool handle without slot-to-pool self-pinning; unacknowledged slots stay quarantined while any pool handle remains and until generation invalidation, while dropping the last handle releases pool memory and output permits. Dropped leases reclaim only after acknowledgement; one-slot freshness replacement validates before eviction; Stop now takes priority over repeated revocation; existing transition charges transfer without double counting. CPU handoff, slot writes, raster validation, and pixel callbacks now hold shared work permits, while each live output lease owns its permit directly until lease release/drop even if generation invalidation severs the slot. Focused regressions also race concurrent lease drop with completion acknowledgement and sustain concurrent revocation traffic while Stop is pending. Native OS/GPU transport remains unimplemented and is not claimed.
@@ -112,6 +114,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - [COR-009] Query `FILE_CASE_SENSITIVE_INFO.Flags` through `GetFileInformationByHandleEx` when
   pruning Windows case-variant output registrations; if the flag cannot be read, merge only
   spellings the filesystem resolves to the same existing entry and retain uncertain registrations.
+
+- Clamp exposure before contrast as documented and treat zero edge gain as the exact no-edge baseline, with public-API order and halo regressions (`[CNV-004]`).
 
 - Durable publication-ledger replacement uses a same-directory overwrite rename instead of the Windows PowerShell `File.Replace` null-backup binding; a real filesystem regression runs locally and in CI.
 - Redacted complete whitespace-containing and drive-relative paths from diagnostic logs, rejected Windows-trimmed and reserved-device registry/journal path components, compared storage-root and registry-path aliases with Windows ordinal case-insensitive semantics (including final sigma), and bounded explicit restore of oversized settings files ([COR-008]).
