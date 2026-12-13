@@ -252,6 +252,10 @@ QA-004 issue [#35](https://github.com/Astraive/asciiwall/issues/35) remains an o
 | EC-039 | P1 | Translucent window and unknown shape | Treat coverage as estimate, no exact-occlusion claim |
 | EC-040 | P0 | Wayland toplevel list without rectangles | State-only features may work; geometry effects disabled |
 
+### QA-108 scenario status (EC-036 to EC-040)
+
+Manual procedures are in [`tests/platform/pointer_windows.md`](../../tests/platform/pointer_windows.md). EC-036 through EC-040 are all NOT RUN: each needs a named reviewer on a Windows host with a visible wallpaper and window/pointer observer feed, and no native result, reviewer receipt or acceptance is claimed. The Wayland run of EC-040 is deferred by user decision (macOS/Linux).
+
 ## Desktop lifecycle
 
 | ID | Priority | Condition | Required outcome |
