@@ -97,7 +97,7 @@ fn scene_1_1_keeps_every_1_0_node_and_other_versions_fail() {
     let b = validate_scene(upgraded.as_bytes()).unwrap();
     assert_eq!(a.nodes, b.nodes);
     assert!(required_scene_features(&b).is_empty());
-    for version in ["1.2", "2.0", "1.10"] {
+    for version in ["1.3", "2.0", "1.10"] {
         let error = validate_scene(&scene(version, params())).unwrap_err();
         assert_eq!(error.kind, ErrorKind::UnsupportedSceneVersion, "{version}");
     }
@@ -133,7 +133,7 @@ fn registry_keeps_the_v1_set_closed_and_gates_the_extension() {
             .iter()
             .all(|d| d.required_feature.is_none() && d.scene_version == "1.0")
     );
-    let [extension] = SCENE_EXTENSION_DESCRIPTORS;
+    let [extension, _v2] = SCENE_EXTENSION_DESCRIPTORS;
     assert_eq!(extension.kind, "event-horizon");
     assert_eq!(extension.arity, SceneArity::Source);
     assert_eq!(extension.capability, None);
