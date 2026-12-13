@@ -26,6 +26,8 @@ Suggested default: pause after at least 98 percent estimated coverage sustained 
 
 Fullscreen pause is a separate signal and may work without rectangles. Support per-output pause and a separate 'pause all outputs when an app rule matches' option. Never resume over a manual pause or lock reason.
 
+These signals feed `ascii_runtime::power::PauseArbiter` (PWR-001) as the per-output `Fullscreen` and `Coverage` reasons and the global `ApplicationRule` reason; they rank below user pause, lock, suspend, and host safety, so clearing them cannot resume a manually paused or locked output. See [Power, lock, session, and shutdown policy](../platform/power-lock-and-session.md#priority-model).
+
 ## Permission and state transitions
 
 When a window feed disappears, remove its capability, decay obstacles over a short interval, and keep the underlying animation functional. On lock, clear the snapshot immediately. On workspace switch, rebuild membership before generating move effects to avoid a burst of fake window motion.
