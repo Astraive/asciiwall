@@ -8,22 +8,30 @@ use std::{
 
 use ascii_core::Error;
 use windows_sys::Win32::{
-    Foundation::{DUPLICATE_SAME_ACCESS, ERROR_INVALID_ADDRESS, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
+    Foundation::{
+        DUPLICATE_SAME_ACCESS, ERROR_INVALID_ADDRESS, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+        WAIT_OBJECT_0,
+    },
     System::{
         Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory},
         Memory::{
-            CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEM_COMMIT, MEM_PRIVATE, MEM_RELEASE,
-            MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
-            VIRTUAL_ALLOCATION_TYPE, VirtualAlloc, VirtualAllocEx, VirtualFree, VirtualProtectEx,
-            VirtualQuery,
+            CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEM_COMMIT, MEM_PRIVATE,
+            MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READONLY,
+            PAGE_READWRITE, VIRTUAL_ALLOCATION_TYPE, VirtualAlloc, VirtualAllocEx, VirtualFree,
+            VirtualProtectEx, VirtualQuery,
         },
-        Threading::{CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, SetEvent, WaitForSingleObject},
+        Threading::{
+            CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, SetEvent, WaitForSingleObject,
+        },
     },
 };
 
-use super::{process::{UNAVAILABLE, View, duplicate_local, own, raw}, windows_sandbox::ObjectSecurity};
 #[cfg(any(test, feature = "worker-diagnostics"))]
 use super::process::diagnostic;
+use super::{
+    process::{UNAVAILABLE, View, duplicate_local, own, raw},
+    windows_sandbox::ObjectSecurity,
+};
 
 pub(super) const MAILBOX_BYTES: usize = 4096;
 const LENGTH_BYTES: usize = 4;
@@ -47,7 +55,9 @@ impl Reservations {
             // Holding them until spawn makes them distinct. A child collision is checked below.
             // Use both allocation directions to avoid tightly clustering every candidate.
             let direction = if index % 2 == 0 { 0 } else { MEM_TOP_DOWN };
-            *address = unsafe { VirtualAlloc(ptr::null(), 1, MEM_RESERVE | direction, PAGE_NOACCESS) } as usize;
+            *address =
+                unsafe { VirtualAlloc(ptr::null(), 1, MEM_RESERVE | direction, PAGE_NOACCESS) }
+                    as usize;
             if *address == 0 {
                 return Err(Error::AllocationFailed);
             }
@@ -60,7 +70,10 @@ impl Reservations {
     }
 
     pub(super) fn install(
-        &self, process: HANDLE, challenge: u128, handles: [usize; 6],
+        &self,
+        process: HANDLE,
+        challenge: u128,
+        handles: [usize; 6],
     ) -> Result<(), Error> {
         let mut data = [0; BOOTSTRAP_BYTES];
         data[..16].copy_from_slice(&challenge.to_le_bytes());
@@ -71,8 +84,13 @@ impl Reservations {
             // SAFETY: the retained process is still suspended. VirtualAllocEx checks the
             // remote address and does not replace pre-existing allocations or mappings.
             let address = unsafe {
-                VirtualAllocEx(process, candidate as *const c_void, BOOTSTRAP_BYTES,
-                    MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+                VirtualAllocEx(
+                    process,
+                    candidate as *const c_void,
+                    BOOTSTRAP_BYTES,
+                    MEM_RESERVE | MEM_COMMIT,
+                    PAGE_READWRITE,
+                )
             };
             if address.is_null() {
                 let status = unsafe { GetLastError() };
@@ -87,11 +105,23 @@ impl Reservations {
             let mut previous = 0;
             if address as usize != candidate
                 || unsafe {
-                    WriteProcessMemory(process, address, data.as_ptr().cast(), data.len(), &mut copied)
+                    WriteProcessMemory(
+                        process,
+                        address,
+                        data.as_ptr().cast(),
+                        data.len(),
+                        &mut copied,
+                    )
                 } == 0
                 || copied != data.len()
                 || unsafe {
-                    VirtualProtectEx(process, address, BOOTSTRAP_BYTES, PAGE_READONLY, &mut previous)
+                    VirtualProtectEx(
+                        process,
+                        address,
+                        BOOTSTRAP_BYTES,
+                        PAGE_READONLY,
+                        &mut previous,
+                    )
                 } == 0
             {
                 // The caller terminates the suspended process on any setup failure.
@@ -103,7 +133,11 @@ impl Reservations {
         }
         // Exhausting the bounded list fails closed. Never fall back to a named endpoint.
         #[cfg(any(test, feature = "worker-diagnostics"))]
-        diagnostic("bootstrap.address_candidates_exhausted", "result", CANDIDATES as u32);
+        diagnostic(
+            "bootstrap.address_candidates_exhausted",
+            "result",
+            CANDIDATES as u32,
+        );
         Err(UNAVAILABLE)
     }
 }
@@ -135,11 +169,19 @@ impl Channel {
     pub(super) fn parent_handles(&self) -> [&OwnedHandle; 6] {
         let tx = &self.tx.0;
         let rx = &self.rx.mailbox;
-        [&tx.mapping, &tx.ready, &tx.empty, &rx.mapping, &rx.ready, &rx.empty]
+        [
+            &tx.mapping,
+            &tx.ready,
+            &tx.empty,
+            &rx.mapping,
+            &rx.ready,
+            &rx.empty,
+        ]
     }
 
     pub(super) fn child_handles(
-        &self, mut duplicate: impl FnMut(&OwnedHandle, u32) -> Result<usize, Error>,
+        &self,
+        mut duplicate: impl FnMut(&OwnedHandle, u32) -> Result<usize, Error>,
     ) -> Result<[usize; 6], Error> {
         // Child reads controller requests and writes replies. It cannot write the request
         // mapping or signal the controller's ready/empty endpoints on their behalf.
@@ -159,7 +201,8 @@ impl Channel {
         for &address in locations {
             // A candidate may belong to another allocation. Do not touch guard pages
             // (which includes stack growth); our bootstrap is private, exact and read-only.
-            if !is_bootstrap_page(address) || !read_memory(address as *const c_void, &mut data)
+            if !is_bootstrap_page(address)
+                || !read_memory(address as *const c_void, &mut data)
                 || data[..16] != challenge.to_le_bytes()
             {
                 continue;
@@ -193,13 +236,24 @@ impl Mailbox {
         // All objects are anonymous and non-inheritable. The parent never exposes a name
         // through which a third-party client could occupy the channel.
         let mapping = own(unsafe {
-            CreateFileMappingW(INVALID_HANDLE_VALUE, &security.attributes(), PAGE_READWRITE, 0,
-                MAILBOX_BYTES as u32, ptr::null())
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                &security.attributes(),
+                PAGE_READWRITE,
+                0,
+                MAILBOX_BYTES as u32,
+                ptr::null(),
+            )
         })?;
         let view = View::new(raw(&mapping), MAILBOX_BYTES, access)?;
         let ready = own(unsafe { CreateEventW(&security.attributes(), 0, 0, ptr::null()) })?;
         let empty = own(unsafe { CreateEventW(&security.attributes(), 0, 1, ptr::null()) })?;
-        Ok(Self { view, mapping, ready, empty })
+        Ok(Self {
+            view,
+            mapping,
+            ready,
+            empty,
+        })
     }
 
     fn child(handles: &[usize], access: u32) -> Result<Self, Error> {
@@ -207,7 +261,12 @@ impl Mailbox {
         let view = View::new(raw(&mapping), MAILBOX_BYTES, access)?;
         let ready = duplicate_local(handles[1] as HANDLE, 0, DUPLICATE_SAME_ACCESS)?;
         let empty = duplicate_local(handles[2] as HANDLE, 0, DUPLICATE_SAME_ACCESS)?;
-        Ok(Self { view, mapping, ready, empty })
+        Ok(Self {
+            view,
+            mapping,
+            ready,
+            empty,
+        })
     }
 }
 
@@ -215,8 +274,13 @@ pub(super) struct Sender(Mailbox);
 
 impl Sender {
     pub(super) fn write_with<E>(
-        &mut self, input: &[u8], wait: impl FnOnce(&OwnedHandle) -> Result<(), E>,
-    ) -> Result<usize, E> where E: From<TransportError> {
+        &mut self,
+        input: &[u8],
+        wait: impl FnOnce(&OwnedHandle) -> Result<(), E>,
+    ) -> Result<usize, E>
+    where
+        E: From<TransportError>,
+    {
         if input.is_empty() {
             return Ok(0);
         }
@@ -254,12 +318,22 @@ pub(super) struct Receiver {
 
 impl Receiver {
     fn new(mailbox: Mailbox) -> Self {
-        Self { mailbox, data: [0; MAILBOX_BYTES], cursor: 0, end: 0 }
+        Self {
+            mailbox,
+            data: [0; MAILBOX_BYTES],
+            cursor: 0,
+            end: 0,
+        }
     }
 
     pub(super) fn read_with<E>(
-        &mut self, output: &mut [u8], wait: impl FnOnce(&OwnedHandle) -> Result<(), E>,
-    ) -> Result<usize, E> where E: From<TransportError> {
+        &mut self,
+        output: &mut [u8],
+        wait: impl FnOnce(&OwnedHandle) -> Result<(), E>,
+    ) -> Result<usize, E>
+    where
+        E: From<TransportError>,
+    {
         if output.is_empty() {
             return Ok(0);
         }
@@ -309,21 +383,33 @@ fn is_bootstrap_page(address: usize) -> bool {
     let mut info = MEMORY_BASIC_INFORMATION::default();
     let size = std::mem::size_of::<MEMORY_BASIC_INFORMATION>();
     let queried = unsafe { VirtualQuery(address as *const c_void, &mut info, size) };
-    queried == size && info.AllocationBase as usize == address && info.BaseAddress as usize == address
-        && info.State == MEM_COMMIT && info.Type == MEM_PRIVATE
-        && info.Protect == PAGE_READONLY && info.RegionSize >= BOOTSTRAP_BYTES
+    queried == size
+        && info.AllocationBase as usize == address
+        && info.BaseAddress as usize == address
+        && info.State == MEM_COMMIT
+        && info.Type == MEM_PRIVATE
+        && info.Protect == PAGE_READONLY
+        && info.RegionSize >= BOOTSTRAP_BYTES
 }
 
 fn read_memory(address: *const c_void, bytes: &mut [u8]) -> bool {
     let mut copied = 0;
     let read = unsafe {
-        ReadProcessMemory(GetCurrentProcess(), address, bytes.as_mut_ptr().cast(), bytes.len(), &mut copied)
+        ReadProcessMemory(
+            GetCurrentProcess(),
+            address,
+            bytes.as_mut_ptr().cast(),
+            bytes.len(),
+            &mut copied,
+        )
     };
     read != 0 && copied == bytes.len()
 }
 
 fn signal(event: &OwnedHandle) -> Result<(), TransportError> {
-    if unsafe { SetEvent(raw(event)) } == 0 { return Err(TransportError); }
+    if unsafe { SetEvent(raw(event)) } == 0 {
+        return Err(TransportError);
+    }
     Ok(())
 }
 
@@ -346,7 +432,10 @@ mod tests {
         for &address in reservations.locations() {
             let mut info = MEMORY_BASIC_INFORMATION::default();
             let size = std::mem::size_of::<MEMORY_BASIC_INFORMATION>();
-            assert_eq!(unsafe { VirtualQuery(address as *const c_void, &mut info, size) }, size);
+            assert_eq!(
+                unsafe { VirtualQuery(address as *const c_void, &mut info, size) },
+                size
+            );
             assert_eq!(info.State, MEM_RESERVE);
             assert_eq!(info.AllocationBase as usize, address);
         }

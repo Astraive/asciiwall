@@ -7,18 +7,18 @@ use windows_sys::Win32::{
         NETISO_ERROR_TYPE_NONE, NetworkIsolationDiagnoseConnectFailureAndGetInfo,
     },
     Security::{
-        GetTokenInformation, SID_AND_ATTRIBUTES, TOKEN_GROUPS, TOKEN_QUERY,
-        TokenCapabilities, TokenIsAppContainer,
+        GetTokenInformation, SID_AND_ATTRIBUTES, TOKEN_GROUPS, TOKEN_QUERY, TokenCapabilities,
+        TokenIsAppContainer,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
+use super::process::{own, raw};
 #[cfg(test)]
 use windows_sys::Win32::NetworkManagement::WindowsFirewall::{
     NETISO_ERROR_TYPE_INTERNET_CLIENT, NETISO_ERROR_TYPE_INTERNET_CLIENT_SERVER,
     NETISO_ERROR_TYPE_PRIVATE_NETWORK,
 };
-use super::process::{own, raw};
 
 // Each record is a Win32 status plus a numeric result. MAX status means not attempted,
 // not a Win32 success or denial. Nothing here serializes SIDs, pointers, or names.
@@ -33,14 +33,18 @@ pub(super) fn observe(attempted_connect: bool) -> [u8; BYTES] {
     let win32 = if attempted_connect {
         // Only the fixed IPv4 literal is queried. This API diagnoses policy; it is
         // not another connectivity test and does not change firewall configuration.
-        unsafe { NetworkIsolationDiagnoseConnectFailureAndGetInfo(LOOPBACK.as_ptr(), &mut isolation) }
+        unsafe {
+            NetworkIsolationDiagnoseConnectFailureAndGetInfo(LOOPBACK.as_ptr(), &mut isolation)
+        }
     } else {
         NOT_ATTEMPTED
     };
     let mut bytes = [0; BYTES];
-    for (slot, (status, value)) in bytes.chunks_exact_mut(RECORD_BYTES)
-        .zip([app_container, capabilities, (win32, if win32 == 0 { isolation as u32 } else { 0 })])
-    {
+    for (slot, (status, value)) in bytes.chunks_exact_mut(RECORD_BYTES).zip([
+        app_container,
+        capabilities,
+        (win32, if win32 == 0 { isolation as u32 } else { 0 }),
+    ]) {
         slot[..4].copy_from_slice(&status.to_le_bytes());
         slot[4..].copy_from_slice(&value.to_le_bytes());
     }
@@ -54,14 +58,22 @@ fn token_policy() -> [(u32, u32); 2] {
         let status = unsafe { GetLastError() };
         return [(status, 0); 2];
     }
-    let Ok(token) = own(token) else { return [(ERROR_INVALID_DATA, 0); 2] };
+    let Ok(token) = own(token) else {
+        return [(ERROR_INVALID_DATA, 0); 2];
+    };
     let token = raw(&token);
     let mut length = 0;
     let mut is_app_container = 0u32;
     let app_container = if unsafe {
-        GetTokenInformation(token, TokenIsAppContainer, (&raw mut is_app_container).cast(),
-            size_of::<u32>() as u32, &mut length)
-    } == 0 {
+        GetTokenInformation(
+            token,
+            TokenIsAppContainer,
+            (&raw mut is_app_container).cast(),
+            size_of::<u32>() as u32,
+            &mut length,
+        )
+    } == 0
+    {
         (unsafe { GetLastError() }, 0)
     } else if length as usize != size_of::<u32>() {
         (ERROR_INVALID_DATA, 0)
@@ -75,9 +87,15 @@ fn token_policy() -> [(u32, u32); 2] {
     let mut groups = [0usize; 512];
     let capacity = size_of::<[usize; 512]>();
     let capabilities = if unsafe {
-        GetTokenInformation(token, TokenCapabilities, groups.as_mut_ptr().cast(),
-            capacity as u32, &mut length)
-    } == 0 {
+        GetTokenInformation(
+            token,
+            TokenCapabilities,
+            groups.as_mut_ptr().cast(),
+            capacity as u32,
+            &mut length,
+        )
+    } == 0
+    {
         (unsafe { GetLastError() }, 0)
     } else if (length as usize) < size_of::<u32>() || length as usize > capacity {
         (ERROR_INVALID_DATA, 0)
@@ -85,7 +103,11 @@ fn token_policy() -> [(u32, u32); 2] {
         let offset = std::mem::offset_of!(TOKEN_GROUPS, Groups);
         let count = unsafe { (*groups.as_ptr().cast::<TOKEN_GROUPS>()).GroupCount };
         let capacity = (length as usize).saturating_sub(offset) / size_of::<SID_AND_ATTRIBUTES>();
-        if count as usize > capacity { (ERROR_INVALID_DATA, 0) } else { (0, count) }
+        if count as usize > capacity {
+            (ERROR_INVALID_DATA, 0)
+        } else {
+            (0, count)
+        }
     };
     [app_container, capabilities]
 }
@@ -132,7 +154,10 @@ mod tests {
     #[test]
     fn boundary_contract_network_policy_labels_are_separate_from_socket_denial() {
         assert_eq!(policy_label(NETISO_ERROR_TYPE_NONE), "inconclusive_none");
-        assert_eq!(policy_label(NETISO_ERROR_TYPE_PRIVATE_NETWORK), "missing_private_network_capability");
+        assert_eq!(
+            policy_label(NETISO_ERROR_TYPE_PRIVATE_NETWORK),
+            "missing_private_network_capability"
+        );
         assert_eq!(policy_label(i32::MAX), "inconclusive_unknown_result");
     }
 }

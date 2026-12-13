@@ -2,7 +2,10 @@ use std::{
     ffi::c_void,
     os::windows::io::OwnedHandle,
     ptr,
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -49,31 +52,44 @@ impl Reaper {
         let cookie = Arc::into_raw(Arc::<ReapSlot>::new(Mutex::new(None)));
         // Create the wait before launching a child. The unarmed wait only stores the
         // cookie; the Arc can move between threads without relocating its allocation.
-        let wait = unsafe { CreateThreadpoolWait(Some(reaped), cookie.cast_mut().cast(), ptr::null()) };
+        let wait =
+            unsafe { CreateThreadpoolWait(Some(reaped), cookie.cast_mut().cast(), ptr::null()) };
         let slot = unsafe { Arc::from_raw(cookie) };
         if wait == 0 {
             return Err(UNAVAILABLE);
         }
         Ok(Self {
-            resources: Some(ReapResources { process: None, _leases: leases }),
+            resources: Some(ReapResources {
+                process: None,
+                _leases: leases,
+            }),
             slot,
             wait,
         })
     }
 
     pub(super) fn retain_process(&mut self, process: OwnedHandle) {
-        self.resources.as_mut().expect("reaper is not yet armed").process = Some(process);
+        self.resources
+            .as_mut()
+            .expect("reaper is not yet armed")
+            .process = Some(process);
     }
 
     pub(super) fn process(&self) -> &OwnedHandle {
-        self.resources.as_ref().and_then(|resources| resources.process.as_ref())
+        self.resources
+            .as_ref()
+            .and_then(|resources| resources.process.as_ref())
             .expect("worker process was retained")
     }
 }
 
 impl Drop for Reaper {
     fn drop(&mut self) {
-        if let Some(process) = self.resources.as_ref().and_then(|resources| resources.process.as_ref()) {
+        if let Some(process) = self
+            .resources
+            .as_ref()
+            .and_then(|resources| resources.process.as_ref())
+        {
             let handle = raw(process);
             if unsafe { WaitForSingleObject(handle, 0) } != WAIT_OBJECT_0 {
                 // Publish both the retained handle and leases under the same lock. The
@@ -116,12 +132,18 @@ pub(super) struct WallClockTimer(Arc<TimerGate>);
 
 impl WallClockTimer {
     pub(super) fn new(
-        job: &OwnedHandle, process: &OwnedHandle, duration: Duration, security: &ObjectSecurity,
+        job: &OwnedHandle,
+        process: &OwnedHandle,
+        duration: Duration,
+        security: &ObjectSecurity,
     ) -> Result<Self, Error> {
-        let relative = -i64::try_from(duration.as_nanos().div_ceil(100).max(1)).map_err(|_| UNAVAILABLE)?;
+        let relative =
+            -i64::try_from(duration.as_nanos().div_ceil(100).max(1)).map_err(|_| UNAVAILABLE)?;
         let timer = own(unsafe { CreateWaitableTimerW(&security.attributes(), 0, ptr::null()) })?;
         let gate = Arc::new(TimerGate {
-            registering: Mutex::new(()), timer, armed: AtomicBool::new(true),
+            registering: Mutex::new(()),
+            timer,
+            armed: AtomicBool::new(true),
         });
         let context = Box::into_raw(Box::new(TimerContext {
             gate: Arc::clone(&gate),

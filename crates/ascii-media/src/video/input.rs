@@ -1,4 +1,7 @@
-use std::{io::{ErrorKind, SeekFrom}, sync::Arc};
+use std::{
+    io::{ErrorKind, SeekFrom},
+    sync::Arc,
+};
 
 use ascii_core::{BudgetKind, CancellationToken, Error, RasterOrientation, UnsupportedReason};
 

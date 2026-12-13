@@ -5,8 +5,9 @@ use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::{
         Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        FreeSid, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
+        FreeSid,
         Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName},
+        PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
     },
 };
 
@@ -49,7 +50,8 @@ impl AppContainer {
         };
         if result == HRESULT_ALREADY_EXISTS {
             // SAFETY: the static, NUL-terminated profile name is valid and the output is writable.
-            let derive = unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
+            let derive =
+                unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
             if derive < 0 {
                 #[cfg(any(test, feature = "worker-diagnostics"))]
                 diagnostic("profile.derive_sid", "hresult", derive as u32);
@@ -94,13 +96,21 @@ impl ObjectSecurity {
         // same-user opener VM, thread-control, duplicate or ACL-changing rights. An
         // OWNER RIGHTS ACE suppresses implicit owner WRITE_DAC; leaving it out would let
         // another process running as the same owner reopen the object and rewrite its DACL.
-        let sddl: Vec<_> = "D:P(A;;GA;;;SY)(A;;RC;;;OW)".encode_utf16().chain([0]).collect();
+        let sddl: Vec<_> = "D:P(A;;GA;;;SY)(A;;RC;;;OW)"
+            .encode_utf16()
+            .chain([0])
+            .collect();
         let mut descriptor = ptr::null_mut();
         if unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(), SECURITY_DESCRIPTOR_REVISION, &mut descriptor, ptr::null_mut(),
+                sddl.as_ptr(),
+                SECURITY_DESCRIPTOR_REVISION,
+                &mut descriptor,
+                ptr::null_mut(),
             )
-        } == 0 || descriptor.is_null() {
+        } == 0
+            || descriptor.is_null()
+        {
             return Err(UNAVAILABLE);
         }
         Ok(Self(descriptor))

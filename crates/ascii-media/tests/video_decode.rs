@@ -152,16 +152,14 @@ fn io_policy_approved_file_rejects_urls_and_manifests() {
         Some(Error::Unsupported(UnsupportedReason::UnsupportedFormat))
     );
 
-    let path = TempFile(
-        std::env::temp_dir().join(format!(
+    let path = TempFile(std::env::temp_dir().join(format!(
             "asciiwall-vid001-{}-{}.ivf",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        )),
-    );
+        )));
     let mut writer = OpenOptions::new()
         .create_new(true)
         .write(true)
