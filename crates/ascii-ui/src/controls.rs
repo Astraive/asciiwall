@@ -592,7 +592,7 @@ impl fmt::Display for EffectiveExplanation {
 
 /// A fully described control ready for rendering.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ControlView {
+pub struct EditorControl {
     pub spec: ControlSpec,
     pub input: ControlInput,
     pub default: SettingValue,
@@ -602,7 +602,7 @@ pub struct ControlView {
     pub availability: Availability,
 }
 
-impl ControlView {
+impl EditorControl {
     /// Help text; always present, including for disabled and inapplicable controls.
     #[must_use]
     pub const fn help(&self) -> &'static str {
@@ -694,7 +694,7 @@ pub fn build_controls(
     effective: &EffectiveSettings,
     source: SourceKind,
     capabilities: &BTreeSet<String>,
-) -> Result<Vec<ControlView>, CatalogError> {
+) -> Result<Vec<EditorControl>, CatalogError> {
     CONTROL_SPECS
         .iter()
         .map(|spec| build_control(registry, effective, source, capabilities, *spec))
@@ -707,7 +707,7 @@ fn build_control(
     source: SourceKind,
     capabilities: &BTreeSet<String>,
     spec: ControlSpec,
-) -> Result<ControlView, CatalogError> {
+) -> Result<EditorControl, CatalogError> {
     let descriptor = registry
         .get_str(spec.key)
         .ok_or(CatalogError::UnknownKey(spec.key))?;
@@ -770,7 +770,7 @@ fn build_control(
     } else {
         Availability::Enabled
     };
-    Ok(ControlView {
+    Ok(EditorControl {
         spec,
         input,
         default: descriptor.default().clone(),
