@@ -74,6 +74,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 
 - Added `ascii-package` draft v1 manifest/scene models, checked-in local Draft 2020-12 schemas, bounded schema-backed validation with duplicate-key rejection, declared-asset inventory reconciliation, portable-setting drift checks, exact fixtures, and package contract tests ([PKG-001](docs/package/manifest-schema.md)).
+- Added PKG-003's closed v1 scene registry, bounded semantic preflight for graph topology, settings, resources and capability feeds, and regression fixtures for activation decisions. The preflight remains data-only and adds no runtime executor or host sensor integration.
 
 ### Changed
 
@@ -86,6 +87,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Documented the PowerShell 7.5+ minimum requirement (`ConvertFrom-Json -DateKind String`) for `scripts/publish-issues.ps1` in [docs/backlog-publication.md](docs/backlog-publication.md).
 
 ### Fixed
+- Report observation policy as blocking only when a feed was otherwise available, preserving truthful unknown/denied feed diagnostics ([PKG-003]).
+- Require click-ripple's pointer-buttons and pointer-position feeds to be declared before preflight; unavailable required feeds block activation while optional feeds retain pass-through behavior ([PKG-003]).
 
 - Apply time scale once to Matrix Rain and budget exact exports by column updates and actual render passes rather than charging a full live refresh for every offline step ([SCN-002]).
 
