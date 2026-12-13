@@ -4,7 +4,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use ascii_convert::{
-    EncodedSrgb, GlyphRepertoire, LinearRgb, OutputEncoding, decode_srgb, encode_output,
+    AdjustmentSettings, ContourOptions, EdgeSettings, EncodedSrgb, GlyphRepertoire, LinearRgb,
+    OutputEncoding, decode_srgb, encode_output,
 };
 use ascii_runtime::refresh::{RefreshScope, UnknownRefreshScope};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -375,9 +376,39 @@ pub struct ConvertArgs {
     /// Requested output grid width.
     #[arg(long, default_value_t = 240, value_parser = clap::value_parser!(u32).range(1..))]
     pub columns: u32,
-    /// Matching algorithm: density or bounded structural shortlist/reconstruction.
+    /// Matching algorithm: density, bounded structural shortlist/reconstruction, or contour.
+    ///
+    /// Contour is an aesthetic/structure tradeoff, not universally higher fidelity: it emphasizes
+    /// oriented edges and suppresses low-contrast texture (with visible tone loss).
     #[arg(long, value_enum, default_value = "density")]
     pub matcher: Matcher,
+    /// Contour matcher: minimum normalized coverage kept as foreground, in [0, 1]; fainter
+    /// texture becomes background.
+    #[arg(long, default_value_t = 0.12, value_name = "0..1")]
+    pub contour_contrast: f64,
+    /// Contour matcher: minimum normalized coverage gradient treated as an edge, in [0, 1].
+    #[arg(long, default_value_t = 0.10, value_name = "0..1")]
+    pub contour_edge: f64,
+    /// Artistic exposure in stops, [-8, 8], applied after fit/resampling, before matching.
+    #[arg(
+        long,
+        default_value_t = 0.0,
+        allow_negative_numbers = true,
+        value_name = "STOPS"
+    )]
+    pub exposure: f64,
+    /// Artistic contrast multiplier around linear-light 0.5, [0, 4].
+    #[arg(long, default_value_t = 1.0, value_name = "FACTOR")]
+    pub contrast: f64,
+    /// Artistic gamma, [0.1, 4] (not source transfer decoding); 1 is identity.
+    #[arg(long, default_value_t = 1.0, value_name = "GAMMA")]
+    pub gamma: f64,
+    /// Artistic saturation multiplier, [0, 4].
+    #[arg(long, default_value_t = 1.0, value_name = "FACTOR")]
+    pub saturation: f64,
+    /// Bounded radius-one edge emphasis gain, [0, 1]; 0 disables it.
+    #[arg(long, default_value_t = 0.0, value_name = "GAIN")]
+    pub sharpen: f64,
     /// Strict supported single-cell glyph repertoire.
     #[arg(long, default_value = " .:-=+*#%@", value_name = "GLYPHS")]
     pub charset: String,
@@ -406,6 +437,7 @@ pub struct ConvertArgs {
 pub enum Matcher {
     Density,
     Structural,
+    Contour,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -577,6 +609,13 @@ impl ConvertArgs {
         if self.color == Color::Mono {
             self.density_colors()?;
         }
+        if self.matcher == Matcher::Contour && self.color == Color::Source {
+            return Err(CliError::usage(
+                "--matcher contour uses fixed foreground/background colors; use --color mono",
+            ));
+        }
+        self.contour_options(1)?;
+        self.adjustments()?;
 
         if self.ansi_palette.is_some() && format != Format::Ansi {
             return Err(CliError::usage(
@@ -588,6 +627,40 @@ impl ConvertArgs {
             CliError::validation("charset must contain unique supported single-cell glyphs")
         })?;
         Ok((format, repertoire))
+    }
+
+    /// Validated contour thresholds with a shortlist bounded by the loaded glyph count.
+    pub(crate) fn contour_options(&self, glyph_count: usize) -> Result<ContourOptions, CliError> {
+        ContourOptions::new(
+            glyph_count.clamp(1, 8),
+            self.contour_contrast,
+            self.contour_edge,
+            0.20,
+            0.60,
+            0.20,
+        )
+        .map_err(|_| {
+            CliError::validation(
+                "--contour-contrast and --contour-edge must be finite values in [0, 1]",
+            )
+        })
+    }
+
+    /// Validated artistic adjustments; identity values leave conversion unchanged.
+    pub(crate) fn adjustments(&self) -> Result<AdjustmentSettings, CliError> {
+        AdjustmentSettings {
+            exposure: self.exposure,
+            contrast: self.contrast,
+            gamma: self.gamma,
+            saturation: self.saturation,
+            edge: Some(EdgeSettings { gain: self.sharpen }),
+        }
+        .validate()
+        .map_err(|_| {
+            CliError::validation(
+                "adjustments must be finite: exposure [-8, 8], contrast [0, 4], gamma [0.1, 4], saturation [0, 4], sharpen [0, 1]",
+            )
+        })
     }
 
     pub(crate) fn density_colors(&self) -> Result<(LinearRgb, LinearRgb), CliError> {

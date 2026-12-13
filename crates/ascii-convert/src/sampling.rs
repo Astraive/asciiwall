@@ -108,11 +108,11 @@ impl SamplingRect {
         width_error <= width_tolerance && height_error <= height_tolerance
     }
 
-    fn right(self) -> f64 {
+    pub(crate) fn right(self) -> f64 {
         self.x + self.width
     }
 
-    fn bottom(self) -> f64 {
+    pub(crate) fn bottom(self) -> f64 {
         self.y + self.height
     }
 }
@@ -478,6 +478,171 @@ impl FitTransform {
     }
 }
 
+/// What a display-surface point addresses under a published [`GridMapping`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PointerTarget {
+    /// The point lies on source content inside `column`/`row`; `source_x`/`source_y` are
+    /// pixel-edge source coordinates from the same transform used for sampling.
+    Content {
+        /// Zero-based grid column.
+        column: u32,
+        /// Zero-based grid row.
+        row: u32,
+        /// Source x coordinate in pixel-edge units.
+        source_x: f64,
+        /// Source y coordinate in pixel-edge units.
+        source_y: f64,
+    },
+    /// The point lies inside the grid but in a contain letterbox: no source pixel is addressed.
+    Letterbox {
+        /// Zero-based grid column.
+        column: u32,
+        /// Zero-based grid row.
+        row: u32,
+    },
+    /// The point is outside the cell grid, including fixed-surface right/bottom leftovers.
+    Outside,
+}
+
+/// Preview and pointer mapping between a converted cell grid and its source raster.
+///
+/// It wraps the exact [`FitTransform`] used for sampling, so a preview highlight and a pointer hit
+/// can never disagree with conversion. Cells own their display area with half-open intervals
+/// (`[x0, x1)`); the grid's outer right/bottom edge is outside. Letterboxed points and points
+/// beyond a cover/custom crop are rejected explicitly rather than clamped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridMapping {
+    transform: FitTransform,
+    grid: GridSize,
+    cell_width: u32,
+    cell_height: u32,
+}
+
+impl GridMapping {
+    /// Binds a transform to the grid it was sampled for. The transform's display surface must be
+    /// exactly `grid` cells of `cell_width` by `cell_height` pixels.
+    pub fn new(
+        transform: FitTransform,
+        grid: GridSize,
+        cell_width: u32,
+        cell_height: u32,
+    ) -> Result<Self, Error> {
+        if grid.is_empty() || cell_width == 0 || cell_height == 0 {
+            return Err(Error::Malformed(MalformedReason::EmptyDimensions));
+        }
+        let width = u64::from(grid.columns())
+            .checked_mul(u64::from(cell_width))
+            .ok_or(Error::SizeOverflow)?;
+        let height = u64::from(grid.rows())
+            .checked_mul(u64::from(cell_height))
+            .ok_or(Error::SizeOverflow)?;
+        if transform.display_dimensions() != (width, height) {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        Ok(Self {
+            transform,
+            grid,
+            cell_width,
+            cell_height,
+        })
+    }
+
+    /// Returns the shared sampling transform.
+    #[must_use]
+    pub const fn transform(self) -> FitTransform {
+        self.transform
+    }
+
+    /// Returns the converted grid size.
+    #[must_use]
+    pub const fn grid(self) -> GridSize {
+        self.grid
+    }
+
+    /// Returns the cell size in display pixels.
+    #[must_use]
+    pub const fn cell_size(self) -> (u32, u32) {
+        (self.cell_width, self.cell_height)
+    }
+
+    /// Classifies a display-surface point and maps content points to source coordinates.
+    #[must_use]
+    pub fn locate(self, x: f64, y: f64) -> PointerTarget {
+        let Some((column, row)) = self.cell_at(x, y) else {
+            return PointerTarget::Outside;
+        };
+        match self.transform.map_display_to_source(x, y) {
+            Some((source_x, source_y)) => PointerTarget::Content {
+                column,
+                row,
+                source_x,
+                source_y,
+            },
+            None => PointerTarget::Letterbox { column, row },
+        }
+    }
+
+    /// Returns the source rectangle whose pixels contribute to a cell, clipped to the published
+    /// source content; `None` for cells outside the grid or entirely inside a letterbox.
+    #[must_use]
+    pub fn cell_source_rect(self, column: u32, row: u32) -> Option<SamplingRect> {
+        if column >= self.grid.columns() || row >= self.grid.rows() {
+            return None;
+        }
+        let display = self.transform.display_rect;
+        let x0 = (f64::from(column) * f64::from(self.cell_width)).max(display.x);
+        let y0 = (f64::from(row) * f64::from(self.cell_height)).max(display.y);
+        let x1 = (f64::from(column + 1) * f64::from(self.cell_width)).min(display.right());
+        let y1 = (f64::from(row + 1) * f64::from(self.cell_height)).min(display.bottom());
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let (source_x0, source_y0) = self.transform.map_display_to_source(x0, y0)?;
+        let (source_x1, source_y1) = self.transform.map_display_to_source(x1, y1)?;
+        SamplingRect::new(
+            source_x0,
+            source_y0,
+            source_x1 - source_x0,
+            source_y1 - source_y0,
+        )
+        .ok()
+    }
+
+    /// Maps a source point to the cell that samples it, rejecting points outside a cover/custom
+    /// crop. Points on the source content's outer right/bottom edge map to the last content cell.
+    #[must_use]
+    pub fn source_to_cell(self, x: f64, y: f64) -> Option<(u32, u32)> {
+        let (display_x, display_y) = self.transform.map_source_to_display(x, y)?;
+        let max_x = f64::from(self.grid.columns()) * f64::from(self.cell_width);
+        let max_y = f64::from(self.grid.rows()) * f64::from(self.cell_height);
+        // Closed outer content edges belong to the last cell on that axis.
+        let column = cell_index(display_x.min(max_x), self.cell_width, self.grid.columns())?;
+        let row = cell_index(display_y.min(max_y), self.cell_height, self.grid.rows())?;
+        Some((column, row))
+    }
+
+    fn cell_at(self, x: f64, y: f64) -> Option<(u32, u32)> {
+        if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+            return None;
+        }
+        let column = (x / f64::from(self.cell_width)).floor();
+        let row = (y / f64::from(self.cell_height)).floor();
+        if column >= f64::from(self.grid.columns()) || row >= f64::from(self.grid.rows()) {
+            return None;
+        }
+        Some((column as u32, row as u32))
+    }
+}
+
+fn cell_index(coordinate: f64, cell_extent: u32, count: u32) -> Option<u32> {
+    if !coordinate.is_finite() || coordinate < 0.0 {
+        return None;
+    }
+    let index = (coordinate / f64::from(cell_extent)).floor();
+    let last = f64::from(count.checked_sub(1)?);
+    Some(index.min(last) as u32)
+}
+
 /// Stable SHA-256 identity of the resolved crop, grid geometry, filter, and patch dimensions.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SamplingIdentity([u8; 32]);
@@ -788,6 +953,86 @@ impl SamplingPlan {
             }
         }
         Ok(())
+    }
+
+    /// Samples a `samples_x` by `samples_y` lattice of composited linear RGB over one cell and
+    /// passes each sample to `write` with its lattice coordinates.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sample_color_lattice(
+        self,
+        raster: &NormalizedRaster,
+        column: u32,
+        row: u32,
+        cell_width: u32,
+        cell_height: u32,
+        samples_x: u32,
+        samples_y: u32,
+        background: LinearRgb,
+        cancellation: &CancellationToken,
+        work: &mut u64,
+        mut write: impl FnMut(u32, u32, LinearRgb),
+    ) -> Result<(), Error> {
+        if cell_width == 0 || cell_height == 0 || samples_x == 0 || samples_y == 0 {
+            return Err(Error::Malformed(MalformedReason::EmptyDimensions));
+        }
+        let display_x = f64::from(column) * f64::from(cell_width);
+        let display_y = f64::from(row) * f64::from(cell_height);
+        let width = f64::from(cell_width);
+        let height = f64::from(cell_height);
+        for lattice_y in 0..samples_y {
+            if cancellation.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let y0 = display_y + height * f64::from(lattice_y) / f64::from(samples_y);
+            let y1 = display_y + height * f64::from(lattice_y + 1) / f64::from(samples_y);
+            for lattice_x in 0..samples_x {
+                let x0 = display_x + width * f64::from(lattice_x) / f64::from(samples_x);
+                let x1 = display_x + width * f64::from(lattice_x + 1) / f64::from(samples_x);
+                let mut color = background;
+                self.sample_rect(
+                    raster,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    background,
+                    cancellation,
+                    work,
+                    Some(&mut color),
+                )?;
+                write(lattice_x, lattice_y, color);
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns a conservative per-sample tap bound for one lattice sample of a cell.
+    pub(crate) fn lattice_taps(
+        self,
+        cell_width: u32,
+        cell_height: u32,
+        samples_x: u32,
+        samples_y: u32,
+    ) -> Result<u64, Error> {
+        match self.options.filter {
+            SamplingFilter::Nearest => Ok(1),
+            SamplingFilter::Box => {
+                let source_rect = self.transform.source_rect;
+                let display_rect = self.transform.display_rect;
+                let span_x = source_rect.width * f64::from(cell_width)
+                    / display_rect.width
+                    / f64::from(samples_x);
+                let span_y = source_rect.height * f64::from(cell_height)
+                    / display_rect.height
+                    / f64::from(samples_y);
+                conservative_taps(span_x, f64::from(self.transform.source_width))?
+                    .checked_mul(conservative_taps(
+                        span_y,
+                        f64::from(self.transform.source_height),
+                    )?)
+                    .ok_or(Error::SizeOverflow)
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1461,10 +1706,119 @@ pub(crate) fn preflight_sampling_source(
     Ok(bytes_per_pixel)
 }
 
+/// Raster input for one conversion: a borrowed encoded view that still needs normalization, or a
+/// normalized raster retained by a caller-owned stage cache.
+///
+/// A normalized source charges no normalization work and no borrowed encoded extent; its resident
+/// linear-premultiplied bytes still count once toward each operation's raster-byte ceiling because
+/// they are live for the whole conversion.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ConversionSource<'a> {
+    View(RasterFrameView<'a>),
+    Normalized(&'a NormalizedRaster),
+}
+
+impl<'a> ConversionSource<'a> {
+    pub(crate) fn width(&self) -> u32 {
+        match self {
+            Self::View(view) => view.width(),
+            Self::Normalized(raster) => raster.width(),
+        }
+    }
+
+    pub(crate) fn height(&self) -> u32 {
+        match self {
+            Self::View(view) => view.height(),
+            Self::Normalized(raster) => raster.height(),
+        }
+    }
+
+    /// Returns `(resident raster bytes, normalization work)` this source contributes before any
+    /// stage-specific storage: the borrowed encoded extent plus its owned normalized output, or
+    /// the resident bytes of an already normalized raster (with no normalization work).
+    pub(crate) fn resident_cost(&self) -> Result<(u64, u64), Error> {
+        let pixels = u64::from(self.width())
+            .checked_mul(u64::from(self.height()))
+            .ok_or(Error::SizeOverflow)?;
+        let normalized = pixels
+            .checked_mul(
+                u64::try_from(size_of::<LinearPremultipliedRgba>())
+                    .map_err(|_| Error::SizeOverflow)?,
+            )
+            .ok_or(Error::SizeOverflow)?;
+        match self {
+            Self::View(view) => {
+                let passes = if view.color().alpha_mode() == ascii_core::AlphaMode::Premultiplied {
+                    2
+                } else {
+                    1
+                };
+                let borrowed =
+                    u64::try_from(view.pixels().len()).map_err(|_| Error::SizeOverflow)?;
+                Ok((
+                    normalized
+                        .checked_add(borrowed)
+                        .ok_or(Error::SizeOverflow)?,
+                    pixels.checked_mul(passes).ok_or(Error::SizeOverflow)?,
+                ))
+            }
+            Self::Normalized(_) => Ok((normalized, 0)),
+        }
+    }
+
+    /// Validates encoded metadata and returns bytes per encoded pixel; normalized rasters are
+    /// already validated and report their in-memory pixel size.
+    pub(crate) fn preflight(&self) -> Result<usize, SamplingError> {
+        match self {
+            Self::View(view) => preflight_sampling_source(view),
+            Self::Normalized(_) => Ok(size_of::<LinearPremultipliedRgba>()),
+        }
+    }
+
+    /// Returns the normalized raster, normalizing an encoded view under the operation budget.
+    pub(crate) fn normalize(
+        self,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+        resources: &crate::color::NormalizedRasterResources,
+    ) -> Result<NormalizedHandle<'a>, ColorNormalizationError> {
+        match self {
+            Self::View(view) => {
+                crate::color::normalize_raster(view, budget, cancellation, resources)
+                    .map(NormalizedHandle::Owned)
+            }
+            Self::Normalized(raster) => {
+                if cancellation.is_cancelled() {
+                    return Err(Error::Cancelled.into());
+                }
+                Ok(NormalizedHandle::Borrowed(raster))
+            }
+        }
+    }
+}
+
+/// A normalized raster that is either owned by this conversion or borrowed from a stage cache.
+#[derive(Debug)]
+pub(crate) enum NormalizedHandle<'a> {
+    Owned(NormalizedRaster),
+    Borrowed(&'a NormalizedRaster),
+}
+
+impl core::ops::Deref for NormalizedHandle<'_> {
+    type Target = NormalizedRaster;
+
+    fn deref(&self) -> &NormalizedRaster {
+        match self {
+            Self::Owned(raster) => raster,
+            Self::Borrowed(raster) => raster,
+        }
+    }
+}
+
 /// Preflights allocation, retained storage, and a conservative pixel-overlap work bound.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_sampling(
-    source: &RasterFrameView<'_>,
+    source: &ConversionSource<'_>,
     bytes_per_pixel: usize,
     grid: GridSize,
     cell_width: u32,
@@ -1575,12 +1929,15 @@ pub(crate) fn prepare_sampling(
     let source_pixel_count = u64::from(source_width)
         .checked_mul(u64::from(source_height))
         .ok_or(Error::SizeOverflow)?;
-    let normalization_passes =
-        if source.color().alpha_mode() == ascii_core::AlphaMode::Premultiplied {
+    let normalization_passes = match source {
+        ConversionSource::View(view)
+            if view.color().alpha_mode() == ascii_core::AlphaMode::Premultiplied =>
+        {
             2
-        } else {
-            1
-        };
+        }
+        ConversionSource::View(_) => 1,
+        ConversionSource::Normalized(_) => 0,
+    };
     let normalization_work = source_pixel_count
         .checked_mul(normalization_passes)
         .ok_or(Error::SizeOverflow)?;
@@ -1616,20 +1973,26 @@ pub(crate) fn prepare_sampling(
     };
     let _color_buffer_layout =
         isize::try_from(color_buffer_bytes).map_err(|_| Error::SizeOverflow)?;
-    let row_bytes = usize::try_from(source.width())
-        .map_err(|_| Error::SizeOverflow)?
-        .checked_mul(bytes_per_pixel)
-        .ok_or(Error::SizeOverflow)?;
-    if source.row_stride() < row_bytes {
-        return Err(Error::Malformed(MalformedReason::RowStrideTooSmall).into());
-    }
-    let readable_extent = usize::try_from(source.height())
-        .map_err(|_| Error::SizeOverflow)?
-        .checked_sub(1)
-        .and_then(|last_row| last_row.checked_mul(source.row_stride()))
-        .and_then(|prior_rows| prior_rows.checked_add(row_bytes))
-        .ok_or(Error::SizeOverflow)?;
-    let readable_input_bytes = u64::try_from(readable_extent).map_err(|_| Error::SizeOverflow)?;
+    let readable_input_bytes = match source {
+        ConversionSource::View(view) => {
+            let row_bytes = usize::try_from(view.width())
+                .map_err(|_| Error::SizeOverflow)?
+                .checked_mul(bytes_per_pixel)
+                .ok_or(Error::SizeOverflow)?;
+            if view.row_stride() < row_bytes {
+                return Err(Error::Malformed(MalformedReason::RowStrideTooSmall).into());
+            }
+            let readable_extent = usize::try_from(view.height())
+                .map_err(|_| Error::SizeOverflow)?
+                .checked_sub(1)
+                .and_then(|last_row| last_row.checked_mul(view.row_stride()))
+                .and_then(|prior_rows| prior_rows.checked_add(row_bytes))
+                .ok_or(Error::SizeOverflow)?;
+            u64::try_from(readable_extent).map_err(|_| Error::SizeOverflow)?
+        }
+        // Resident normalized bytes are counted below as the normalized extent.
+        ConversionSource::Normalized(_) => 0,
+    };
     let base_raster_bytes = readable_input_bytes
         .checked_add(normalized_bytes)
         .and_then(|bytes| bytes.checked_add(retained_patch_bytes))
@@ -1894,7 +2257,7 @@ mod tests {
         );
         let reservation_attempted = Cell::new(false);
         let result = prepare_sampling(
-            &source,
+            &super::ConversionSource::View(source),
             1,
             GridSize::new(1, 1),
             1,

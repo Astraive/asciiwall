@@ -13,25 +13,31 @@ use ascii_core::{
     validate_grid_budget,
 };
 
+use crate::adjustments::{AdjustmentError, AdjustmentIdentity, AdjustmentSettings};
 use crate::color::{
-    ColorNormalizationError, ColorNormalizationWarning, LinearRgb, NormalizedRasterResources,
-    OutputEncoding, encode_output, normalize_raster,
+    ColorNormalizationError, ColorNormalizationWarning, LinearRgb, NormalizedRaster,
+    NormalizedRasterResources, OutputEncoding, encode_output,
 };
 use crate::color_fit::{ColorFitError, ColorFitStrategy, estimate_color_fit_work, fit_color_patch};
 use crate::dither::{DitherCacheIdentity, DitherMode, DitherState, cache_identity, estimate_work};
+use crate::fitted::{
+    adjust_fitted, adjusted_pass_settings, adjustment_cost, fit_raster, fitted_cost, fitted_lattice,
+};
 use crate::font::GlyphTable;
 use crate::palette::{Palette, PaletteError, PaletteKind};
 #[cfg(test)]
 use crate::sampling::SampleCancellationPoll;
 use crate::sampling::{
-    FitMode, FitTransform, PatchDimensions, QualityPatches, SamplingError, SamplingIdentity,
-    SamplingOptions, SamplingPlan, SamplingPreflight, preflight_sampling_source, prepare_sampling,
+    ConversionSource, FitMode, FitTransform, GridMapping, PatchDimensions, QualityPatches,
+    SamplingError, SamplingIdentity, SamplingOptions, SamplingPlan, SamplingPreflight,
+    prepare_sampling,
 };
 use crate::structural::{
     MAX_STRUCTURAL_CANDIDATES, ReconstructionInput, ReconstructionWeights, ShortlistOptions,
     StructuralDescriptor, StructuralScratch, StructuralWeights, rerank_candidates,
     shortlist_grid_work_bound,
 };
+use crate::temporal::TemporalPass;
 const CANCELLATION_CELL_INTERVAL: usize = 32;
 const CANCELLATION_GLYPH_INTERVAL: usize = 64;
 
@@ -202,6 +208,7 @@ pub struct ConversionSettings<'a> {
     sampling: SamplingOptions,
     reconstruction_weights: ReconstructionWeights,
     dither: DitherMode,
+    adjustments: Option<AdjustmentSettings>,
 }
 
 impl<'a> ConversionSettings<'a> {
@@ -233,7 +240,43 @@ impl<'a> ConversionSettings<'a> {
             sampling: SamplingOptions::default(),
             dither: DitherMode::Off,
             reconstruction_weights: ReconstructionWeights::new(0.70, 0.20, 0.05, 0.05)?,
+            adjustments: None,
         })
+    }
+
+    /// Applies validated artistic adjustments between fit/resampling and quantization.
+    ///
+    /// Settings are validated before any work. Identity settings (and a zero edge gain) are stored
+    /// as `None`, so the conversion stays bit-for-bit identical to a conversion without them.
+    /// Non-identity settings run the staged fitted-raster path documented in
+    /// `docs/engine/color-and-image-processing.md`.
+    pub fn with_adjustments(
+        mut self,
+        adjustments: AdjustmentSettings,
+    ) -> Result<Self, AdjustmentError> {
+        let adjustments = adjustments.validate()?;
+        self.adjustments = (!adjustments.is_identity()).then_some(adjustments);
+        Ok(self)
+    }
+
+    /// Returns the configured non-identity artistic adjustments, if any.
+    #[must_use]
+    pub const fn adjustments(self) -> Option<AdjustmentSettings> {
+        self.adjustments
+    }
+
+    pub(crate) const fn without_adjustments(mut self) -> Self {
+        self.adjustments = None;
+        self
+    }
+
+    pub(crate) const fn with_sizing(mut self, sizing: GridSizing) -> Self {
+        self.sizing = sizing;
+        self
+    }
+
+    pub(crate) const fn color_fit(self) -> Option<(&'a Palette, ColorFitStrategy)> {
+        self.color_fit
     }
 
     /// Enables candidate-specific reconstruction against this validated palette.
@@ -423,9 +466,23 @@ pub struct DensityConversion {
     palette_cache_identity: Option<[u8; 32]>,
     color_fit_strategy: Option<ColorFitStrategy>,
     terminal_appearance_notice: Option<&'static str>,
+    adjustment_identity: Option<AdjustmentIdentity>,
+    grid_mapping: GridMapping,
 }
 
 impl DensityConversion {
+    /// Returns the preview/pointer mapping bound to this frame's grid and sampling transform.
+    #[must_use]
+    pub const fn grid_mapping(&self) -> GridMapping {
+        self.grid_mapping
+    }
+
+    /// Returns the identity of the artistic adjustments applied before quantization, if any.
+    #[must_use]
+    pub const fn adjustment_identity(&self) -> Option<AdjustmentIdentity> {
+        self.adjustment_identity
+    }
+
     /// Returns the converted ASCII frame with the caller's original metadata.
     #[must_use]
     pub const fn frame(&self) -> &AsciiFrame {
@@ -531,7 +588,8 @@ pub fn preflight_sampling(
     settings: &ConversionSettings<'_>,
     budget: &Budget,
 ) -> Result<SamplingPreflight, DensityConversionError> {
-    let (sampling, _, _, _) = prepare_density_sampling(&input, glyphs, *settings, budget)?;
+    let (sampling, _, _, _) =
+        prepare_density_sampling(&ConversionSource::View(input), glyphs, *settings, budget)?;
     Ok(*sampling.preflight())
 }
 
@@ -547,9 +605,74 @@ pub fn convert_structural(
     previous: Option<&AsciiFrame>,
     budget: &Budget,
 ) -> Result<AsciiFrame, Error> {
+    convert_structural_source(
+        ConversionSource::View(input),
+        glyphs,
+        settings,
+        previous,
+        budget,
+    )
+}
+
+pub(crate) fn convert_structural_source(
+    input: ConversionSource<'_>,
+    glyphs: &GlyphTable,
+    settings: &ConversionSettings<'_>,
+    previous: Option<&AsciiFrame>,
+    budget: &Budget,
+) -> Result<AsciiFrame, Error> {
+    convert_structural_impl(input, glyphs, settings, previous, None, budget)
+}
+
+/// Structural conversion that also records, per cell, the independent winner, the retained
+/// previous glyph scored under the current frame, and a local motion estimate. The returned frame
+/// holds the independent winners; the temporal stabilizer selects the published glyphs.
+pub(crate) fn convert_structural_temporal(
+    input: ConversionSource<'_>,
+    glyphs: &GlyphTable,
+    settings: &ConversionSettings<'_>,
+    pass: &mut TemporalPass<'_>,
+    budget: &Budget,
+) -> Result<AsciiFrame, Error> {
+    convert_structural_impl(input, glyphs, settings, None, Some(pass), budget)
+}
+
+fn convert_structural_impl(
+    input: ConversionSource<'_>,
+    glyphs: &GlyphTable,
+    settings: &ConversionSettings<'_>,
+    previous: Option<&AsciiFrame>,
+    mut temporal: Option<&mut TemporalPass<'_>>,
+    budget: &Budget,
+) -> Result<AsciiFrame, Error> {
     let settings = *settings;
     if settings.dither != DitherMode::Off {
         return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+    }
+    if let Some(adjustments) = settings.adjustments {
+        let resources = NormalizedRasterResources::new(budget.max_raster_bytes());
+        let adjusted = prepare_adjusted_source(
+            input,
+            glyphs,
+            settings,
+            adjustments,
+            None,
+            true,
+            budget,
+            &resources,
+        )
+        .map_err(DensityConversionError::into_core)?;
+        let grid = adjusted.plan.preflight().grid_size();
+        let pass =
+            adjusted_pass_settings(settings, grid, glyphs.cell_width(), glyphs.cell_height())?;
+        return convert_structural_impl(
+            ConversionSource::Normalized(&adjusted.raster),
+            glyphs,
+            &pass,
+            previous,
+            temporal,
+            &adjusted.remaining,
+        );
     }
     if settings.cancellation.is_cancelled() {
         return Err(Error::Cancelled);
@@ -575,7 +698,8 @@ pub fn convert_structural(
     let mut structural_settings = settings.with_sampling(sampling);
     structural_settings.color_fit = None;
     let resources = NormalizedRasterResources::new(budget.max_raster_bytes());
-    let bytes_per_pixel = preflight_sampling_source(&input)
+    let bytes_per_pixel = input
+        .preflight()
         .map_err(|error| DensityConversionError::from(error).into_core())?;
     let size = settings.sizing.resolve_for_sampling(
         input.width(),
@@ -661,8 +785,12 @@ pub fn convert_structural(
         budget.max_raster_bytes(),
         density_work_limit,
     );
+    // Normalize once; the density pass and the color-patch pass share the same raster.
+    let normalized = input
+        .normalize(budget, settings.cancellation, &resources)
+        .map_err(|error| DensityConversionError::ColorNormalization(error).into_core())?;
     let conversion = convert_density_detailed_impl(
-        input,
+        ConversionSource::Normalized(&normalized),
         glyphs,
         &structural_settings,
         &density_budget,
@@ -682,8 +810,6 @@ pub fn convert_structural(
     }
     drop(frame);
     let patches = patches.ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
-    let normalized = normalize_raster(input, budget, settings.cancellation, &resources)
-        .map_err(|error| DensityConversionError::ColorNormalization(error).into_core())?;
     let mut color_samples = Vec::new();
     color_samples
         .try_reserve_exact(sample_count)
@@ -692,6 +818,9 @@ pub fn convert_structural(
         return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
     }
     let mut cells = reserve_output_cells(cell_count, settings.cancellation)?;
+    if let Some(pass) = temporal.as_deref_mut() {
+        pass.begin(cell_count, budget, settings.cancellation)?;
+    }
     for cell_index in 0..cell_count {
         if cell_index.is_multiple_of(CANCELLATION_CELL_INTERVAL)
             && settings.cancellation.is_cancelled()
@@ -730,9 +859,14 @@ pub fn convert_structural(
             settings.cancellation,
             &mut color_samples,
         )?;
-        let previous_glyph = previous
-            .and_then(|frame| frame.cells().get(cell_index))
-            .map(|cell| cell.glyph());
+        let previous_glyph = if temporal.is_some() {
+            // Hysteresis replaces the per-cell glyph-change penalty in temporal conversion.
+            None
+        } else {
+            previous
+                .and_then(|frame| frame.cells().get(cell_index))
+                .map(|cell| cell.glyph())
+        };
         let selected = rerank_candidates(
             ReconstructionInput {
                 samples,
@@ -753,11 +887,53 @@ pub fn convert_structural(
             settings.cancellation,
         )
         .map_err(|error| DensityConversionError::ColorFit(error).into_core())?;
-        cells.push(AsciiCell::new(
+        let winner = AsciiCell::new(
             selected.candidate.table_position(),
             output_color(selected.foreground),
             output_color(selected.background),
-        ));
+        );
+        if let Some(pass) = temporal.as_deref_mut() {
+            let retained = match pass.previous_glyph(cell_index) {
+                Some(glyph) if glyph != winner.glyph() => {
+                    let candidate = scratch.score_glyph(glyphs, glyph)?;
+                    let rescored = rerank_candidates(
+                        ReconstructionInput {
+                            samples,
+                            color_samples: &color_samples,
+                            dimensions: patch_dimensions,
+                            descriptor: &descriptor,
+                            glyphs,
+                            candidates: core::slice::from_ref(&candidate),
+                            foreground: settings.foreground,
+                            background: settings.background,
+                            foreground_luminance,
+                            background_luminance,
+                            color_fit: settings.color_fit,
+                            previous_glyph: None,
+                            weights: settings.reconstruction_weights,
+                        },
+                        budget,
+                        settings.cancellation,
+                    )
+                    .map_err(|error| DensityConversionError::ColorFit(error).into_core())?;
+                    Some((
+                        AsciiCell::new(
+                            glyph,
+                            output_color(rescored.foreground),
+                            output_color(rescored.background),
+                        ),
+                        rescored.score,
+                    ))
+                }
+                Some(_) => Some((winner, selected.score)),
+                None => None,
+            };
+            let descriptor = patches
+                .descriptor(cell_index)
+                .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
+            pass.record(cell_index, winner, selected.score, retained, descriptor)?;
+        }
+        cells.push(winner);
     }
     AsciiFrame::try_new(
         size,
@@ -769,8 +945,8 @@ pub fn convert_structural(
     )
 }
 
-fn prepare_density_sampling(
-    input: &RasterFrameView<'_>,
+pub(crate) fn prepare_density_sampling(
+    input: &ConversionSource<'_>,
     glyphs: &GlyphTable,
     settings: ConversionSettings<'_>,
     budget: &Budget,
@@ -794,7 +970,7 @@ fn prepare_density_sampling(
         if input.width() == 0 || input.height() == 0 {
             return Err(Error::Malformed(MalformedReason::EmptyDimensions).into());
         }
-        Some(preflight_sampling_source(input)?)
+        Some(input.preflight()?)
     } else {
         None
     };
@@ -866,7 +1042,7 @@ fn prepare_density_sampling(
     let frame_validation_work = grid_budget.work_units();
     let bytes_per_pixel = match preflight_bytes_per_pixel {
         Some(bytes_per_pixel) => bytes_per_pixel,
-        None => preflight_sampling_source(input)?,
+        None => input.preflight()?,
     };
     let sampling = prepare_sampling(
         input,
@@ -908,6 +1084,24 @@ pub fn convert_density_detailed(
     resources: &NormalizedRasterResources,
 ) -> Result<DensityConversion, DensityConversionError> {
     convert_density_detailed_impl(
+        ConversionSource::View(input),
+        glyphs,
+        settings,
+        budget,
+        resources,
+        #[cfg(test)]
+        None,
+    )
+}
+
+pub(crate) fn convert_density_source(
+    input: ConversionSource<'_>,
+    glyphs: &GlyphTable,
+    settings: &ConversionSettings<'_>,
+    budget: &Budget,
+    resources: &NormalizedRasterResources,
+) -> Result<DensityConversion, DensityConversionError> {
+    convert_density_detailed_impl(
         input,
         glyphs,
         settings,
@@ -919,7 +1113,7 @@ pub fn convert_density_detailed(
 }
 
 fn convert_density_detailed_impl(
-    input: RasterFrameView<'_>,
+    input: ConversionSource<'_>,
     glyphs: &GlyphTable,
     settings: &ConversionSettings<'_>,
     budget: &Budget,
@@ -929,6 +1123,44 @@ fn convert_density_detailed_impl(
     let settings = *settings;
     if settings.color_fit.is_some() && settings.dither != DitherMode::Off {
         return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
+    }
+    if let Some(adjustments) = settings.adjustments {
+        let adjusted = prepare_adjusted_source(
+            input,
+            glyphs,
+            settings,
+            adjustments,
+            settings.sampling.patch(),
+            settings.color_fit.is_some(),
+            budget,
+            resources,
+        )?;
+        let grid = adjusted.plan.preflight().grid_size();
+        let pass =
+            adjusted_pass_settings(settings, grid, glyphs.cell_width(), glyphs.cell_height())?;
+        let mut conversion = convert_density_detailed_impl(
+            ConversionSource::Normalized(&adjusted.raster),
+            glyphs,
+            &pass,
+            &adjusted.remaining,
+            resources,
+            #[cfg(test)]
+            sample_cancel_poll,
+        )?;
+        if conversion.frame.size() != grid {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
+        }
+        conversion.transform = adjusted.plan.transform();
+        conversion.sampling_identity = adjusted.plan.identity();
+        conversion.adjustment_identity = Some(adjusted.identity);
+        conversion.grid_mapping = GridMapping::new(
+            adjusted.plan.transform(),
+            grid,
+            glyphs.cell_width(),
+            glyphs.cell_height(),
+        )?;
+        conversion.normalization_warning = adjusted.warning;
+        return Ok(conversion);
     }
     let (sampling, grid_budget, glyph_count, color_samples_per_cell) =
         prepare_density_sampling(&input, glyphs, settings, budget)?;
@@ -942,7 +1174,7 @@ fn convert_density_detailed_impl(
         settings.cancellation,
     )?;
 
-    let normalized = normalize_raster(input, budget, settings.cancellation, resources)?;
+    let normalized = input.normalize(budget, settings.cancellation, resources)?;
     let normalization_warning = normalized.warning();
     let mut patches =
         sampling.allocate_patches(grid_budget.cell_count_usize(), settings.cancellation)?;
@@ -1136,6 +1368,106 @@ fn convert_density_detailed_impl(
         palette_cache_identity,
         color_fit_strategy,
         terminal_appearance_notice,
+        adjustment_identity: None,
+        grid_mapping: GridMapping::new(
+            sampling.transform(),
+            size,
+            glyphs.cell_width(),
+            glyphs.cell_height(),
+        )?,
+    })
+}
+
+/// An adjusted, cell-aligned lattice plus the outer geometry it was fitted with.
+pub(crate) struct AdjustedSource {
+    pub(crate) raster: NormalizedRaster,
+    pub(crate) plan: SamplingPlan,
+    pub(crate) identity: AdjustmentIdentity,
+    pub(crate) warning: Option<ColorNormalizationWarning>,
+    pub(crate) remaining: Budget,
+}
+
+/// Normalizes, fits, and adjusts `input` for a matcher that reads `patch` and, when `cell_color`
+/// is set, cell-sized color patches. The returned budget is what remains for matching.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_adjusted_source(
+    input: ConversionSource<'_>,
+    glyphs: &GlyphTable,
+    settings: ConversionSettings<'_>,
+    adjustments: AdjustmentSettings,
+    patch: Option<PatchDimensions>,
+    cell_color: bool,
+    budget: &Budget,
+    resources: &NormalizedRasterResources,
+) -> Result<AdjustedSource, DensityConversionError> {
+    let identity = adjustments
+        .identity()
+        .map_err(crate::fitted::adjustment_core_error)?;
+    let geometry = settings.without_adjustments();
+    let (plan, _, _, _) = prepare_density_sampling(&input, glyphs, geometry, budget)?;
+    let grid = plan.preflight().grid_size();
+    let lattice = fitted_lattice(glyphs.cell_width(), glyphs.cell_height(), patch, cell_color)?;
+    let (resident, normalization_work) = input.resident_cost()?;
+    let normalized = input.normalize(budget, settings.cancellation, resources)?;
+    let warning = normalized.warning();
+    let fit_budget = Budget::new(
+        budget.max_frame_bytes(),
+        budget.max_raster_bytes().saturating_sub(resident),
+        budget.max_work_units().saturating_sub(normalization_work),
+    );
+    let fitted = fit_raster(
+        &normalized,
+        plan,
+        grid,
+        glyphs.cell_width(),
+        glyphs.cell_height(),
+        lattice,
+        settings.background,
+        &fit_budget,
+        settings.cancellation,
+    )?;
+    drop(normalized);
+    let (_, _, fitted_bytes, fit_work) = fitted_cost(
+        plan,
+        grid,
+        glyphs.cell_width(),
+        glyphs.cell_height(),
+        lattice,
+    )?;
+    let used_work = normalization_work
+        .checked_add(fit_work)
+        .ok_or(Error::SizeOverflow)?;
+    let adjust_budget = Budget::new(
+        budget.max_frame_bytes(),
+        budget.max_raster_bytes().saturating_sub(fitted_bytes),
+        budget.max_work_units().saturating_sub(used_work),
+    );
+    let raster = adjust_fitted(
+        &fitted,
+        adjustments,
+        &adjust_budget,
+        settings.cancellation,
+        resources,
+    )?;
+    let (_, adjust_work) = adjustment_cost(&fitted, adjustments)?;
+    drop(fitted);
+    let used_work = used_work
+        .checked_add(adjust_work)
+        .ok_or(Error::SizeOverflow)?;
+    let remaining = Budget::new(
+        budget.max_frame_bytes(),
+        budget.max_raster_bytes(),
+        budget
+            .max_work_units()
+            .checked_sub(used_work)
+            .ok_or(Error::BudgetExceeded(BudgetKind::WorkUnits))?,
+    );
+    Ok(AdjustedSource {
+        raster,
+        plan,
+        identity,
+        warning,
+        remaining,
     })
 }
 
@@ -1483,7 +1815,7 @@ mod tests {
             };
 
             convert_density_detailed_impl(
-                raster,
+                crate::sampling::ConversionSource::View(raster),
                 &table,
                 &settings,
                 &Budget::new(64_000_000, 128_000_000, u64::MAX),

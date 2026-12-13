@@ -57,12 +57,12 @@ const DECODE_MAX_FRAME_BYTES: u64 = 32_000_000;
 
 fn conversion_budget(color: Color, matcher: Matcher, format: Format) -> Budget {
     let max_raster_bytes = match matcher {
-        Matcher::Structural => STRUCTURAL_MAX_RASTER_BYTES,
+        Matcher::Structural | Matcher::Contour => STRUCTURAL_MAX_RASTER_BYTES,
         Matcher::Density if color == Color::Source => SOURCE_COLOR_MAX_RASTER_BYTES,
         Matcher::Density => 64_000_000,
     };
     let max_work_units = match matcher {
-        Matcher::Structural => STRUCTURAL_MAX_WORK_UNITS,
+        Matcher::Structural | Matcher::Contour => STRUCTURAL_MAX_WORK_UNITS,
         Matcher::Density => match (color, format) {
             (Color::Source, _) => SOURCE_COLOR_MAX_WORK_UNITS,
             (Color::Mono, Format::Png) => 160_000_000,
@@ -693,52 +693,37 @@ fn execute(
 
     progress(
         verbose,
-        if request.matcher == Matcher::Structural {
-            "matching image structure"
-        } else {
-            "matching image density"
+        match request.matcher {
+            Matcher::Structural => "matching image structure",
+            Matcher::Contour => "matching image contours",
+            Matcher::Density => "matching image density",
         },
     );
     let columns = std::num::NonZeroU32::new(request.columns)
         .ok_or_else(|| CliError::validation("columns must be positive"))?;
-    let converted = match request.matcher {
-        Matcher::Density => match request.color {
-            Color::Source => convert::source_color_density(
-                decoded.view(),
-                &glyphs,
-                columns,
-                &budget,
-                &normalized_raster_resources,
-                cancellation,
-            ),
-            Color::Mono => convert::monochrome_density_with_colors(
-                decoded.view(),
-                &glyphs,
-                columns,
-                request.density_colors()?,
-                &budget,
-                &normalized_raster_resources,
-                cancellation,
-            ),
-        }
-        .map_err(density_error)?
-        .into_frame(),
-        Matcher::Structural => {
-            let colors = match request.color {
-                Color::Mono => Some(request.density_colors()?),
-                Color::Source => None,
-            };
-            convert::structural_density(
-                decoded.view(),
-                &glyphs,
-                columns,
-                colors,
-                &budget,
-                cancellation,
-            )
-            .map_err(core_error)?
+    let colors = match request.color {
+        Color::Mono => Some(request.density_colors()?),
+        Color::Source => None,
+    };
+    let matcher = match request.matcher {
+        Matcher::Density => convert::EngineMatcher::Density,
+        Matcher::Structural => convert::EngineMatcher::Structural,
+        Matcher::Contour => {
+            convert::EngineMatcher::Contour(request.contour_options(glyphs.glyphs().len())?)
         }
     };
+    let converted = convert::engine_frame(
+        decoded.view(),
+        &glyphs,
+        columns,
+        matcher,
+        colors,
+        request.adjustments()?,
+        &budget,
+        &normalized_raster_resources,
+        cancellation,
+    )
+    .map_err(density_error)?;
     if format == Format::Png {
         progress(verbose, "rendering PNG output");
         let mut renderer = create_png_renderer(Arc::new(glyphs), budget, cancellation)?;
@@ -1279,6 +1264,13 @@ mod tests {
             font: Some(local_font.clone()),
             columns: 80,
             matcher: Matcher::Density,
+            contour_contrast: 0.12,
+            contour_edge: 0.10,
+            exposure: 0.0,
+            contrast: 1.0,
+            gamma: 1.0,
+            saturation: 1.0,
+            sharpen: 0.0,
             charset: " .".to_owned(),
             color: Color::Mono,
             foreground: None,

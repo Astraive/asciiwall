@@ -66,10 +66,77 @@ pub enum ArtisticAdjustments {
     QuantizedGlyphs,
 }
 
-/// The conversion boundary has no application cache owner; this function states pipeline reuse semantics.
+/// Returns the earliest reusable stage a settings change invalidates.
+///
+/// [`crate::ConversionPipeline`] owns the stage caches that implement these semantics: an
+/// adjustment change keeps the normalized raster and fitted samples and recomputes only from the
+/// adjusted stage onward; a fit/filter/patch change recomputes fitted samples from the cached
+/// normalized raster; post-render tint invalidates nothing.
 #[must_use]
 pub const fn adjustment_invalidation(change: ArtisticAdjustments) -> ArtisticAdjustments {
     change
+}
+
+/// Version of the adjustment semantics folded into [`AdjustmentIdentity`].
+pub const ADJUSTMENT_ALGORITHM_VERSION: u32 = 1;
+
+/// Stable SHA-256 identity of validated artistic adjustments and their algorithm version.
+///
+/// Settings that are an exact identity (and a zero edge gain) share one identity, because the
+/// conversion pipeline skips the adjustment stage for them.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct AdjustmentIdentity([u8; 32]);
+
+impl AdjustmentIdentity {
+    /// Returns the digest bytes in canonical SHA-256 order.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl AdjustmentSettings {
+    /// Validates finite ranges without allocating or touching samples.
+    pub fn validate(self) -> Result<Self, AdjustmentError> {
+        validate_settings(self)?;
+        Ok(self.canonical())
+    }
+
+    /// Returns whether these settings leave every sample unchanged.
+    #[must_use]
+    pub fn is_identity(self) -> bool {
+        self.canonical() == Self::default()
+    }
+
+    /// Returns the stable identity of the validated settings.
+    pub fn identity(self) -> Result<AdjustmentIdentity, AdjustmentError> {
+        use sha2::{Digest, Sha256};
+        let settings = self.validate()?;
+        let mut digest = Sha256::new();
+        digest.update(b"asciiwall-adjustment-identity\0");
+        digest.update(ADJUSTMENT_ALGORITHM_VERSION.to_le_bytes());
+        for value in [
+            settings.exposure,
+            settings.contrast,
+            settings.gamma,
+            settings.saturation,
+            settings.edge.map_or(0.0, |edge| edge.gain),
+        ] {
+            digest.update(value.to_bits().to_le_bytes());
+        }
+        Ok(AdjustmentIdentity(digest.finalize().into()))
+    }
+
+    fn canonical(self) -> Self {
+        let zero = |value: f64| if value == 0.0 { 0.0 } else { value };
+        Self {
+            exposure: zero(self.exposure),
+            contrast: self.contrast,
+            gamma: self.gamma,
+            saturation: self.saturation,
+            edge: self.edge.filter(|edge| edge.gain != 0.0),
+        }
+    }
 }
 
 /// Apply exposure, contrast, artistic gamma, saturation, then bounded edge emphasis to fitted samples.

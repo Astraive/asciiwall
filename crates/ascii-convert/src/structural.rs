@@ -196,6 +196,8 @@ pub(crate) struct ReconstructionResult {
     pub(crate) candidate: StructuralCandidate,
     pub(crate) foreground: LinearRgb,
     pub(crate) background: LinearRgb,
+    /// Weighted objective in `[0, 1]` (clamped); lower is better.
+    pub(crate) score: f64,
 }
 
 /// Selects the best shortlisted glyph under one fixed reconstruction objective.
@@ -334,6 +336,7 @@ pub(crate) fn rerank_candidates(
             candidate: *candidate,
             foreground: candidate_foreground,
             background: candidate_background,
+            score: score.clamp(0.0, 1.0),
         };
         let replace = best.is_none_or(|(best_score, current)| {
             score < best_score
@@ -589,6 +592,7 @@ impl StructuralIdentity {
 #[derive(Debug, Default)]
 pub struct StructuralScratch {
     candidates: Vec<StructuralCandidate>,
+    last_features: Option<(PatchFeatures, StructuralWeights)>,
 }
 
 impl StructuralScratch {
@@ -769,11 +773,35 @@ impl StructuralScratch {
         })
     }
 
+    /// Scores one glyph against the most recent successful shortlist's patch features, for a
+    /// candidate that must be compared even when it fell outside the shortlist (for example the
+    /// glyph retained by temporal hysteresis).
+    pub(crate) fn score_glyph(
+        &self,
+        glyphs: &GlyphTable,
+        table_position: u32,
+    ) -> Result<StructuralCandidate, Error> {
+        let (features, weights) = self
+            .last_features
+            .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
+        let glyph = glyphs
+            .glyphs()
+            .get(usize::try_from(table_position).map_err(|_| Error::SizeOverflow)?)
+            .ok_or(Error::Malformed(MalformedReason::GlyphIndexOutOfRange))?;
+        Ok(StructuralCandidate {
+            table_position,
+            glyph_index: glyph.glyph_index(),
+            character: glyph.character(),
+            score: structural_score(features, glyph, weights)?,
+        })
+    }
+
     fn complete_shortlist(
         &mut self,
         populate: impl FnOnce(&mut Self) -> Result<StructuralIdentity, Error>,
     ) -> Result<StructuralShortlist<'_>, Error> {
         self.candidates.clear();
+        self.last_features = None;
         match populate(self) {
             Ok(identity) => Ok(StructuralShortlist {
                 identity,
@@ -893,6 +921,7 @@ impl StructuralScratch {
         if is_cancelled() {
             return Err(Error::Cancelled);
         }
+        self.last_features = Some((target_features, options.weights));
         Ok(structural_identity(
             descriptor,
             target_features,
@@ -928,7 +957,7 @@ fn normalized_coverage(sample: f64, foreground: f64, background: f64) -> f64 {
     ((sample - background) / (foreground - background)).clamp(0.0, 1.0)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct PatchFeatures {
     mean_coverage: f32,
     gradients: GradientDescriptor,

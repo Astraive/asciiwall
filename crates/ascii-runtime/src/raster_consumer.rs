@@ -14,9 +14,9 @@ use std::vec::Vec;
 
 use ascii_convert::{
     ColorFitError, ColorNormalizationError, ColorNormalizationWarning, ConversionSettings,
-    DensityConversion, DensityConversionError, FitTransform, GlyphTable, GridSizing, LinearRgb,
-    NormalizedRasterResources, PaletteError, SamplingIdentity, SamplingOptions,
-    convert_density_detailed, preflight_sampling,
+    DensityConversion, DensityConversionError, FitTransform, GlyphTable, GridMapping, GridSizing,
+    LinearRgb, NormalizedRasterResources, PaletteError, PointerTarget, SamplingIdentity,
+    SamplingOptions, convert_density_detailed, preflight_sampling,
 };
 use ascii_core::{
     AsciiFrame, Budget, CancellationToken, Error as CoreError, FrameMetadata, GlyphTableId,
@@ -338,7 +338,7 @@ fn map_density_conversion_error(error: DensityConversionError) -> RasterConsumer
 #[derive(Debug)]
 pub struct ConvertedFrame {
     frame: AsciiFrame,
-    transform: FitTransform,
+    grid_mapping: GridMapping,
     sampling_identity: SamplingIdentity,
     normalization_warning: Option<ColorNormalizationWarning>,
     descriptor: FrameDescriptor,
@@ -354,7 +354,7 @@ impl ConvertedFrame {
         output_permit: MemoryPermit,
     ) -> Self {
         Self {
-            transform: conversion.transform(),
+            grid_mapping: conversion.grid_mapping(),
             sampling_identity: conversion.sampling_identity(),
             normalization_warning: conversion.normalization_warning(),
             frame: conversion.into_frame(),
@@ -375,7 +375,22 @@ impl ConvertedFrame {
     /// Source coordinates are pixel edges after raster orientation normalization.
     #[must_use]
     pub const fn transform(&self) -> FitTransform {
-        self.transform
+        self.grid_mapping.transform()
+    }
+
+    /// Returns the preview/pointer mapping bound to this frame's grid and sampling transform.
+    ///
+    /// Preview overlays and pointer reactions must use this mapping instead of re-deriving a crop:
+    /// it rejects letterbox and fixed-surface leftover points explicitly.
+    #[must_use]
+    pub const fn grid_mapping(&self) -> GridMapping {
+        self.grid_mapping
+    }
+
+    /// Classifies a pointer position in display-surface pixels against this frame.
+    #[must_use]
+    pub fn locate_pointer(&self, x: f64, y: f64) -> PointerTarget {
+        self.grid_mapping.locate(x, y)
     }
 
     /// Returns the stable sampling identity, not a complete conversion cache key.
@@ -558,6 +573,24 @@ mod tests {
         let transform = output.transform();
         assert_eq!(transform, expected.transform());
         assert_eq!(transform.display_dimensions(), (16, 12));
+        // Pointer hits use the same transform and grid as conversion.
+        let mapping = output.grid_mapping();
+        assert_eq!(mapping.transform(), transform);
+        assert_eq!(mapping.grid(), output.frame().size());
+        assert_eq!(
+            output.locate_pointer(-1.0, 0.0),
+            ascii_convert::PointerTarget::Outside
+        );
+        assert_eq!(
+            output.locate_pointer(16.0, 0.0),
+            ascii_convert::PointerTarget::Outside
+        );
+        let display = transform.display_rect();
+        let hit = output.locate_pointer(
+            display.x() + display.width() / 2.0,
+            display.y() + display.height() / 2.0,
+        );
+        assert!(matches!(hit, ascii_convert::PointerTarget::Content { .. }));
         assert_eq!(
             transform.map_display_to_source(5.0, 3.0),
             Some((0.25, 0.25))

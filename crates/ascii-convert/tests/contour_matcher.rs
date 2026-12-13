@@ -236,7 +236,7 @@ fn oriented_edge_matches_independent_horizontal_vertical_and_diagonal_shapes() {
 }
 
 #[test]
-fn threshold_endpoints_distinguish_suppressed_and_retained_weak_contours() {
+fn threshold_bounds_endpoints_distinguish_suppressed_and_retained_weak_contours() {
     let table = build_glyph_table(
         &equal_area_orientation_font(),
         &GlyphRepertoire::new(" BA").expect("fixture repertoire is valid"),
@@ -273,7 +273,7 @@ fn threshold_endpoints_distinguish_suppressed_and_retained_weak_contours() {
 }
 
 #[test]
-fn low_contrast_texture_and_uniform_fields_use_background_policy() {
+fn threshold_bounds_low_contrast_texture_and_uniform_fields_use_background_policy() {
     let table = build_glyph_table(
         &equal_area_orientation_font(),
         &GlyphRepertoire::new(" BA").expect("fixture repertoire is valid"),
@@ -365,4 +365,160 @@ fn thresholds_and_weights_are_validated_and_part_of_identity() {
         )
         .identity()
     );
+}
+
+/// Paired grid evidence: density, structural, and contour under the same source, font, grid,
+/// colors, and sampling. Cost is the smallest work budget each mode accepts (a deterministic
+/// reservation bound), not wall time.
+#[test]
+fn paired_modes_compare_silhouette_tone_loss_texture_and_cost_on_one_grid() {
+    use ascii_convert::{NormalizedRasterResources, convert_density_detailed, convert_structural};
+    use sha2::{Digest, Sha256};
+
+    const COLUMNS: u32 = 8;
+    const ROWS: u32 = 4;
+    let (width, height) = (COLUMNS * WIDTH, ROWS * HEIGHT);
+    let table = build_glyph_table(
+        &equal_area_orientation_font(),
+        &GlyphRepertoire::new(" BA").expect("fixture repertoire is valid"),
+        &GlyphConfig::new(8.0, WIDTH, HEIGHT, 9).expect("fixture geometry is valid"),
+        &BUDGET,
+        &CancellationToken::new(),
+    )
+    .expect("synthetic fixture font builds");
+    // A bright horizontal bar and vertical post (the silhouette) over a faint checker texture
+    // whose cell mean (~0.08) matches a glyph's coverage, so density matching renders it.
+    let source: Vec<u8> = (0..height)
+        .flat_map(|y| {
+            (0..width).map(move |x| {
+                let bar = (16..28).contains(&y) && (8..56).contains(&x);
+                let post = (40..48).contains(&x) && (4..44).contains(&y);
+                if bar || post {
+                    255
+                } else if (x + y) % 2 == 0 {
+                    40
+                } else {
+                    0
+                }
+            })
+        })
+        .collect();
+    let raster = RasterFrameView::new(
+        width,
+        height,
+        width as usize,
+        PixelFormat::gray8(),
+        ColorDescription::new(
+            ColorPrimaries::Srgb,
+            TransferFunction::Linear,
+            AlphaMode::Opaque,
+        ),
+        RasterOrientation::TopDown,
+        &source,
+    );
+    let cancellation = CancellationToken::new();
+    let settings = ConversionSettings::new(
+        GridSizing::fixed_pixel_surface(width, height),
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 7, 1, 0, 1),
+        &cancellation,
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .expect("fixture settings are valid");
+    let contour = ContourOptions::new(3, 0.25, 0.05, 0.10, 0.80, 0.10).expect("valid options");
+    let convert = |mode: &str, budget: &Budget| -> Result<ascii_core::AsciiFrame, Error> {
+        match mode {
+            "density" => convert_density_detailed(
+                raster,
+                &table,
+                &settings,
+                budget,
+                &NormalizedRasterResources::new(u64::MAX),
+            )
+            .map(ascii_convert::DensityConversion::into_frame)
+            .map_err(|error| match error {
+                ascii_convert::DensityConversionError::Core(error) => error,
+                other => panic!("density: unexpected {other:?}"),
+            }),
+            "structural" => convert_structural(raster, &table, &settings, None, budget),
+            _ => convert_contour(raster, &table, &settings, contour, budget)
+                .map(ascii_convert::ContourConversion::into_frame),
+        }
+    };
+    let blank = blank_glyph(&table);
+    let mut report = Vec::new();
+    for mode in ["density", "structural", "contour"] {
+        let roomy = Budget::new(1_000_000, 8_000_000, 64_000_000);
+        let frame = convert(mode, &roomy).expect("mode converts under a roomy budget");
+        assert_eq!(
+            frame,
+            convert(mode, &roomy).unwrap(),
+            "{mode} is deterministic"
+        );
+        let (mut silhouette, mut pixel_error, mut tone_error, mut texture_cells) =
+            (0_usize, 0_u64, 0.0_f64, 0_usize);
+        for row in 0..ROWS {
+            for column in 0..COLUMNS {
+                let cell = frame.cells()[(row * COLUMNS + column) as usize];
+                let glyph = &table.glyphs()[cell.glyph() as usize];
+                let mask = glyph.mask();
+                let mut has_silhouette = false;
+                let mut source_sum = 0.0;
+                for y in 0..HEIGHT {
+                    for x in 0..WIDTH {
+                        let value =
+                            source[((row * HEIGHT + y) * width + column * WIDTH + x) as usize];
+                        let coverage = mask[(y * WIDTH + x) as usize];
+                        has_silhouette |= value >= 128;
+                        silhouette += usize::from((value >= 128) != (coverage >= 128));
+                        pixel_error += u64::from(value.abs_diff(coverage));
+                        source_sum += f64::from(value) / 255.0;
+                    }
+                }
+                // Cell tone loss: |mean source luminance - selected glyph mean coverage|.
+                let source_mean = source_sum / f64::from(WIDTH * HEIGHT);
+                tone_error += (source_mean - f64::from(glyph.mean_coverage())).abs();
+                texture_cells += usize::from(!has_silhouette && cell.glyph() != blank);
+            }
+        }
+        // Smallest accepted work budget, by bisection over a monotone acceptance predicate.
+        let (mut low, mut high) = (0_u64, 64_000_000_u64);
+        while low + 1 < high {
+            let middle = low + (high - low) / 2;
+            match convert(mode, &Budget::new(1_000_000, 8_000_000, middle)) {
+                Ok(_) => high = middle,
+                Err(Error::BudgetExceeded(_)) => low = middle,
+                Err(other) => panic!("{mode}: unexpected {other:?}"),
+            }
+        }
+        report.push((
+            mode,
+            silhouette,
+            pixel_error,
+            tone_error,
+            texture_cells,
+            high,
+        ));
+    }
+    let mut digest = Sha256::new();
+    digest.update(&source);
+    println!(
+        "paired contour evidence fixture sha256: {:x}",
+        digest.finalize()
+    );
+    for (mode, silhouette, pixel_error, tone, texture, cost) in &report {
+        println!(
+            "{mode:>10}: silhouette_error_px={silhouette} pixel_abs_error={pixel_error} cell_tone_loss={tone:.4} texture_cells={texture} min_work_budget={cost}"
+        );
+    }
+    let [density, structural, contour] = [report[0], report[1], report[2]];
+    // Contour suppresses the configured faint texture that density/structural render.
+    assert!(density.4 > 0 && structural.4 > 0);
+    assert_eq!(contour.4, 0, "contour leaves texture-only cells blank");
+    // That suppression is a visible tone loss relative to tone-matching modes.
+    assert!(contour.3 > density.3 && contour.3 > structural.3);
+    // On this fixture the silhouette is cleaner because texture glyphs no longer add edges.
+    assert!(contour.1 < density.1);
+    // Contour pays a structural shortlist plus reranking: never cheaper than density.
+    assert!(contour.5 > density.5);
 }
