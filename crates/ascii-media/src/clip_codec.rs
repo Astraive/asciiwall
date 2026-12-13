@@ -588,7 +588,7 @@ impl<'a> ClipReader<'a> {
     }
 }
 
-fn glyph_table_identity(glyphs: &[char]) -> GlyphTableId {
+pub(crate) fn glyph_table_identity(glyphs: &[char]) -> GlyphTableId {
     let mut hasher = Sha256::new();
     hasher.update(b"ascii-clip-glyph-table-v1");
     hasher.update((glyphs.len() as u32).to_le_bytes());

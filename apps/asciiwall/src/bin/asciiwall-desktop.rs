@@ -9,6 +9,10 @@ mod font_geometry;
 mod shutdown;
 
 #[cfg(windows)]
+#[path = "../startup.rs"]
+mod startup;
+
+#[cfg(windows)]
 mod desktop {
     use std::{
         error::Error,
@@ -35,7 +39,10 @@ mod desktop {
         WindowsOutputDescriptor, build_windows_topology,
     };
     use ascii_render::{PresentOutcome, RecoverableReason, SkippedReason};
-    use ascii_runtime::cancel::{CancelLevel, CancelScope};
+    use ascii_runtime::{
+        cancel::{CancelLevel, CancelScope},
+        startup::{CrashLoopPolicy, LaunchDecision, LaunchRequest, SafeModeReason, StartupGuard},
+    };
     use ascii_scene::{
         ApprovedSnapshots, ParticleFieldGenerator, SceneDimensions, SceneParameters,
         SceneResourceBudget, SceneRuntime,
@@ -54,7 +61,8 @@ mod desktop {
                 AdjustWindowRectEx, BN_CLICKED, BN_SETFOCUS, BS_NOTIFY, BS_PUSHBUTTON,
                 CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
                 GWLP_USERDATA, GetClientRect, GetNextDlgTabItem, GetScrollInfo, GetWindowLongPtrW,
-                GetWindowRect, IsDialogMessageW, IsIconic, MB_ICONERROR, MB_OK, MSG, MessageBoxW,
+                GetWindowRect, IDNO, IDYES, IsDialogMessageW, IsIconic, MB_ICONERROR,
+                MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW,
                 PM_REMOVE, PeekMessageW, RegisterClassExW, SB_HORZ, SB_VERT, SCROLLINFO, SIF_ALL,
                 SIF_PAGE, SIF_POS, SIF_RANGE, SW_HIDE, SW_SHOW, SW_SHOWNA, SWP_NOACTIVATE,
                 SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
@@ -95,19 +103,134 @@ mod desktop {
     // Follow the host's bounded ceiling when a display has not published its first lease.
     const MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS: u8 = 5;
 
+    /// Desktop entry point with opt-in per-user autostart and crash-loop protection (PWR-004).
     pub fn run() -> Result<(), Box<dyn Error>> {
-        let font_path = match std::env::args_os().nth(1) {
-            Some(path) if std::env::args_os().nth(2).is_none() => PathBuf::from(path),
-            None => default_font_path(),
-            Some(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "usage: asciiwall-desktop [licensed-font-file.ttf]",
-                )
-                .into());
-            }
+        use super::startup as launch;
+
+        let options = launch::LaunchOptions::parse(std::env::args_os().skip(1))?;
+        // Autostart management never loads the font, scene, decoder, or host, so it works even
+        // when the current wallpaper is broken.
+        if let Some(command) = options.command {
+            let report = launch::run_command_for_current_user(command)?;
+            show_info(&report.to_string());
+            return Ok(());
+        }
+        if options.autostart
+            && !launch::wait_for_desktop_ready(
+                launch::desktop_ready_backoff(),
+                launch::shell_desktop_ready,
+                std::thread::sleep,
+            )
+        {
+            // The shell never became ready within the bounded backoff: exit quietly instead of
+            // retrying at sign-in.
+            return Ok(());
+        }
+
+        let guard_file = launch::GuardFile::default_location();
+        let mut guard = guard_file
+            .as_ref()
+            .map_or_else(StartupGuard::new, launch::GuardFile::load);
+        let policy = CrashLoopPolicy::DEFAULT;
+        let assignment = launch::default_assignment();
+        let request = if options.safe_mode {
+            LaunchRequest::SafeMode
+        } else {
+            LaunchRequest::Normal
         };
-        let font_bytes = read_bounded_font(&font_path)?;
+        if let LaunchDecision::SafeMode(reason) = guard.decide(request, Some(&assignment), policy) {
+            // Safe mode loads no wallpaper; this prompt is the controller.
+            match safe_mode_prompt(reason) {
+                SafeModeChoice::StartWallpaper => {
+                    guard.user_repaired();
+                    guard.decide(LaunchRequest::Normal, Some(&assignment), policy);
+                }
+                SafeModeChoice::DisableAutostart => {
+                    save_guard(guard_file.as_ref(), &guard);
+                    let report =
+                        launch::run_command_for_current_user(launch::StartupCommand::Disable)?;
+                    show_info(&report.to_string());
+                    return Ok(());
+                }
+                SafeModeChoice::Exit => {
+                    save_guard(guard_file.as_ref(), &guard);
+                    return Ok(());
+                }
+            }
+        }
+        // Persist the in-progress attempt before loading, so a crash or forced kill during restore
+        // counts as a failure on the next launch.
+        save_guard(guard_file.as_ref(), &guard);
+        let font_path = options.font.unwrap_or_else(default_font_path);
+        let mut attached = false;
+        let result = run_wallpaper(&font_path, &mut || {
+            attached = true;
+            guard.record_success();
+            save_guard(guard_file.as_ref(), &guard);
+        });
+        if !attached {
+            guard.record_failure(policy);
+            save_guard(guard_file.as_ref(), &guard);
+        }
+        result
+    }
+
+    fn save_guard(file: Option<&super::startup::GuardFile>, guard: &StartupGuard) {
+        // Best effort: an unwritable profile loses crash-loop history but must not block startup.
+        if let Some(file) = file {
+            let _ = file.save(guard);
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum SafeModeChoice {
+        StartWallpaper,
+        DisableAutostart,
+        Exit,
+    }
+
+    fn safe_mode_message(reason: SafeModeReason) -> String {
+        let why = match reason {
+            SafeModeReason::Requested => "Safe mode was requested.".to_owned(),
+            SafeModeReason::CrashLoopSuppressed { failures } => format!(
+                "The wallpaper failed to start {failures} times in a row, so automatic loading \
+                 is paused until you choose to try again."
+            ),
+            SafeModeReason::GuardStateUnreadable => {
+                "AsciiWall could not read its startup state.".to_owned()
+            }
+            SafeModeReason::NoAssignment => "There is no wallpaper to restore.".to_owned(),
+        };
+        format!(
+            "AsciiWall started in safe mode. {why} The last wallpaper was not loaded.\n\n\
+             Yes: start the wallpaper now (clears the failure history).\n\
+             No: stop starting AsciiWall when you sign in, then exit.\n\
+             Cancel: exit without changing anything."
+        )
+    }
+
+    fn safe_mode_prompt(reason: SafeModeReason) -> SafeModeChoice {
+        let title = wide("AsciiWall Desktop - Safe mode");
+        let message = wide(&safe_mode_message(reason));
+        match unsafe {
+            MessageBoxW(
+                null_mut(),
+                message.as_ptr(),
+                title.as_ptr(),
+                MB_YESNOCANCEL | MB_ICONWARNING,
+            )
+        } {
+            IDYES => SafeModeChoice::StartWallpaper,
+            IDNO => SafeModeChoice::DisableAutostart,
+            _ => SafeModeChoice::Exit,
+        }
+    }
+
+    fn run_wallpaper(
+        font_path: &Path,
+        on_attached: &mut dyn FnMut(),
+    ) -> Result<(), Box<dyn Error>> {
+        let font_bytes = read_bounded_font(font_path)?;
         let frame_budget = Budget::new(
             MAX_ASCII_FRAME_BYTES,
             MAX_GLYPH_RASTER_BYTES,
@@ -157,6 +280,8 @@ mod desktop {
             frame_budget,
             Arc::clone(&cancellation),
         )))?;
+        // The host attached its surfaces: the restore reached steady state.
+        on_attached();
         let mut controls = ControlWindow::new()?;
         let mut frames = DesktopFrameState {
             context: frame_context,
@@ -2518,6 +2643,19 @@ mod desktop {
 
     fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn show_info(message: &str) {
+        let title = wide("AsciiWall Desktop");
+        let message = wide(message);
+        unsafe {
+            MessageBoxW(
+                null_mut(),
+                message.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONINFORMATION,
+            );
+        }
     }
 
     pub fn show_error(message: &str) {

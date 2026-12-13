@@ -272,10 +272,15 @@ fn deleting_each_document_fixture_required_property_fails() {
             } else {
                 ascii_package::validate_scene(&bytes).map(|_| ())
             };
-            assert_eq!(
-                result.unwrap_err().kind,
-                ErrorKind::Structural,
-                "mutation at {path}"
+            let error = result.unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Structural, "mutation at {path}");
+            assert!(!error.location.is_empty(), "mutation at {path}");
+            let parent_pointer = path.rsplit_once('/').unwrap().0;
+            let reported = error.location.strip_prefix('$').unwrap_or(&error.location);
+            assert!(
+                parent_pointer.starts_with(reported) || reported.starts_with(parent_pointer),
+                "deleting {path} reported unrelated location {}",
+                error.location
             );
         }
     }
@@ -664,4 +669,210 @@ fn rejects_expanded_size_over_limit() {
     assert_eq!(error.kind, ErrorKind::Semantic);
     assert_eq!(error.location, "$.inventory");
     assert!(error.message.contains("expanded-size limit"));
+}
+
+fn all_cfg_descriptors() -> Vec<ascii_config::SettingDescriptor> {
+    let mut all = Vec::new();
+    all.extend(ascii_config::grid_font_descriptors().unwrap());
+    all.extend(ascii_config::conversion_descriptors().unwrap());
+    all.extend(ascii_config::effects_descriptors().unwrap());
+    all.extend(ascii_config::playback_scene::descriptors());
+    all.extend(ascii_config::interaction_descriptors());
+    all.extend(ascii_config::display_descriptors());
+    all.extend(ascii_config::privacy_descriptors());
+    all.extend(ascii_config::policy_descriptors().unwrap());
+    all.extend(ascii_config::ui_descriptors());
+    all.extend(ascii_config::storage_library_descriptors());
+    all.extend(ascii_config::startup_recovery_diagnostics_descriptors());
+    all.extend(ascii_config::export_descriptors());
+    all.extend(ascii_config::later_control_descriptors());
+    all
+}
+
+#[test]
+fn registry_contract_matches_every_portable_cfg_descriptor_exactly() {
+    let registry = ascii_config::Registry::new(all_cfg_descriptors()).expect("combined registry");
+    match ascii_package::compare_portable_settings(&registry) {
+        Ok(()) => {}
+        Err(error) => panic!("portable schema drift against CFG registry: {error:?}"),
+    }
+}
+
+#[test]
+fn registry_contract_detects_default_and_range_drift_and_never_admits_privacy_keys() {
+    use ascii_config::{
+        InvalidationClass, SemanticValidator, SettingDescriptor, SettingKey, SettingPhase,
+        SettingScope, SettingType, SettingValue,
+    };
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../schemas/manifest-1.0.json")).unwrap();
+    let portable = manifest
+        .pointer("/properties/settings/properties")
+        .and_then(|value| value.as_object())
+        .unwrap();
+    assert!(
+        portable.keys().all(|key| {
+            !key.starts_with("privacy.")
+                && !key.starts_with("accessibility.")
+                && !key.starts_with("ui.")
+                && !key.starts_with("storage.")
+                && !key.starts_with("startup.")
+                && !key.starts_with("export.")
+        }),
+        "no application-policy or consent key may enter the portable schema"
+    );
+
+    // Replace grid.columns with a descriptor whose default and range drifted.
+    let mut descriptors: Vec<SettingDescriptor> = all_cfg_descriptors()
+        .into_iter()
+        .filter(|d| d.key().as_str() != "grid.columns")
+        .collect();
+    descriptors.push(
+        SettingDescriptor::new(
+            SettingKey::new("grid.columns").unwrap(),
+            SettingValue::Integer(241),
+            SettingType::Integer { min: 32, max: 2048 },
+            SettingScope::P,
+            SettingPhase::V1,
+            None,
+            InvalidationClass::Conversion,
+            SemanticValidator::None,
+        )
+        .unwrap(),
+    );
+    let registry = ascii_config::Registry::new(descriptors).unwrap();
+    let ascii_package::RegistryComparisonError::Drift(drift) =
+        ascii_package::compare_portable_settings(&registry).unwrap_err()
+    else {
+        panic!("expected drift");
+    };
+    let reasons: Vec<_> = drift
+        .iter()
+        .filter(|item| item.key == "grid.columns")
+        .map(|item| item.reason)
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "CFG type, enum, or range differs from schema",
+            "CFG default differs from schema annotation"
+        ]
+    );
+}
+
+fn object_pointers(value: &serde_json::Value, prefix: &str, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            out.push(prefix.to_owned());
+            for (key, child) in map {
+                let escaped = key.replace('~', "~0").replace('/', "~1");
+                object_pointers(child, &format!("{prefix}/{escaped}"), out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                object_pointers(child, &format!("{prefix}/{index}"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn unknown_fields_at_every_object_depth_fail_structurally_with_a_stable_location() {
+    for (fixture, is_manifest) in [
+        (include_bytes!("fixtures/manifest.json").as_slice(), true),
+        (include_bytes!("fixtures/scene.json").as_slice(), false),
+    ] {
+        let document: serde_json::Value = serde_json::from_slice(fixture).unwrap();
+        let mut pointers = Vec::new();
+        object_pointers(&document, "", &mut pointers);
+        assert!(pointers.len() > 1, "fixture must contain nested objects");
+        for pointer in pointers {
+            // The portable `settings` object is open-ended by key name only; its
+            // keys are still checked against the closed portable key set below.
+            let mut mutated = document.clone();
+            let target = if pointer.is_empty() {
+                &mut mutated
+            } else {
+                mutated.pointer_mut(&pointer).unwrap()
+            };
+            target
+                .as_object_mut()
+                .unwrap()
+                .insert("zz_unknown_field".into(), serde_json::Value::Bool(true));
+            let bytes = serde_json::to_vec(&mutated).unwrap();
+            let error = if is_manifest {
+                validate_manifest(&bytes, &AssetInventory::default()).map(|_| ())
+            } else {
+                ascii_package::validate_scene(&bytes).map(|_| ())
+            }
+            .expect_err(&format!("unknown field at '{pointer}' must fail"));
+            assert_eq!(error.kind, ErrorKind::Structural, "at '{pointer}'");
+            let expected = if pointer.is_empty() {
+                "$"
+            } else {
+                pointer.as_str()
+            };
+            // The reported location is stable: it names the object that received the
+            // unknown member, or the enclosing union node that rejected every branch.
+            let related = |outer: &str, inner: &str| {
+                outer == "$" || inner == outer || inner.starts_with(&format!("{outer}/"))
+            };
+            assert!(
+                related(expected, &error.location) || related(&error.location, expected),
+                "unknown field at '{pointer}' reported at unrelated '{}'",
+                error.location
+            );
+            // Repeating the same mutation yields the identical location.
+            let again = if is_manifest {
+                validate_manifest(&bytes, &AssetInventory::default()).map(|_| ())
+            } else {
+                ascii_package::validate_scene(&bytes).map(|_| ())
+            }
+            .unwrap_err();
+            assert_eq!(again.location, error.location);
+        }
+    }
+}
+
+#[test]
+fn script_custom_wgsl_permission_and_future_version_errors_are_distinguishable() {
+    let basic = std::str::from_utf8(BASIC).unwrap();
+    let script = validate_manifest(
+        basic
+            .replace("\"kind\": \"image\"", "\"kind\": \"script\"")
+            .as_bytes(),
+        &AssetInventory::default(),
+    )
+    .unwrap_err();
+    let permission = validate_manifest(
+        basic
+            .replace(
+                "\"settings\": {}",
+                "\"settings\": {\"privacy.network-enabled\":true}",
+            )
+            .as_bytes(),
+        &AssetInventory::default(),
+    )
+    .unwrap_err();
+    let future = validate_manifest(
+        basic.replace("\"1.0\"", "\"99.0\"").as_bytes(),
+        &AssetInventory::default(),
+    )
+    .unwrap_err();
+    let wgsl = ascii_package::validate_scene(
+        include_str!("fixtures/scene.json")
+            .replacen("\"kind\": \"", "\"kind\": \"custom-wgsl\", \"was\": \"", 1)
+            .as_bytes(),
+    );
+    assert_eq!(script.kind, ErrorKind::Structural);
+    assert_eq!(permission.kind, ErrorKind::Structural);
+    assert_eq!(future.kind, ErrorKind::UnsupportedFormat);
+    assert_eq!(future.location, "$.format_version");
+    assert_ne!(script.location, permission.location);
+    assert!(permission.location.contains("settings"));
+    assert!(wgsl.is_err());
+    // Nothing was executed or fetched: every rejection came from data validation.
+    assert!(!script.message.is_empty() && !permission.message.is_empty());
 }

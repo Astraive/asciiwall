@@ -108,6 +108,14 @@ The format-character restriction also excludes ZWJ and ZWNJ, which can occur in 
 
 No application registry, approved font inventory, package rights/notices or export substitution, representation-specific control gating, or UI controls/provenance are supplied here. Font inventory and grid-metric semantic helpers are not bound to descriptors; callers must not treat descriptors alone as authorization to prepare resources. Focused Windows unit tests cover glyph validity and font identifier syntax; end-to-end behavior remains draft.
 
+## Typed control model (CFG-004, CFG-006, CFG-009)
+
+`ascii-config::build_control` / `build_controls` derive a toolkit-free `SettingControl` for any registered key from the registry, the layered requests and the resolved effective snapshot. A control reports its kind with exact bounds (toggle, integer, number, choice, text), display unit (`unit_for`), the source-owned default, requested versus effective value, the layer that supplied the request (`None` means the default), whether policy overrode it (with the exact rule and missing capability), what reset would expose (`ResetTarget`: nothing, the next lower layer, or the default), and persistence/export flags from the descriptor scope (only `P` is package/export eligible; `S` is never persisted). Grid, font and charset controls are reported `Irrelevant` for baked video and procedural sources with a user-facing explanation, and the stored request is never altered. Domain notes record zero sentinels, stretch distortion, Unicode repertoires, the reserved non-functional `privacy.crash-upload`, fresh-confirmation `explicit-full` diagnostics, consent/capability requirements and companion loop bounds.
+
+Evidence: `cargo test -p ascii-config --test control_model` (control construction, reset, provenance, irrelevance, notes) and `cargo test -p ascii-config --test per_key_matrix` (every CFG-006 and CFG-009 key: invalid rejection, round trip, reopen, mixed-batch rollback, reset, stale revision, package/application authority). CFG-004 per-key persistence evidence is in `settings_resolution.rs` (`grid_font_each_*`).
+
+Limitation: no `ascii-ui` crate or native widget renders these controls yet (UIX tickets); the receipts are model-level, not rendered-UI or assistive-technology evidence. macOS/Linux behavior is deferred by user decision.
+
 ## CFG-005 implementation boundary
 
 When a registry includes the CFG-005 conversion/color descriptors, the resolver requires eight hexadecimal RGBA digits after `#` for color defaults, layer inputs, and policy fallbacks. When both matcher weights are registered, at least one must be positive in both the requested and effective pairs. Invalid input fails before an effective snapshot is returned; precedence or policy cannot make an invalid request valid.

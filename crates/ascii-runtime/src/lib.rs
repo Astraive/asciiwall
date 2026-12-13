@@ -61,6 +61,7 @@ pub mod rules;
 pub mod scheduler;
 pub mod session;
 pub mod shutdown;
+pub mod startup;
 pub mod storage;
 pub mod transition;
 pub mod windows;
@@ -85,7 +86,12 @@ pub use power::{
     ThermalPolicyConfig, ThermalReading, ThermalSignal, UnknownCause, WorkInput, WorkPlan,
     aggregate_decoder, effective_budget, work_plan,
 };
-pub use session::{SessionEffect, SessionLifecycle, SessionSignal};
+pub use session::{
+    ExitPlan, FeedSet, FrameStep, IpcWriterGrant, LifecycleActions, LifecycleCoordinator,
+    LifecycleEpoch, LifecycleError, LifecyclePolicy, ObserverFeed, RecoveryPolicy, RecoveryStep,
+    ReprobeReport, SessionEffect, SessionKey, SessionLifecycle, SessionSignal, ShellComponent,
+    StopCause, resume_media_position,
+};
 
 pub use buffer_pool::{
     BufferPool, CompletionToken, FillLease, FrameDescriptor, FrameLease, RasterDescriptorMetadata,
