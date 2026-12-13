@@ -183,12 +183,13 @@ Threat boundaries, restricted media, offline privacy, supply chain, and data-onl
 - [Complete proposed settings registry](settings/settings-reference.md)
 - [Configuration validation and migrations](settings/validation-and-migrations.md)
 
-## Tech Stack (3)
+## Tech Stack (4)
 
 Selected technologies, dependency compatibility policy, and build environment.
 
 - [Build environment and toolchain](tech-stack/build-environment-and-toolchain.md)
 - [Dependency selection and version policy](tech-stack/dependency-selection-and-version-policy.md)
+- [Rights and third-party inventory](tech-stack/rights-and-third-party-inventory.md)
 - [Technology stack and alternatives](tech-stack/stack-decisions.md)
 
 ## Ui (4)
