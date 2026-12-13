@@ -28,6 +28,71 @@ For every accepted dependency family, record Rust compiler version, target tripl
 
 Prefer versioned documentation links in release notes. When consulting a `latest` documentation URL, record the resolved version and date because its contents can change.
 
+## PRJ-002 graphics/UI family compatibility record
+
+Status: evaluated on one host for compile-only evidence; no GPU, window, or runtime behavior was exercised. Nothing here is a manifest recommendation: no workspace crate depends on the family yet, so `Cargo.toml` and `Cargo.lock` are intentionally unchanged. The family must be adopted by a dedicated dependency change that repeats the commands below inside the workspace.
+
+**Candidate family (resolved together, not independently newest).** On 2026-12-13 a scratch crate outside the repository (not committed) requested `egui`/`egui-wgpu`/`egui-winit` `0.37` and `winit` `0.30`. Cargo resolved one coherent graph:
+
+| Crate | Resolved | Note |
+| --- | --- | --- |
+| `egui`, `egui-wgpu`, `egui-winit` | 0.37.0 | `egui-wgpu` requires `wgpu ^30` and optional `winit ^0.30.13` |
+| `wgpu` (and `wgpu-core`, `wgpu-hal`, `wgpu-types`, `naga`) | 30.0.2 | single copy in the graph |
+| `winit` | 0.30.13 | single copy |
+| `raw-window-handle` | 0.6.2 | single copy shared by `wgpu`, `winit` and `egui-winit` (`rwh_06`); no 0.5 duplicate |
+
+`cargo tree -i raw-window-handle` showed one 0.6.2 node used by `egui-winit`, `wgpu`, `wgpu-core`, `wgpu-hal`, `wgpu-types` and `winit`, which is the compatibility property this record exists to protect. Unrelated duplicates (`syn`, `rustc-hash`, `windows-sys`) exist and are not a GPU-type mismatch.
+
+**Features and backends.** The probe used `default-features = false` everywhere and then added only what a target needs:
+
+- `egui-wgpu` with `winit`; `wgpu` with `std`, `wgsl`, `dx12`, `vulkan`.
+- With `default-features = false` on `wgpu` and no backend features, the graph compiles but contains no GPU backend (no `ash`, no `gpu-allocator`); that configuration cannot present anything and must not be mistaken for a working renderer.
+- `winit` with only `rwh_06` fails on Linux: `error: The platform you're compiling for is not supported by winit`. Linux needs `x11` and/or `wayland` (probe: `rwh_06`, `x11`, `wayland`, `wayland-dlopen`).
+- Metal, OpenGL/GLES and the web backends were not selected or built.
+
+**Evidence (compile only).** Compiler `rustc 1.100.0 (0ef1bc386 2026-11-09)`, the repository `rust-toolchain.toml` channel, host Windows 11 x64. Command per target: `cargo check --locked --target <triple>` (with `CARGO_BUILD_JOBS=4`).
+
+| Target | Features | Result |
+| --- | --- | --- |
+| `x86_64-pc-windows-msvc` | `dx12`, `vulkan`, `wgsl`, `std` | `Finished` with exit 0 (3m00s); two manifest warnings about unused dependencies, no code errors |
+| `x86_64-unknown-linux-gnu` (cross `check` from Windows; no linking, no system packages needed because winit uses `wayland-dlopen`/`x11-dl`) | `vulkan`, `dx12` (inert on Linux), `x11`, `wayland`, `wayland-dlopen` | `Finished` with exit 0 (5m44s); same two manifest warnings |
+
+Resolved crate counts (normal edges, unique): about 142 on Windows and 171 on Linux. `cargo check` earlier with Rust 1.95.0 also succeeded for both targets, but the 1.100.0 run is the cited one.
+
+**Not verified; do not claim.** macOS (`x86_64`/`aarch64-apple-darwin` targets are not installed here; Metal untested), Wayland/X11 runtime behavior, linking and system-library prerequisites on Linux, any adapter creation or presentation on any OS, behavior without a hardware GPU, and `egui-wgpu` callback types under a real render pass. Windows ARM64 was not built. MSRV for the family is not established beyond "builds with 1.100.0"; the workspace `rust-version` stays 1.100.
+
+**CPU rasterization is separate.** The static CPU/software rasterizer used for PNG/text export is our own deterministic code and does not depend on `wgpu`. A GPU "software adapter" (for example WARP or llvmpipe) is an environment property that this record did not probe; it must not be assumed to exist and is never the static export path.
+
+## PRJ-002 FFmpeg binding comparison
+
+Review basis: crates.io and GitHub metadata read on 2026-12-13, plus the VID-001 findings recorded below. No candidate wrapper was compiled against a native FFmpeg in this ticket; ABI behavior, unsafe surface and error propagation findings are therefore documentation/issue-based, not measured here.
+
+| Property | `ffmpeg-the-third` | `ffmpeg-next` |
+| --- | --- | --- |
+| Latest release | 6.0.0+ffmpeg-9.0 (2026-08-09; sys crate `ffmpeg-sys-the-third` same version) | 9.1.0 (2026-11-11; sys crate `ffmpeg-sys-next` 9.1.1) |
+| FFmpeg line targeted | 9.0 (release series 8.1, 8.0, 7.1 before it) | 9.1 |
+| Declared MSRV | 1.80.0 | none declared |
+| License | WTFPL | WTFPL |
+| Repository last push | 2026-08-09, 36 open issues | 2026-12-10, 98 open issues |
+| `SECURITY.md` | not present | not present |
+| Build script | sys crate builds or links FFmpeg | sys crate builds or links FFmpeg, `FFMPEG_DIR` supported |
+
+Findings:
+
+- The native build recorded for VID-001 is FFmpeg 9.1. `ffmpeg-the-third`'s newest release targets 9.0, so adopting it would add a native-version skew; `ffmpeg-next`/`ffmpeg-sys-next` 9.1.x match the pinned native line.
+- Neither project publishes a security policy or advisory channel; security response cannot be assumed for either. Issue counts alone are not maintenance evidence (see the gate above), but recent pushes show both active as of this date.
+- The VID-001 review (issues #154, #157, #158) found wrapper surfaces with frame-setter, invalid-UTF-8 dictionary and mutable-aliasing reports. Those reports were not re-verified here.
+- Cross-compilation was not exercised for either candidate.
+
+**Decision.** The earlier stack table named `ffmpeg-the-third` as the initial candidate. That candidate is superseded: neither high-level wrapper is adopted. Production code uses only `ffmpeg-sys-next = "=9.1.1"` (default features off, `avformat` only), with all binding types confined to `ascii-media` (see `crates/ascii-media/Cargo.toml`, target-gated to x86_64 Windows MSVC). A wrapper can be reconsidered only through the binding selection gate with native builds, ownership/unsafe review and a recorded security-response path. Other targets have no FFmpeg binding decision and no claim.
+
+## Pinning and lockfile rules (restated for PRJ-002)
+
+- Production dependencies are exact (`=x.y.z`) or locked by `Cargo.lock` with `--locked` builds; no `*`, `latest`, or Git branch dependencies. Current exact pins are in `crates/ascii-media/Cargo.toml` and `crates/ascii-convert/Cargo.toml`.
+- Codecs, demuxers, protocols and GPU backends are opt-in per the reviewed profile in the next section; defaults stay off.
+- A graphics-family or FFmpeg update is its own pull request containing the lockfile diff, the target compile logs and, for native media, the provenance file.
+- Native FFmpeg identity (source archive hash and signature, configure arguments, compiler and SDK versions, DLL/import library hashes, patches (none), licenses (LGPL-only profile)) is produced by `tools/ffmpeg/build.ps1` as `ffmpeg-provenance.json` and belongs in release metadata; wrapper crate versions never stand in for it. Source archive and toolchain identifiers for the Windows reference build are listed below.
+
 ## VID-001 Windows FFmpeg source build
 
 The Windows reference build uses the upstream FFmpeg 9.1 release archive as its source. `tools/ffmpeg/build.ps1` checks `ffmpeg-9.1.tar.xz` against the pinned SHA-256 (`1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433`) and verifies its [official detached signature](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz.asc) using a build-local GnuPG keyring. It requires a successful verifier exit and exactly one well-formed machine-readable `VALIDSIG` matching the [FFmpeg release-archive signing key](https://ffmpeg.org/download.html#release-verification), `FCF986EA15E6E293A5644F10B4322F04D67658D8`. It extracts the verified build-local copy into the private build root with MSYS2 `tar`. The build does not use a Git checkout or claim the archive is identical to a Git tree. `tools/ffmpeg/test-gpg-status.ps1` contains deterministic positive and negative status cases; it is not run by provisioning.
