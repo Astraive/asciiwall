@@ -40,7 +40,9 @@ impl SettingLayers {
         self.map_mut(source).remove(key)
     }
 
-    pub(crate) fn values(&self, source: SettingSource) -> &BTreeMap<SettingKey, SettingValue> {
+    /// Returns the requested values held by one layer.
+    #[must_use]
+    pub fn values(&self, source: SettingSource) -> &BTreeMap<SettingKey, SettingValue> {
         match source {
             SettingSource::Package => &self.package,
             SettingSource::Preset => &self.preset,

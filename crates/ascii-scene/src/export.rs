@@ -11,6 +11,7 @@ use crate::generator::{ParticleFieldGenerator, SceneGenerator, SceneRuntime};
 use crate::matrix_rain::MatrixRainGenerator;
 use crate::noise_field::NoiseFieldGenerator;
 use crate::params::{MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters};
+use crate::particle_garden::ParticleGardenGenerator;
 use crate::resource::SceneResourceBudget;
 use crate::snapshots::{
     ApprovedSnapshots, NormalizedButtonEvent, NormalizedPoint, SignalKind, SnapshotCandidates,
@@ -284,6 +285,25 @@ impl ExportedFrame<'_, EventHorizonGenerator<'_>> {
     /// Snapshots the exact exported Event Horizon step without replaying or advancing it.
     ///
     /// Metadata must identify both the selected export font and the generator's glyph table.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, ParticleGardenGenerator<'_>> {
+    /// Snapshots the exact exported particle-garden step as a color-preserving ASCII frame.
+    ///
+    /// The metadata's glyph-table identity must match the selected export identity and the
+    /// immutable table; this does not replay the simulation.
     pub fn render_ascii_frame(
         &self,
         metadata: FrameMetadata,
