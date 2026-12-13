@@ -34,3 +34,7 @@ windows-sys = { version = "=0.61.2", features = [
 [[test]]
 name = "process_composition"
 path = "../../tests/contracts/process_composition.rs"
+
+[[test]]
+name = "ipc_consumer"
+path = "../../tests/contracts/ipc_consumer.rs"
