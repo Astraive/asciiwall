@@ -6,3 +6,4 @@ __pycache__/
 # Cargo build output (per-worktree target dirs)
 /target/
 
+/benches/reports/
