@@ -252,6 +252,14 @@ pub fn resolve_settings(
             validate_value(descriptor, candidate)
                 .map_err(|_| ResolveError::InvalidConstraint(key.clone()))?;
         }
+        if let (
+            SemanticValidator::UnavailableFallback(required),
+            EffectiveConstraint::Unavailable { fallback, .. },
+        ) = (&descriptor.semantic_validator, constraint)
+            && fallback != &required.as_setting_value()
+        {
+            return Err(ResolveError::InvalidConstraint(key.clone()));
+        }
     }
 
     let mut resolved = BTreeMap::new();
@@ -382,9 +390,19 @@ fn validate_semantics(
             &value.effective
         };
         match &descriptor.semantic_validator {
-            SemanticValidator::None | SemanticValidator::Rgba8 => {}
+            SemanticValidator::None
+            | SemanticValidator::Rgba8
+            | SemanticValidator::UnavailableFallback(_) => {}
             SemanticValidator::MustBeTrue => {
                 if !matches!(value, SettingValue::Boolean(true)) {
+                    return Err(ResolveError::SemanticViolation {
+                        key: descriptor.key.clone(),
+                        related: None,
+                    });
+                }
+            }
+            SemanticValidator::MustBeFalse => {
+                if !matches!(value, SettingValue::Boolean(false)) {
                     return Err(ResolveError::SemanticViolation {
                         key: descriptor.key.clone(),
                         related: None,

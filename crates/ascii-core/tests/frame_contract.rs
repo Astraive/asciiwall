@@ -409,6 +409,32 @@ fn raster_rejects_unsupported_sample_depth_orientation_and_color_transfer() {
 }
 
 #[test]
+fn raster_preserves_unknown_color_metadata_for_caller_policy() {
+    let color = ColorDescription::new(
+        ColorPrimaries::Other(7),
+        TransferFunction::Other(9),
+        AlphaMode::Opaque,
+    );
+    let pixels = [128, 64, 32];
+    let validated = validate_raster_frame(
+        RasterFrameView::new(
+            1,
+            1,
+            3,
+            PixelFormat::rgb8(),
+            color,
+            RasterOrientation::TopDown,
+            &pixels,
+        ),
+        &budget(),
+        &CancellationToken::new(),
+    )
+    .expect("unknown profile metadata remains available to the caller's color policy");
+
+    assert_eq!(validated.view().color(), color);
+}
+
+#[test]
 fn raster_rejects_incompatible_channel_metadata_and_enforces_budget() {
     let pixels = [0; 32];
     let cancellation = CancellationToken::new();

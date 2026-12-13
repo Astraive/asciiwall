@@ -23,7 +23,7 @@ the exact profile-specific normalization failure.
 
 ## Image preprocessing order
 
-Decode within limits and apply display orientation once in the decoder; then interpret source color metadata, decide alpha compositing background, select crop/contain/cover, resample, and apply artistic adjustments such as exposure, contrast, gamma, saturation, and edge emphasis. Distinguish physical color conversion from user-selected artistic distortion.
+Decode within limits and apply display orientation once in the decoder; then interpret source color metadata and alpha, normalize transfer/range, select and publish one contain/cover/custom-crop transform, and resample. Apply artistic adjustments such as exposure, contrast, gamma, saturation, and edge emphasis only after fitting/resampling. The published source/display mapping is shared by sampling and any preview or pointer consumer, with letterbox and crop rejection derived from its exact rectangles rather than a second crop approximation. Distinguish physical color conversion from user-selected artistic distortion.
 
 The IMG-001 `ascii-media` decoder applies display orientation once and returns top-down pixels, as described below. `ascii-convert` accepts these top-down raster inputs and never transforms orientation. The decoder rejects unsupported color metadata rather than converting profiles; `ascii-convert` then performs the linear-light normalization described above. A normalized raster is owned linear-premultiplied RGBA, and raster size, stride, input extent, output allocation size, work, and cancellation are checked before and during normalization.
 
@@ -89,6 +89,11 @@ Color fitting compares each glyph using its own mask and resolved colors. For ro
 
 Palette storage, source sampling, candidate fitting, and frame construction are preflighted against checked operation budgets; cancellation or a failed limit publishes no partial frame. Fixed palettes are capped at 4,096 colors, gradients at 128 stops, and one color-fit patch at 65,536 samples, with lower effective limits where the work budget requires them. A detailed conversion retains the palette kind and cache identity, selected strategy, and—when using ANSI palettes—a notice that names in the xterm table do not determine actual terminal appearance.
 
+The color-fit regression pins its synthetic configuration and shared font-fixture source. The
+source SHA-256 for `crates/ascii-convert/tests/support/synthetic_font.rs` is
+`b77dc05dea837a4abcc03f20d6412290640d22a7885daf8a1783d7da5ab8476b`; the source pin covers
+fixture provenance, not generated-font behavior.
+
 The frame stores explicit resolved sRGBA8 foreground and background colors. `ascii-render`'s
 `Renderer::write_png` uses those colors and the glyph masks in the normal render passes, not the
 source image. It renders one pixel per glyph-mask sample into an owned offscreen sRGB RGBA8
@@ -136,7 +141,7 @@ SHA-256 of the verified sources: `color_fit.rs`
 
 ## Filtering and edges
 
-Area/box sampling is a practical baseline for shrink-heavy conversion. Compare alternatives with thin lines, checkerboards, text, and photographs. Edge enhancement should be bounded and operate before quantization; strong enhancement can introduce halos. Dithering is optional and can increase flicker in video unless its pattern is temporally stable.
+Area/box sampling is the explainable baseline and integrates normalized pixel-square overlap weights over the actual destination-cell footprint in linear light. CNV-003 proposes no alternate reconstruction filter. Any future alternate must be compared using deterministic rights-cleared synthetic thin-line, checkerboard, text, and photo fixtures with grid, font, and crop fixed; publish fixture/configuration hashes and retain the box outputs as the reference. Edge enhancement should be bounded and operate before quantization; strong enhancement can introduce halos. Dithering is optional and can increase flicker in video unless its pattern is temporally stable.
 
 ## Input coverage
 

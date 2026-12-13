@@ -221,6 +221,22 @@ pub enum InvalidationClass {
     Restart,
 }
 
+/// Eq-safe values allowed for descriptor-declared unavailable fallbacks.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SettingFallback {
+    Boolean(bool),
+    Text(Arc<str>),
+}
+
+impl SettingFallback {
+    pub(crate) fn as_setting_value(&self) -> SettingValue {
+        match self {
+            Self::Boolean(value) => SettingValue::Boolean(*value),
+            Self::Text(value) => SettingValue::Text(value.clone()),
+        }
+    }
+}
+
 /// A parsed, straight-alpha RGBA color represented by exact 8-bit channels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Rgba8 {
@@ -271,6 +287,9 @@ impl std::error::Error for RgbaError {}
 pub enum SemanticValidator {
     None,
     MustBeTrue,
+    MustBeFalse,
+    /// Required value when an effective constraint marks this setting unavailable.
+    UnavailableFallback(SettingFallback),
     /// Reject empty or unsupported custom glyph repertoires.
     CustomGlyphRepertoire,
     /// Reject invalid font identifiers without assuming an approved inventory.

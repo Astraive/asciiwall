@@ -9,6 +9,7 @@ mod glyphs;
 mod palette;
 
 mod sampling;
+mod structural;
 
 pub use color::{
     Alpha, ColorNormalizationError, ColorNormalizationWarning, EncodedOutputColor, EncodedSrgb,
@@ -23,14 +24,17 @@ pub use color_fit::{
 };
 pub use density::{
     ConversionSettings, DensityConversion, DensityConversionError, GridSizing, convert_density,
-    convert_density_detailed,
+    convert_density_detailed, match_coverage, preflight_sampling,
 };
 pub use font::{
     GlyphConfig, GlyphPreview, GlyphPreviewStatus, GlyphRecord, GlyphRepertoire,
     GlyphRepertoirePreset, GlyphTable, build_glyph_preview, build_glyph_table,
     is_supported_single_cell_scalar,
 };
-pub use glyphs::{Centroid, EdgeOrientation, GlyphBounds, GlyphCellClassification, GlyphMetrics};
+pub use glyphs::{
+    Centroid, EdgeOrientation, GlyphBounds, GlyphCellClassification, GlyphMetrics,
+    GradientDescriptor,
+};
 pub use palette::{
     GradientStop, MAX_GRADIENT_STOPS, MAX_PALETTE_COLORS, MAX_PALETTE_PAIR_RESOLUTION_WORK_UNITS,
     MAX_PALETTE_RESOLUTION_WORK_UNITS, PALETTE_ALGORITHM_VERSION, Palette, PaletteColor,
@@ -38,5 +42,9 @@ pub use palette::{
 };
 pub use sampling::{
     CropRect, FitMode, FitTransform, PatchDescriptors, PatchDimensions, QualityPatches,
-    SamplingFilter, SamplingIdentity, SamplingOptions, SamplingRect,
+    SamplingFilter, SamplingIdentity, SamplingOptions, SamplingPreflight, SamplingRect,
+};
+pub use structural::{
+    MAX_STRUCTURAL_CANDIDATES, ShortlistOptions, StructuralCandidate, StructuralDescriptor,
+    StructuralIdentity, StructuralScratch, StructuralShortlist, StructuralWeights,
 };
