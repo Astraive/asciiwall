@@ -14,6 +14,7 @@ use crate::params::{
     MAX_ACCELERATION_Q16, MAX_PARTICLE_LIFETIME_TICKS as MAX_LIFETIME_TICKS, MAX_PARTICLES,
     MAX_VELOCITY_Q16, SceneDimensions, SceneParameters,
 };
+use crate::particle_garden::{ParticleGardenGenerator, ParticleView};
 use crate::resource::{GeneratorPreparationPermit, ResourceReservation, SceneResourceBudget};
 use crate::simulation::{AdvanceReport, FixedStepContext, FixedStepSimulation, SimulationLimits};
 use crate::snapshots::{ApprovedSnapshots, MAX_APPROVED_BUTTON_EVENTS, NormalizedButtonEvent};
@@ -583,6 +584,47 @@ impl SceneRuntime<EventHorizonGenerator<'_>> {
     ///
     /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
     /// frame independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<ParticleGardenGenerator<'_>> {
+    /// Live particles, never above `pool_capacity`.
+    #[must_use]
+    pub fn live_count(&self) -> u32 {
+        self.generator.live_count()
+    }
+
+    /// Effective pool after the artist cap, scene cap and steady-state bound.
+    #[must_use]
+    pub const fn pool_capacity(&self) -> u32 {
+        self.generator.pool_capacity()
+    }
+
+    /// Spawns dropped because the pool was full since activation.
+    #[must_use]
+    pub const fn dropped_spawns(&self) -> u64 {
+        self.generator.dropped_spawns()
+    }
+
+    /// Strongest remaining obstacle constraint (0 once withdrawn geometry has faded).
+    #[must_use]
+    pub fn obstacle_strength_max(&self) -> u16 {
+        self.generator.obstacle_strength_max()
+    }
+
+    pub fn particles(&self) -> impl Iterator<Item = ParticleView> + '_ {
+        self.generator.particles()
+    }
+
+    /// Snapshots the current garden as a renderer-ready frame without advancing simulation.
     pub fn render_ascii_frame(
         &self,
         metadata: FrameMetadata,

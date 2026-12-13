@@ -36,11 +36,12 @@ Each crate has unit tests for its invariants. Contract tests ensure fake and rea
 These rules are checked by `cargo test --test engine_boundaries` (`tests/contracts/engine_boundaries.rs`):
 
 - The internal dependency graph must match the table above. `ascii-core` has no dependencies, and no crate depends on a platform host or UI crate (`ascii-platform`, `ascii-ui`). A new crate must be added to the table and the contract before it lands.
-- `ascii-ui` may depend only on `ascii-config`, `ascii-convert`, `ascii-core`, `ascii-render` and `ascii-scene`. It must never depend on `ascii-platform`, so editor preview code cannot request OS observation.
 - `ascii-core`, `ascii-convert`, `ascii-scene`, and `ascii-render` never call `process::exit`, read process environment or arguments, or open dialogs. `ascii-media` is exempt only because it owns the isolated video worker child process.
 - `ascii_core::context::FrameContext` is the only way time, seed, settings generation, and input/window signals reach rendering. It holds a monotonic instant, a nonzero fixed step, a seed, a settings `Generation`, and an `InputSnapshot` whose signals are `Observation`s, so missing data keeps its `MissingReason` instead of becoming an origin point or empty list. Window observations are bounded by `MAX_WINDOW_SNAPSHOTS`.
 - `SourceCapabilities` (what a source can do) and `PlatformCapabilities` (what a host can provide) are separate types sharing only the `Availability` vocabulary. `ResourceId` and `SessionId` join `PackageId` and `MonitorId` as opaque identities; none is a native handle.
 - `PresentationTarget` (native wallpaper, preview, offscreen, static fallback) and `PresenterKind` (shared wgpu or shell-native) select only the final presentation step. A shell-native presenter consumes the same conversion, timing, and settings output; it does not fork them.
 - Rust API types stay internal and flexible. The package schema and CLI machine-readable output are versioned separately; there is no stable plugin ABI.
+
+`ascii-ui` may depend only on `ascii-config`, `ascii-convert`, `ascii-core`, `ascii-render` and `ascii-scene`. The engine crates are there so the UIX-003 preview can reuse the shared conversion, render-plan and scene code instead of copying it. Host capability records reach the crate as `ascii_ui::capability::HostCapabilities` facts mapped by the application. The UI stays a leaf, never depends on `ascii-platform`, and its preview code cannot request OS observation.
 
 Still open: platform-specific presenters (Plasma, GNOME) and the CLI/preview consumers are covered by later tickets; the contract uses a fake platform adapter and a fake engine until those exist.

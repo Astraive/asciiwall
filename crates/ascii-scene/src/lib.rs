@@ -4,6 +4,7 @@
 //! system queries. Host adapters provide already-normalized snapshots after capability filtering.
 #![forbid(unsafe_code)]
 
+mod activation;
 mod calibration;
 mod clock_typography;
 mod cube_wireframe;
@@ -19,6 +20,7 @@ mod matrix_rain;
 mod nodes;
 mod noise_field;
 mod params;
+mod particle_garden;
 mod resource;
 mod simulation;
 mod snapshots;
@@ -26,6 +28,10 @@ mod solid;
 mod starfield;
 mod waves;
 
+pub use activation::{
+    ActivatedNode, ActivationError, ProceduralNodeConfig, activate_from_scene,
+    activate_procedural_node,
+};
 pub use calibration::{CalibrationDiagnostics, render_calibration};
 
 pub use clock_typography::{
@@ -82,6 +88,12 @@ pub use noise_field::{
 pub use params::{
     MAX_CATCH_UP_STEPS, MAX_GRID_CELLS, MAX_GRID_DIMENSION, MAX_PARTICLES,
     MAX_RUNTIME_RESOURCE_BYTES, MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters,
+};
+pub use particle_garden::{
+    MAX_COLLISION_ITERATIONS, MAX_OBSTACLE_RECTANGLES, OBSTACLE_FIELD_COLUMNS, OBSTACLE_FIELD_ROWS,
+    PARTICLE_GARDEN_DESCRIPTOR, PARTICLE_GARDEN_NODE_ID, PARTICLE_GARDEN_PRESETS,
+    ParticleGardenConfig, ParticleGardenControls, ParticleGardenGenerator,
+    ParticleGardenPresetDescriptor, ParticleView,
 };
 pub use resource::{GeneratorPreparationPermit, SceneResourceBudget};
 pub use simulation::{AdvanceReport, FixedStepContext, SimulationLimits};

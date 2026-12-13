@@ -19,6 +19,7 @@ pub struct Rec {
     pub declared_csize: Option<u32>,
     pub declared_usize: Option<u32>,
     pub lho_override: Option<u32>,
+    pub crc: u32,
 }
 
 impl Rec {
@@ -40,6 +41,7 @@ impl Rec {
             declared_csize: None,
             declared_usize: None,
             lho_override: None,
+            crc: 0,
         }
     }
     pub fn dir(name: &str) -> Self {
@@ -76,7 +78,7 @@ pub fn build_full(recs: &[Rec]) -> Built {
         p16(&mut out, r.method);
         p16(&mut out, 0);
         p16(&mut out, 0x21);
-        p32(&mut out, 0);
+        p32(&mut out, r.crc);
         p32(&mut out, cs);
         p32(&mut out, us);
         p16(&mut out, r.name.len() as u16);
@@ -103,7 +105,7 @@ pub fn build_full(recs: &[Rec]) -> Built {
         p16(&mut out, r.method_central.unwrap_or(r.method));
         p16(&mut out, 0);
         p16(&mut out, 0x21);
-        p32(&mut out, 0);
+        p32(&mut out, r.crc);
         p32(&mut out, cs);
         p32(&mut out, us);
         p16(&mut out, name.len() as u16);

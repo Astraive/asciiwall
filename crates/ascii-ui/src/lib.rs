@@ -1,17 +1,29 @@
-//! Portable editor model for AsciiWall: control catalog, shared-engine preview with
-//! generation-aware cancellation, honest comparisons, a paused-frame inspector and preview-local
-//! simulated interaction.
+//! Portable view models for the AsciiWall desktop controls.
 //!
-//! This crate holds no conversion, matching or rendering algorithm of its own. It resolves
-//! settings through `ascii-config`, plans preview quality through `ascii-render`, converts with
-//! `ascii-convert` and feeds simulated input to `ascii-scene`. It has no platform dependency, so
-//! it cannot request global input observation or OS window geometry. Native widgets bind to
-//! these models; they do not reimplement them.
+//! This crate turns validated settings ([`ascii_config::EffectiveSettings`]),
+//! registry descriptors and host capability facts into inspector, editor and
+//! Displays models. It owns user flows and the commands they may emit; it does
+//! not own settings validation (`ascii-config`), rule evaluation or host
+//! observation (runtime and platform owners). Host and UI crates are leaves:
+//! nothing depends on `ascii-ui`, and `ascii-ui` does not depend on
+//! `ascii-platform`. The desktop application maps platform capability records
+//! into [`capability::HostCapabilities`] before building these models.
+//!
+//! The shared-engine preview (UIX-003) lives in [`preview`], [`controls`], [`compare`] and
+//! [`simulation`]. It holds no conversion, matching or rendering algorithm of its own: it
+//! resolves settings through `ascii-config`, plans preview quality through `ascii-render`,
+//! converts with `ascii-convert` and feeds preview-local simulated input to `ascii-scene`.
+//!
+//! Nothing here renders widgets: a native egui front end binds to these models.
 #![deny(unsafe_code)]
 
+pub mod capability;
 pub mod compare;
 pub mod controls;
+pub mod displays;
+pub mod editor;
 pub mod preview;
+pub mod settings;
 pub mod simulation;
 
 pub use compare::{
@@ -29,3 +41,46 @@ pub use preview::{
     PreviewState, SceneTime, render_preview,
 };
 pub use simulation::{InteractionOrigin, SIMULATION_NOTICE, SimulatedInteraction};
+
+/// Primary navigation pages (see `docs/ui/information-architecture.md`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Page {
+    Library,
+    Editor,
+    Displays,
+    Settings,
+}
+
+impl Page {
+    /// All primary pages in navigation order.
+    pub const ALL: [Self; 4] = [Self::Library, Self::Editor, Self::Displays, Self::Settings];
+}
+
+/// Primary navigation. No permission, capability or consent state can block
+/// moving between pages: a denied observer only limits the controls that need
+/// it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Navigation {
+    current: Page,
+}
+
+impl Default for Navigation {
+    fn default() -> Self {
+        Self {
+            current: Page::Library,
+        }
+    }
+}
+
+impl Navigation {
+    #[must_use]
+    pub const fn current(self) -> Page {
+        self.current
+    }
+
+    /// Moves to `page`. Always succeeds.
+    pub fn go(&mut self, page: Page) -> Page {
+        self.current = page;
+        page
+    }
+}
