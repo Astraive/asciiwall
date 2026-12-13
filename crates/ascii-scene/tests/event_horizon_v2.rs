@@ -902,7 +902,7 @@ fn peak_state_is_the_declared_reservation_at_the_cell_ceiling() {
     );
     assert!(estimate.total_bytes() <= MAX_RUNTIME_RESOURCE_BYTES);
     assert_eq!(scene.frame_storage_capacity(), 65_536);
-    assert!(EVENT_HORIZON_V2_LUT_BYTES <= 128 * 1024);
+    assert_eq!(EVENT_HORIZON_V2_LUT_BYTES, 116_480);
     drop(scene);
     assert_eq!(budget.reserved_bytes(), 0);
 }

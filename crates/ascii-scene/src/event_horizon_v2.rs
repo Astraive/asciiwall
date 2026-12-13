@@ -912,7 +912,7 @@ impl DeflectionTable {
                 v = next_v;
             }
             step += 1;
-            if step % LUT_SUBSTEPS == 0 && column < LUT_COLUMNS {
+            if step.is_multiple_of(LUT_SUBSTEPS) && column < LUT_COLUMNS {
                 columns[column] = match state {
                     OrbitState::Captured => U_CAPTURED,
                     OrbitState::Escaped => 0,
@@ -991,7 +991,7 @@ fn strong_deflection(b: f64) -> f64 {
 
 /// Natural logarithm from exact binary scaling and the atanh series (|z| <= 0.172, 14 terms).
 fn ln(x: f64) -> f64 {
-    if !(x > 0.0) || !x.is_finite() {
+    if x.is_nan() || x <= 0.0 || !x.is_finite() {
         return 0.0;
     }
     let mut m = x;
@@ -1458,7 +1458,7 @@ impl<'a> EventHorizonV2Generator<'a> {
         let mut best: Option<(bool, f64, u32)> = None;
         for (position, record) in self.glyph_table.glyphs().iter().enumerate() {
             let coverage = f64::from(record.mean_coverage());
-            if !(coverage > 0.0) {
+            if coverage.is_nan() || coverage <= 0.0 {
                 continue;
             }
             let edges = record.edge_orientation();
@@ -1503,7 +1503,7 @@ impl<'a> EventHorizonV2Generator<'a> {
 
     fn encode_luminance(&self, value: f64) -> u8 {
         let q12 = value * 4_096.0;
-        if !(q12 >= f64::from(self.luminance[1])) {
+        if q12.is_nan() || q12 < f64::from(self.luminance[1]) {
             return 0;
         }
         let mut code = 1usize;
@@ -1569,7 +1569,7 @@ impl<'a> EventHorizonV2Generator<'a> {
             lens_distance: einstein * einstein / 4.0,
             star_cell: 2.4 * scale,
             star_radius: 0.28 * scale,
-            star_threshold: u64::from(self.config.stars_q16) * 0x4ccc_cccc >> 16,
+            star_threshold: (u64::from(self.config.stars_q16) * 0x4ccc_cccc) >> 16,
             ring_width: (0.45 * scale).max(0.2),
             seed: self.seed,
         };
@@ -1653,18 +1653,16 @@ impl<'a> EventHorizonV2Generator<'a> {
                             | ring_class(cx, cy, center_x, center_y, aspect);
                     }
                 }
-                if cell.disk == 0 && cell.glow == 0 {
-                    if let Some((brightness, hash)) = accumulator.star {
-                        cell.glow = self.encode_luminance(brightness);
-                        if cell.glow != 0 {
-                            cell.flags = CLASS_STAR | FLAG_STAR;
-                            cell.angle = (hash >> 24) as u16;
-                            tint_temperature = 3_200.0
-                                + 8_000.0 * {
-                                    let t = ((hash >> 8) & 0xff) as f64 / 255.0;
-                                    t * t
-                                };
-                        }
+                if cell.disk == 0
+                    && cell.glow == 0
+                    && let Some((brightness, hash)) = accumulator.star
+                {
+                    cell.glow = self.encode_luminance(brightness);
+                    if cell.glow != 0 {
+                        cell.flags = CLASS_STAR | FLAG_STAR;
+                        cell.angle = (hash >> 24) as u16;
+                        let t = ((hash >> 8) & 0xff) as f64 / 255.0;
+                        tint_temperature = 3_200.0 + 8_000.0 * t * t;
                     }
                 }
                 if accumulator.shadow == samples * samples {
@@ -1862,7 +1860,7 @@ fn classify_direction(dx: f64, dy: f64) -> u8 {
 }
 
 fn tint_code(temperature: f64) -> u8 {
-    if !(temperature > BLACKBODY_MIN_K) {
+    if temperature.is_nan() || temperature <= BLACKBODY_MIN_K {
         return 0;
     }
     let position = ln(temperature / BLACKBODY_MIN_K) / BLACKBODY_LN_SPAN * 63.0 * 4.0;
@@ -2006,7 +2004,7 @@ mod tests {
         for (x, expected) in [
             (1.0, 0.0),
             (2.0, LN_2),
-            (10.0, 2.302_585_092_994_046),
+            (10.0, core::f64::consts::LN_10),
             (0.25, -2.0 * LN_2),
         ] {
             assert!((ln(x) - expected).abs() < 1.0e-14, "{x}");

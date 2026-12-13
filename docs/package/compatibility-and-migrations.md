@@ -10,7 +10,7 @@ A package can be syntactically valid but incompatible with the installed engine,
 
 Validate format first; compare engine minimum using a SemVer parser; resolve source-implied and declared engine features; validate scene/clip versions; confirm supported codecs and budgets; compute required/optional platform capabilities; then derive effective settings and fallbacks.
 
-Unknown required feature means no activation. Unknown optional visual extension is not silently executed; v1's closed schema rejects unknown fields. A package using a new node kind must use the appropriate updated format/feature declaration, even if its metadata says it works on an old engine. The first such extension is scene version `1.1` with the `event-horizon` node and engine feature `scene-event-horizon-v1` (SCN-012): the node implies the feature, the manifest must also declare it, and a host lacking either the feature or scene 1.1 reports `feature-unknown` / `scene-version-unsupported` instead of activating. See [scene schema](scene-schema.md#scene-11-extension-event-horizon-scn-012).
+Unknown required feature means no activation. Unknown optional visual extension is not silently executed; v1's closed schema rejects unknown fields. A package using a new node kind must use the appropriate updated format/feature declaration, even if its metadata says it works on an old engine. The first such extension is scene version `1.1` with the `event-horizon` node and engine feature `scene-event-horizon-v1` (SCN-012): the node implies the feature, the manifest must also declare it, and a host lacking either the feature or scene 1.1 reports `feature-unknown` / `scene-version-unsupported` instead of activating. See [scene schema](scene-schema.md#scene-11-extension-event-horizon-scn-012). Scene `1.2` adds `event-horizon-v2` with feature `scene-event-horizon-v2` (SCN-013) under the same rules; see [Event Horizon v1 to v2](#event-horizon-v1-to-v2).
 
 ## Fallbacks
 
@@ -37,6 +37,10 @@ Limits: SemVer is parsed strictly (2.0.0 precedence, build metadata ignored). Pa
 Never mutate imported immutable bytes or rewrite a published version in place. Migrate into a new local derived variant, retain source hash/provenance, and validate the output. Preserve license and attribution files. Back up user overrides separately from package contents.
 
 Migration cannot invent missing source media, reconstruct editable glyphs from baked video, or grant permissions. A destructive conversion requires an explanation and explicit action.
+
+### Event Horizon v1 to v2
+
+Scene `1.2` adds the `event-horizon-v2` node and the feature `scene-event-horizon-v2` (SCN-013). It is a new node kind, not a reinterpretation: a scene 1.1 package with `event-horizon` keeps rendering the v1 generator byte-for-byte, and a 1.1 document can be raised to 1.2 without changing its nodes. Moving a package to v2 is an explicit new package version: change `scene_version` to `1.2`, replace the node with `event-horizon-v2` and its thirteen parameters (there is no exact parameter mapping; v1's `disk_extent` in shadow radii and its two colours give way to `disk_inner`/`disk_outer` in gravitational radii and a blackbody `temperature`), declare `scene-event-horizon-v2` in `engine.features_required`, and regenerate previews and receipts. A host that supports only scene 1.1 or lacks the v2 feature reports `scene-version-unsupported` and/or `feature-unknown` and offers only the static fallback with consent; it never runs v1 in place of v2.
 
 ## Version conflict and rollback
 

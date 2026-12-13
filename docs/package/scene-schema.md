@@ -773,6 +773,28 @@ A scene is a bounded graph of built-in operations, not a program with file/netwo
 
 All ten parameters are required and no others are allowed. The node is a zero-input source with a character-frame output, consumes no capability feed and declares no signals. Its registry descriptor (`SCENE_EXTENSION_DESCRIPTORS`) names scene version `1.1` and the required engine feature `scene-event-horizon-v1`. `PackageFacts::from_manifest` adds that feature to the implied features, so a host without it reports `feature-unknown`, and `validate_scene_semantics` additionally rejects a manifest that does not list it in `engine.features_required` (`UndeclaredExtensionFeature`), so hosts that only compare declared features also fail closed. The node is motion-sensitive and is suppressed by reduced-motion policy like the other animated generators.
 
+## Scene 1.2 extension: `event-horizon-v2` (SCN-013)
+
+[`scene-1.2.json`](../../crates/ascii-package/schemas/scene-1.2.json) (`urn:asciiwall:schema:scene:1.2`) is scene 1.1 plus one more reviewed source branch, `event-horizon-v2`; `crates/ascii-package/tests/scene_extensions_v2.rs` fails if it drifts from 1.1. `validate_scene` accepts `event-horizon-v2` only in `1.2` documents (1.0 and 1.1 reject it as an unknown kind), and a 1.2 document may still use the v1 `event-horizon` node with its own feature.
+
+| Parameter | Type | Bounds | Default preset |
+| --- | --- | --- | --- |
+| `speed` | number | 0..10 ISCO turns per minute | 3 |
+| `inclination` | number | 1..30 degrees above the disk plane | 6 |
+| `roll` | number | -20..20 degrees in-frame tilt | -4 |
+| `spin` | string | `counterclockwise` or `clockwise` (seen from above) | `counterclockwise` |
+| `horizon` | number | 0.05..0.4 shadow radius / shorter visual axis | 0.2 |
+| `disk_inner` | number | 6..20 gravitational radii (6 = ISCO) | 6 |
+| `disk_outer` | number | 10..60 gravitational radii, at least `disk_inner + 4` | 20 |
+| `temperature` | number | 1500..30000 K peak disk temperature | 5200 |
+| `beaming` | number | 0..1 Doppler/redshift strength | 0.8 |
+| `exposure` | number | 0.1..4 | 1 |
+| `stars` | number | 0..1 | 0.35 |
+| `twinkle` | number | 0..1 | 0.5 |
+| `quality` | string | `low`, `standard` or `high` | `high` |
+
+All thirteen parameters are required and no others are allowed. The schema cannot express the cross-field rule, so `validate_scene` reports `disk_outer < disk_inner + 4` as a structural error at `$.nodes[i].params.disk_outer`. The registry descriptor names scene version `1.2` and the feature `scene-event-horizon-v2`, which is implied by the node and must be declared in `engine.features_required` exactly like the v1 feature. The node is motion-sensitive.
+
 ## Graph semantics
 
 All node IDs are unique. Every edge references existing nodes; the output references one existing node. Graphs must be acyclic after sorting and all nodes must contribute to the selected output, preventing hidden unreachable work. Resource allocation is computed before execution.
