@@ -3,11 +3,11 @@ mod support;
 
 use ascii_convert::{
     ColorFitStrategy, ConversionSettings, DensityConversion, FitMode, GlyphConfig, GlyphRepertoire,
-    GlyphTable, GridSizing, LinearRgb, MAX_STRUCTURAL_CANDIDATES, NormalizedRasterResources, Palette,
-    PaletteDefinition, PaletteDistanceSpace, PatchDescriptors, PatchDimensions, QualityPatches,
-    SamplingFilter, SamplingIdentity, SamplingOptions, ShortlistOptions, StructuralCandidate,
-    StructuralDescriptor, StructuralScratch, StructuralWeights, build_glyph_table,
-    convert_density_detailed,
+    GlyphTable, GridSizing, LinearRgb, MAX_STRUCTURAL_CANDIDATES, NormalizedRasterResources,
+    Palette, PaletteDefinition, PaletteDistanceSpace, PatchDescriptors, PatchDimensions,
+    QualityPatches, SamplingFilter, SamplingIdentity, SamplingOptions, ShortlistOptions,
+    StructuralCandidate, StructuralDescriptor, StructuralScratch, StructuralWeights,
+    build_glyph_table, convert_density_detailed,
 };
 use ascii_core::{
     AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, ColorPrimaries, Error,
@@ -309,7 +309,9 @@ fn descriptor_limits_sampled_cells_share_raster_and_work_limits() {
         (&short_work, BudgetKind::WorkUnits),
     ] {
         assert_eq!(
-            rank(&mut scratch, two, &BUDGET).expect("larger scratch fits").0,
+            rank(&mut scratch, two, &BUDGET)
+                .expect("larger scratch fits")
+                .0,
             2
         );
         assert_eq!(
@@ -324,7 +326,9 @@ fn descriptor_limits_sampled_cells_share_raster_and_work_limits() {
     }
 
     assert_eq!(
-        rank(&mut scratch, two, &BUDGET).expect("larger scratch fits").0,
+        rank(&mut scratch, two, &BUDGET)
+            .expect("larger scratch fits")
+            .0,
         2
     );
     let cancelled = CancellationToken::new();

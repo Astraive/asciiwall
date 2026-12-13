@@ -1245,10 +1245,17 @@ mod tests {
         let mut scratch = StructuralScratch::default();
         let mut total_polls = 0;
         let expected_identity = scratch
-            .shortlist_with_poll(&descriptor, &table, sampling_identity, options, &budget, || {
-                total_polls += 1;
-                false
-            })
+            .shortlist_with_poll(
+                &descriptor,
+                &table,
+                sampling_identity,
+                options,
+                &budget,
+                || {
+                    total_polls += 1;
+                    false
+                },
+            )
             .expect("uncancelled shortlist succeeds")
             .identity();
         assert!(scratch.candidates.capacity() >= 2);
@@ -1288,9 +1295,14 @@ mod tests {
             assert_eq!(result.err(), Some(Error::Cancelled));
             assert_eq!(scratch.candidates.capacity(), 0);
             let recovered = scratch
-                .shortlist_with_poll(&descriptor, &table, sampling_identity, options, &budget, || {
-                    false
-                })
+                .shortlist_with_poll(
+                    &descriptor,
+                    &table,
+                    sampling_identity,
+                    options,
+                    &budget,
+                    || false,
+                )
                 .expect("same scratch recovers after a failed job");
             assert_eq!(recovered.identity(), expected_identity);
             assert_eq!(recovered.candidates().len(), 2);
