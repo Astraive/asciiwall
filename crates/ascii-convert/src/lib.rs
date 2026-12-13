@@ -41,8 +41,9 @@ pub use dither::{
 };
 pub use font::{
     GlyphConfig, GlyphPreview, GlyphPreviewStatus, GlyphRecord, GlyphRepertoire,
-    GlyphRepertoirePreset, GlyphTable, build_glyph_preview, build_glyph_table,
-    is_supported_single_cell_scalar, measure_cell_width,
+    GlyphRepertoirePreset, GlyphTable, MAX_INSPECTED_ENTRIES, RepertoireEntryReport,
+    build_glyph_preview, build_glyph_table, inspect_repertoire, is_supported_single_cell_scalar,
+    measure_cell_width,
 };
 pub use font_portability::{
     ExportAlternative, ExportIssue, ExportIssueKind, FontChangeMode, FontChangePlan,
