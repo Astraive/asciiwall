@@ -4,6 +4,8 @@
 
 The image caller runs with `cargo run --package asciiwall-windows --bin asciiwall -- <image-file> <licensed-font-file> [columns]`. It polls host lifecycle events, reconciles lease state from authoritative snapshots after event loss, presents replacement leases, and detaches only the current leases on exit using the desktop runner's host lifecycle contract. The separate persistent GUI runs with `cargo run --package asciiwall-windows --bin asciiwall-desktop -- [licensed-font-file]`, defaults to `%WINDIR%\\Fonts\\consola.ttf`, and offers native Pause/Resume/Stop controls. When a new display's attachment awaits Explorer, existing healthy leases continue animating while attachment retries remain bounded. Stop detaches its owned surface leases before exit. Both require Windows; do not infer native/manual acceptance from a successful compile.
 
+The desktop control window also offers Particles, Matrix, Starfield, Wave, and Noise scene buttons. A failed scene preparation retains the previous selection; scene selection neither enables observation nor synthesizes pointer effects. Native scene appearance and interaction remain unverified.
+
 ## Current repository tooling and prerequisites
 
 To inspect, validate, and work on the current repository and local external backlog (`../.issues/`), you need:

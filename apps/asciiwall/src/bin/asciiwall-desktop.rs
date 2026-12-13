@@ -51,6 +51,8 @@ mod desktop {
         },
     };
 
+    include!("../desktop_scenes.rs");
+
     const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
     const MAX_GLYPH_RASTER_BYTES: u64 = 32 * 1024 * 1024;
     const MAX_ASCII_FRAME_BYTES: u64 = 512 * 1024;
@@ -60,12 +62,17 @@ mod desktop {
     const SCENE_ROWS: u32 = 68;
     const CONTROL_STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     const CONTROL_CLIENT_WIDTH: i32 = 452;
-    const CONTROL_CLIENT_HEIGHT: i32 = 250;
+    const CONTROL_CLIENT_HEIGHT: i32 = 350;
     const PAUSE_CONTROL_ID: u16 = 1001;
     const STOP_CONTROL_ID: u16 = 1002;
     const POINTER_CONTROL_ID: u16 = 1003;
     const PRIVACY_LABEL_ID: u16 = 1004;
     const RETRY_CONTROL_ID: u16 = 1005;
+    const PARTICLES_CONTROL_ID: u16 = 1006;
+    const MATRIX_CONTROL_ID: u16 = 1007;
+    const STARFIELD_CONTROL_ID: u16 = 1008;
+    const WAVE_CONTROL_ID: u16 = 1009;
+    const NOISE_CONTROL_ID: u16 = 1010;
     const RETRY_CONTROL_LABEL: &str = "Retry wallpaper";
     const DISPLAY_COVERAGE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
     // Follow the host's bounded ceiling when a display has not published its first lease.
@@ -102,11 +109,8 @@ mod desktop {
         let scene_glyphs = SceneGlyphs::from_table(&glyph_table)?;
         let scene_dimensions = SceneDimensions::new(SCENE_COLUMNS, SCENE_ROWS)?;
         let scene_budget = SceneResourceBudget::new(MAX_SCENE_RUNTIME_BYTES);
-        let mut scene = SceneRuntime::try_new(
-            SceneParameters::DEFAULT,
-            scene_dimensions,
-            ParticleFieldGenerator::default(),
-            &scene_budget,
+        let mut scene = DesktopScene::new(
+            SceneChoice::Particles, &glyph_table, scene_dimensions, &scene_budget,
         )?;
         let cancellation = Arc::new(CancellationToken::new());
         let frame_context = FrameContext {
@@ -116,14 +120,7 @@ mod desktop {
             cancellation: &cancellation,
         };
         let next_frame_id = 0_u64;
-        let initial_frame = build_ascii_frame(
-            scene.frame(),
-            scene_dimensions,
-            None,
-            &frame_context,
-            next_frame_id,
-            scene.simulation_step_count(),
-        )?;
+        let initial_frame = scene.render(&frame_context, next_frame_id)?;
 
         let mut host = pollster::block_on(WindowsHost::new(WindowsHostConfig::new(
             Arc::clone(&glyph_table),
@@ -149,6 +146,7 @@ mod desktop {
             &mut controls,
             &mut scene,
             &mut frames,
+            &scene_budget,
             &mut pointer,
         );
         let detach_result = detach_current_leases(&mut host, &mut frames.leases);
@@ -404,41 +402,6 @@ mod desktop {
         Ok(Arc::new(frame))
     }
 
-    fn build_next_frame(
-        scene: &SceneRuntime<ParticleFieldGenerator<'static>>,
-        halo: Option<CursorHalo>,
-        context: &FrameContext<'_>,
-        next_frame_id: &mut u64,
-    ) -> Result<Arc<AsciiFrame>, Box<dyn Error>> {
-        *next_frame_id = next_frame_id
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("frame identifier exhausted"))?;
-        build_ascii_frame(
-            scene.frame(),
-            scene.dimensions(),
-            halo,
-            context,
-            *next_frame_id,
-            scene.simulation_step_count(),
-        )
-    }
-
-    fn has_visible_change(
-        characters: &[char],
-        dimensions: SceneDimensions,
-        previous: &AsciiFrame,
-        glyphs: SceneGlyphs,
-    ) -> io::Result<bool> {
-        for (next, previous) in
-            styled_cells(characters, dimensions.columns() as usize, glyphs, None)
-                .zip(previous.cells())
-        {
-            if next? != *previous {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
 
     #[derive(Default)]
     struct NewOutputAttachRetry {
@@ -1047,14 +1010,15 @@ mod desktop {
         io::Error::other(format!("Windows observer operation failed: {error:?}"))
     }
 
-    fn animate(
+    fn animate<'a>(
         host: &mut WindowsHost,
         controls: &mut ControlWindow,
-        scene: &mut SceneRuntime<ParticleFieldGenerator<'static>>,
-        frames: &mut DesktopFrameState<'_>,
+        scene: &mut DesktopScene<'a>,
+        frames: &mut DesktopFrameState<'a>,
+        scene_budget: &SceneResourceBudget,
         pointer: &mut PointerRuntime,
     ) -> Result<(), Box<dyn Error>> {
-        let result = animate_loop(host, controls, scene, frames, pointer);
+        let result = animate_loop(host, controls, scene, frames, scene_budget, pointer);
         let revoke_result = if let Some(mut active) = pointer.observer.take() {
             pointer
                 .interaction
@@ -1068,11 +1032,12 @@ mod desktop {
         Ok(())
     }
 
-    fn animate_loop(
+    fn animate_loop<'a>(
         host: &mut WindowsHost,
         controls: &mut ControlWindow,
-        scene: &mut SceneRuntime<ParticleFieldGenerator<'static>>,
-        frames: &mut DesktopFrameState<'_>,
+        scene: &mut DesktopScene<'a>,
+        frames: &mut DesktopFrameState<'a>,
+        scene_budget: &SceneResourceBudget,
         pointer_runtime: &mut PointerRuntime,
     ) -> Result<(), Box<dyn Error>> {
         let DesktopFrameState {
@@ -1229,6 +1194,23 @@ mod desktop {
                 active.revoke().map_err(observer_error_to_io)?;
             }
 
+            let mut scene_changed = false;
+            if let Some(choice) = controls.take_scene_request() {
+                if !wallpaper_available {
+                    controls.scene_selection_result(choice, false);
+                } else {
+                    match switch_scene(choice, scene, context, scene_budget, current_frame, next_frame_id) {
+                        Ok(()) => {
+                            scene_changed = true;
+                            last_update = None;
+                            pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
+                            controls.scene_selection_result(choice, true);
+                        }
+                        Err(_) => controls.scene_selection_result(choice, false),
+                    }
+                }
+            }
+
             let elapsed = playback_elapsed(
                 &mut last_update,
                 Instant::now(),
@@ -1242,21 +1224,17 @@ mod desktop {
                     pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
                 }
                 let step = pointer.pending_step();
-                let halo = step
-                    .output
-                    .zip(step.position)
-                    .and_then(|(monitor, position)| {
-                        leases
-                            .iter()
-                            .any(|lease| lease.display().id() == monitor)
-                            .then(|| OutputHalo {
-                                monitor,
-                                cell: CursorHalo::at(position, scene.dimensions()),
-                            })
-                    });
-                // The simulation is shared. Applying routed pointer forces to it would move
-                // particles on every monitor; only the lease-local overlay reacts here.
-                let report = scene.advance(elapsed, &ApprovedSnapshots::empty())?;
+                let halo = step.output.zip(step.position).and_then(|(monitor, position)| {
+                    leases
+                        .iter()
+                        .any(|lease| lease.display().id() == monitor)
+                        .then(|| OutputHalo {
+                            monitor,
+                            cell: CursorHalo::at(position, scene.dimensions()),
+                        })
+                });
+                // The scene is shared; pointer feedback remains lease-local.
+                let report = scene.advance(elapsed)?;
                 if report.simulation_steps() > 0 {
                     pointer.consume_step();
                 }
@@ -1265,24 +1243,26 @@ mod desktop {
                 (false, None)
             };
             if wallpaper_available {
-                let base_changed = refreshed
-                    && has_visible_change(
-                        scene.frame(),
-                        scene.dimensions(),
-                        current_frame,
-                        context.glyphs,
-                    )?;
-                let halo_changed = halo != overlay.as_ref().map(|(halo, _)| *halo);
-                if base_changed {
-                    *current_frame = build_next_frame(scene, None, context, next_frame_id)?;
+                let mut base_changed = scene_changed;
+                if refreshed {
+                    let id = next_frame_id.checked_add(1).ok_or(ascii_core::Error::SizeOverflow)?;
+                    let candidate = scene.render(context, id)?;
+                    if candidate.cells() != current_frame.cells() {
+                        *current_frame = candidate;
+                        *next_frame_id = id;
+                        base_changed = true;
+                    }
                 }
+                let halo_changed = halo != overlay.as_ref().map(|(halo, _)| *halo);
                 if base_changed || halo_changed {
-                    overlay = halo
-                        .map(|halo| {
-                            build_next_frame(scene, Some(halo.cell), context, next_frame_id)
-                                .map(|frame| (halo, frame))
-                        })
-                        .transpose()?;
+                    overlay = if let Some(halo) = halo {
+                        let id = next_frame_id.checked_add(1).ok_or(ascii_core::Error::SizeOverflow)?;
+                        let frame = build_halo_frame(current_frame, halo.cell, context, id)?;
+                        *next_frame_id = id;
+                        Some((halo, frame))
+                    } else {
+                        None
+                    };
                 }
                 if base_changed || halo_changed || leases_changed || presentation_pending {
                     presentation_pending = !present_frame(
@@ -1336,6 +1316,7 @@ mod desktop {
         stopped: bool,
         pointer_observation_enabled: bool,
         recovery_requested: bool,
+        scene_request: Option<SceneChoice>,
     }
 
     impl PlaybackState {
@@ -1365,6 +1346,7 @@ mod desktop {
             self.stopped = true;
             self.pointer_observation_enabled = false;
             self.recovery_requested = false;
+            self.scene_request = None;
         }
     }
 
@@ -1498,6 +1480,8 @@ mod desktop {
         retry_button: HWND,
         retry_available: bool,
         privacy_label: HWND,
+        scene_label: HWND,
+        scene_notice: HWND,
         notice: ObserverNoticeState,
         alive: bool,
     }
@@ -1585,6 +1569,16 @@ mod desktop {
         }
     }
 
+    fn scene_label(choice: SceneChoice) -> &'static str {
+        match choice {
+            SceneChoice::Particles => "Current scene: Particles",
+            SceneChoice::Matrix => "Current scene: Matrix",
+            SceneChoice::Starfield => "Current scene: Starfield",
+            SceneChoice::Wave => "Current scene: Wave",
+            SceneChoice::Noise => "Current scene: Noise",
+        }
+    }
+
     impl ControlWindow {
         fn new() -> io::Result<Self> {
             let class = WindowClass::new()?;
@@ -1596,6 +1590,8 @@ mod desktop {
                 retry_button: null_mut(),
                 retry_available: false,
                 privacy_label: null_mut(),
+                scene_label: null_mut(),
+                scene_notice: null_mut(),
                 notice: ObserverNoticeState::default(),
                 alive: false,
             });
@@ -1647,6 +1643,23 @@ mod desktop {
 
         fn take_recovery_request(&mut self) -> bool {
             self.state.playback.take_recovery_request()
+        }
+
+        fn take_scene_request(&mut self) -> Option<SceneChoice> {
+            self.state.playback.scene_request.take()
+        }
+
+        fn scene_selection_result(&mut self, choice: SceneChoice, success: bool) {
+            if success {
+                let label = wide(scene_label(choice));
+                unsafe { SetWindowTextW(self.state.scene_label, label.as_ptr()) };
+            }
+            let notice = wide(if success {
+                ""
+            } else {
+                "Scene change failed. The previous scene remains active."
+            });
+            unsafe { SetWindowTextW(self.state.scene_notice, notice.as_ptr()) };
         }
 
         fn pointer_observation_enabled(&self) -> bool {
@@ -1875,12 +1888,50 @@ mod desktop {
                         null_mut(),
                     )
                 };
+                let current_scene = wide(scene_label(SceneChoice::Particles));
+                let scene_label = unsafe {
+                    CreateWindowExW(
+                        WS_EX_NOPARENTNOTIFY, label_class.as_ptr(), current_scene.as_ptr(),
+                        WS_CHILD | WS_VISIBLE, 16, 244, 420, 20, hwnd, null_mut(),
+                        instance, null_mut(),
+                    )
+                };
+                let empty = wide("");
+                let scene_notice = unsafe {
+                    CreateWindowExW(
+                        WS_EX_NOPARENTNOTIFY, label_class.as_ptr(), empty.as_ptr(),
+                        WS_CHILD | WS_VISIBLE, 16, 312, 420, 24, hwnd, null_mut(),
+                        instance, null_mut(),
+                    )
+                };
+                let mut scene_buttons_created = true;
+                for (index, (id, text)) in [
+                    (PARTICLES_CONTROL_ID, "Particles"),
+                    (MATRIX_CONTROL_ID, "Matrix"),
+                    (STARFIELD_CONTROL_ID, "Starfield"),
+                    (WAVE_CONTROL_ID, "Wave"),
+                    (NOISE_CONTROL_ID, "Noise"),
+                ].into_iter().enumerate() {
+                    let text = wide(text);
+                    let button = unsafe {
+                        CreateWindowExW(
+                            WS_EX_NOPARENTNOTIFY, button_class.as_ptr(), text.as_ptr(),
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                            16 + index as i32 * 84, 272, 80, 32, hwnd,
+                            id as usize as _, instance, null_mut(),
+                        )
+                    };
+                    scene_buttons_created &= !button.is_null();
+                }
                 if status_label.is_null()
                     || privacy_label.is_null()
                     || pointer_button.is_null()
                     || pause_button.is_null()
                     || stop_button.is_null()
                     || retry_button.is_null()
+                    || scene_label.is_null()
+                    || scene_notice.is_null()
+                    || !scene_buttons_created
                 {
                     return -1;
                 }
@@ -1890,6 +1941,8 @@ mod desktop {
                     (*state_pointer).pointer_button = pointer_button;
                     (*state_pointer).retry_button = retry_button;
                     (*state_pointer).privacy_label = privacy_label;
+                    (*state_pointer).scene_label = scene_label;
+                    (*state_pointer).scene_notice = scene_notice;
                 }
                 0
             }
@@ -1903,6 +1956,22 @@ mod desktop {
             WM_COMMAND if ((wparam >> 16) & 0xffff) as u32 == BN_CLICKED => {
                 let control_id = (wparam & 0xffff) as u16;
                 match control_id {
+                    PARTICLES_CONTROL_ID | MATRIX_CONTROL_ID | STARFIELD_CONTROL_ID
+                    | WAVE_CONTROL_ID | NOISE_CONTROL_ID => {
+                        let choice = match control_id {
+                            PARTICLES_CONTROL_ID => SceneChoice::Particles,
+                            MATRIX_CONTROL_ID => SceneChoice::Matrix,
+                            STARFIELD_CONTROL_ID => SceneChoice::Starfield,
+                            WAVE_CONTROL_ID => SceneChoice::Wave,
+                            NOISE_CONTROL_ID => SceneChoice::Noise,
+                            _ => unreachable!(),
+                        };
+                        let playback = unsafe { &mut (*state_pointer).playback };
+                        if !playback.stopped {
+                            playback.scene_request = Some(choice);
+                        }
+                        0
+                    }
                     PAUSE_CONTROL_ID => {
                         let paused = unsafe { (*state_pointer).playback.toggle_pause() };
                         let text = wide(if paused { "Resume" } else { "Pause" });
@@ -1984,6 +2053,7 @@ mod desktop {
 
     #[cfg(test)]
     mod tests {
+        include!("../scene_picker_tests.rs");
         use super::{
             Coverage, CursorHalo, DISPLAY_COVERAGE_CHECK_INTERVAL, LeaseSubmission,
             MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS, NewOutputAttachRetry, ObserverNoticeState,
