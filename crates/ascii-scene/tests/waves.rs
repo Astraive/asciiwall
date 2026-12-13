@@ -9,10 +9,14 @@ mod synthetic_font {
 use std::time::{Duration, Instant};
 
 use ascii_convert::{GlyphConfig, GlyphRepertoire, build_glyph_table};
-use ascii_core::{Budget, CancellationToken};
+use ascii_core::{
+    AsciiCell, Budget, BudgetKind, CancellationToken, Error, FrameMetadata, GlyphTableId,
+    MalformedReason, validate_frame,
+};
 use ascii_scene::{
-    ApprovedSnapshots, NormalizedButtonEvent, NormalizedPoint, SceneDimensions, SceneParameters,
-    SceneResourceBudget, SceneRuntime, SnapshotCandidates, SnapshotCapabilities,
+    ApprovedSnapshots, ExportContext, ExportSignalTrack, NormalizedButtonEvent, NormalizedPoint,
+    ParameterDefault, ParameterKind, RecordedEvent, RecordedEventKind, SceneDimensions,
+    SceneParameters, SceneResourceBudget, SceneRuntime, SnapshotCandidates, SnapshotCapabilities,
     WAVE_FIELD_DESCRIPTOR, WAVE_FIELD_PRESETS, WaveFieldConfig, WaveFieldGenerator,
 };
 
@@ -367,32 +371,303 @@ fn still_and_reduced_motion_do_not_evolve() {
 }
 
 #[test]
-fn shared_export_rejects_unsupported_wave_without_reserving_resources() {
+fn wave_export_validates_tracks_and_identifies_descriptor_and_schema() {
     let glyphs = table();
     let dimensions = SceneDimensions::new(32, 16).unwrap();
     let parameters = SceneParameters::new(0x0155, 1.0, 0, 60, true).unwrap();
     let budget = SceneResourceBudget::default();
-    let export = ascii_scene::ExportContext::new(
+    let descriptor = &WAVE_FIELD_DESCRIPTOR;
+    assert_eq!(
+        (
+            descriptor.id,
+            descriptor.version,
+            descriptor.parameter_schema_version
+        ),
+        ("builtin.wave-field", 2, 1)
+    );
+    assert!(descriptor.deterministic_export);
+    assert!(descriptor.supported_signals.is_empty());
+    let schema: Vec<_> = descriptor
+        .parameters
+        .iter()
+        .map(|p| (p.name, p.kind, p.minimum, p.maximum, p.default))
+        .collect();
+    assert_eq!(
+        schema,
+        vec![
+            (
+                "amplitude",
+                ParameterKind::FiniteFloat,
+                Some(0.0),
+                Some(10.0),
+                ParameterDefault::Float(0.5)
+            ),
+            (
+                "frequency",
+                ParameterKind::FiniteFloat,
+                Some(0.0),
+                Some(20.0),
+                ParameterDefault::Float(2.0)
+            ),
+            (
+                "speed",
+                ParameterKind::FiniteFloat,
+                Some(0.0),
+                Some(10.0),
+                ParameterDefault::Float(0.5)
+            ),
+            (
+                "color",
+                ParameterKind::ColorRgba,
+                None,
+                None,
+                ParameterDefault::ColorRgba(0x66cc_ffff)
+            ),
+        ]
+    );
+
+    for track in [
+        ExportSignalTrack::IdleFallback,
+        ExportSignalTrack::Recorded(&[]),
+    ] {
+        let export =
+            ExportContext::new(parameters, 123, [7; 32], *glyphs.fingerprint(), track).unwrap();
+        let frame = export
+            .execute_frame_with(
+                dimensions,
+                60,
+                &budget,
+                WaveFieldGenerator::new(&glyphs, WaveFieldConfig::calm()),
+            )
+            .unwrap();
+        assert_eq!(frame.generator_descriptor().id, descriptor.id);
+        assert_eq!(frame.generator_descriptor().version, descriptor.version);
+        assert_eq!(frame.generator_descriptor().parameter_schema_version, 1);
+        assert_eq!(frame.settings_fingerprint(), [7; 32]);
+        assert_eq!(frame.font_identity(), *glyphs.fingerprint());
+        assert_eq!(frame.selected_start_timestamp_unix_ms(), 123);
+    }
+    for kind in [
+        RecordedEventKind::PointerPosition(NormalizedPoint::new(1, 2)),
+        RecordedEventKind::PointerButton {
+            button: 1,
+            pressed: true,
+        },
+        RecordedEventKind::PointerButton {
+            button: 1,
+            pressed: false,
+        },
+    ] {
+        // Events beyond the requested frame must not evade track validation.
+        for step in [0, 61] {
+            let events = [RecordedEvent::new(step, kind)];
+            let export = ExportContext::new(
+                parameters,
+                0,
+                [0; 32],
+                *glyphs.fingerprint(),
+                ExportSignalTrack::Recorded(&events),
+            )
+            .unwrap();
+            let before = budget.reserved_bytes();
+            assert!(matches!(
+                export.execute_frame_with(
+                    dimensions,
+                    60,
+                    &budget,
+                    WaveFieldGenerator::new(&glyphs, WaveFieldConfig::calm()),
+                ),
+                Err(Error::Malformed(MalformedReason::InvalidConfiguration))
+            ));
+            assert_eq!(budget.reserved_bytes(), before);
+        }
+    }
+}
+
+#[test]
+fn colored_wave_frames_match_character_output_and_offline_replay() {
+    let glyphs = table();
+    let dimensions = SceneDimensions::new(32, 16).unwrap();
+    let table_id = GlyphTableId::new(*glyphs.fingerprint());
+    let budget = Budget::new(1_000_000, 0, 1_000_000);
+    let token = CancellationToken::new();
+    for (speed, background_motion) in [(0.0, true), (0.25, false), (0.25, true)] {
+        let parameters = SceneParameters::new(0x0155, 1.0, 0, 60, background_motion).unwrap();
+        for color in [0x12a4_e3ff, 0x12a4_e3b7, 0x12a4_e300] {
+            let config = WaveFieldConfig::new(10.0, 1.0, speed, color).unwrap();
+            let mut live = SceneRuntime::try_new(
+                parameters,
+                dimensions,
+                WaveFieldGenerator::new(&glyphs, config),
+                &SceneResourceBudget::default(),
+            )
+            .unwrap();
+            let initial = live.frame().to_vec();
+            for _ in 0..60 {
+                live.advance(
+                    Duration::from_nanos(16_666_667),
+                    &ApprovedSnapshots::empty(),
+                )
+                .unwrap();
+            }
+            if speed == 0.0 || !background_motion {
+                assert_eq!(live.frame(), initial);
+            } else {
+                assert_ne!(live.frame(), initial);
+            }
+            let metadata = FrameMetadata::new(table_id, 60, 42, 1_000_000, 16_667);
+            let frame = live.render_ascii_frame(metadata, &budget, &token).unwrap();
+            validate_frame(
+                &frame,
+                table_id,
+                glyphs.glyphs().len() as u32,
+                &budget,
+                &token,
+            )
+            .unwrap();
+            assert_eq!(frame.size(), dimensions.grid_size());
+            assert_eq!(frame.metadata(), metadata);
+            assert_eq!(frame.cells().len(), live.frame().len());
+            for (cell, &character) in frame.cells().iter().zip(live.frame()) {
+                assert_eq!(cell.fg_srgba8(), color.to_be_bytes());
+                assert_eq!(cell.bg_srgba8(), [0; 4]);
+                let index = glyphs
+                    .glyphs()
+                    .iter()
+                    .position(|glyph| glyph.character() == character)
+                    .unwrap();
+                assert_eq!(cell.glyph() as usize, index);
+            }
+            let export = ExportContext::new(
+                parameters,
+                123,
+                [7; 32],
+                *glyphs.fingerprint(),
+                ExportSignalTrack::IdleFallback,
+            )
+            .unwrap();
+            let offline = export
+                .execute_frame_with(
+                    dimensions,
+                    60,
+                    &SceneResourceBudget::default(),
+                    WaveFieldGenerator::new(&glyphs, config),
+                )
+                .unwrap();
+            assert_eq!(offline.cells(), live.frame());
+            assert_eq!(
+                offline
+                    .render_ascii_frame(metadata, &budget, &token)
+                    .unwrap(),
+                frame
+            );
+            let repeated = export
+                .execute_frame_with(
+                    dimensions,
+                    60,
+                    &SceneResourceBudget::default(),
+                    WaveFieldGenerator::new(&glyphs, config),
+                )
+                .unwrap();
+            assert_eq!(
+                repeated
+                    .render_ascii_frame(metadata, &budget, &token)
+                    .unwrap(),
+                frame
+            );
+        }
+    }
+    let config = WaveFieldConfig::new(0.0, 1.0, 0.0, 0x12a4_e3b7).unwrap();
+    let live = runtime(config, &glyphs, 8, 4, 60);
+    let metadata = FrameMetadata::new(table_id, 0, 0, 0, 16_667);
+    let frame = live.render_ascii_frame(metadata, &budget, &token).unwrap();
+    let expected = ascii_convert::match_coverage(&glyphs, 0.5).unwrap();
+    assert!(frame.cells().iter().all(|cell| cell.glyph() == expected));
+}
+
+#[test]
+fn colored_wave_frames_enforce_identity_limits_and_cancellation() {
+    let glyphs = table();
+    let dimensions = SceneDimensions::new(32, 16).unwrap();
+    let parameters = SceneParameters::new(1, 1.0, 0, 60, true).unwrap();
+    let config = WaveFieldConfig::calm();
+    let live = SceneRuntime::try_new(
         parameters,
-        0,
-        [0; 32],
-        *glyphs.fingerprint(),
-        ascii_scene::ExportSignalTrack::IdleFallback,
+        dimensions,
+        WaveFieldGenerator::new(&glyphs, config),
+        &SceneResourceBudget::default(),
     )
     .unwrap();
-    let before = budget.reserved_bytes();
-    assert!(matches!(
-        export.execute_frame_with(
+    let table_id = GlyphTableId::new(*glyphs.fingerprint());
+    let other_id = GlyphTableId::new([0; 32]);
+    let metadata = FrameMetadata::new(table_id, 0, 1, 0, 16_667);
+    let wrong_metadata = FrameMetadata::new(other_id, 0, 1, 0, 16_667);
+    let cells = dimensions.grid_size().cell_count();
+    let bytes = cells * core::mem::size_of::<AsciiCell>() as u64;
+    let work = cells * (glyphs.glyphs().len() as u64 + 2);
+    let budget = Budget::new(bytes, 0, work);
+    let token = CancellationToken::new();
+    let export = |identity| {
+        ExportContext::new(
+            parameters,
+            0,
+            [0; 32],
+            identity,
+            ExportSignalTrack::IdleFallback,
+        )
+        .unwrap()
+        .execute_frame_with(
             dimensions,
-            600,
-            &budget,
-            WaveFieldGenerator::new(&glyphs, WaveFieldConfig::calm()),
-        ),
-        Err(ascii_scene::Error::Malformed(
-            ascii_core::MalformedReason::InvalidConfiguration
-        ))
-    ));
-    assert_eq!(budget.reserved_bytes(), before);
+            0,
+            &SceneResourceBudget::default(),
+            WaveFieldGenerator::new(&glyphs, config),
+        )
+        .unwrap()
+    };
+    let offline = export(*glyphs.fingerprint());
+    let wrong_export = export(*other_id.as_bytes());
+    let mismatch = Error::Malformed(MalformedReason::GlyphTableMismatch);
+    assert_eq!(
+        live.render_ascii_frame(wrong_metadata, &budget, &token),
+        Err(mismatch)
+    );
+    assert_eq!(
+        offline.render_ascii_frame(wrong_metadata, &budget, &token),
+        Err(mismatch)
+    );
+    assert_eq!(
+        wrong_export.render_ascii_frame(metadata, &budget, &token),
+        Err(mismatch)
+    );
+    assert_eq!(
+        wrong_export.render_ascii_frame(wrong_metadata, &budget, &token),
+        Err(mismatch)
+    );
+    for result in [
+        live.render_ascii_frame(metadata, &Budget::new(bytes - 1, 0, work), &token),
+        offline.render_ascii_frame(metadata, &Budget::new(bytes - 1, 0, work), &token),
+    ] {
+        assert_eq!(result, Err(Error::BudgetExceeded(BudgetKind::FrameBytes)));
+    }
+    for result in [
+        live.render_ascii_frame(metadata, &Budget::new(bytes, 0, work - 1), &token),
+        offline.render_ascii_frame(metadata, &Budget::new(bytes, 0, work - 1), &token),
+    ] {
+        assert_eq!(result, Err(Error::BudgetExceeded(BudgetKind::WorkUnits)));
+    }
+    live.render_ascii_frame(metadata, &budget, &token).unwrap();
+    offline
+        .render_ascii_frame(metadata, &budget, &token)
+        .unwrap();
+    token.cancel();
+    assert_eq!(
+        live.render_ascii_frame(metadata, &budget, &token),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(
+        offline.render_ascii_frame(metadata, &budget, &token),
+        Err(Error::Cancelled)
+    );
 }
 
 #[test]
