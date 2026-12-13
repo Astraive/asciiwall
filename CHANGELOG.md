@@ -44,10 +44,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Bounded `ascii-convert` glyph tables with measured cell-clipped masks, descriptors, deterministic fingerprints, and typed font-validation failures ([FNT-001](docs/engine/glyph-matching-and-fonts.md)).
 - Restricted FNT-001 glyph-table construction to the privately stored `GlyphRepertoire` validated against printable ASCII, block elements, and Braille, with regression coverage for unsupported Unicode scalars.
 - Added `ascii-media` PNG/JPEG decoding with content sniffing, strict PNG/JPEG validation, normalized owned RGB/RGBA frames, EXIF orientation, explicit color-capability errors, cancellation, and operation/shared-resource preflight budgets (`[IMG-001]`).
-- Added a build-accurate `ascii-media::image_capabilities()` report for PNG/JPEG; APNG and all WebP pixel-decoding variants are disabled (`[IMG-002]`).
+- Added a build-accurate `ascii-media::image_capabilities()` report; all WebP pixel-decoding variants remain disabled (`[IMG-002]`).
 - Added bounded WebP RIFF chunk/padding validation and animated-input classification without decoding pixels; disabled the previous WebP codec because its lossless allocation path exceeded the proven scratch envelope (`[IMG-002]`).
 - Documented the IMG-002 still-WebP blocker: no authenticated, confined media-worker boundary exists in this branch, and the prior `image-webp` 0.2.4 VP8L Huffman-group allocation is not bounded by canvas size; WebP pixel-decode flags remain disabled pending full worker and codec proofs.
 - Consolidated APNG support into the single `png.animated` capability flag to prevent contradictory reports (`[IMG-002]`).
+- Added 8- and 16-bit APNG composition, including separate-default-image variants, linear-light OVER blending, and 16-bit blend/disposal history before 8-bit output rounding (`[IMG-003]`).
+- Added bounded APNG and GIF timeline composition with full-canvas frames, source-over/transparency, background/previous/preserve disposal, a 10 ms duration floor, 24-hour loop and 256-frame ceilings, finite/infinite play semantics, cancellation, and shared preview/export frame selection (`[IMG-003]`). WebP pixels/animation remain disabled; application/CLI preview/export is not present.
 - Added allocation-free source-profile/range provenance to `ColorDescription`/`DecodedFrame`; unsupported profiles and ranges remain typed capability errors without ICC/HDR conversion (`[IMG-002]`).
 - Kept generic `ColorDescription::srgb()` provenance unspecified and made malformed EXIF Orientation/ExifIFD metadata fail with typed encoded-data errors instead of silent fallback (`[IMG-002]`).
 - Reject duplicate EXIF ColorSpace tags in PNG and JPEG rather than ignoring later conflicting values (`[IMG-002]`).
@@ -55,6 +57,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added Windows worker startup and lifetime termination timers and a Job Object user-CPU limit; startup remains timed through the initialization acknowledgement. Ignored native lifecycle probes use the feature-gated GUI worker. Timer callbacks are scheduling-dependent, caller I/O is not preempted, and native evidence and SEC-005 acceptance remain outstanding.
 - Serialized Windows restricted worker profile setup and process creation within one controller using a bounded, fail-closed launch gate; cross-process coordination and native regression evidence remain outstanding.
 - Explicit `ascii-convert` sRGB/linear-light normalization, opaque-background compositing, alpha-preserving transparent-layer source-over, profile warnings, and typed HDR rejection ([CNV-002](docs/engine/color-and-image-processing.md)).
+- Added offline evidence recording and synthetic decoder/host controls (`scripts/evidence.py`, `scripts/test_evidence.py`, `tests/evidence/`): seven distinct evidence levels with required hashes and environment/permission/reviewer metadata, absent native environments enforced as `not-run`, exact CPU-grid diffs, sanitized logs, and bounded per-type retention. The new evidence tests run on Linux, macOS, and Windows, including Windows NTFS handle tests. Documented usage, evidence limits, and outstanding native procedures in [test strategy](docs/quality/test-strategy.md).
 - Added bounded structural patch descriptors and deterministic glyph-candidate shortlisting with stable ranking, semantic identities, and a shared raster budget for retained patches and shortlist scratch. Failed or cancelled shortlists release their scratch ([CNV-007](docs/engine/glyph-matching-and-fonts.md)).
 
 - Added bounded CNV-008 structural reconstruction over CNV-007 area-aware shortlists, with deterministic candidate ties, CNV-005 candidate-specific palette fitting, an optional temporal glyph-change penalty, and aggregate whole-operation work preflight ([CNV-008](docs/engine/glyph-matching-and-fonts.md)).
@@ -65,6 +68,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added a process-local `RasterToAsciiConsumer` that receives the bounded handoff, copies into construction-time budgeted scratch outside conversion, validates descriptor-derived raster/frame metadata, and invokes `ascii-convert`; it accepts shared fit/filter settings, explicitly rejects quality-patch requests without changing its configured policy, and retains the conversion's transform and sampling identity on `ConvertedFrame`. The returned wrapper retains its acknowledged lease/output permit until dropped, including across generation invalidation. This does not add a native mapping, production transport or decoder owner, crash/disconnect recovery, or GPU/device completion.
 
 - [CNV-010] Add bounded media-time glyph hysteresis with strict motion-responsive thresholds, failure-safe resets, a monotonic generation barrier, and cancellation-safe budgeted staging ([quality evaluation](docs/engine/quality-evaluation.md)).
+
+- [CNV-009] Add bounded contour-oriented conversion with validated contrast/edge thresholds, normalized tone/shape/orientation weights, structural shortlist reranking, deterministic empty-background policy, and complete contour cache identity. Source-generated regressions cover oriented silhouettes, low-contrast texture suppression, uniform fields, threshold validation, and visible tone loss.
 - Added the first-party `ascii-scene` SCN-001 contract: validated typed parameters and descriptor limits, a sealed executable generator trait with generic `SceneRuntime`, SplitMix64 node/effect streams, bounded Q16.16 simulation, reusable character buffers, capability-filtered snapshots, deterministic normalized-pointer attraction and recorded-event replay, aggregate resource reservations, and exact-step export with explicit idle fallback. No CFG/PKG schema, application UI, wallpaper, thumbnail, or native consumer is added.
 - Added `ascii-config` for typed P/A/O/S settings authority, requested/effective snapshots, revision-checked batch writes, bounded canonical TOML, atomic persistence, and explicit repair and backup recovery. Fixed-seed property cases and synthetic v1→v2 fixtures cover parser and persistence failures, rollback, and override preservation. The [CFG-001 implementation boundary](docs/settings/validation-and-migrations.md#cfg-001-implementation-boundary) records the remaining integration and evidence gaps.
 - Added CFG-009's ten normative Privacy descriptor definitions to `ascii-config`, with application-only resolution, metadata-enforced fail-closed capability fallbacks that preserve requests, and v1 `privacy.crash-upload` false semantics. This is a registry fragment only; it adds no UI, network behavior, native observer, or full application registry.
@@ -102,6 +107,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - Report observation policy as blocking only when a feed was otherwise available, preserving truthful unknown/denied feed diagnostics ([PKG-003]).
 - Require click-ripple's pointer-buttons and pointer-position feeds to be declared before preflight; unavailable required feeds block activation while optional feeds retain pass-through behavior ([PKG-003]).
+- Reject package manifest assets whose MIME type or path extension falls outside the explicit v1 data, image, video, font, and ASCII-clip allowlist, including executable native/Wasm/script declarations even when inventory hashes and sizes match; this is metadata policy, not byte-content validation (`[SEC-007]`).
+
 
 - Apply time scale once to Matrix Rain and budget exact exports by column updates and actual render passes rather than charging a full live refresh for every offline step ([SCN-002]).
 
@@ -136,6 +143,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Clamp exposure before contrast as documented and treat zero edge gain as the exact no-edge baseline, with public-API order and halo regressions (`[CNV-004]`).
 
+- Corrected APNG canvas row addressing and the source stride for Adam7 subframes, including separate-default animations (`[IMG-003]`).
+- Validate automated evidence references relative to an explicit artifact root, with no-follow regular-file checks for QA-101 package locators ([QA-004]).
+- Anchor Windows archive creation to pinned, no-reparse NTFS directory handles rather than following pathname ancestors; retain exclusive creation and add junction and parent-replacement regressions ([QA-004]).
+- Documented the `validate --evidence-root` quiescent-tree precondition and its limits: portable POSIX path resolution cannot prevent an ancestor rename from moving a checked directory outside the supplied root ([QA-004]).
+
 - Durable publication-ledger replacement uses a same-directory overwrite rename instead of the Windows PowerShell `File.Replace` null-backup binding; a real filesystem regression runs locally and in CI.
 - Redacted complete whitespace-containing and drive-relative paths from diagnostic logs, rejected Windows-trimmed and reserved-device registry/journal path components, compared storage-root and registry-path aliases with Windows ordinal case-insensitive semantics (including final sigma), and bounded explicit restore of oversized settings files ([COR-008]).
 - Preserve existing Windows destination DACLs with ACL-preserving replacement; first creation is no-clobber so a concurrent destination is never replaced with the temporary file's inherited ACL ([COR-008]).
@@ -153,6 +165,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Poll cancellation inside JPEG marker/entropy fill-byte runs and stop charging the owned PNG snapshot again as codec scratch; bound PNG scratch by row/inflater buffers and the largest non-IDAT chunk buffer, with large ancillary and IDAT regressions (`[IMG-001]`).
 - Preflight premultiplied raster channels before allocating normalized output, charge the cancellable validation pass to work budgets, and test cancellation within that pass ([CNV-002]).
 - Made `NormalizedRaster` intentionally non-`Clone` to prevent unbudgeted pixel-buffer copies, and clarified that `ascii-media` decoding is outside this PR's scope ([CNV-002]).
+- Validate synthetic-control reports against scenario-specific fault/output expectations and configured bounds; reject invalid Unicode during canonical serialization and C1 controls in evidence metadata or sanitized-log reports.
+- Harden native/manual evidence inspection and bounded retention with descriptor-relative POSIX access and handle-anchored local NTFS access on Windows; typed manifests hash-check binary evidence without claiming to authenticate execution, and unsupported Windows volumes fail closed. Native handles are closed if conversion to a Python value fails. Documented privacy and concurrent-writer limitations in the [test strategy](docs/quality/test-strategy.md).
+- Redact dotted private-field labels and Windows drive-relative paths from sanitized logs and free-text record metadata; document that artifact content still requires human privacy review.
+- Reject recognized synthetic reports in native-manual manifest references, including oversized JSON disguised by leading whitespace; matching hashes do not authenticate native execution.
+- Reject prefixed synthetic evidence with Unicode-escaped markers regardless of prefix quoting in both manifest and direct-artifact inspection ([QA-004]).
+- Visibly escape bidi formatting controls in sanitized evidence metadata and logs before canonical JSON output ([QA-004]).
+- Classify streamed JSON primitives across chunk boundaries, rejecting oversized UTF-16 and long-number JSON while preserving numeric-leading and NUL-padded binary artifacts ([QA-004]).
+- Reject oversized UTF-16/UTF-32 JSON native evidence, including primitive scalars, before it can bypass the 1 MiB inspection limit ([QA-004]).
+- Exercise UTF-32 scalar carry-over across a short 64 KiB stream read, BOM-less LE/BE synthetic JSON detection, and invalid scalar rejection in both byte orders while retaining ordinary-binary controls ([QA-004]).
+- Detect UTF-16 LE/BE synthetic markers in oversized native manifest artifacts after non-JSON prefixes, without narrowing the binary artifact size contract ([QA-004]).
+- Detect Unicode-escaped synthetic marker keys in oversized UTF-16LE/BE native artifacts after non-JSON prefixes and across 64 KiB stream boundaries ([QA-004]).
+- Prune expired POSIX artifacts through a same-filesystem mode-0700 quarantine, verify the moved inode before deletion, and restore replacements with a no-clobber link; serialize cooperating recorder writes and pruning with a persistent advisory lock, while documenting the uncooperative-writer limit ([QA-004]).
+- Inject same-directory replacements after the final POSIX pre-move snapshot and verify the replacement is restored, the prune reports incomplete, and normal quiescent archives still meet their retention bound ([QA-004]).
+- Route `record --archive` through the persistent POSIX lock used by other archive writes, and assert its inode remains stable across duplicate writer processes ([QA-004]).
+- Include completed POSIX archive removals in descriptor-close errors and inject the failure after deletion ([QA-004]).
+- Surface Windows archive file-handle close failures during pruning even alongside scan, type, or read errors; preserve the primary failure in the cause chain instead of silently skipping the candidate ([QA-004]).
+- Propagate Windows native manifest/artifact handle-close failures through record validation and abort pruning instead of skipping candidates ([QA-004]).
+- Preserve completed Windows archive deletions and the primary partial-prune error if directory cleanup also fails, keeping cleanup failures secondary and observable ([QA-004]).
+- Include a Windows archive entry deleted before its handle-close failure in partial-prune reports ([QA-004]).
+- Surface Windows archive directory-close failures after a successful prune, even inside an unrelated active exception; preserve prune errors as primary when cleanup fails ([QA-004]).
+- Sort archive retention by signed modification times so pre-1970 artifacts retain the chronologically newer file ([QA-004]).
 - Collect COR-005 output permits under the buffer-pool lock, fallibly reserve for only live permits outside it, then release after unlocking; document the non-nested pool/budget lock order.
 - Keep a converted output's budget permit owned by its `FrameLease`, not the pool slot, so generation invalidation cannot uncharge an accessible `ConvertedFrame`; a dropped unacknowledged lease transfers its permit to the quarantined slot.
 - Keep the active old-scene COR-005 memory permit borrowed while a transition is staged; abort releases only the candidate charge, while completion releases the old charge once and deactivates the original permit.
@@ -271,6 +304,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Reject contain transforms when f64 rounding cannot preserve centered letterbox margins at extreme destination sizes (`#294`).
 - Normalize box-sampling overlap per axis before combining weights, allowing valid subnormal footprints without requiring representable absolute 2D area (`[CNV-001]`).
 - Keep Box subinterval starts and positive spans separate while measuring overlaps relative to integer source-pixel origins, preserving narrow quality patches at large or fractional source origins ([CNV-001]).
+- Reject uninspectable long-integer JSON in direct native evidence instead of treating it as non-JSON text ([QA-004]).
+- Bound aggregate QA-004 prune verification reads to 256 MiB across candidate records, native manifests, referenced artifacts, and Windows rereads; report over-budget scans as errors before deletion or successful counts ([QA-004]).
+- Scan fixed synthetic markers across UTF-8, UTF-16LE/BE, and UTF-32LE/BE independently of JSON classification, including escaped markers in oversized non-ASCII-prefixed artifacts ([QA-004]).
+- Preflight Windows candidate snapshots and bound each delete/retained-entry reread to its precharged scan-time file size; fail closed on changed entries and report later partial pruning as incomplete within the 256 MiB aggregate cap ([QA-004]).
+- Prefer the 1 MiB error for oversized JSON that also contains synthetic markers while continuing to reject markers in non-JSON evidence; assert Windows preflight mutations as incomplete pruning rather than stale retention ([QA-004]).
+- Reject oversized BOM-less UTF-16BE JSON strings whose first content character is non-ASCII, including supplementary-plane scalars, before native-manifest binary acceptance ([QA-004]).
+- Scan synthetic markers at every byte alignment for UTF-16/32 content and recheck POSIX native evidence directory-entry identity after streaming ([QA-004]).
 - Add CNV-003 regressions for exact-boundary sampling geometry, sampling-configuration identity, padded strides, crop mapping, patch budgets, 64-wide extreme/collapsed crops, and public cancellation conversion ([CNV-003]).
 - Add an in-flight quality-patch cancellation regression confirming normalized-raster reservation release after sampling begins ([CNV-003]).
 - Restrict collapsed Box-sampling scans to each sample's orthogonal source footprint, preserving area coverage without traversing unrelated crop rows ([CNV-003]).
