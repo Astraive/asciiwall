@@ -67,6 +67,8 @@ fn exact_parameters_presets_and_rejection_bounds_are_pinned() {
     assert_eq!(MatrixRainConfig::dense().speed_q16(), 131_072);
     assert_eq!(MatrixRainConfig::static_motion().speed_q16(), 0);
     assert_eq!(MATRIX_RAIN_DESCRIPTOR.id, "builtin.matrix-rain");
+    assert_eq!(MATRIX_RAIN_DESCRIPTOR.version, 2);
+    assert_eq!(MATRIX_RAIN_DESCRIPTOR.parameter_schema_version, 1);
     assert_eq!(MATRIX_RAIN_DESCRIPTOR.parameters.len(), 4);
     assert!(MATRIX_RAIN_DESCRIPTOR.presets.is_empty());
     assert_eq!(MATRIX_RAIN_PRESETS.len(), 3);
@@ -303,6 +305,9 @@ fn export_replays_matrix_rain_with_pinned_identity_seed_settings_and_inputs() {
     assert_eq!(first.selected_start_timestamp_unix_ms(), 1_735_689_600_000);
     assert_eq!(first.settings_fingerprint(), settings_fingerprint);
     assert_eq!(first.font_identity(), font_identity);
+    assert_eq!(first.generator_descriptor().id, "builtin.matrix-rain");
+    assert_eq!(first.generator_descriptor().version, 2);
+    assert_eq!(first.generator_descriptor().parameter_schema_version, 1);
     assert_eq!(first.step_index(), 600);
     assert!(matches!(
         first.signal_track(),
@@ -353,6 +358,55 @@ fn offline_replay_and_live_time_scale_agree_at_the_same_fixed_step() {
             assert_eq!(budget.reserved_bytes(), before);
         }
     }
+}
+
+#[test]
+fn low_speed_accumulates_at_120hz_and_scaled_live_matches_export() {
+    let glyphs = table();
+    let dimensions = SceneDimensions::new(1, 1).unwrap();
+    let config = MatrixRainConfig::new(1.0, 0.001, 1, 0x1234_5680).unwrap();
+    assert_eq!(config.speed_q16(), 66);
+    let parameters = SceneParameters::new(0x153, 2.0, 0, 120, true).unwrap();
+    let budget = SceneResourceBudget::default();
+    let mut live = SceneRuntime::try_new(
+        parameters,
+        dimensions,
+        MatrixRainGenerator::new("matrix", config, &glyphs),
+        &budget,
+    )
+    .unwrap();
+    let metadata = FrameMetadata::new(GlyphTableId::new(*glyphs.fingerprint()), 0, 1, 0, 16_667);
+    let output_budget = Budget::new(1_000_000, 0, 1_000_000);
+    let token = CancellationToken::new();
+    let initial = live.render_ascii_frame(metadata, &output_budget, &token).unwrap();
+    for _ in 0..30_000 {
+        live.advance(Duration::from_nanos(16_666_667), &Default::default())
+            .unwrap();
+    }
+    assert_eq!(live.simulation_step_count(), 120_000);
+    let final_frame = live.render_ascii_frame(metadata, &output_budget, &token).unwrap();
+    // 120,000 steps at 66 Q16 units/second move 66,000 Q16 units: just over one cell.
+    assert_ne!(initial.cells(), final_frame.cells());
+    let offline = ExportContext::new(
+        parameters,
+        0,
+        [0; 32],
+        *glyphs.fingerprint(),
+        ExportSignalTrack::IdleFallback,
+    )
+    .unwrap()
+    .execute_frame_with(
+        dimensions,
+        120_000,
+        &budget,
+        MatrixRainGenerator::new("matrix", config, &glyphs),
+    )
+    .unwrap();
+    assert_eq!(offline.generator_descriptor().version, 2);
+    assert_eq!(
+        offline.render_ascii_frame(metadata, &output_budget, &token).unwrap(),
+        final_frame
+    );
 }
 
 #[test]

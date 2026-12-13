@@ -24,6 +24,7 @@ const MAX_SPEED_Q16: u32 = 10 << 16;
 const MAX_DENSITY_Q16: u32 = 1 << 16;
 const MATRIX_PARAMETER_SCHEMA_VERSION: u32 = 1;
 const COLUMN_RECORD_BYTES: u64 = core::mem::size_of::<ColumnStream>() as u64;
+const MOTION_REMAINDER_BYTES: u64 = core::mem::size_of::<u32>() as u64;
 
 const MATRIX_PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor {
@@ -88,7 +89,7 @@ pub const MATRIX_RAIN_PRESETS: &[MatrixRainPresetDescriptor] = &[
 /// Immutable local matrix-rain contract. Cost fields are limits/estimates until measured by a host.
 pub const MATRIX_RAIN_DESCRIPTOR: GeneratorDescriptor = GeneratorDescriptor {
     id: "builtin.matrix-rain",
-    version: 1,
+    version: 2,
     parameter_schema_version: MATRIX_PARAMETER_SCHEMA_VERSION,
     parameters: MATRIX_PARAMETERS,
     limits: GeneratorLimits {
@@ -247,6 +248,7 @@ pub struct MatrixRainGenerator<'a> {
     glyph_table: &'a GlyphTable,
     columns: Vec<ColumnStream>,
     random: RandomStream,
+    motion_remainder: u32,
 }
 
 impl<'a> MatrixRainGenerator<'a> {
@@ -263,6 +265,7 @@ impl<'a> MatrixRainGenerator<'a> {
             glyph_table,
             columns: Vec::new(),
             random: RandomStream::new(0),
+            motion_remainder: 0,
         }
     }
 
@@ -386,6 +389,7 @@ impl SceneGenerator for MatrixRainGenerator<'_> {
         }
         u64::from(MAX_GRID_DIMENSION)
             .checked_mul(COLUMN_RECORD_BYTES)
+            .and_then(|bytes| bytes.checked_add(MOTION_REMAINDER_BYTES))
             .ok_or(Error::SizeOverflow)
     }
 
@@ -399,6 +403,7 @@ impl SceneGenerator for MatrixRainGenerator<'_> {
         }
         u64::from(dimensions.columns())
             .checked_mul(COLUMN_RECORD_BYTES)
+            .and_then(|bytes| bytes.checked_add(MOTION_REMAINDER_BYTES))
             .ok_or(Error::SizeOverflow)
     }
 
@@ -434,6 +439,7 @@ impl SceneGenerator for MatrixRainGenerator<'_> {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
         self.checked_glyphs()?;
+        self.motion_remainder = 0;
         if self.config.density_q16 == 0 {
             return Ok(());
         }
@@ -469,7 +475,10 @@ impl SceneGenerator for MatrixRainGenerator<'_> {
         _snapshots: &ApprovedSnapshots<'_>,
     ) {
         // The shared runtime clock already applies time scale when it schedules fixed steps.
-        let delta = i64::from(self.config.speed_q16 / u32::from(context.simulation_hz()));
+        let hz = u32::from(context.simulation_hz());
+        let accumulated = self.config.speed_q16 + self.motion_remainder;
+        let delta = i64::from(accumulated / hz);
+        self.motion_remainder = accumulated % hz;
         let bottom = i64::from(dimensions.rows()) * Q16_ONE;
         let recycle_at = bottom + i64::from(self.config.trail_cells) * Q16_ONE;
         let glyph_count = self.glyph_table.glyphs().len() as u32;
