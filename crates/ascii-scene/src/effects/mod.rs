@@ -3,6 +3,7 @@
 pub(crate) mod composite;
 mod glitch;
 mod glyph_color;
+mod glyph_substitution;
 mod scanlines;
 pub mod trails;
 
@@ -19,6 +20,12 @@ pub use glitch::{
 pub use glyph_color::{
     GLYPH_COLOR_BYTES_PER_CELL, GLYPH_COLOR_DESCRIPTOR, GLYPH_COLOR_PRESETS, GlyphColorConfig,
     GlyphColorDescriptor, GlyphColorPresetDescriptor, apply_glyph_color,
+};
+pub use glyph_substitution::{
+    GLYPH_SUBSTITUTION_BYTES_PER_CELL, GLYPH_SUBSTITUTION_DESCRIPTOR, GLYPH_SUBSTITUTION_PRESETS,
+    GlyphSubstitutionConfig, GlyphSubstitutionDescriptor, GlyphSubstitutionLookup,
+    GlyphSubstitutionPresetDescriptor, MAX_REPLACEMENT_GLYPHS, SUBSTITUTION_STEPS_PER_SECOND,
+    apply_glyph_substitution, substitution_step,
 };
 pub use scanlines::{
     SCANLINES_DESCRIPTOR, SCANLINES_MAX_DPI_SCALE_PERCENT, SCANLINES_MAX_STRENGTH,

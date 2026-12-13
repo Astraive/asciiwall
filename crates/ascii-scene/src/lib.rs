@@ -73,6 +73,17 @@ pub use effects::{
     ScanlinesPresetDescriptor, active_burst, apply_glitch, apply_glyph_color, apply_scanlines,
     burst_for_slot, burst_len_ms, composite_cell, composite_frames, opacity_to_q8,
 };
+pub use effects::{
+    GLITCH_BYTES_PER_CELL, GLITCH_DESCRIPTOR, GLITCH_GLYPHS, GLITCH_PRESETS,
+    GLYPH_COLOR_BYTES_PER_CELL, GLYPH_COLOR_DESCRIPTOR, GLYPH_COLOR_PRESETS,
+    GLYPH_SUBSTITUTION_BYTES_PER_CELL, GLYPH_SUBSTITUTION_DESCRIPTOR, GLYPH_SUBSTITUTION_PRESETS,
+    GlitchBurst, GlitchConfig, GlitchDescriptor, GlitchPresetDescriptor, GlyphColorConfig,
+    GlyphColorDescriptor, GlyphColorPresetDescriptor, GlyphSubstitutionConfig,
+    GlyphSubstitutionDescriptor, GlyphSubstitutionLookup, GlyphSubstitutionPresetDescriptor,
+    INTERVAL_MAX_MS, INTERVAL_MIN_MS, MAX_AFFECTED_CELLS, MAX_BURST_MS, MAX_DISPLACEMENT_CELLS,
+    MAX_REPLACEMENT_GLYPHS, SUBSTITUTION_STEPS_PER_SECOND, active_burst, apply_glitch,
+    apply_glyph_color, apply_glyph_substitution, burst_for_slot, burst_len_ms, substitution_step,
+};
 pub use event_horizon::{
     EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,
     EVENT_HORIZON_PRESETS, EventHorizonConfig, EventHorizonGenerator, EventHorizonPresetDescriptor,
