@@ -102,7 +102,7 @@ pub const NOISE_ALGORITHM: &str =
     "value-noise-q16-v3: SplitMix64 lattice hashing, fixed-point smoothstep interpolation";
 pub const NOISE_FIELD_DESCRIPTOR: GeneratorDescriptor = GeneratorDescriptor {
     id: "builtin.noise-field",
-    version: 1,
+    version: 3,
     parameter_schema_version: 1,
     parameters: PARAMETERS,
     limits: GeneratorLimits {

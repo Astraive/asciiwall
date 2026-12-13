@@ -10,9 +10,10 @@ mod synthetic_font {
 use ascii_convert::{GlyphConfig, GlyphRepertoire, build_glyph_table};
 use ascii_core::{Budget, CancellationToken};
 use ascii_scene::{
-    ApprovedSnapshots, NOISE_ALGORITHM, NOISE_FIELD_DESCRIPTOR, NOISE_FIELD_PRESETS,
-    NoiseFieldConfig, NoiseFieldGenerator, NormalizedPoint, SceneDimensions, SceneParameters,
-    SceneResourceBudget, SceneRuntime, SnapshotCandidates, SnapshotCapabilities, TerrainControls,
+    ApprovedSnapshots, ExportContext, ExportSignalTrack, NOISE_ALGORITHM, NOISE_FIELD_DESCRIPTOR,
+    NOISE_FIELD_PRESETS, NoiseFieldConfig, NoiseFieldGenerator, NormalizedPoint, SceneDimensions,
+    SceneParameters, SceneResourceBudget, SceneRuntime, SnapshotCandidates, SnapshotCapabilities,
+    TerrainControls,
 };
 fn fixture() -> ascii_convert::GlyphTable {
     let font = synthetic_font::synthetic_font(false);
@@ -279,6 +280,35 @@ fn seeded_presets_repeat_and_parameters_stay_exact_v1() {
             SceneDimensions::new(32, 16).unwrap()
         )
     );
+}
+
+#[test]
+fn export_identifies_noise_implementation_separately_from_schema_and_settings() {
+    let table = fixture();
+    let parameters = SceneParameters::new(1, 1.0, 0, 60, true).unwrap();
+    let context =
+        ExportContext::new(parameters, 0, [7; 32], [8; 32], ExportSignalTrack::IdleFallback)
+            .unwrap();
+    let dimensions = SceneDimensions::new(32, 16).unwrap();
+    let budget = SceneResourceBudget::default();
+    let noise = context
+        .execute_frame_with(
+            dimensions,
+            600,
+            &budget,
+            NoiseFieldGenerator::new(&table, NoiseFieldConfig::cloud()),
+        )
+        .unwrap();
+    let descriptor = noise.generator_descriptor();
+    assert_eq!((descriptor.id, descriptor.version), ("builtin.noise-field", 3));
+    assert_eq!(descriptor.parameter_schema_version, 1);
+    assert_eq!(noise.settings_fingerprint(), [7; 32]);
+    assert_eq!(hash(noise.cells()), 0x477a_e982_19d0_5b11);
+    assert_ne!(hash(noise.cells()), 0x5c0c_1617_6fa6_0b0d);
+
+    let particle = context.execute_frame(dimensions, 0, &budget).unwrap();
+    assert_ne!(particle.generator_descriptor().id, descriptor.id);
+    assert_eq!(particle.settings_fingerprint(), noise.settings_fingerprint());
 }
 #[test]
 fn configuration_and_internal_terrain_bounds_are_checked() {

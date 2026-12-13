@@ -68,11 +68,12 @@ pub struct ExportContext<'a> {
     signal_track: ExportSignalTrack<'a>,
 }
 
-/// Exact fixed-step character output paired with its caller-selected export identity.
+/// Exact fixed-step character output with caller inputs and the producing generator descriptor.
 pub struct ExportedFrame<'a, G: SceneGenerator = ParticleFieldGenerator<'static>> {
     selected_start_timestamp_unix_ms: i64,
     settings_fingerprint: [u8; 32],
     font_identity: [u8; 32],
+    generator_descriptor: &'static crate::descriptor::GeneratorDescriptor,
     step_index: u64,
     signal_track: ExportSignalTrack<'a>,
     runtime: SceneRuntime<G>,
@@ -102,6 +103,12 @@ impl<'a, G: SceneGenerator> ExportedFrame<'a, G> {
     #[must_use]
     pub const fn font_identity(&self) -> [u8; 32] {
         self.font_identity
+    }
+
+    /// Identifies the first-party generator implementation that produced these cells.
+    #[must_use]
+    pub const fn generator_descriptor(&self) -> &'static crate::descriptor::GeneratorDescriptor {
+        self.generator_descriptor
     }
 
     #[must_use]
@@ -220,10 +227,11 @@ impl<'a> ExportContext<'a> {
         budget: &SceneResourceBudget,
         generator: G,
     ) -> Result<ExportedFrame<'a, G>, Error> {
-        if !generator.descriptor().deterministic_export {
+        let generator_descriptor = generator.descriptor();
+        if !generator_descriptor.deterministic_export {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
-        validate_signal_track(generator.descriptor(), self.signal_track)?;
+        validate_signal_track(generator_descriptor, self.signal_track)?;
         let event_count = match self.signal_track {
             ExportSignalTrack::Recorded(events) => events.len(),
             ExportSignalTrack::IdleFallback => 0,
@@ -298,6 +306,7 @@ impl<'a> ExportContext<'a> {
             selected_start_timestamp_unix_ms: self.selected_start_timestamp_unix_ms,
             settings_fingerprint: self.settings_fingerprint,
             font_identity: self.font_identity,
+            generator_descriptor,
             step_index,
             signal_track: self.signal_track,
             runtime,
