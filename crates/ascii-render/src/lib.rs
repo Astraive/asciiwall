@@ -26,7 +26,7 @@ pub use layout::{
     CellGeometry, LayoutError, MAX_SCALE_PERCENT, MAX_TARGET_EXTENT, MIN_SCALE_PERCENT,
     PlacementPolicy, ScaleFactor,
 };
-pub use png_export::PngExportError;
+pub use png_export::{PNG_FIDELITY_NOTE, PngColorTarget, PngExportError, PngExportReceipt};
 pub use presenter::{
     BridgeCapabilities, BridgeEffects, BridgeError, BridgeFrame, BridgeStats, BridgeTransport,
     ClockReversed, FrameBridge, FrameRate, GLYPH_GRID_RECORD_BYTES, MAX_BRIDGE_PAYLOAD_BYTES,

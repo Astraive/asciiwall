@@ -612,6 +612,9 @@ fn png_export_error(error: PngExportError) -> CliError {
             CliError::validation("PNG export requires opaque cell backgrounds")
         }
         PngExportError::Encode(_) => CliError::io("cannot write PNG output"),
+        PngExportError::Validation(_) => {
+            CliError::graphics("exported PNG failed pre-commit validation")
+        }
     }
 }
 fn publish_stdout(
