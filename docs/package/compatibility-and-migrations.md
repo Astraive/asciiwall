@@ -51,3 +51,25 @@ Rolling back the engine may make a package or config unsupported. Read-only insp
 ## Format-freeze gate
 
 Freeze v1 only after at least one valid example of each source kind, malformed-package fixtures, deterministic pack tests, Windows/macOS/Linux path tests, clean-machine import, and library catalog verification agree. This document set supplies draft schemas/examples; implementation conformance remains future work.
+
+### Freeze-gate status (PKG-012)
+
+The v1 freeze is **not granted**; the format stays draft. Evidence gathered so far, by gate item:
+
+| Gate item | Status | Evidence |
+|---|---|---|
+| Valid example of each source kind | Met for the portable importer: scene, image, ascii-clip install and re-verify with the in-process decoders. Video and rendered-video are accepted only with a scripted stand-in worker because no native video decoder exists. | `crates/ascii-package/tests/package_conformance.rs`, matrix `tests/fixtures/conformance/matrix.json` |
+| Malformed-package fixtures | Met for all 25 published negative rows: expected typed code, stage and no side effects are asserted per case. | same test; actual results in `docs/package/conformance-evidence/windows-x86_64.json` |
+| Deterministic pack tests | Met for scene, image and ascii-clip (byte-identical archives, pinned digests). Video kinds are not packed: `pack` validates with the default importer, which cannot decode video. | `packer_is_deterministic_and_the_importer_agrees_for_portable_kinds` |
+| Windows path tests | Met on Windows 11 x64 (this run). | evidence file |
+| macOS and Linux path tests | Not run. Deferred by user decision; the freeze cannot be granted without them. | none |
+| Clean-machine import | Not run on a separate machine. In-process import from archive bytes alone, with no creator paths or network use, passes. | `pack_is_byte_reproducible_and_validated_for_each_source_kind` |
+| Library catalog verification against final artifacts | Partial. `cargo test -p ascii-library --test catalog_trust` (27 tests, Windows) verifies signed-catalog agreement with the documentation manifest bytes using test-only keys. No catalog has been verified against final release archives. | `crates/ascii-library/tests/catalog_trust.rs` |
+| Independent validator agreement | Importer accepts every packer output; importer and packer share crate code, so this is not a second implementation. | conformance test |
+
+Observed behavior that the gate records rather than hides:
+
+- An unknown required engine feature does not reject the archive at import. It is stored import-only and the compatibility report blocks activation.
+- The importer does not run capability inference. A click node without a declared `pointer-buttons` capability installs, and `validate_scene_semantics` rejects it with `InvalidCapability` before activation.
+- The documentation manifest example declares only `pointer-buttons`, but its click-ripple node also needs `pointer-position`, so `validate_scene_semantics` rejects the documented manifest as written until `pointer-position` is declared. The example's published hashes are unaffected.
+
