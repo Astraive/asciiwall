@@ -218,6 +218,7 @@ version = "0.1.0"
 dependencies = [
  "ascii-convert",
  "ascii-core",
+ "ascii-media",
  "ascii-package",
  "ascii-runtime",
  "ascii-scene",
