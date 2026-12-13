@@ -190,7 +190,8 @@ trait ExecuteTestJob {
 
 impl ExecuteTestJob for PreparationJob<Input> {
     fn execute(self, host: &mut Host) -> PreparationCompletion<Prepared> {
-        self.try_execute(host).expect("test job should be dispatchable")
+        self.try_execute(host)
+            .expect("test job should be dispatchable")
     }
 }
 
@@ -304,7 +305,9 @@ fn newest_request_waits_for_cancelled_worker_and_resource_release() {
         Err(PreparationDispatchError::Busy(job)) => job,
         _ => panic!("newest must wait for cancelled worker cleanup"),
     };
-    release_tx.send(()).expect("preparation worker disconnected");
+    release_tx
+        .send(())
+        .expect("preparation worker disconnected");
     let stale = completion_rx
         .recv_timeout(timeout)
         .expect("preparation worker did not finish");
@@ -635,7 +638,10 @@ fn authoritative_retirement_cancels_outstanding_preparation() {
     let completion = job.execute(&mut host);
     assert!(controller.invalidate_active(active_generation));
     assert_eq!(controller.snapshot().active_assignment, None);
-    assert_eq!(controller.snapshot().reason, Some(ReasonCode::HostUnavailable));
+    assert_eq!(
+        controller.snapshot().reason,
+        Some(ReasonCode::HostUnavailable)
+    );
     assert!(controller.active_resource().is_none());
     assert_eq!(
         controller.complete_preparation(completion, &mut host),
@@ -657,7 +663,10 @@ fn late_retirement_cannot_invalidate_a_new_assignment() {
         CompletionOutcome::Committed
     );
     assert!(!controller.invalidate_active(old_generation));
-    assert_eq!(controller.snapshot().active_generation, Some(new_generation));
+    assert_eq!(
+        controller.snapshot().active_generation,
+        Some(new_generation)
+    );
     assert_eq!(controller.snapshot().active_assignment, Some(assignment(2)));
     assert!(controller.invalidate_active(new_generation));
     assert!(controller.active_resource().is_none());
@@ -690,8 +699,10 @@ fn pending_reconciliation_does_not_revive_retired_prior_generation() {
 #[test]
 fn acknowledged_stop_can_release_an_unresolved_initial_candidate() {
     let mut controller = AssignmentController::<Active>::new();
-    let mut host = Host::default();
-    host.attach_failure = Some(SwitchFailure::Indeterminate(ReasonCode::AttachmentFailed));
+    let mut host = Host {
+        attach_failure: Some(SwitchFailure::Indeterminate(ReasonCode::AttachmentFailed)),
+        ..Host::default()
+    };
     let job = controller.request(input(1), &mut host).unwrap();
     assert_eq!(
         controller.complete_preparation(job.execute(&mut host), &mut host),
@@ -713,7 +724,11 @@ fn acknowledged_stop_can_release_an_unresolved_initial_candidate() {
 #[test]
 fn urgent_stop_supersedes_user_stop_and_keeps_its_acknowledgement_current() {
     for (kind, reason, other_urgent_kind) in [
-        (StopKind::Security, ReasonCode::SecurityStop, StopKind::Forced),
+        (
+            StopKind::Security,
+            ReasonCode::SecurityStop,
+            StopKind::Forced,
+        ),
         (StopKind::Forced, ReasonCode::ForcedStop, StopKind::Security),
     ] {
         let mut controller = AssignmentController::<Active>::new();
@@ -855,7 +870,10 @@ fn clearing_hard_blockers_does_not_revive_initial_preparation() {
     assert_eq!(blocked.reason, Some(ReasonCode::DisplayOff));
     assert_eq!(blocked.active_assignment, None);
     controller.set_blocker(Blocker::SessionLocked, true);
-    assert_eq!(controller.snapshot().reason, Some(ReasonCode::SessionLocked));
+    assert_eq!(
+        controller.snapshot().reason,
+        Some(ReasonCode::SessionLocked)
+    );
     controller.set_blocker(Blocker::SessionLocked, false);
     assert_eq!(controller.snapshot().reason, Some(ReasonCode::DisplayOff));
     assert_eq!(
@@ -883,7 +901,10 @@ fn clearing_hard_blockers_does_not_revive_initial_preparation() {
         controller.complete_preparation(fresh.execute(&mut host), &mut host),
         CompletionOutcome::Committed
     );
-    assert_eq!(controller.snapshot().active_assignment, Some(assignment(12)));
+    assert_eq!(
+        controller.snapshot().active_assignment,
+        Some(assignment(12))
+    );
     assert_eq!(host.attach_count, 1);
     assert_eq!(host.switch_count, 1);
 }
@@ -912,7 +933,10 @@ fn hard_blocker_suspends_the_active_assignment_after_a_failed_replacement() {
     controller.set_blocker(Blocker::HostUnavailable, false);
     assert_eq!(controller.snapshot().state, AssignmentState::Running);
     assert_eq!(controller.snapshot().reason, None);
-    assert_eq!(controller.active_resource().map(|active| active.id), Some(1));
+    assert_eq!(
+        controller.active_resource().map(|active| active.id),
+        Some(1)
+    );
     assert_eq!(host.drops.count(), 0);
 }
 
@@ -967,7 +991,10 @@ fn stop_and_reset_preserve_current_blockers_until_explicitly_cleared() {
             Err(ReasonCode::SessionLocked)
         );
         controller.set_blocker(Blocker::SessionLocked, false);
-        assert_eq!(controller.snapshot().reason, Some(ReasonCode::HostUnavailable));
+        assert_eq!(
+            controller.snapshot().reason,
+            Some(ReasonCode::HostUnavailable)
+        );
         assert_eq!(
             controller.request(input(2), &mut host).map(|_| ()),
             Err(ReasonCode::HostUnavailable)
