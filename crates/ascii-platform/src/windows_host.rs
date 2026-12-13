@@ -30,14 +30,14 @@ use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
 };
 
+#[cfg(test)]
+use crate::SessionLockState;
 use crate::{
     AdapterVersion, CapabilityAvailability, CapabilityFeature, CapabilityRecord, CapabilityScope,
     CapabilitySet, CapabilitySnapshot, Confidence, FeedEvent, Freshness, HostAdapter, HostEvent,
     HostEventBatch, HostEventQueue, HostHealth, HostIdentity, HostRestrictions, HostStateSnapshot,
     SurfaceLease, SurfaceLeaseError, SurfaceLeaseRegistry, SurfaceRetirementReason,
 };
-#[cfg(test)]
-use crate::SessionLockState;
 /// Maximum number of outputs the Windows host will enumerate and own.
 pub const MAX_WINDOWS_HOST_DISPLAYS: usize = native::MAX_NATIVE_DISPLAYS;
 const MAX_RECOVERY_ATTEMPTS: u8 = 5;
@@ -901,7 +901,9 @@ impl WindowsHost {
         let existing_owned = self.owned_windows(None);
         let target = native::discover_shell_target_for_attach(&existing_owned, &self.cancellation);
         let known_alive = discovery_process_alive(&target, || {
-            self.shell_process.as_ref().map(native::ShellProcess::is_alive)
+            self.shell_process
+                .as_ref()
+                .map(native::ShellProcess::is_alive)
         });
         let target = check_attachment_shell_result(
             target.map_err(|error| map_native_after_probe(error, observation, summary)),
@@ -2615,8 +2617,12 @@ mod tests {
         ] {
             for alive in [None, Some(Ok(true)), Some(Err(wait_error))] {
                 assert_eq!(
-                    check_attachment_shell_result(Err::<(), _>(error.clone()), alive, still_current)
-                        .unwrap_err(),
+                    check_attachment_shell_result(
+                        Err::<(), _>(error.clone()),
+                        alive,
+                        still_current
+                    )
+                    .unwrap_err(),
                     error,
                 );
             }

@@ -727,7 +727,10 @@ mod desktop {
         } else {
             return Ok(false);
         };
-        Ok(leases.len() != baseline.length || leases.iter().any(|&lease| !baseline.contains(lease)))
+        Ok(
+            leases.len() != baseline.length
+                || leases.iter().any(|&lease| !baseline.contains(lease)),
+        )
     }
 
     type SubmittedFrames = [Option<SubmittedFrame>; MAX_WINDOWS_HOST_DISPLAYS];
@@ -1116,9 +1119,8 @@ mod desktop {
             if !matches!(health, HostHealth::Healthy | HostHealth::Degraded) {
                 last_topology_check = None;
             } else if leases_changed
-                || last_topology_check.is_none_or(|last: Instant| {
-                    last.elapsed() >= DISPLAY_COVERAGE_CHECK_INTERVAL
-                })
+                || last_topology_check
+                    .is_none_or(|last: Instant| last.elapsed() >= DISPLAY_COVERAGE_CHECK_INTERVAL)
             {
                 coverage = cover_connected_displays(
                     host, controls, leases, &mut covered_topology, &mut attach_retry,
@@ -2184,10 +2186,10 @@ mod desktop {
                 summary: Default::default(),
             };
             assert!(!retry.defer_if_shell_absent(&bad_hierarchy, start));
-            assert!(!retry.defer_if_shell_absent(
-                &WindowsHostError::PlacementVerificationFailed,
-                start,
-            ));
+            assert!(
+                !retry
+                    .defer_if_shell_absent(&WindowsHostError::PlacementVerificationFailed, start,)
+            );
             assert!(!retry.waiting_at(start));
 
             assert!(retry.defer_if_shell_absent(&shell_gone, start));
@@ -2239,7 +2241,8 @@ mod desktop {
             for tick in 0..29 {
                 let now = start + Duration::from_millis(tick * 17);
                 let waiting = retry.waiting_coverage_at(now).unwrap();
-                let available = waiting.wallpaper_available(HostHealth::Healthy, !leases.is_empty());
+                let available =
+                    waiting.wallpaper_available(HostHealth::Healthy, !leases.is_empty());
                 if let Some(elapsed) =
                     playback_elapsed(&mut last_update, now, false, available, false, false)
                 {
@@ -2364,7 +2367,9 @@ mod desktop {
             });
             assert!(matches!(
                 result,
-                Err(WindowsHostError::Lease(SurfaceLeaseError::HostNotPresentable))
+                Err(WindowsHostError::Lease(
+                    SurfaceLeaseError::HostNotPresentable
+                ))
             ));
             assert_eq!(calls, 1);
 

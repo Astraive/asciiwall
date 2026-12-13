@@ -14,6 +14,13 @@ mod windows_display;
 #[allow(unsafe_code)]
 mod windows_host;
 
+#[cfg(windows)]
+pub use windows_display::{
+    MAX_WINDOWS_OUTPUTS, WindowsDisplayError, WindowsOutputBounds, WindowsOutputDescriptor,
+    WindowsSurfaceWindow, build_windows_topology, ensure_windows_generation,
+    enumerate_active_windows_topology,
+};
+
 pub use capability::{
     AdapterVersion, CAPABILITY_CONTRACT_VERSION, CapabilityAvailability, CapabilityChange,
     CapabilityChangeSet, CapabilityError, CapabilityFeature, CapabilityReason, CapabilityRecord,
@@ -48,12 +55,6 @@ pub use probe::{
     Architecture, EnvironmentTuple, GateObservations, GpuBackend, HierarchyObservation,
     HierarchySummary, HostProbeReport, Observation, ObservationReason, ProbeStatus, SessionKind,
     WindowClass, WindowsVersion, probe_host,
-};
-#[cfg(windows)]
-pub use windows_display::{
-    MAX_WINDOWS_OUTPUTS, WindowsDisplayError, WindowsOutputBounds, WindowsOutputDescriptor,
-    WindowsSurfaceWindow, build_windows_topology, ensure_windows_generation,
-    enumerate_active_windows_topology,
 };
 #[cfg(windows)]
 pub use windows_host::{

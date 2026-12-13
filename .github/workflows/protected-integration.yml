@@ -1,0 +1,40 @@
+name: Protected integration
+
+# Layer 3 (reviewed): host smoke scripts and broader GPU/media tests on controlled machines.
+# Runs only reviewed code from main or an explicit dispatch; never from pull_request or
+# pull_request_target.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  host-integration:
+    name: Host integration (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    environment: protected-integration
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: false
+      - name: Run workspace tests on the controlled host
+        run: cargo test --locked --workspace
+      # GPU/media/native smoke scripts are added by the tickets that own them (QA-004 and the
+      # platform tickets). An absent controlled host is recorded as not-run, never as a pass.

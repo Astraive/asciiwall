@@ -470,11 +470,6 @@ mod native {
             data: Lparam,
         ) -> Bool;
         fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfoExW) -> Bool;
-        fn GetDisplayConfigBufferSizes(
-            flags: u32,
-            path_count: *mut u32,
-            mode_count: *mut u32,
-        ) -> i32;
         fn QueryDisplayConfig(
             flags: u32,
             path_count: *mut u32,
@@ -700,6 +695,37 @@ mod native {
         Ok(())
     }
 
+    fn validate_query_counts(
+        allocated_paths: u32,
+        allocated_modes: u32,
+        path_count: u32,
+        mode_count: u32,
+    ) -> Result<(), WindowsDisplayError> {
+        // GetDisplayConfigBufferSizes can overestimate the required capacity.
+        if path_count > allocated_paths || mode_count > allocated_modes {
+            return Err(WindowsDisplayError::TopologyChanged);
+        }
+        Ok(())
+    }
+
+    fn query_bounded_counts(
+        query: impl FnOnce(&mut u32, &mut u32) -> i32,
+    ) -> Result<(u32, u32), WindowsDisplayError> {
+        let mut path_count = MAX_WINDOWS_OUTPUTS as u32;
+        let mut mode_count = MAX_MODES as u32;
+        let allocated_paths = path_count;
+        let allocated_modes = mode_count;
+        let status = query(&mut path_count, &mut mode_count);
+        if status == ERROR_INSUFFICIENT_BUFFER {
+            return Err(WindowsDisplayError::ResourceLimit);
+        }
+        if status != 0 {
+            return Err(WindowsDisplayError::Inaccessible);
+        }
+        validate_query_counts(allocated_paths, allocated_modes, path_count, mode_count)?;
+        Ok((path_count, mode_count))
+    }
+
     fn capture(windows: &[WindowsSurfaceWindow]) -> Result<Capture, WindowsDisplayError> {
         let thread_context = unsafe { GetThreadDpiAwarenessContext() };
         if thread_context.is_null()
@@ -711,21 +737,6 @@ mod native {
         let monitors = monitor_set()?;
         if windows.len() != monitors.len {
             return Err(WindowsDisplayError::CountMismatch);
-        }
-        let mut path_count = 0u32;
-        let mut mode_count = 0u32;
-        // SAFETY: output pointers refer to writable scalar values.
-        let status = unsafe {
-            GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
-        };
-        if status != 0 {
-            return Err(WindowsDisplayError::Inaccessible);
-        }
-        if path_count == 0 {
-            return Err(WindowsDisplayError::Unknown);
-        }
-        if path_count as usize > MAX_WINDOWS_OUTPUTS || mode_count as usize > MAX_MODES {
-            return Err(WindowsDisplayError::ResourceLimit);
         }
         let zero_luid = Luid { low: 0, high: 0 };
         let zero_rational = Rational {
@@ -761,29 +772,21 @@ mod native {
         };
         let mut paths = [empty_path; MAX_WINDOWS_OUTPUTS];
         let mut modes = [empty_mode; MAX_MODES];
-        let allocated_paths = path_count;
-        let allocated_modes = mode_count;
         // QDC_ONLY_ACTIVE_PATHS requires a null currentTopologyId.
-        // SAFETY: buffers are fixed-size and initialized; topology ID is deliberately null per API contract.
-        let status = unsafe {
-            QueryDisplayConfig(
-                QDC_ONLY_ACTIVE_PATHS,
-                &mut path_count,
-                paths.as_mut_ptr(),
-                &mut mode_count,
-                modes.as_mut_ptr(),
-                core::ptr::null_mut(),
-            )
-        };
-        if status == ERROR_INSUFFICIENT_BUFFER {
-            return Err(WindowsDisplayError::TopologyChanged);
-        }
-        if status != 0 {
-            return Err(WindowsDisplayError::Inaccessible);
-        }
-        if path_count != allocated_paths || mode_count != allocated_modes {
-            return Err(WindowsDisplayError::TopologyChanged);
-        }
+        let (path_count, _mode_count) = query_bounded_counts(|path_count, mode_count| {
+            // SAFETY: the counts match the initialized arrays' capacities, and the
+            // topology ID is deliberately null per the API contract.
+            unsafe {
+                QueryDisplayConfig(
+                    QDC_ONLY_ACTIVE_PATHS,
+                    path_count,
+                    paths.as_mut_ptr(),
+                    mode_count,
+                    modes.as_mut_ptr(),
+                    core::ptr::null_mut(),
+                )
+            }
+        })?;
         if (path_count as usize) < monitors.len {
             return Err(WindowsDisplayError::CountMismatch);
         }
@@ -916,6 +919,45 @@ mod native {
     #[cfg(test)]
     mod abi_tests {
         use super::*;
+        #[test]
+        fn query_accepts_overestimated_buffer_sizes() {
+            assert_eq!(validate_query_counts(4, 8, 2, 4), Ok(()));
+            assert_eq!(validate_query_counts(2, 4, 2, 4), Ok(()));
+            assert_eq!(
+                validate_query_counts(2, 4, 3, 4),
+                Err(WindowsDisplayError::TopologyChanged)
+            );
+            assert_eq!(
+                validate_query_counts(2, 4, 2, 5),
+                Err(WindowsDisplayError::TopologyChanged)
+            );
+        }
+
+        #[test]
+        fn bounded_query_handles_estimate_races_and_true_exhaustion() {
+            // Even if a sizing estimate were 17 paths and two modes, the current
+            // 15-path, three-mode topology fits the full buffers.
+            let result = query_bounded_counts(|paths, modes| {
+                assert_eq!(
+                    (*paths, *modes),
+                    (MAX_WINDOWS_OUTPUTS as u32, MAX_MODES as u32)
+                );
+                *paths = 15;
+                *modes = 3;
+                0
+            });
+            assert_eq!(result, Ok((15, 3)));
+            assert_eq!(
+                query_bounded_counts(|paths, modes| {
+                    assert_eq!(
+                        (*paths, *modes),
+                        (MAX_WINDOWS_OUTPUTS as u32, MAX_MODES as u32)
+                    );
+                    ERROR_INSUFFICIENT_BUFFER
+                }),
+                Err(WindowsDisplayError::ResourceLimit)
+            );
+        }
 
         #[test]
         fn repr_c_layouts_match_windows_sdk_abi() {

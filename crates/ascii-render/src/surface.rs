@@ -100,8 +100,7 @@ impl<'a> RenderTarget<'a> {
         }
     }
 
-    /// Fit the glyph mask inside each cell without stretching the mask. Cell backgrounds
-    /// and the grid still cover the whole target.
+    /// Fits glyph masks uniformly inside each cell while keeping the grid and backgrounds full-size.
     #[must_use]
     pub fn with_preserved_glyph_aspect(mut self) -> Self {
         self.preserve_glyph_aspect = true;

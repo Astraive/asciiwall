@@ -1,6 +1,6 @@
 # AsciiWall
 
-> **Project status:** Early Rust implementation alongside repository infrastructure and product specifications.
+> **Project status:** A Rust workspace with engine crates under development. The research pack describes the proposed product; it is not evidence of a released desktop app, CLI, installer, published wallpaper package, or qualified native support.
 > The workspace contains a Windows-only one-shot image CLI and a separate persistent `asciiwall-desktop` GUI consuming the bounded scene runtime with native Pause/Resume/Stop controls. It does not observe global pointer input. The Windows host remains experimental; native transport/device completion is absent and native/manual acceptance is **NOT RUN**. No installer/distributable release exists; video, catalog, and profiling work remain outstanding. See [docs/development.md](docs/development.md) for boundaries and #23 gaps.
 
 AsciiWall is a planned open-source, local-first, offline-capable desktop wallpaper application and CLI powered by an original Rust ASCII conversion, procedural scene, and `wgpu`/`egui` rendering engine. It is designed around **capability-aware native desktop adapters** (targeting Windows first, followed by independently gated macOS and named Linux X11, layer-shell Wayland, KDE Plasma, and GNOME adapters) and **declarative `.asciiwall` packages** without accounts, telemetry, hosted servers, or executable package code.
@@ -30,18 +30,17 @@ Start with the specification orientation, then inspect the planning and architec
 
 ## Current Repository Contents
 
-Only actual tracked documentation, policies, templates, hooks, and validation/configuration scripts live in this repository today:
+The repository contains the Rust workspace alongside the specification and contribution tooling:
 
 | Path | Current Contents |
 | --- | --- |
 | `LICENSE` | MIT License (`Copyright (c) 2026 Astraive`) |
+| `Cargo.toml`, `crates/` | Rust workspace and engine crates |
 | `docs/` | 100 original specification documents, 11 planning entrypoints, GitHub setup guide, and backlog validation/publication guides |
 | `scripts/` | `check-repository.py`, `check-conventions.py`, `check-powershell.ps1`, `validate-backlog.py`, `publish-issues.ps1`, `configure-github.ps1` |
 | `.github/` | Issue forms (`ISSUE_TEMPLATE/`), PR templates, `CODEOWNERS`, `release.yml`, `dependabot.yml`, `project-management/` static registries, CI workflows |
 | `.githooks/` | Read-only `pre-commit` / `commit-msg` hooks and opt-in `install.ps1` ([.githooks/README.md](.githooks/README.md)) |
 | Root files | `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `GOVERNANCE.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, `VERSIONING.md`, `.editorconfig`, `.gitattributes`, `.gitignore` |
-
-> **No fake scaffolds:** Rust crates, `Cargo.toml`, desktop binaries, bundled fonts, and media fixtures are not yet created; planned module layouts in [docs/architecture/repository-structure.md](docs/architecture/repository-structure.md) are introduced only as real implementation milestones execute.
 
 ---
 
@@ -88,6 +87,7 @@ See [.githooks/README.md](.githooks/README.md) and [CONTRIBUTING.md](CONTRIBUTIN
 ## Policies & Governance
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — workflow, PR/commit rules (`type(scope): subject [TICKET-ID]`, no `Co-authored-by` trailers), and review checklist
+- [Ownership and community scope boundaries](CONTRIBUTING.md#ownership-and-community-scope-boundaries) — engine versus artwork repository routes, newcomer paths, and what the project does not promise (no accounts, services, analytics, marketplace, or hosting)
 - [SECURITY.md](SECURITY.md) — private vulnerability reporting via [GitHub Security Advisories](https://github.com/Astraive/asciiwall/security/advisories/new) and security boundaries
 - [SUPPORT.md](SUPPORT.md) — current pre-release boundaries and diagnostic expectations
 - [GOVERNANCE.md](GOVERNANCE.md) — `@NeerajCodz` single-maintainer bootstrap governance and review model

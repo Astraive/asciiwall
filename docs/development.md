@@ -20,7 +20,8 @@ These scripts inspect repository files (excluding Git metadata and build/cache d
 | Check | Exact command | Scope |
 |---|---|---|
 | Repository integrity & link check | `python scripts/check-repository.py` | Validates JSON syntax, balanced Markdown code fences, relative Markdown links and heading fragments inside the repo, and ensures no forbidden external backlog/ledger files were committed |
-| Commit / PR title conventions | `python scripts/check-conventions.py --message-file <path>` | Validates Conventional Commit subject format and rejects `Co-authored-by` trailers |
+| Requirement traceability audit | `python scripts/check-traceability.py` | Verifies R01-R36 each link an existing spec, defined work units, responsible issues and EC-001-120 failure ranges with an explicit planned/exercised evidence status; no orphan work unit or edge case; summary crosswalk agrees; documentation index lists every document |
+| Commit / PR title conventions | `python scripts/check-conventions.py --message-file <path>` | Validates Conventional Commit subject format `type(scope): subject [TICKET-ID]` and rejects `Co-authored-by` trailers case-insensitively |
 | PR title check | `python scripts/check-conventions.py --title "type(scope): subject [TICKET-ID]"` | Mutually exclusive alternative to `--message-file` for checking a proposed pull-request title |
 | PowerShell validation | `pwsh -NoProfile -File scripts/check-powershell.ps1` | Parses repository `.ps1` files with PowerShell's AST parser without executing them |
 

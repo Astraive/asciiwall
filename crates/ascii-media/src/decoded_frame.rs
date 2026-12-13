@@ -1,6 +1,6 @@
 use crate::resources::MemoryPermit;
 use ascii_core::{
-    AlphaMode, Budget, CancellationToken, ColorDescription, Error, PixelChannels, PixelFormat,
+    Budget, CancellationToken, ColorDescription, Error, PixelChannels, PixelFormat,
     RasterFrameView, RasterOrientation, validate_raster_frame,
 };
 
@@ -25,6 +25,13 @@ pub struct DecodedFrame {
     format: PixelFormat,
     color: ColorDescription,
     pixels: Vec<u8>,
+    #[cfg(all(
+        feature = "video-ffmpeg",
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    ))]
+    video_metadata: Option<crate::video::VideoFrameMetadata>,
     // Declared after pixels so the allocation is freed before its charge is released.
     _memory_permit: MemoryPermit,
 }
@@ -33,7 +40,7 @@ pub(crate) struct DecodedFrameData {
     pub(crate) height: u32,
     pub(crate) row_stride: usize,
     pub(crate) channels: PixelChannels,
-    pub(crate) alpha: AlphaMode,
+    pub(crate) color: ColorDescription,
     pub(crate) pixels: Vec<u8>,
     pub(crate) memory_permit: MemoryPermit,
 }
@@ -49,7 +56,7 @@ impl DecodedFrame {
             height,
             row_stride,
             channels,
-            alpha,
+            color,
             pixels,
             memory_permit,
         } = data;
@@ -64,8 +71,15 @@ impl DecodedFrame {
             height,
             row_stride,
             format: PixelFormat::new(channels, 8),
-            color: ColorDescription::srgb(alpha),
+            color,
             pixels,
+            #[cfg(all(
+                feature = "video-ffmpeg",
+                target_arch = "x86_64",
+                target_os = "windows",
+                target_env = "msvc"
+            ))]
+            video_metadata: None,
             _memory_permit: memory_permit,
         };
         validate_raster_frame(
@@ -82,6 +96,32 @@ impl DecodedFrame {
             cancel,
         )?;
         Ok(frame)
+    }
+
+    #[cfg(all(
+        feature = "video-ffmpeg",
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    ))]
+    pub(crate) fn with_video_metadata(
+        mut self,
+        metadata: crate::video::VideoFrameMetadata,
+    ) -> Self {
+        self.video_metadata = Some(metadata);
+        self
+    }
+
+    /// Returns presentation timing and original source metadata for a video frame.
+    #[cfg(all(
+        feature = "video-ffmpeg",
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    ))]
+    #[must_use]
+    pub const fn video_metadata(&self) -> Option<crate::video::VideoFrameMetadata> {
+        self.video_metadata
     }
 
     #[must_use]
@@ -135,6 +175,7 @@ impl DecodedFrame {
 mod tests {
     use super::*;
     use crate::resources::DecodeResources;
+    use ascii_core::AlphaMode;
 
     #[test]
     fn padded_backing_is_charged_including_final_row_padding() {
@@ -148,7 +189,7 @@ mod tests {
                 height: 2,
                 row_stride: 8,
                 channels: PixelChannels::Rgb,
-                alpha: AlphaMode::Opaque,
+                color: ColorDescription::srgb(AlphaMode::Opaque),
                 pixels,
                 memory_permit: permit,
             },

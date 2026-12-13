@@ -31,9 +31,16 @@ jobs:
           python-version: '3.12'
       - name: Check Markdown, JSON, local links, fences, and repository file policy
         run: python scripts/check-repository.py
+      - name: Audit requirement traceability
+        run: python scripts/check-traceability.py
       - name: Parse workflow and issue-form YAML
         run: |
           ruby -ryaml -e 'Dir.glob(".github/**/*.{yml,yaml}").sort.each { |f| YAML.safe_load(File.read(f, encoding: "UTF-8")); puts "YAML OK: #{f}" }'
+      - name: Enforce workflow trust separation and exercise release-input verification
+        run: |
+          python scripts/check-workflows.py
+          python scripts/test_check_workflows.py
+          python scripts/test_release_manifest.py
       - name: Parse all repository PowerShell scripts without executing them
         shell: pwsh
         run: ./scripts/check-powershell.ps1
@@ -87,6 +94,10 @@ jobs:
         run: cargo check --locked --package ascii-core --no-default-features
       - name: Run core-only tests
         run: cargo test --locked --package ascii-core --no-default-features
+      - name: Run settings package tests
+        run: cargo test --locked --package ascii-config
+      - name: Run package contract tests
+        run: cargo test --locked --package ascii-package
       - name: Run ascii-convert tests
         run: cargo test --locked --package ascii-convert
       - name: Run portable ascii-media image tests
