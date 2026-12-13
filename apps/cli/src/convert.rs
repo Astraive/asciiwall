@@ -3,9 +3,10 @@
 use std::num::NonZeroU32;
 
 use ascii_convert::{
-    ColorFitError, ColorFitStrategy, ConversionSettings, DensityConversion, DensityConversionError,
-    GlyphTable, GridSizing, LinearRgb, NormalizedRasterResources, Palette, PaletteDefinition,
-    PaletteDistanceSpace, PaletteError, convert_density_detailed, convert_structural,
+    AdjustmentSettings, ColorFitError, ColorFitStrategy, ContourOptions, ConversionSettings,
+    DensityConversion, DensityConversionError, GlyphTable, GridSizing, LinearRgb,
+    NormalizedRasterResources, Palette, PaletteDefinition, PaletteDistanceSpace, PaletteError,
+    convert_contour, convert_density_detailed, convert_structural,
 };
 use ascii_core::{
     AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, GlyphTableId, MalformedReason,
@@ -126,4 +127,76 @@ pub fn monochrome_density_with_colors(
         colors.1,
     )?;
     convert_density_detailed(input, glyphs, &settings, budget, resources)
+}
+
+/// Matcher selected by the CLI; every mode runs in the shared engine.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EngineMatcher {
+    /// Coverage-density matching.
+    Density,
+    /// Bounded structural shortlist plus reconstruction reranking.
+    Structural,
+    /// Explicit contour mode with configured texture suppression (fixed colors only).
+    Contour(ContourOptions),
+}
+
+/// Converts a decoded raster with any matcher plus validated artistic adjustments.
+///
+/// `colors` selects fixed monochrome colors; `None` requests the engine's original-color fit
+/// (rejected for contour, which never fits palette colors). Identity adjustments are a no-op.
+#[allow(clippy::too_many_arguments)]
+pub fn engine_frame(
+    input: RasterFrameView<'_>,
+    glyphs: &GlyphTable,
+    columns: NonZeroU32,
+    matcher: EngineMatcher,
+    colors: Option<(LinearRgb, LinearRgb)>,
+    adjustments: AdjustmentSettings,
+    budget: &Budget,
+    resources: &NormalizedRasterResources,
+    cancellation: &CancellationToken,
+) -> Result<AsciiFrame, DensityConversionError> {
+    let metadata = FrameMetadata::new(GlyphTableId::new(*glyphs.fingerprint()), 0, 0, 0, 0);
+    let palette = if colors.is_none() {
+        if matches!(matcher, EngineMatcher::Contour(_)) {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
+        }
+        Some(
+            Palette::new(
+                PaletteDefinition::Original,
+                PaletteDistanceSpace::LinearRgb,
+                budget,
+                cancellation,
+            )
+            .map_err(|error| DensityConversionError::from(ColorFitError::from(error)))?,
+        )
+    } else {
+        None
+    };
+    let (foreground, background) = colors.unwrap_or((LinearRgb::WHITE, LinearRgb::BLACK));
+    let settings = ConversionSettings::new(
+        GridSizing::columns(columns.get()),
+        metadata,
+        cancellation,
+        foreground,
+        background,
+    )?
+    .with_adjustments(adjustments)
+    .map_err(|_| Error::Malformed(MalformedReason::InvalidConfiguration))?;
+    let settings = match palette.as_ref() {
+        Some(palette) => settings.with_color_fit(palette, ColorFitStrategy::TwoColorLeastSquares),
+        None => settings,
+    };
+    match matcher {
+        EngineMatcher::Density => {
+            convert_density_detailed(input, glyphs, &settings, budget, resources)
+                .map(DensityConversion::into_frame)
+        }
+        EngineMatcher::Structural => {
+            Ok(convert_structural(input, glyphs, &settings, None, budget)?)
+        }
+        EngineMatcher::Contour(options) => {
+            Ok(convert_contour(input, glyphs, &settings, options, budget)?.into_frame())
+        }
+    }
 }

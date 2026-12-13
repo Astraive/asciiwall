@@ -165,6 +165,10 @@ jobs:
           retention-days: 30
       - name: Inspect core dependency boundary
         run: cargo tree --locked --package ascii-core --edges all
+      - name: Exercise feature-subset matrix rules
+        run: python scripts/test_feature_subsets.py
+      - name: Audit named feature-subset dependency boundaries
+        run: python scripts/feature-subsets.py audit
 
   windows-host-probe:
     name: Windows host hierarchy probe

@@ -11,9 +11,11 @@ name = "asciiwall"
 path = "src/main.rs"
 
 [dependencies]
+ascii-config = { path = "../../crates/ascii-config" }
 ascii-core = { path = "../../crates/ascii-core" }
 ascii-convert = { path = "../../crates/ascii-convert" }
 ascii-media = { path = "../../crates/ascii-media" }
+ascii-ipc = { path = "../../crates/ascii-ipc" }
 ascii-render = { path = "../../crates/ascii-render" }
 ascii-package = { path = "../../crates/ascii-package" }
 ascii-runtime = { path = "../../crates/ascii-runtime", features = ["catalog"] }
@@ -33,7 +35,6 @@ name = "cli_security"
 path = "../../tests/quality/cli_security.rs"
 
 [dev-dependencies]
-ascii-ipc = { path = "../../crates/ascii-ipc" }
 tempfile = "=3.23.0"
 png = "=0.18.0"
 

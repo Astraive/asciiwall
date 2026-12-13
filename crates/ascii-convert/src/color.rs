@@ -448,6 +448,54 @@ impl PartialEq for NormalizedRaster {
 }
 
 impl NormalizedRaster {
+    /// Builds an opaque normalized raster from linear-light samples produced inside a budgeted
+    /// conversion stage (for example an adjusted fitted raster). The caller has already checked
+    /// the per-operation byte budget; this reserves the shared retained-output bytes first.
+    pub(crate) fn from_opaque_linear(
+        width: u32,
+        height: u32,
+        resources: &NormalizedRasterResources,
+        cancellation: &CancellationToken,
+        mut sample: impl FnMut(usize) -> Result<LinearRgb, Error>,
+    ) -> Result<Self, Error> {
+        let count = usize::try_from(u64::from(width) * u64::from(height))
+            .map_err(|_| Error::SizeOverflow)?;
+        if width == 0 || height == 0 {
+            return Err(Error::Malformed(MalformedReason::EmptyDimensions));
+        }
+        let bytes = count
+            .checked_mul(size_of::<LinearPremultipliedRgba>())
+            .and_then(|bytes| u64::try_from(bytes).ok())
+            .ok_or(Error::SizeOverflow)?;
+        let reservation = resources.try_reserve(bytes)?;
+        if cancellation.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(count)
+            .map_err(|_| Error::AllocationFailed)?;
+        for index in 0..count {
+            if index % NORMALIZATION_CANCELLATION_INTERVAL == 0 && cancellation.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let sample = sample(index)?;
+            pixels.push(LinearPremultipliedRgba {
+                red: sample.red,
+                green: sample.green,
+                blue: sample.blue,
+                alpha: Alpha(1.0),
+            });
+        }
+        Ok(Self {
+            width,
+            height,
+            pixels,
+            warning: None,
+            _reservation: reservation,
+        })
+    }
+
     /// Returns the raster width in pixels.
     #[must_use]
     pub const fn width(&self) -> u32 {

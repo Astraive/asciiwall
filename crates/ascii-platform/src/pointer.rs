@@ -478,6 +478,119 @@ impl PointerInteraction {
     }
 }
 
+/// Position evidence carried by a raw host pointer sample.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HostPointerPosition {
+    /// Absolute signed desktop logical coordinates (for example a sampled cursor position).
+    Absolute { x: f64, y: f64 },
+    /// Relative device motion only (for example raw mouse deltas). It never implies a global
+    /// cursor position and is not converted into one.
+    RelativeOnly { dx: i32, dy: i32 },
+    /// No position was observed.
+    Unknown,
+}
+
+/// Raw host pointer event kinds before normalization.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostPointerKind {
+    Moved,
+    ButtonPressed,
+    ButtonReleased,
+    EnteredOutput,
+    LeftOutput,
+    FeedUnavailable,
+}
+
+/// One host pointer sample stamped with the topology generation it was captured under.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HostPointerEvent {
+    pub kind: HostPointerKind,
+    pub observed_at_ms: u64,
+    /// Topology generation the adapter used when it captured the sample.
+    pub generation: Generation,
+    /// Output the adapter attributed the sample to, when known.
+    pub output: Option<MonitorId>,
+    pub position: HostPointerPosition,
+    pub button: Option<PointerButton>,
+    pub confidence: Confidence,
+    pub source: PointerInputSource,
+}
+
+/// Normalizes one host event through one output transform.
+///
+/// Returns `None` (never a guessed location) when the event's generation differs from the
+/// transform's, the event names another output, a motion/enter event has no absolute position
+/// (relative raw motion is not a global cursor position) or maps outside the output's content,
+/// or a button event lacks its button. Button and leave events with unknown or unmappable
+/// positions keep `position: None` instead of inventing a scene location.
+#[must_use]
+pub fn normalize_pointer(
+    event: HostPointerEvent,
+    transform: &ascii_core::coordinates::OutputTransform,
+) -> Option<PointerEvent> {
+    let generation = transform.generation();
+    if event.generation != generation {
+        return None;
+    }
+    let output = transform.monitor_id();
+    if event.output.is_some_and(|reported| reported != output) {
+        return None;
+    }
+    let mapped = match event.position {
+        HostPointerPosition::Absolute { x, y } => DesktopLogicalPoint::new(x, y)
+            .ok()
+            .and_then(|point| transform.desktop_to_scene(generation, point).ok())
+            .map(|scene| PointerLocation::new(q16(scene.x()), q16(scene.y()))),
+        HostPointerPosition::RelativeOnly { .. } | HostPointerPosition::Unknown => None,
+    };
+    let kind = match event.kind {
+        HostPointerKind::Moved => {
+            mapped?;
+            PointerEventKind::PointerMoved
+        }
+        HostPointerKind::EnteredOutput => {
+            mapped?;
+            PointerEventKind::PointerEnteredOutput
+        }
+        HostPointerKind::ButtonPressed => {
+            event.button?;
+            PointerEventKind::ButtonPressed
+        }
+        HostPointerKind::ButtonReleased => {
+            event.button?;
+            PointerEventKind::ButtonReleased
+        }
+        HostPointerKind::LeftOutput => PointerEventKind::PointerLeftOutput,
+        HostPointerKind::FeedUnavailable => {
+            return Some(PointerEvent {
+                kind: PointerEventKind::FeedUnavailable,
+                observed_at_ms: event.observed_at_ms,
+                output: None,
+                position: None,
+                button: None,
+                confidence: Confidence::Unknown,
+                source: event.source,
+            });
+        }
+    };
+    Some(PointerEvent {
+        kind,
+        observed_at_ms: event.observed_at_ms,
+        output: Some(output),
+        position: if kind == PointerEventKind::PointerLeftOutput {
+            None
+        } else {
+            mapped
+        },
+        button: match kind {
+            PointerEventKind::ButtonPressed | PointerEventKind::ButtonReleased => event.button,
+            _ => None,
+        },
+        confidence: event.confidence,
+        source: event.source,
+    })
+}
+
 fn is_teleport(previous: PointerLocation, next: PointerLocation) -> bool {
     let dx = u64::from(previous.x_q16.abs_diff(next.x_q16));
     let dy = u64::from(previous.y_q16.abs_diff(next.y_q16));

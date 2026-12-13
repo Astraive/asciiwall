@@ -6,19 +6,21 @@ mod color_fit;
 mod contour;
 mod density;
 mod dither;
+mod fitted;
 mod font;
 mod font_portability;
 mod font_preflight;
 mod glyphs;
 mod palette;
+mod pipeline;
 
 mod sampling;
 mod structural;
 mod temporal;
 
 pub use adjustments::{
-    AdjustmentError, AdjustmentSettings, ArtisticAdjustments, EdgeSettings,
-    adjustment_invalidation, apply_adjustments,
+    ADJUSTMENT_ALGORITHM_VERSION, AdjustmentError, AdjustmentIdentity, AdjustmentSettings,
+    ArtisticAdjustments, EdgeSettings, adjustment_invalidation, apply_adjustments,
 };
 pub use color::{
     Alpha, ColorNormalizationError, ColorNormalizationWarning, EncodedOutputColor, EncodedSrgb,
@@ -41,8 +43,9 @@ pub use dither::{
 };
 pub use font::{
     GlyphConfig, GlyphPreview, GlyphPreviewStatus, GlyphRecord, GlyphRepertoire,
-    GlyphRepertoirePreset, GlyphTable, build_glyph_preview, build_glyph_table,
-    is_supported_single_cell_scalar, measure_cell_width,
+    GlyphRepertoirePreset, GlyphTable, MAX_INSPECTED_ENTRIES, RepertoireEntryReport,
+    build_glyph_preview, build_glyph_table, inspect_repertoire, is_supported_single_cell_scalar,
+    measure_cell_width,
 };
 pub use font_portability::{
     ExportAlternative, ExportIssue, ExportIssueKind, FontChangeMode, FontChangePlan,
@@ -59,9 +62,14 @@ pub use palette::{
     MAX_PALETTE_RESOLUTION_WORK_UNITS, PALETTE_ALGORITHM_VERSION, Palette, PaletteColor,
     PaletteColorPair, PaletteDefinition, PaletteDistanceSpace, PaletteError, PaletteKind,
 };
+pub use pipeline::{
+    ConversionPipeline, DecodedRaster, MatcherMode, PIPELINE_CACHE_VERSION, PipelineError,
+    PipelineOutput, PipelineRequest, PipelineStats, PostRenderTint, SourceKey, StageReport,
+};
 pub use sampling::{
-    CropRect, FitMode, FitTransform, PatchDescriptors, PatchDimensions, QualityPatches,
-    SamplingFilter, SamplingIdentity, SamplingOptions, SamplingPreflight, SamplingRect,
+    CropRect, FitMode, FitTransform, GridMapping, PatchDescriptors, PatchDimensions, PointerTarget,
+    QualityPatches, SamplingFilter, SamplingIdentity, SamplingOptions, SamplingPreflight,
+    SamplingRect,
 };
 pub use structural::{
     MAX_STRUCTURAL_CANDIDATES, ReconstructionWeights, ShortlistOptions, StructuralCandidate,
@@ -71,5 +79,5 @@ pub use structural::{
 pub use temporal::{
     MAX_TEMPORAL_CELLS, MAX_TEMPORAL_HISTORY_GAP_NS, MAX_TEMPORAL_WORK_UNITS,
     TEMPORAL_HYSTERESIS_RAMP_NS, TemporalCandidate, TemporalFrameContext, TemporalOptions,
-    TemporalReset, TemporalScratch,
+    TemporalReset, TemporalScratch, TemporalStructuralConverter, TemporalStructuralFrame,
 };

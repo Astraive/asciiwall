@@ -3,8 +3,12 @@
 mod arguments;
 mod bake;
 mod benchmark;
+mod cache;
+mod config;
 pub mod convert;
 mod diagnostic;
+mod diagnostic_report;
+mod doctor;
 pub mod font;
 pub mod library;
 pub mod output;
@@ -12,6 +16,8 @@ pub mod package;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod posix_output;
 mod preview;
+mod repertoire;
+mod settings;
 #[cfg(windows)]
 mod windows_path;
 
@@ -22,13 +28,14 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::{Parser, error::ErrorKind};
+use clap::{CommandFactory, FromArgMatches, error::ErrorKind, parser::ValueSource};
 
 use arguments::{
-    AnsiPalette, CatalogCommand, Cli, Color, Command, Format, LibraryCommand, Matcher,
-    PackageCommand,
+    AnsiPalette, CacheCommand, CatalogCommand, Cli, Color, Command, ConfigCommand, FontCommand,
+    Format, LibraryCommand, Matcher, PackageCommand,
 };
 use diagnostic::{CliError, print_error, print_help};
+use settings::{ExplicitConvertFlags, SavedSettings};
 
 use ascii_convert::{
     ColorFitError, ColorNormalizationError, DensityConversionError, GlyphConfig, GlyphTable,
@@ -52,12 +59,12 @@ const DECODE_MAX_FRAME_BYTES: u64 = 32_000_000;
 
 fn conversion_budget(color: Color, matcher: Matcher, format: Format) -> Budget {
     let max_raster_bytes = match matcher {
-        Matcher::Structural => STRUCTURAL_MAX_RASTER_BYTES,
+        Matcher::Structural | Matcher::Contour => STRUCTURAL_MAX_RASTER_BYTES,
         Matcher::Density if color == Color::Source => SOURCE_COLOR_MAX_RASTER_BYTES,
         Matcher::Density => 64_000_000,
     };
     let max_work_units = match matcher {
-        Matcher::Structural => STRUCTURAL_MAX_WORK_UNITS,
+        Matcher::Structural | Matcher::Contour => STRUCTURAL_MAX_WORK_UNITS,
         Matcher::Density => match (color, format) {
             (Color::Source, _) => SOURCE_COLOR_MAX_WORK_UNITS,
             (Color::Mono, Format::Png) => 160_000_000,
@@ -94,8 +101,14 @@ fn run_with_cancellation_to(
         .take_while(|arg| arg.as_os_str() != OsStr::new("--"))
         .any(|arg| arg.as_os_str() == OsStr::new("--json"));
     let command = parse_error_command(&args);
-    let cli = match Cli::try_parse_from(args) {
-        Ok(cli) => cli,
+    let parsed = Cli::command()
+        .try_get_matches_from(args)
+        .and_then(|matches| {
+            let explicit = explicit_convert_flags(&matches);
+            Cli::from_arg_matches(&matches).map(|cli| (cli, explicit))
+        });
+    let (cli, explicit) = match parsed {
+        Ok(parsed) => parsed,
         Err(error)
             if matches!(
                 error.kind(),
@@ -117,13 +130,32 @@ fn run_with_cancellation_to(
 
     let json = cli.json;
     let command_name = cli.command.name();
-    if matches!(cli.command, Command::Package(_) | Command::Library(_)) {
+    if matches!(
+        cli.command,
+        Command::Package(_)
+            | Command::Library(_)
+            | Command::Doctor(_)
+            | Command::Config(_)
+            | Command::Cache(_)
+    ) {
         return run_service(cli, cancellation, stdout);
     }
-    let result = execute(cli, cancellation, stdout);
+    let result = execute(cli, explicit, cancellation, stdout);
     finish_execution(result, |error| {
         report_error(error, json, command_name, stdout)
     })
+}
+
+/// Records which `convert` options were typed so saved settings never override them.
+fn explicit_convert_flags(matches: &clap::ArgMatches) -> ExplicitConvertFlags {
+    let Some(("convert", convert)) = matches.subcommand() else {
+        return ExplicitConvertFlags::default();
+    };
+    let typed = |name: &str| convert.value_source(name) == Some(ValueSource::CommandLine);
+    ExplicitConvertFlags {
+        matcher: typed("matcher"),
+        color: typed("color"),
+    }
 }
 
 fn parse_error_command(args: &[OsString]) -> &'static str {
@@ -155,7 +187,7 @@ fn parse_error_command(args: &[OsString]) -> &'static str {
         {
             continue;
         }
-        for name in ["convert", "preview", "bake", "benchmark"] {
+        for name in ["convert", "preview", "bake", "benchmark", "font"] {
             if argument == OsStr::new(name) {
                 return name;
             }
@@ -168,6 +200,15 @@ fn parse_error_command(args: &[OsString]) -> &'static str {
         }
         if argument == OsStr::new("library") {
             return "library";
+        }
+        if argument == OsStr::new("doctor") {
+            return "doctor";
+        }
+        if argument == OsStr::new("config") {
+            return "config";
+        }
+        if argument == OsStr::new("cache") {
+            return "cache";
         }
         // The root parser has no positional arguments besides its subcommand. A terminator,
         // unknown option, or non-command token therefore leaves the command unparsed.
@@ -223,7 +264,7 @@ fn reject_unsupported_globals(
     }
     if config.is_some() {
         return Err(CliError::capability(
-            "configuration loading requires the shared settings registry",
+            "--config is only supported by convert; this command does not read settings",
         ));
     }
     Ok(())
@@ -336,7 +377,8 @@ fn service_error_command(command: &Command) -> &'static str {
         | Command::Refresh(_)
         | Command::Preview(_)
         | Command::Bake(_)
-        | Command::Benchmark(_) => command.name(),
+        | Command::Benchmark(_)
+        | Command::Font(_) => command.name(),
         Command::Package(PackageCommand::Inspect { .. }) => "package.inspect",
         Command::Package(PackageCommand::Validate { .. }) => "package.validate",
         Command::Package(PackageCommand::Pack { .. }) => "package.pack",
@@ -349,6 +391,13 @@ fn service_error_command(command: &Command) -> &'static str {
         }
         Command::Library(LibraryCommand::Download { .. }) => "library.download",
         Command::Library(LibraryCommand::Remove { .. }) => "library.remove",
+        Command::Doctor(_) => "doctor",
+        Command::Config(ConfigCommand::Get { .. }) => "config.get",
+        Command::Config(ConfigCommand::Set { .. }) => "config.set",
+        Command::Config(ConfigCommand::Reset { .. }) => "config.reset",
+        Command::Config(ConfigCommand::Explain { .. }) => "config.explain",
+        Command::Config(ConfigCommand::Apply { .. }) => "config.apply",
+        Command::Cache(CacheCommand::Clear) => "cache.clear",
     }
 }
 
@@ -398,6 +447,7 @@ fn dispatch_service(
     let Cli {
         offline,
         data_root,
+        config,
         command,
         ..
     } = cli;
@@ -407,7 +457,11 @@ fn dispatch_service(
         | Command::Refresh(_)
         | Command::Preview(_)
         | Command::Bake(_)
-        | Command::Benchmark(_) => Err(CliError::usage("unsupported command")),
+        | Command::Benchmark(_)
+        | Command::Font(_) => Err(CliError::usage("unsupported command")),
+        Command::Doctor(request) => doctor::run(&request, roots().ok().as_ref(), cancellation),
+        Command::Config(command) => config::run(&command, &roots()?, config.as_deref()),
+        Command::Cache(CacheCommand::Clear) => cache::clear(&roots()?),
         Command::Package(PackageCommand::Inspect { archive }) => {
             package::inspect(&archive, cancellation)
         }
@@ -483,6 +537,7 @@ fn dispatch_service(
 
 fn execute(
     cli: Cli,
+    explicit: ExplicitConvertFlags,
     cancellation: &Arc<CancellationToken>,
     stdout: &mut impl Write,
 ) -> Result<(), ExecutionError> {
@@ -495,7 +550,7 @@ fn execute(
         command,
         ..
     } = cli;
-    let request = match command {
+    let mut request = match command {
         Command::Convert(request) => request,
         Command::Refresh(_) => return Err(refresh_unavailable().into()),
         Command::Preview(request) => {
@@ -506,8 +561,22 @@ fn execute(
             return bake::run(&request, json, offline, config.as_deref(), cancellation)
                 .map_err(Into::into);
         }
-        Command::Package(_) | Command::Library(_) => {
+        Command::Package(_)
+        | Command::Library(_)
+        | Command::Doctor(_)
+        | Command::Config(_)
+        | Command::Cache(_) => {
             return Err(CliError::usage("unsupported command").into());
+        }
+        Command::Font(FontCommand::Inspect(request)) => {
+            return repertoire::run(
+                &request,
+                json,
+                offline,
+                config.as_deref(),
+                cancellation,
+                stdout,
+            );
         }
         Command::Benchmark(request) => {
             return benchmark::run(
@@ -523,8 +592,34 @@ fn execute(
             );
         }
     };
+    // A saved network preference of "disabled" applies the same Windows path verification as
+    // `--offline`; the flag always wins over a saved "enabled". Reading the settings file is the
+    // one access that necessarily precedes knowing the preference. Without `--offline` it uses
+    // ordinary path semantics, and an offline verdict then re-verifies the config path too.
+    let mut saved: Option<SavedSettings> = None;
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut offline = offline;
+    if let Some(path) = config.as_deref()
+        && !offline
+    {
+        let loaded = settings::read_path(path, cancellation)?;
+        #[cfg(windows)]
+        if loaded.saved_offline() {
+            offline = true;
+        }
+        saved = Some(loaded);
+    }
     #[cfg(windows)]
     let mut offline_io = prepare_offline_io(offline, config.as_deref(), &request)?;
+    #[cfg(windows)]
+    if saved.is_none() && config.is_some() {
+        let input = offline_io
+            .as_mut()
+            .and_then(|prepared| prepared.config.take())
+            .ok_or_else(offline_path_error)?;
+        let file = input.into_file().map_err(settings::config_open_error)?;
+        saved = Some(settings::read_file(file, cancellation)?);
+    }
     #[cfg(not(windows))]
     if offline {
         // Path lookup itself can activate a remote mount. Without a portable pre-open locality
@@ -533,6 +628,9 @@ fn execute(
             "offline mode cannot guarantee that filesystem path resolution stays local on this platform",
         )
         .into());
+    }
+    if let Some(saved) = &saved {
+        saved.apply_to_convert(&mut request, explicit)?;
     }
     #[cfg(windows)]
     let (format, repertoire) = if let Some(output) = offline_io
@@ -551,12 +649,6 @@ fn execute(
         windows_path::test_hook(windows_path::TestHookPoint::Validated);
     }
 
-    if config.is_some() {
-        return Err(CliError::capability(
-            "configuration loading requires the shared settings registry",
-        )
-        .into());
-    }
     if cancellation.is_cancelled() {
         return Err(CliError::cancelled("conversion was cancelled").into());
     }
@@ -626,52 +718,37 @@ fn execute(
 
     progress(
         verbose,
-        if request.matcher == Matcher::Structural {
-            "matching image structure"
-        } else {
-            "matching image density"
+        match request.matcher {
+            Matcher::Structural => "matching image structure",
+            Matcher::Contour => "matching image contours",
+            Matcher::Density => "matching image density",
         },
     );
     let columns = std::num::NonZeroU32::new(request.columns)
         .ok_or_else(|| CliError::validation("columns must be positive"))?;
-    let converted = match request.matcher {
-        Matcher::Density => match request.color {
-            Color::Source => convert::source_color_density(
-                decoded.view(),
-                &glyphs,
-                columns,
-                &budget,
-                &normalized_raster_resources,
-                cancellation,
-            ),
-            Color::Mono => convert::monochrome_density_with_colors(
-                decoded.view(),
-                &glyphs,
-                columns,
-                request.density_colors()?,
-                &budget,
-                &normalized_raster_resources,
-                cancellation,
-            ),
-        }
-        .map_err(density_error)?
-        .into_frame(),
-        Matcher::Structural => {
-            let colors = match request.color {
-                Color::Mono => Some(request.density_colors()?),
-                Color::Source => None,
-            };
-            convert::structural_density(
-                decoded.view(),
-                &glyphs,
-                columns,
-                colors,
-                &budget,
-                cancellation,
-            )
-            .map_err(core_error)?
+    let colors = match request.color {
+        Color::Mono => Some(request.density_colors()?),
+        Color::Source => None,
+    };
+    let matcher = match request.matcher {
+        Matcher::Density => convert::EngineMatcher::Density,
+        Matcher::Structural => convert::EngineMatcher::Structural,
+        Matcher::Contour => {
+            convert::EngineMatcher::Contour(request.contour_options(glyphs.glyphs().len())?)
         }
     };
+    let converted = convert::engine_frame(
+        decoded.view(),
+        &glyphs,
+        columns,
+        matcher,
+        colors,
+        request.adjustments()?,
+        &budget,
+        &normalized_raster_resources,
+        cancellation,
+    )
+    .map_err(density_error)?;
     if format == Format::Png {
         progress(verbose, "rendering PNG output");
         let mut renderer = create_png_renderer(Arc::new(glyphs), budget, cancellation)?;
@@ -952,6 +1029,9 @@ fn image_open_error(error: FontLoadError) -> CliError {
         FontLoadError::Io(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             CliError::permission("cannot access image input")
         }
+        FontLoadError::Io(error) if error.kind() == io::ErrorKind::NotFound => CliError::io(
+            "image input was not found; AsciiWall does not search the filesystem. Locate it yourself and rerun with the file's current path",
+        ),
         FontLoadError::Io(_) => CliError::io("cannot read image input"),
         FontLoadError::NotRegularFile => CliError::validation("image input must be a regular file"),
         FontLoadError::TooLarge { .. } => {
@@ -1212,6 +1292,13 @@ mod tests {
             font: Some(local_font.clone()),
             columns: 80,
             matcher: Matcher::Density,
+            contour_contrast: 0.12,
+            contour_edge: 0.10,
+            exposure: 0.0,
+            contrast: 1.0,
+            gamma: 1.0,
+            saturation: 1.0,
+            sharpen: 0.0,
             charset: " .".to_owned(),
             color: Color::Mono,
             foreground: None,

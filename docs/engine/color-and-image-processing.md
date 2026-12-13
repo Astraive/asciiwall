@@ -38,14 +38,29 @@ allocates only the output frame; cancellation is polled at bounded sample interv
 is not physical sRGB transfer decoding. Edge halo remains possible; the deterministic edge fixtures
 quantify the response against a no-enhancement baseline on synthetic transitions.
 
-This standalone operation requires callers to supply fitted samples. The current density-conversion
-entrypoints do not invoke it, so they do not yet provide an adjusted fit-to-glyph pipeline.
+Conversion settings carry adjustments through `ConversionSettings::with_adjustments` (validated
+up front; identity settings are stored as "none" and stay bit-exact with the unadjusted path). When
+adjustments are present, density, structural, color-fit and contour conversion run this order:
+normalize once -> fit/crop and area-resample onto a cell-aligned lattice (the least common multiple
+of the matcher's patch dimensions and, for color/structural/contour, the glyph cell, capped at 256
+per axis) -> adjust only the content portion of each lattice sample (letterbox background coverage
+is unmixed before and remixed after, so contain letterboxes stay the configured background) ->
+match glyphs on the adjusted lattice. Matching therefore consumes adjusted samples, and gamma is
+applied after area averaging (a half-covered sample becomes `0.5^(1/gamma)`, not the average of
+adjusted pixels). The conversion result reports `AdjustmentIdentity` (algorithm version plus
+canonical settings) beside the sampling identity.
 
-There is no application cache/decode owner or tint/render boundary in this workspace API.
-Consequently this module can specify that adjustment changes occur after reusable normalized
-source/fitting, but cannot wire cached-source reuse or prove that post-render tint bypasses both
-decode and glyph conversion. Those integration acceptance checks remain open until an owning cache
-and renderer API exists; no cache façade is fabricated here.
+`ConversionPipeline` is the owning cache and invalidation boundary. It keys stages by source key ->
+normalized raster; source + `SamplingIdentity` + lattice + background -> fitted lattice; fitted key +
+`AdjustmentIdentity` -> adjusted lattice; and a SHA-256 match key over source, sampling,
+adjustment and matcher identity -> matched cells. Post-render tint (`PostRenderTint`) is applied to
+output colors and never cached or hashed into earlier keys, so a tint-only change performs no decode,
+fit, adjustment or matching. An adjustment change reuses the normalized and fitted stages and
+re-runs only adjustment and matching; a crop/grid/sampling change refits from the retained
+normalized source; a source change decodes again. Every stage reserves bytes against one retained
+ceiling, failed or cancelled stages publish nothing, and `StageReport`/`PipelineStats` record which
+stages ran. Evidence: `cargo test -p ascii-convert --test artistic_adjustments --test
+conversion_pipeline` (11 and 7 tests).
 
 The IMG-001 `ascii-media` decoder applies display orientation once and returns top-down pixels, as described below. `ascii-convert` accepts these top-down raster inputs and never transforms orientation. The decoder rejects unsupported color metadata rather than converting profiles; `ascii-convert` then performs the linear-light normalization described above. A normalized raster is owned linear-premultiplied RGBA, and raster size, stride, input extent, output allocation size, work, and cancellation are checked before and during normalization.
 
@@ -380,6 +395,25 @@ The build configuration specifies Rust `1.100.0` in `rust-toolchain.toml`; `asci
 `zune-jpeg` 0.5.5 with `std`. `Cargo.lock` and `fuzz/Cargo.lock` record the corresponding dependency
 graphs; the fuzz workspace pins `libfuzzer-sys` 0.4.10. These are repository configuration facts,
 not a claim about the toolchain or features used in any unrecorded execution.
+
+The corpus also retains hostile, allocation-heavy and malformed seeds: 2^31-1 PNG dimensions, a
+~3 KiB deflate stream that expands to 1 MiB, a PNG cut inside IDAT, a JPEG SOF of 65535 x 65535,
+a GIF with a 65535 x 65535 logical screen, 300 tiny GIF frames, an APNG declaring 16,777,215
+frames, an APNG sub-frame outside its canvas, and WebP containers (animated 2^24 canvas plus the
+four pinned still-WebP fixtures from `image_capabilities.rs`). `fuzz/corpus/image_decode/MANIFEST.json`
+records each seed's SHA-256, size, format, provenance, the exact outcome category of `decode_image`
+and `decode_animation` under the libFuzzer harness limits, and the build identity (dependency
+versions read from `Cargo.lock`, enabled decoder features, WebP pixel decode disabled, FFmpeg not
+built). `ascii-media/tests/corpus_manifest.rs` regenerates the generated seeds byte-for-byte and
+fails if any file, digest, outcome or build version drifts; a directory/manifest cross-check
+rejects unlisted files. It also runs a bounded in-process mutation pass (160 bit-flip, boundary
+overwrite, truncation and 0xFF-run mutations per seed through both entry points, 60 s harness
+limit) that requires typed failures, no WebP success, in-limit outputs and ledger reservations
+back at baseline after every case. Regenerate with
+`ASCIIWALL_REGENERATE_CORPUS=1 cargo test -p ascii-media --test corpus_manifest`.
+Long libFuzzer runs need a nightly toolchain new enough for the workspace's Rust 1.100 floor; the
+nightly installed on the Windows development host is older, so no new long-run fuzz result is
+claimed here. The in-process pass and the historical run above are the evidence on record.
 
 `image_decode.rs` and `animation_decode.rs` assert the valid still/animation seeds decode through
 their intended APIs and release ledger reservations. On the original IMG-004 branch, one Windows

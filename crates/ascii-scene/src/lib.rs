@@ -4,11 +4,13 @@
 //! system queries. Host adapters provide already-normalized snapshots after capability filtering.
 #![forbid(unsafe_code)]
 
+mod activation;
 mod calibration;
 mod clock_typography;
 mod cube_wireframe;
 mod descriptor;
 mod determinism;
+mod effects;
 mod event_horizon;
 mod event_horizon_v2;
 mod executor;
@@ -20,6 +22,8 @@ mod matrix_rain;
 mod nodes;
 mod noise_field;
 mod params;
+mod particle_garden;
+mod pointer;
 mod resource;
 mod simulation;
 mod snapshots;
@@ -27,6 +31,10 @@ mod solid;
 mod starfield;
 mod waves;
 
+pub use activation::{
+    ActivatedNode, ActivationError, ProceduralNodeConfig, activate_from_scene,
+    activate_procedural_node,
+};
 pub use calibration::{CalibrationDiagnostics, render_calibration};
 
 pub use clock_typography::{
@@ -49,6 +57,22 @@ pub use descriptor::{
 pub use determinism::{
     MAX_NODE_ID_BYTES, PRNG_ALGORITHM, RandomStream, SEED_DERIVATION, derive_effect_seed,
     derive_node_seed,
+};
+pub use effects::trails::{
+    DEFAULT_TRAIL_DECAY, MAX_DECAY_STEPS, MAX_POINTER_TRAIL_CAPACITY, MAX_POINTER_TRAIL_CELLS,
+    MAX_POINTER_TRAIL_LIFETIME_MS, MAX_TRAIL_DECAY, PointerTrail, PointerTrailConfig,
+    TRAIL_STEPS_PER_SECOND, TrailConfig, TrailState, TrailTag, millis_for_step, step_at,
+};
+pub use effects::{
+    COMPOSITE_PRESETS, COMPOSITE_RESET, CompositePresetDescriptor, GLITCH_BYTES_PER_CELL,
+    GLITCH_DESCRIPTOR, GLITCH_GLYPHS, GLITCH_PRESETS, GLYPH_COLOR_BYTES_PER_CELL,
+    GLYPH_COLOR_DESCRIPTOR, GLYPH_COLOR_PRESETS, GLYPH_COVERAGE_THRESHOLD, GlitchBurst,
+    GlitchConfig, GlitchDescriptor, GlitchPresetDescriptor, GlyphColorConfig, GlyphColorDescriptor,
+    GlyphColorPresetDescriptor, INTERVAL_MAX_MS, INTERVAL_MIN_MS, MAX_AFFECTED_CELLS, MAX_BURST_MS,
+    MAX_DISPLACEMENT_CELLS, OPACITY_ONE_Q8, SCANLINES_DESCRIPTOR, SCANLINES_MAX_DPI_SCALE_PERCENT,
+    SCANLINES_MAX_STRENGTH, SCANLINES_PRESETS, ScanlinesConfig, ScanlinesDescriptor,
+    ScanlinesPresetDescriptor, active_burst, apply_glitch, apply_glyph_color, apply_scanlines,
+    burst_for_slot, burst_len_ms, composite_cell, composite_frames, opacity_to_q8,
 };
 pub use event_horizon::{
     EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,
@@ -90,6 +114,16 @@ pub use noise_field::{
 pub use params::{
     MAX_CATCH_UP_STEPS, MAX_GRID_CELLS, MAX_GRID_DIMENSION, MAX_PARTICLES,
     MAX_RUNTIME_RESOURCE_BYTES, MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters,
+};
+pub use particle_garden::{
+    MAX_COLLISION_ITERATIONS, MAX_OBSTACLE_RECTANGLES, OBSTACLE_FIELD_COLUMNS, OBSTACLE_FIELD_ROWS,
+    PARTICLE_GARDEN_DESCRIPTOR, PARTICLE_GARDEN_NODE_ID, PARTICLE_GARDEN_PRESETS,
+    ParticleGardenConfig, ParticleGardenControls, ParticleGardenGenerator,
+    ParticleGardenPresetDescriptor, ParticleView,
+};
+pub use pointer::{
+    MAX_STEP_BUTTON_EVENTS, MAX_TRAIL_POINTS, PointerFeed, PointerInput, PointerReactionConfig,
+    PointerReactionError, PointerReactionStats, PointerReactionStep, PointerReactions, TrailReset,
 };
 pub use resource::{GeneratorPreparationPermit, SceneResourceBudget};
 pub use simulation::{AdvanceReport, FixedStepContext, SimulationLimits};

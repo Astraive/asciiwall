@@ -12,6 +12,7 @@ mod capabilities;
 mod clip;
 mod clip_codec;
 mod clip_reader;
+mod clip_writer;
 mod confinement;
 mod decoded_frame;
 mod image;
@@ -49,6 +50,10 @@ pub use clip_codec::{CLIP_FLAG_ZSTD, ClipReadFailure, ClipReader};
 pub use clip_reader::{
     AsciiClip, ClipCell, ClipFrame, ClipFrameError, ClipReadError, ClipReadLimits,
     parse_ascii_clip, parse_ascii_clip_with_limits,
+};
+pub use clip_writer::{
+    ClipFrameRate, ClipWriteCodec, ClipWriteError, ClipWriteLimits, ClipWriteReceipt, ClipWriter,
+    ClipWriterConfig,
 };
 pub use confinement::{
     ActivationRefused, CheckOutcome, ConfinementCheck, ConfinementEvidence, EnvironmentWorkarounds,

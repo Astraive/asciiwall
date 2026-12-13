@@ -92,6 +92,60 @@ pub const fn image_capabilities() -> ImageCapabilities {
     }
 }
 
+impl ImageCapabilities {
+    /// Renders stable, line-oriented text for `doctor`, CLI and UI display.
+    ///
+    /// Every line states what this build actually decodes; unsupported animation variants are
+    /// reported as gated with the reason rather than inferred from still-image support.
+    #[must_use]
+    pub fn doctor_lines(&self) -> Vec<String> {
+        let yes = |value: bool| if value { "supported" } else { "unsupported" };
+        let mut lines = vec![
+            format!("png still: {}", yes(self.png.still)),
+            format!("png animated (apng): {}", yes(self.png.animated)),
+            format!("apng 8-bit: {}", yes(self.png.apng_8bit)),
+            format!("apng 16-bit: {}", yes(self.png.apng_16bit)),
+            format!(
+                "apng separate default image: {}",
+                yes(self.png.apng_separate_default_image)
+            ),
+            format!("jpeg baseline: {}", yes(self.jpeg.baseline)),
+            format!("jpeg progressive: {}", yes(self.jpeg.progressive)),
+            format!("gif still: {}", yes(self.gif.still)),
+            format!("gif animated: {}", yes(self.gif.animated)),
+            format!("webp lossy: {}", yes(self.webp.lossy)),
+            format!("webp lossless: {}", yes(self.webp.lossless)),
+            format!("webp alpha: {}", yes(self.webp.alpha)),
+            format!("webp animated: {}", yes(self.webp.animated)),
+        ];
+        if !self.webp.animated {
+            lines.push(
+                "webp animated gate: pixel decoding disabled (decoder cannot be bounded by the \
+                 memory ledger); the container is classified only and no frame is published"
+                    .to_owned(),
+            );
+        }
+        if !self.gif.still {
+            lines.push(
+                "gif still gate: single-image GIF is refused by decode_image; use decode_animation"
+                    .to_owned(),
+            );
+        }
+        lines.push(format!(
+            "animation timeline: frame floor {} ms, max {} frames, max loop {} s",
+            crate::MIN_FRAME_DURATION.as_millis(),
+            crate::MAX_ANIMATION_FRAMES,
+            crate::MAX_ANIMATION_DURATION.as_secs()
+        ));
+        lines.push(
+            "animation unsupported variants: GIF ICC/XMP-large/plain-text/user-input/reserved \
+             disposal and unsupported APNG variants return typed errors"
+                .to_owned(),
+        );
+        lines
+    }
+}
+
 /// Whether this build contains the restricted FFmpeg video decoder.
 const VIDEO_DECODER_BUILT: bool = cfg!(all(
     feature = "video-ffmpeg",

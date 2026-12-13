@@ -65,12 +65,28 @@ fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
         "ascii-media" => &["ascii-core", "ascii-convert"],
         // The Windows host presents converted frames through the shared render crate.
         "ascii-platform" => &["ascii-core", "ascii-convert", "ascii-render"],
-        "ascii-scene" => &["ascii-core", "ascii-convert"],
+        // Scene graphs validate package scenes and resolve registered settings (FX-001).
+        "ascii-scene" => &[
+            "ascii-core",
+            "ascii-convert",
+            "ascii-config",
+            "ascii-package",
+        ],
         "ascii-render" => &["ascii-core", "ascii-convert"],
         "ascii-runtime" => &["ascii-core", "ascii-convert"],
         "ascii-ipc" => &["ascii-core", "ascii-runtime"],
         "ascii-package" => &["ascii-config", "ascii-core"],
         "ascii-library" => &["ascii-package"],
+        // Controls read validated settings and local identities, and the preview reuses the
+        // shared conversion, render-plan and scene engines. Host facts are mapped in by the
+        // application, so the UI never depends on the host crate or requests OS observation.
+        "ascii-ui" => &[
+            "ascii-config",
+            "ascii-convert",
+            "ascii-core",
+            "ascii-render",
+            "ascii-scene",
+        ],
         _ => return None,
     })
 }
@@ -174,6 +190,124 @@ fn core_context_module_is_host_free() {
                 .any(|l| l.contains(pattern)),
             "context.rs must not reference {pattern}"
         );
+    }
+}
+
+/// Every `ascii-core` source stays free of I/O, UI, codecs, native handles and networking.
+/// Comment-only lines are skipped so documentation may name the forbidden families.
+#[test]
+fn core_sources_have_no_io_ui_codec_native_or_network_reach() {
+    let forbidden = [
+        // Filesystem, process, environment, thread and network I/O.
+        "std::fs",
+        "std::io",
+        "std::net",
+        "std::process",
+        "std::env",
+        "std::thread",
+        "std::os::",
+        "File::",
+        "TcpStream",
+        "UdpSocket",
+        // Native handles and FFI.
+        "unsafe",
+        "extern \"",
+        "RawWindowHandle",
+        "HWND",
+        "windows_sys",
+        "winapi",
+        "libc::",
+        "#[link",
+        "cfg(target_os",
+        "cfg(windows",
+        "cfg(unix",
+        // UI, GPU and codec crates.
+        "wgpu",
+        "winit",
+        "image::",
+        "png::",
+        "ffmpeg",
+    ];
+    let mut files = Vec::new();
+    rust_sources(&workspace_root().join("crates/ascii-core/src"), &mut files);
+    assert!(!files.is_empty(), "ascii-core sources are discoverable");
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap();
+        for (number, line) in text.lines().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with("//") {
+                continue;
+            }
+            for pattern in forbidden {
+                // `#![forbid(unsafe_code)]` is the guard, not a use.
+                if pattern == "unsafe" && code.contains("forbid(unsafe_code)") {
+                    continue;
+                }
+                assert!(
+                    !code.contains(pattern),
+                    "{}:{} references forbidden `{pattern}`",
+                    file.display(),
+                    number + 1
+                );
+            }
+        }
+    }
+    let lib = fs::read_to_string(workspace_root().join("crates/ascii-core/src/lib.rs")).unwrap();
+    assert!(
+        lib.contains("#![forbid(unsafe_code)]"),
+        "ascii-core forbids unsafe code"
+    );
+}
+
+/// Engine assets hold only small licensed fixtures; large artwork lives outside the engine tree.
+#[test]
+fn engine_asset_tree_keeps_only_small_licensed_fixtures() {
+    const MAX_FIXTURE_BYTES: u64 = 512 * 1024;
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    for tree in ["assets", "fixtures", "crates"] {
+        let mut files = Vec::new();
+        walk(&workspace_root().join(tree), &mut files);
+        for file in files {
+            let rel = file.strip_prefix(workspace_root()).unwrap_or(&file);
+            let rel_text = rel.to_string_lossy().replace('\\', "/");
+            if rel_text.contains("/target/") {
+                continue;
+            }
+            let size = fs::metadata(&file).map(|meta| meta.len()).unwrap_or(0);
+            let is_media = file
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "png"
+                            | "jpg"
+                            | "jpeg"
+                            | "gif"
+                            | "webp"
+                            | "mp4"
+                            | "webm"
+                            | "mkv"
+                            | "ttf"
+                            | "otf"
+                    )
+                });
+            if is_media {
+                assert!(
+                    size <= MAX_FIXTURE_BYTES,
+                    "{rel_text} is {size} bytes; large artwork belongs outside the engine tree"
+                );
+            }
+        }
     }
 }
 

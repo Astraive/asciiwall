@@ -333,9 +333,9 @@ fn help_describes_headless_convert_and_missing_integrations() {
     assert!(help.contains("convert"));
     assert!(help.contains("not yet available"));
     assert!(help.contains("--config"));
-    assert!(help.contains("unavailable in this build"));
-    assert!(help.contains("capability error"));
-    assert!(help.contains("exit 4"));
+    assert!(help.contains("shared settings registry"));
+    assert!(help.contains("explicit flag wins over a saved value"));
+    assert!(help.contains("`--offline` wins over a saved network preference"));
     let output = run(["convert", "--help"]);
     assert_eq!(status(&output), 0);
     let help = String::from_utf8(output.stdout).unwrap();
@@ -716,7 +716,7 @@ fn structural_source_color_matches_shared_original_palette_engine() {
 }
 
 #[test]
-fn unavailable_configuration_is_explicit() {
+fn unreadable_configuration_is_reported_before_any_conversion() {
     let output = run([
         "--quiet",
         "convert",
@@ -724,14 +724,14 @@ fn unavailable_configuration_is_explicit() {
         "--output",
         "-",
         "--config",
-        "settings.toml",
+        "settings-that-do-not-exist.toml",
     ]);
-    assert_eq!(status(&output), 4);
+    assert_eq!(status(&output), 2);
     assert!(output.stdout.is_empty());
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
-            .contains("settings registry")
+            .contains("configuration file was not found")
     );
 }
 
@@ -1779,7 +1779,8 @@ fn capability_diagnostics_do_not_disclose_private_config_hosts() {
         "--config",
         private_config,
     ]);
-    assert_eq!(status(&output), 4);
+    // The URL is only ever treated as a local path, never fetched or echoed.
+    assert!(matches!(status(&output), 2 | 3 | 8), "{}", status(&output));
     let body: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(body["command"], "convert");
     let message = body["error"]["message"].as_str().unwrap();
@@ -1805,4 +1806,179 @@ fn dangling_output_symlink_is_treated_as_existing() {
         fs::read_link(output_path).unwrap().as_path(),
         Path::new("missing-target")
     );
+}
+
+fn pattern_rgba_png(width: u32, height: u32) -> Vec<u8> {
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let bar = (height / 3..height / 2).contains(&y);
+            let value = if bar {
+                255
+            } else if (x + y) % 2 == 0 {
+                48
+            } else {
+                0
+            };
+            pixels.extend_from_slice(&[value, value, value, 255]);
+        }
+    }
+    let mut encoded = Vec::new();
+    let mut encoder = png::Encoder::new(&mut encoded, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&pixels).unwrap();
+    drop(writer);
+    encoded
+}
+
+fn shared_engine_frame_export(
+    source_path: &Path,
+    font_path: &Path,
+    matcher: &str,
+    adjustments: ascii_convert::AdjustmentSettings,
+) -> Vec<u8> {
+    let budget = Budget::new(32_000_000, 128_000_000, 512_000_000);
+    let cancellation = CancellationToken::new();
+    let geometry = GlyphConfig::new(8.0, 8, 12, 9).unwrap();
+    let repertoire = GlyphRepertoire::new(" AB").unwrap();
+    let glyphs =
+        load_glyph_table_with_repertoire(font_path, &repertoire, &geometry, &budget, &cancellation)
+            .unwrap();
+    let decode_limits = DecodeLimits::new(
+        budget,
+        DecodeResources::new(1, budget.max_frame_bytes()),
+        16_384,
+        16_384,
+        budget.max_raster_bytes(),
+        budget.max_frame_bytes(),
+    );
+    let mut source = fs::File::open(source_path).unwrap();
+    let decoded = decode_image(&mut source, &decode_limits, &cancellation).unwrap();
+    let metadata = FrameMetadata::new(GlyphTableId::new(*glyphs.fingerprint()), 0, 0, 0, 0);
+    let settings = ConversionSettings::new(
+        GridSizing::columns(6),
+        metadata,
+        &cancellation,
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .unwrap()
+    .with_adjustments(adjustments)
+    .unwrap();
+    let frame = match matcher {
+        "contour" => ascii_convert::convert_contour(
+            decoded.view(),
+            &glyphs,
+            &settings,
+            ascii_convert::ContourOptions::new(3, 0.3, 0.05, 0.20, 0.60, 0.20).unwrap(),
+            &budget,
+        )
+        .unwrap()
+        .into_frame(),
+        _ => ascii_convert::convert_density_detailed(
+            decoded.view(),
+            &glyphs,
+            &settings,
+            &budget,
+            &NormalizedRasterResources::new(budget.max_raster_bytes()),
+        )
+        .unwrap()
+        .into_frame(),
+    };
+    export(&frame, &glyphs, ExportTarget::Text, &budget, &cancellation)
+        .unwrap()
+        .bytes()
+        .to_vec()
+}
+
+#[test]
+fn contour_matcher_and_adjustments_match_the_shared_engine_and_validate() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("pattern.png");
+    let font = directory.path().join("font.ttf");
+    fs::write(&source, pattern_rgba_png(48, 36)).unwrap();
+    fs::write(&font, synthetic_font::synthetic_font(false)).unwrap();
+    let base = |extra: &[&str]| {
+        let mut args = vec![
+            OsStr::new("convert").to_owned(),
+            source.as_os_str().to_owned(),
+            OsStr::new("--font").to_owned(),
+            font.as_os_str().to_owned(),
+            OsStr::new("--columns").to_owned(),
+            OsStr::new("6").to_owned(),
+            OsStr::new("--charset").to_owned(),
+            OsStr::new(" AB").to_owned(),
+            OsStr::new("--format").to_owned(),
+            OsStr::new("txt").to_owned(),
+            OsStr::new("--output").to_owned(),
+            OsStr::new("-").to_owned(),
+        ];
+        args.extend(extra.iter().map(|value| OsStr::new(value).to_owned()));
+        run(args)
+    };
+
+    let contour = base(&[
+        "--matcher",
+        "contour",
+        "--contour-contrast",
+        "0.3",
+        "--contour-edge",
+        "0.05",
+    ]);
+    assert_eq!(
+        status(&contour),
+        0,
+        "contour conversion failed: {}",
+        String::from_utf8_lossy(&contour.stderr)
+    );
+    assert_eq!(
+        contour.stdout,
+        shared_engine_frame_export(
+            &source,
+            &font,
+            "contour",
+            ascii_convert::AdjustmentSettings::default()
+        )
+    );
+
+    let adjusted = base(&["--gamma", "2", "--exposure", "-0.5", "--sharpen", "0.5"]);
+    assert_eq!(
+        status(&adjusted),
+        0,
+        "adjusted conversion failed: {}",
+        String::from_utf8_lossy(&adjusted.stderr)
+    );
+    assert_eq!(
+        adjusted.stdout,
+        shared_engine_frame_export(
+            &source,
+            &font,
+            "density",
+            ascii_convert::AdjustmentSettings {
+                exposure: -0.5,
+                gamma: 2.0,
+                edge: Some(ascii_convert::EdgeSettings { gain: 0.5 }),
+                ..ascii_convert::AdjustmentSettings::default()
+            }
+        )
+    );
+
+    // Contour never fits source colors, and thresholds/adjustments are validated before decoding.
+    let source_color = base(&["--matcher", "contour", "--color", "source"]);
+    assert_ne!(status(&source_color), 0);
+    assert!(String::from_utf8_lossy(&source_color.stderr).contains("--color mono"));
+    for invalid in [
+        &["--matcher", "contour", "--contour-contrast", "1.5"][..],
+        &["--gamma", "0"][..],
+        &["--sharpen", "NaN"][..],
+    ] {
+        let output = base(invalid);
+        assert_ne!(status(&output), 0, "{invalid:?} must be rejected");
+        assert!(
+            output.stdout.is_empty(),
+            "no partial artwork for {invalid:?}"
+        );
+    }
 }

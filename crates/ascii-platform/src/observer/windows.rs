@@ -3416,6 +3416,101 @@ mod tests {
         assert_eq!(down, [None; 5]);
     }
 
+    /// Native callbacks only copy a small fixed-size record into a fixed array: no allocation,
+    /// conversion or GPU work can hide behind an enqueue.
+    const _: () = assert!(size_of::<NativeEvent>() <= 32);
+
+    #[test]
+    fn synthetic_thousand_hz_input_storm_keeps_the_callback_queue_bounded() {
+        let mut queue = NativeQueue::new();
+        let started = Instant::now();
+        // Ten simulated seconds of 1000 Hz relative motion with no drain: motion coalesces in
+        // place, so the queue never grows beyond one entry.
+        for millisecond in 0..10_000u32 {
+            queue.push(NativeEvent::RawInput {
+                button_flags: 0,
+                message_time: millisecond,
+                position: None,
+            });
+            assert_eq!(queue.len, 1);
+        }
+        assert!(matches!(
+            queue.pop(),
+            Some(NativeEvent::RawInput {
+                message_time: 9_999,
+                ..
+            })
+        ));
+        // A 1000 Hz click storm interleaved with motion and never drained: the queue fills to
+        // its fixed capacity and then records uncertainty instead of growing or reordering.
+        for millisecond in 0..10_000u32 {
+            let flags = if millisecond % 2 == 0 {
+                RI_MOUSE_LEFT_BUTTON_DOWN
+            } else {
+                RI_MOUSE_LEFT_BUTTON_UP
+            };
+            queue.push(NativeEvent::RawInput {
+                button_flags: flags,
+                message_time: millisecond,
+                position: None,
+            });
+            queue.push(NativeEvent::RawInput {
+                button_flags: 0,
+                message_time: millisecond,
+                position: None,
+            });
+            assert!(queue.len <= NATIVE_QUEUE_CAPACITY);
+        }
+        assert_eq!(queue.len, NATIVE_QUEUE_CAPACITY);
+        assert!(
+            queue.button_state_uncertain,
+            "dropped edges are reported, not invented"
+        );
+        // Draining yields arrival order for the retained edges.
+        let mut last_time = 0;
+        while let Some(event) = queue.pop() {
+            if let NativeEvent::RawInput { message_time, .. } = event {
+                assert!(message_time >= last_time);
+                last_time = message_time;
+            }
+        }
+        // 40,000 enqueues are constant-time copies; a generous bound catches accidental work.
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn synthetic_win_event_storm_coalesces_per_window_and_flags_resync() {
+        let mut queue = NativeQueue::new();
+        // A location-change storm for one window coalesces to its latest record.
+        for _ in 0..50_000 {
+            queue.push(NativeEvent::Window {
+                handle: 0x1234,
+                event: EVENT_OBJECT_LOCATIONCHANGE,
+            });
+        }
+        assert_eq!(queue.len, 1);
+        assert!(!queue.window_overflow);
+        // A storm across many windows (and display changes) saturates at capacity and requests
+        // an authoritative resynchronization instead of growing.
+        for handle in 0..50_000usize {
+            queue.push(NativeEvent::Window {
+                handle: handle + 1,
+                event: EVENT_OBJECT_LOCATIONCHANGE,
+            });
+            if handle % 1_000 == 0 {
+                queue.push(NativeEvent::DisplayChange);
+            }
+            assert!(queue.len <= NATIVE_QUEUE_CAPACITY);
+        }
+        assert_eq!(queue.len, NATIVE_QUEUE_CAPACITY);
+        assert!(queue.window_overflow);
+        // Protected-session boundaries are never lost to a full queue.
+        queue.push(NativeEvent::SessionChange {
+            code: WTS_SESSION_LOCK,
+        });
+        assert_eq!(queue.session_stop_reason, Some(SESSION_LOCKED));
+    }
+
     fn test_shared(consent: WindowsObserverConsent) -> Arc<SharedInner> {
         let host = HostIdentity::new(
             "test.windows-observer",

@@ -4,7 +4,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use ascii_convert::{
-    EncodedSrgb, GlyphRepertoire, LinearRgb, OutputEncoding, decode_srgb, encode_output,
+    AdjustmentSettings, ContourOptions, EdgeSettings, EncodedSrgb, GlyphRepertoire, LinearRgb,
+    OutputEncoding, decode_srgb, encode_output,
 };
 use ascii_runtime::refresh::{RefreshScope, UnknownRefreshScope};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -27,8 +28,10 @@ pub struct Cli {
     /// Request additional diagnostics on stderr.
     #[arg(long, global = true)]
     pub verbose: bool,
-    /// Read application settings from this path; the settings registry is unavailable in this build.
-    /// A valid `convert` invocation using `--config` returns a capability error (exit 4).
+    /// Read application settings (settings.toml) from this path, read-only, validated against the
+    /// shared settings registry. For `convert`, an explicit flag wins over a saved value, which
+    /// wins over the built-in default; `--offline` wins over a saved network preference. Only
+    /// `convert` accepts `--config`.
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
     /// Disable diagnostic color; explicit ANSI artwork is unaffected.
@@ -56,12 +59,23 @@ pub enum Command {
     Bake(BakeArgs),
     /// Run an explicitly requested local benchmark and write machine-readable evidence.
     Benchmark(BenchmarkArgs),
+    /// Inspect strict single-cell glyph repertoires against a local font.
+    #[command(subcommand)]
+    Font(FontCommand),
     /// Inspect, validate, pack, import and export wallpaper packages.
     #[command(subcommand)]
     Package(PackageCommand),
     /// List, search, download and remove library packages.
     #[command(subcommand)]
     Library(LibraryCommand),
+    /// Report observed capabilities and safe remediation; optionally write a redacted local export.
+    Doctor(DoctorArgs),
+    /// Read and atomically change settings through the shared typed registry.
+    #[command(subcommand)]
+    Config(ConfigCommand),
+    /// Manage derived cache data only.
+    #[command(subcommand)]
+    Cache(CacheCommand),
 }
 
 impl Command {
@@ -72,10 +86,83 @@ impl Command {
             Self::Preview(_) => "preview",
             Self::Bake(_) => "bake",
             Self::Benchmark(_) => "benchmark",
+            Self::Font(_) => "font",
             Self::Package(_) => "package",
             Self::Library(_) => "library",
+            Self::Doctor(_) => "doctor",
+            Self::Config(_) => "config",
+            Self::Cache(_) => "cache",
         }
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FontCommand {
+    /// Report every repertoire entry with its raster preview, coverage and availability state.
+    Inspect(FontInspectArgs),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum RepertoirePreset {
+    /// Printable ASCII including space.
+    Ascii,
+    /// Unicode block elements U+2580..U+259F.
+    Blocks,
+    /// Braille patterns U+2800..U+28FF.
+    Braille,
+    /// All of the above.
+    All,
+}
+
+#[derive(Debug, Args)]
+pub struct FontInspectArgs {
+    /// Explicit local font path.
+    #[arg(long, value_name = "PATH")]
+    pub font: PathBuf,
+    /// Candidate glyphs to inspect, in order; entries that are controls, bidi controls,
+    /// combining marks, multi-cell or emoji scalars, or repeats are reported as rejected.
+    #[arg(long, value_name = "GLYPHS", conflicts_with = "preset")]
+    pub charset: Option<String>,
+    /// Curated repertoire to inspect instead of `--charset`.
+    #[arg(long, value_enum)]
+    pub preset: Option<RepertoirePreset>,
+    /// Raster size in pixels used for the preview.
+    #[arg(long, default_value_t = 8.0, value_name = "PX")]
+    pub raster_size: f32,
+    /// Fixed cell width in pixels.
+    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..=1024))]
+    pub cell_width: u32,
+    /// Fixed cell height in pixels.
+    #[arg(long, default_value_t = 12, value_parser = clap::value_parser!(u32).range(1..=1024))]
+    pub cell_height: u32,
+    /// Baseline in pixels from the top of the cell.
+    #[arg(long, default_value_t = 9, value_parser = clap::value_parser!(u32).range(0..=1024))]
+    pub baseline: u32,
+    /// Include each glyph's rasterized coverage mask as a printable-ASCII picture.
+    #[arg(long)]
+    pub masks: bool,
+    /// Exit with a validation error unless every entry is available.
+    #[arg(long)]
+    pub strict: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// Diagnose one symptom (for example unexpected-pause, tray-missing).
+    #[arg(long, value_name = "ID")]
+    pub symptom: Option<String>,
+    /// Redact display names in addition to the default redactions.
+    #[arg(long)]
+    pub redact_display: bool,
+    /// Redact GPU device and driver details in addition to the default redactions.
+    #[arg(long)]
+    pub redact_driver: bool,
+    /// Report the safe-mode startup plan.
+    #[arg(long)]
+    pub safe_mode: bool,
+    /// Write a redacted, versioned diagnostic report to this new local file; never uploaded.
+    #[arg(long, value_name = "FILE")]
+    pub export: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -194,6 +281,47 @@ fn parse_refresh_scope(value: &str) -> Result<RefreshScope, String> {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print the effective value of one setting.
+    Get {
+        /// Registry key, for example `conversion.matcher`.
+        key: String,
+    },
+    /// Persist one setting (one atomic revision).
+    Set {
+        key: String,
+        value: String,
+        /// Reject the write unless the stored revision equals this number.
+        #[arg(long, value_name = "N")]
+        expect_revision: Option<u64>,
+    },
+    /// Remove one saved override so the registry default applies.
+    Reset {
+        key: String,
+        /// Reject the write unless the stored revision equals this number.
+        #[arg(long, value_name = "N")]
+        expect_revision: Option<u64>,
+    },
+    /// Explain a setting: type, range, scope, default, saved value, effective value and source.
+    Explain { key: String },
+    /// Apply a JSON object of `key: value` (null resets) as one all-or-nothing batch.
+    Apply {
+        /// Batch file.
+        file: PathBuf,
+        /// Reject the batch unless the stored revision equals this number.
+        #[arg(long, value_name = "N")]
+        expect_revision: Option<u64>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CacheCommand {
+    /// Remove derived cache data; packages, projects and sources are never touched and leased
+    /// entries are retained.
+    Clear,
+}
+
+#[derive(Debug, Subcommand)]
 pub enum PackageCommand {
     /// Bounded metadata inspection; extracts and activates nothing.
     Inspect {
@@ -300,9 +428,39 @@ pub struct ConvertArgs {
     /// Requested output grid width.
     #[arg(long, default_value_t = 240, value_parser = clap::value_parser!(u32).range(1..))]
     pub columns: u32,
-    /// Matching algorithm: density or bounded structural shortlist/reconstruction.
+    /// Matching algorithm: density, bounded structural shortlist/reconstruction, or contour.
+    ///
+    /// Contour is an aesthetic/structure tradeoff, not universally higher fidelity: it emphasizes
+    /// oriented edges and suppresses low-contrast texture (with visible tone loss).
     #[arg(long, value_enum, default_value = "density")]
     pub matcher: Matcher,
+    /// Contour matcher: minimum normalized coverage kept as foreground, in [0, 1]; fainter
+    /// texture becomes background.
+    #[arg(long, default_value_t = 0.12, value_name = "0..1")]
+    pub contour_contrast: f64,
+    /// Contour matcher: minimum normalized coverage gradient treated as an edge, in [0, 1].
+    #[arg(long, default_value_t = 0.10, value_name = "0..1")]
+    pub contour_edge: f64,
+    /// Artistic exposure in stops, [-8, 8], applied after fit/resampling, before matching.
+    #[arg(
+        long,
+        default_value_t = 0.0,
+        allow_negative_numbers = true,
+        value_name = "STOPS"
+    )]
+    pub exposure: f64,
+    /// Artistic contrast multiplier around linear-light 0.5, [0, 4].
+    #[arg(long, default_value_t = 1.0, value_name = "FACTOR")]
+    pub contrast: f64,
+    /// Artistic gamma, [0.1, 4] (not source transfer decoding); 1 is identity.
+    #[arg(long, default_value_t = 1.0, value_name = "GAMMA")]
+    pub gamma: f64,
+    /// Artistic saturation multiplier, [0, 4].
+    #[arg(long, default_value_t = 1.0, value_name = "FACTOR")]
+    pub saturation: f64,
+    /// Bounded radius-one edge emphasis gain, [0, 1]; 0 disables it.
+    #[arg(long, default_value_t = 0.0, value_name = "GAIN")]
+    pub sharpen: f64,
     /// Strict supported single-cell glyph repertoire.
     #[arg(long, default_value = " .:-=+*#%@", value_name = "GLYPHS")]
     pub charset: String,
@@ -331,6 +489,7 @@ pub struct ConvertArgs {
 pub enum Matcher {
     Density,
     Structural,
+    Contour,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -502,6 +661,13 @@ impl ConvertArgs {
         if self.color == Color::Mono {
             self.density_colors()?;
         }
+        if self.matcher == Matcher::Contour && self.color == Color::Source {
+            return Err(CliError::usage(
+                "--matcher contour uses fixed foreground/background colors; use --color mono",
+            ));
+        }
+        self.contour_options(1)?;
+        self.adjustments()?;
 
         if self.ansi_palette.is_some() && format != Format::Ansi {
             return Err(CliError::usage(
@@ -513,6 +679,40 @@ impl ConvertArgs {
             CliError::validation("charset must contain unique supported single-cell glyphs")
         })?;
         Ok((format, repertoire))
+    }
+
+    /// Validated contour thresholds with a shortlist bounded by the loaded glyph count.
+    pub(crate) fn contour_options(&self, glyph_count: usize) -> Result<ContourOptions, CliError> {
+        ContourOptions::new(
+            glyph_count.clamp(1, 8),
+            self.contour_contrast,
+            self.contour_edge,
+            0.20,
+            0.60,
+            0.20,
+        )
+        .map_err(|_| {
+            CliError::validation(
+                "--contour-contrast and --contour-edge must be finite values in [0, 1]",
+            )
+        })
+    }
+
+    /// Validated artistic adjustments; identity values leave conversion unchanged.
+    pub(crate) fn adjustments(&self) -> Result<AdjustmentSettings, CliError> {
+        AdjustmentSettings {
+            exposure: self.exposure,
+            contrast: self.contrast,
+            gamma: self.gamma,
+            saturation: self.saturation,
+            edge: Some(EdgeSettings { gain: self.sharpen }),
+        }
+        .validate()
+        .map_err(|_| {
+            CliError::validation(
+                "adjustments must be finite: exposure [-8, 8], contrast [0, 4], gamma [0.1, 4], saturation [0, 4], sharpen [0, 1]",
+            )
+        })
     }
 
     pub(crate) fn density_colors(&self) -> Result<(LinearRgb, LinearRgb), CliError> {

@@ -1,3 +1,8 @@
+#[path = "temporal/structural.rs"]
+mod structural;
+#[allow(dead_code)]
+mod support;
+
 use ascii_convert::{
     TemporalCandidate, TemporalFrameContext, TemporalOptions, TemporalReset, TemporalScratch,
 };

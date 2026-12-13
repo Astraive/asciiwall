@@ -7,6 +7,7 @@
 //! resources only from a validated immutable [`SettingsSnapshot`].
 #![deny(unsafe_code)]
 
+mod control_model;
 mod controller;
 mod conversion;
 mod display;
@@ -21,9 +22,11 @@ mod migrate;
 mod model;
 pub mod playback_scene;
 mod policy;
+mod preset;
 mod privacy;
 mod registry;
 mod resolve;
+mod standard;
 mod startup;
 mod startup_settings;
 mod storage_library;
@@ -36,7 +39,13 @@ mod windows_acl;
 #[cfg(test)]
 mod property_tests;
 
-pub use controller::{ControllerStatus, SettingChange, SettingsController, SettingsSnapshot};
+pub use control_model::{
+    ControlAvailability, ControlContext, ControlKind, ControlNote, IrrelevantReason, ResetTarget,
+    SettingControl, SourceRepresentation, build_control, build_controls, unit_for,
+};
+pub use controller::{
+    ControllerStatus, SettingChange, SettingsController, SettingsSnapshot, read_only_snapshot,
+};
 pub use conversion::descriptors as conversion_descriptors;
 pub use display::{display_descriptors, effective_manual_scale};
 pub use document::{
@@ -66,12 +75,19 @@ pub use policy::{
     POLICY_DESCRIPTOR_COUNT, PolicyCapabilities,
     policy_constraints as power_visibility_constraints, policy_descriptors,
 };
+pub use preset::{
+    Confirmation, ConfirmationRequired, DraftError, EditCommand, EditorDraft, FlatPreset,
+    MAX_EDIT_HISTORY, MAX_INHERITANCE_DEPTH, MAX_PRESET_TEXT_BYTES, MAX_PRESETS, PortableSnapshot,
+    Preset, PresetError, PresetLibrary, Provenance, StorageArea, cache_clear_areas, factory_reset,
+    reset_assignment, reset_control, reset_section,
+};
 pub use privacy::privacy_descriptors;
 pub use registry::{Registry, RegistryError};
 pub use resolve::{
     ConstraintReason, ConstraintRule, Constraints, EffectiveConstraint, EffectiveSettings,
     MAX_RULE_ID_BYTES, ResolveError, ResolvedValue, SettingLayers, SettingSource, resolve_settings,
 };
+pub use standard::{StandardRegistryError, standard_registry};
 pub use startup::{RestoreFailureState, RestoreGateError, RestorePolicy, RestorePolicyError};
 pub use startup_settings::{restore_policy, startup_recovery_diagnostics_descriptors};
 pub use storage_library::storage_library_descriptors;

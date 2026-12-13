@@ -16,7 +16,7 @@ The bounded `ascii-media::parse_ascii_clip` reader validates complete uncompress
 
 The reader accepts adjacent payload ranges and rejects cross-frame payload aliasing, with deterministic tests for both.
 
-The production repertoire preview depends on the [D12 native editor](../plans/desktop-implementation-plan.md#d12-native-editor-vertical-slice) and its [shared-engine preview (UIX-003)](https://github.com/Astraive/asciiwall/issues/164). Neither `crates/ascii-ui` nor `apps/desktop` exists in this branch, so the editor preview/coverage UI does not consume this API yet.
+The production repertoire preview depends on the [D12 native editor](../plans/desktop-implementation-plan.md#d12-native-editor-vertical-slice) and its [shared-engine preview (UIX-003)](https://github.com/Astraive/asciiwall/issues/164). `crates/ascii-ui` now converts preview frames with the measured glyph table (UIX-003) next to the UIX-006 inspector, editor and Displays view models, but `apps/desktop` does not exist, so no native widget consumes this API yet. The portable `ascii_convert::inspect_repertoire` returns one `RepertoireEntryReport` per candidate scalar (accepted preview with explicit availability state, or a rejection with its index and reason). It is consumed by the `ascii_ui::RepertoireEditor` model (draft text, per-row matcher-identical mask and coverage, preserved space, explicit unavailable/invisible/multi-cell rows, code-point-only rejected rows, stale-draft and apply gating) and by the headless `asciiwall font inspect` command (see the [CLI reference](../cli/command-reference.md)); a native editor should bind to `RepertoireEditor` rather than re-deriving previews.
 
 Each glyph is rasterized with pinned `fontdue 0.9.3` (default features disabled; `hashbrown` enabled, SIMD disabled), centered by advance width and positioned at the configured baseline, then clipped to the cell. Space remains a real measured blank mask. Bounds, coverage-weighted centroid, normalized mean coverage, and four gradient-orientation energy bins come from the resulting mask. The immutable table sorts by measured coverage, then font glyph index, then Unicode scalar.
 
@@ -43,6 +43,8 @@ Version one enforces that repertoire at construction: C0/C1 controls, bidi forma
 
 - Executable smoke: a temporary offline path-dependent binary asserted actual `A` preview-mask equality, blank space preservation, and `C` unavailable status. Output: `preview smoke passed: A=Available coverage=Some(0.21764706), space=Available, C=Unavailable`.
 - Historical fixture/config evidence for the recorded 10-test run (source-generated, rights-cleared, no downloaded assets): `crates/ascii-convert/tests/support/repertoire_font.rs` SHA-256 `5a9e260b31c2f43eacb758d1bedf2fcb1e5c16289ebabf9faeb3bfe637731868`; `crates/ascii-convert/tests/repertoire.rs` SHA-256 `ff80d09fa511f84a84fa662843382424f530facee9257788662488c1414b2228`.
+- Current-main evidence (Windows 11 build 10.0.26300.10248, x86_64, `rustc 1.100.0 (0ef1bc386 2026-11-09)`): `cargo test --locked -p ascii-convert --test repertoire` - 12 passed, adding `inspection_reports_every_entry_with_reasons_and_matcher_identical_previews` (one report per entry in order; ESC, repeat, CJK, emoji, combining and bidi entries rejected with index and reason; accepted previews equal the matcher masks; space preserved; unavailable, invisible and multi-cell states explicit; entry-limit and cancellation publish nothing). `cargo test -p ascii-ui --test repertoire_editor` - 5 passed (rows equal the matcher masks, space preserved, rejected rows show only code points and block apply, failed refresh keeps the last good rows). `cargo test -p asciiwall-cli --test font_inspect` - 8 passed (engine-identical coverage, rejected scalars never echoed, strict mode, stable exit codes, offline/config fail closed). Committed (LF) SHA-256: `crates/ascii-convert/tests/support/repertoire_font.rs` `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`; `crates/ascii-convert/tests/repertoire.rs` `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`; `apps/cli/tests/font_inspect.rs` `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`. macOS/Linux runs are deferred by user decision.
+
 ## Contour matching (CNV-009)
 
 `convert_contour` is an explicit structure/aesthetic option alongside density and structural reconstruction. It reuses linear-light normalized patches and calibrated immutable glyph masks, takes a bounded structural top-K shortlist, then reranks those candidates by thresholded tone, oriented contour, and gradient-shape loss. `ContourOptions::new` validates the candidate cap, normalized contrast/edge thresholds, and finite normalized objective weights. Stable ties use score, font glyph index, then scalar. `ContourIdentity` hashes the resolved sampling/crop identity, glyph fingerprint, all thresholds/weights/candidate controls, calibrated colors, patch values, and algorithm version.
@@ -67,7 +69,7 @@ Observed toolchain environment: Windows x64 MSVC target `x86_64-pc-windows-msvc`
 
 For mask `m_g(p)` in [0,1], coverage is its mean over the cell. Compare the target's normalized luminance against the reconstructed cell luminance, taking foreground and background polarity into account. A hard-coded string such as ` .:-=+*#%@` is only a starter UI preset; actual glyph darkness depends on font and size.
 
-Coverage ties are resolved deterministically. Space is a valid glyph. Sparse masks can become visually invisible at small sizes; `build_glyph_preview` exposes the measured mask and `Invisible` status, but no editor currently consumes that API.
+Coverage ties are resolved deterministically. Space is a valid glyph. Sparse masks can become visually invisible at small sizes; `build_glyph_preview` exposes the measured mask and `Invisible` status. `inspect_repertoire` applies it to a whole candidate list and the `font inspect` command presents it; `ascii_ui::RepertoireEditor` presents it as an editor model; only the native widget binding is absent.
 
 ## Structure-aware matching
 
@@ -189,6 +191,15 @@ source-generated font fixture `tests/support/synthetic_font.rs`
 ## Temporal stabilization
 
 A prior glyph can be retained when the new candidate's improvement is smaller than a hysteresis threshold. Make the threshold sensitive to time and local motion so noise is reduced without freezing legitimate changes. Clear history on scene cuts, seek, source change, font/grid change, and decode discontinuity. A global high penalty may look stable while destroying moving detail; measure both stability and reconstruction quality.
+
+Implemented by `TemporalStructuralConverter` (CNV-010); the metric table and reset/generation rules
+are in [temporal structural conversion](conversion-pipeline.md#temporal-structural-conversion-cnv-010).
+Evidence on Windows 11 x64 MSVC, rustc/Cargo 1.100.0: `cargo test -p ascii-convert --test temporal
+--test temporal_boundaries` (filters `motion_response`, `reset_matrix`, `stale_completion` select the
+structural sequence cases). Fixture SHA-256:
+`tests/temporal/structural.rs` `2725a8473d1d686848bc665d8cf7ac21e8093023d76c4245b6163ec35a9434dc`,
+`tests/support/synthetic_font.rs` `4209595b7463f09ba0e602010194e89c5e6a1c4f33cff86ffa6cf558b81a9b4d`.
+macOS/Linux deferred by user decision.
 
 ## Font portability
 

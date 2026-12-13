@@ -26,5 +26,9 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[dev-dependencies]
+# Scene-side pointer reactions consume this crate's normalized steps in the INT-001 flood test.
+ascii-scene = { path = "../ascii-scene" }
+
 [target.'cfg(windows)'.dev-dependencies]
 pollster = "=0.3.0"

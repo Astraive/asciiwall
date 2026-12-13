@@ -1249,6 +1249,57 @@ impl WindowsHost {
         windows
     }
 
+    /// Captures the typed MON-001 output topology through the Windows display adapter, using each
+    /// leased wallpaper HWND as per-monitor DPI and source-group evidence.
+    ///
+    /// The snapshot generation is the host topology revision, so any display change invalidates
+    /// transforms taken from an earlier capture. Each output reuses the lease's monitor identity,
+    /// so host pointer events select the matching transform without a translation table.
+    ///
+    /// # Errors
+    /// [`WindowsHostError::DisplayNotFound`] until every active display has a leased surface;
+    /// [`WindowsHostError::StaleDisplay`] when the active topology changed during capture or no
+    /// longer matches the leased identities; [`WindowsHostError::DisplayCapacityExceeded`] above
+    /// the adapter limit; otherwise [`WindowsHostError::DisplayEnumerationFailed`].
+    pub fn output_topology(
+        &self,
+        mode: ascii_core::coordinates::DisplayRoutingMode,
+        columns: u32,
+        rows: u32,
+    ) -> Result<
+        ascii_core::coordinates::TopologySnapshot<{ crate::MAX_WINDOWS_OUTPUTS }>,
+        WindowsHostError,
+    > {
+        self.ensure_owner_thread()?;
+        let mut windows = [None; MAX_WINDOWS_HOST_DISPLAYS];
+        let mut count = 0;
+        for active in self.surfaces.iter().flatten() {
+            let window = crate::WindowsSurfaceWindow::from_raw(
+                active.hosted.window.raw_handle() as *mut core::ffi::c_void,
+                active.hosted.display.identity(),
+                columns,
+                rows,
+            )
+            .ok_or(WindowsHostError::OwnedWindowInvalid)?;
+            windows[count] = Some(window);
+            count += 1;
+        }
+        if count == 0 || count != self.display_records().count() {
+            return Err(WindowsHostError::DisplayNotFound);
+        }
+        let mut evidence =
+            [windows[0].ok_or(WindowsHostError::DisplayNotFound)?; MAX_WINDOWS_HOST_DISPLAYS];
+        for (slot, window) in evidence.iter_mut().zip(windows.iter().flatten()) {
+            *slot = *window;
+        }
+        crate::enumerate_active_windows_topology(
+            ascii_core::Generation::from_value(self.topology_revision),
+            mode,
+            &evidence[..count],
+        )
+        .map_err(map_display_error)
+    }
+
     /// Read the last discovered display geometry without retiring or reallocating surfaces.
     /// Call [`HostAdapter::poll`] to process display changes and their lease events.
     #[must_use]
@@ -1990,6 +2041,24 @@ fn render_target(
         status,
     )
     .with_preserved_glyph_aspect()
+}
+
+/// Maps display-adapter failures to the host's stable error vocabulary.
+const fn map_display_error(error: crate::WindowsDisplayError) -> WindowsHostError {
+    match error {
+        crate::WindowsDisplayError::Stale
+        | crate::WindowsDisplayError::TopologyChanged
+        | crate::WindowsDisplayError::CountMismatch => WindowsHostError::StaleDisplay,
+        crate::WindowsDisplayError::ResourceLimit => WindowsHostError::DisplayCapacityExceeded,
+        crate::WindowsDisplayError::InvalidScale => WindowsHostError::DpiContextMismatch,
+        crate::WindowsDisplayError::Inaccessible
+        | crate::WindowsDisplayError::Unknown
+        | crate::WindowsDisplayError::Invalid
+        | crate::WindowsDisplayError::MissingIdentity
+        | crate::WindowsDisplayError::DuplicateIdentity
+        | crate::WindowsDisplayError::UnknownRotation
+        | crate::WindowsDisplayError::Overflow => WindowsHostError::DisplayEnumerationFailed,
+    }
 }
 
 fn same_topology(old: &[Option<DisplayRecord>], new: &[Option<DisplayRecord>]) -> bool {

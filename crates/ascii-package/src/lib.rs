@@ -2,12 +2,15 @@
 //! separate from archive, graph, compatibility, and capability semantics.
 mod archive;
 mod compatibility;
+mod content_role;
 mod export;
+mod extract;
 mod manifest;
 mod manifest_semantics;
 mod scene_registry;
 mod semantic;
 mod settings;
+mod staging;
 mod unique_json;
 mod validation;
 
@@ -23,10 +26,17 @@ pub use compatibility::{
     IncompatibilityReason, PACKAGE_FONT_FACE, PackageFacts, PackagePin, PreReleaseId, SemVer,
     SourceKind, StoredValidity, Trust, VersionError, decide_fallback, evaluate_compatibility,
 };
+pub use content_role::{
+    ActivationReadyManifest, ContentKind, RoleEvidence, sniff_content, verify_content_roles,
+};
 pub use export::{
     BakedAlternative, BakedKind, BlockCode, EditabilityLoss, ExportBlock, ExportPlan,
     ExportPurpose, MetadataPreview, PackOptions, PackageSource, PlannedFile, Redistribution,
     RepairAction, Review, Role, SourceFile, SourceMode, plan_export,
+};
+pub use extract::{
+    CancelToken, ExtractError, ExtractErrorCode, ExtractLimits, ExtractOptions, SCENE_PATH,
+    STREAM_BUFFER_BYTES, StagedFile, StagedPackage, extract_archive,
 };
 pub use manifest::*;
 pub use scene_registry::{
@@ -45,6 +55,9 @@ pub use semantic::{
     validate_scene_source_refs,
 };
 pub use settings::{RegistryComparisonError, RegistryDrift, compare_portable_settings};
+pub use staging::{
+    Confinement, StagingDir, StagingError, cleanup_abandoned_staging, platform_confinement,
+};
 pub use validation::{
     Error, ErrorKind, MAX_JSON_DEPTH, MAX_MANIFEST_BYTES, MAX_SCENE_BYTES, validate_manifest,
     validate_scene,
