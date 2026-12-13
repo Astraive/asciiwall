@@ -39,3 +39,7 @@ path = "../../tests/security/offline_privacy.rs"
 [[test]]
 name = "video_clocks"
 path = "../../tests/quality/video_clocks.rs"
+
+[[test]]
+name = "video_clocks_ec021_025"
+path = "../../tests/quality/video_clocks_ec021_025.rs"
