@@ -15,7 +15,7 @@ pub use archive::{
     ArchiveError, ArchiveErrorCode, ArchivePlan, CompressionMethod, EntryKind, InspectedEntry,
     MANIFEST_PATH, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES, MAX_ASSET_BYTES, MAX_EXPANDED_BYTES,
     MAX_FONT_BYTES, MAX_PATH_CHARS, MAX_PATH_COMPONENTS, MAX_PREVIEW_BYTES, PathError,
-    inspect_archive, validate_portable_path,
+    inspect_archive, sniff_forbidden_content, validate_portable_path,
 };
 pub use compatibility::{
     Activation, BudgetKind, CodecKind, CompatibilityNote, CompatibilityReport, DeviceBudgets,
