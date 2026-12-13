@@ -6,6 +6,8 @@
 use ascii_core::{Error, GridSize, MalformedReason, is_supported_single_cell_scalar};
 use ascii_package::{CompositeMode, Scene, SceneNode};
 
+use crate::effects::trails::TrailConfig;
+
 /// One validated character cell with sRGBA8 colors.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CharCell {
@@ -31,7 +33,7 @@ impl CharCell {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CharFrame {
     grid: GridSize,
-    cells: Vec<CharCell>,
+    pub(crate) cells: Vec<CharCell>,
 }
 
 impl CharFrame {
@@ -141,7 +143,8 @@ pub enum NodeOp {
         kind: &'static str,
     },
     Trails {
-        decay_q8: u16,
+        /// Per-step decay as Q16 fixed point, within `0..=0.99`.
+        decay_q16: u32,
     },
     Composite {
         mode: CompositeMode,
@@ -166,11 +169,7 @@ pub(crate) fn parse_color(text: &str) -> Result<[u8; 4], Error> {
 }
 
 fn q8(value: f64) -> Result<u16, Error> {
-    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
-        return Err(invalid());
-    }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Ok((value * 256.0).round() as u16)
+    crate::effects::composite::opacity_to_q8(value)
 }
 
 pub(crate) fn op_for(node: &SceneNode) -> Result<NodeOp, Error> {
@@ -205,7 +204,7 @@ pub(crate) fn op_for(node: &SceneNode) -> Result<NodeOp, Error> {
             kind: node.kind_name(),
         },
         SceneNode::Trails { params, .. } => NodeOp::Trails {
-            decay_q8: q8(params.decay)?,
+            decay_q16: TrailConfig::new(true, params.decay)?.decay_q16(),
         },
         SceneNode::Composite { params, .. } => NodeOp::Composite {
             mode: params.mode,
@@ -236,91 +235,6 @@ pub(crate) fn node_id(node: &SceneNode) -> &str {
 
 pub(crate) fn scene_node<'a>(scene: &'a Scene, id: &str) -> Option<&'a SceneNode> {
     scene.nodes.iter().find(|node| node_id(node) == id)
-}
-
-fn lerp(from: u8, to: u8, weight_q8: u16) -> u8 {
-    let weight = i32::from(weight_q8.min(256));
-    let value = i32::from(from) * (256 - weight) + i32::from(to) * weight;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    {
-        ((value + 128) >> 8).clamp(0, 255) as u8
-    }
-}
-
-fn lerp_color(from: [u8; 4], to: [u8; 4], weight_q8: u16) -> [u8; 4] {
-    [
-        lerp(from[0], to[0], weight_q8),
-        lerp(from[1], to[1], weight_q8),
-        lerp(from[2], to[2], weight_q8),
-        lerp(from[3], to[3], weight_q8),
-    ]
-}
-
-/// Blends `input` over the decayed `history`; the result becomes the next history.
-pub(crate) fn trails(input: &CharFrame, history: Option<&CharFrame>, decay_q8: u16) -> CharFrame {
-    let mut out = input.clone();
-    let Some(history) = history.filter(|history| history.grid == input.grid) else {
-        return out;
-    };
-    for (cell, previous) in out.cells.iter_mut().zip(&history.cells) {
-        if cell.is_blank() && !previous.is_blank() {
-            let alpha = (u32::from(previous.fg[3]) * u32::from(decay_q8) + 128) >> 8;
-            if alpha > 0 {
-                #[allow(clippy::cast_possible_truncation)]
-                let alpha = alpha.min(255) as u8;
-                *cell = CharCell {
-                    ch: previous.ch,
-                    fg: [previous.fg[0], previous.fg[1], previous.fg[2], alpha],
-                    bg: previous.bg,
-                };
-            }
-        }
-    }
-    out
-}
-
-/// `base` is slot 0 and `overlay` is slot 1; the order is never swapped.
-pub(crate) fn composite(
-    base: &CharFrame,
-    overlay: &CharFrame,
-    mode: CompositeMode,
-    opacity_q8: u16,
-) -> Result<CharFrame, Error> {
-    if base.grid != overlay.grid {
-        return Err(invalid());
-    }
-    let mut out = base.clone();
-    for (cell, over) in out.cells.iter_mut().zip(&overlay.cells) {
-        if over.is_blank() || opacity_q8 == 0 {
-            continue;
-        }
-        match mode {
-            CompositeMode::Over => {
-                cell.ch = over.ch;
-                cell.fg = lerp_color(cell.fg, over.fg, opacity_q8);
-                cell.bg = lerp_color(cell.bg, over.bg, opacity_q8);
-            }
-            CompositeMode::Add => {
-                cell.ch = over.ch;
-                for channel in 0..3 {
-                    let added = cell.fg[channel].saturating_add(over.fg[channel]);
-                    cell.fg[channel] = lerp(cell.fg[channel], added, opacity_q8);
-                }
-                cell.fg[3] = cell.fg[3].max(over.fg[3]);
-            }
-            CompositeMode::Multiply => {
-                cell.ch = over.ch;
-                for channel in 0..3 {
-                    let product = ((u16::from(cell.fg[channel]) * u16::from(over.fg[channel])
-                        + 127)
-                        / 255) as u8;
-                    cell.fg[channel] = lerp(cell.fg[channel], product, opacity_q8);
-                }
-                cell.fg[3] = cell.fg[3].max(over.fg[3]);
-            }
-        }
-    }
-    Ok(out)
 }
 
 /// Id-free debug text of a node's parameters, so renaming a node does not change cache identity.

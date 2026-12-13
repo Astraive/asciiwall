@@ -22,6 +22,7 @@ mod nodes;
 mod noise_field;
 mod params;
 mod particle_garden;
+mod pointer;
 mod resource;
 mod simulation;
 mod snapshots;
@@ -56,9 +57,27 @@ pub use determinism::{
     MAX_NODE_ID_BYTES, PRNG_ALGORITHM, RandomStream, SEED_DERIVATION, derive_effect_seed,
     derive_node_seed,
 };
+pub use effects::trails::{
+    DEFAULT_TRAIL_DECAY, MAX_DECAY_STEPS, MAX_POINTER_TRAIL_CAPACITY, MAX_POINTER_TRAIL_CELLS,
+    MAX_POINTER_TRAIL_LIFETIME_MS, MAX_TRAIL_DECAY, PointerTrail, PointerTrailConfig,
+    TRAIL_STEPS_PER_SECOND, TrailConfig, TrailState, TrailTag, millis_for_step, step_at,
+};
 pub use effects::{
-    GLYPH_COLOR_BYTES_PER_CELL, GLYPH_COLOR_DESCRIPTOR, GLYPH_COLOR_PRESETS, GlyphColorConfig,
-    GlyphColorDescriptor, GlyphColorPresetDescriptor, apply_glyph_color,
+    COMPOSITE_PRESETS, COMPOSITE_RESET, CompositePresetDescriptor, GLITCH_BYTES_PER_CELL,
+    GLITCH_DESCRIPTOR, GLITCH_GLYPHS, GLITCH_PRESETS, GLYPH_COLOR_BYTES_PER_CELL,
+    GLYPH_COLOR_DESCRIPTOR, GLYPH_COLOR_PRESETS, GLYPH_COVERAGE_THRESHOLD, GlitchBurst,
+    GlitchConfig, GlitchDescriptor, GlitchPresetDescriptor, GlyphColorConfig, GlyphColorDescriptor,
+    GlyphColorPresetDescriptor, INTERVAL_MAX_MS, INTERVAL_MIN_MS, MAX_AFFECTED_CELLS, MAX_BURST_MS,
+    MAX_DISPLACEMENT_CELLS, OPACITY_ONE_Q8, SCANLINES_DESCRIPTOR, SCANLINES_MAX_DPI_SCALE_PERCENT,
+    SCANLINES_MAX_STRENGTH, SCANLINES_PRESETS, ScanlinesConfig, ScanlinesDescriptor,
+    ScanlinesPresetDescriptor, active_burst, apply_glitch, apply_glyph_color, apply_scanlines,
+    burst_for_slot, burst_len_ms, composite_cell, composite_frames, opacity_to_q8,
+};
+pub use effects::{
+    GLYPH_SUBSTITUTION_BYTES_PER_CELL, GLYPH_SUBSTITUTION_DESCRIPTOR, GLYPH_SUBSTITUTION_PRESETS,
+    GlyphSubstitutionConfig, GlyphSubstitutionDescriptor, GlyphSubstitutionLookup,
+    GlyphSubstitutionPresetDescriptor, MAX_REPLACEMENT_GLYPHS, SUBSTITUTION_STEPS_PER_SECOND,
+    apply_glyph_substitution, substitution_step,
 };
 pub use event_horizon::{
     EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,
@@ -99,6 +118,10 @@ pub use particle_garden::{
     PARTICLE_GARDEN_DESCRIPTOR, PARTICLE_GARDEN_NODE_ID, PARTICLE_GARDEN_PRESETS,
     ParticleGardenConfig, ParticleGardenControls, ParticleGardenGenerator,
     ParticleGardenPresetDescriptor, ParticleView,
+};
+pub use pointer::{
+    MAX_STEP_BUTTON_EVENTS, MAX_TRAIL_POINTS, PointerFeed, PointerInput, PointerReactionConfig,
+    PointerReactionError, PointerReactionStats, PointerReactionStep, PointerReactions, TrailReset,
 };
 pub use resource::{GeneratorPreparationPermit, SceneResourceBudget};
 pub use simulation::{AdvanceReport, FixedStepContext, SimulationLimits};

@@ -35,6 +35,7 @@
 //! lease handle remains, dropping it releases storage and permits. Dropping a token or lease does
 //! not acknowledge completion.
 
+pub mod apply;
 mod assignment;
 pub mod bake;
 pub mod benchmark;
@@ -64,11 +65,17 @@ pub mod rules;
 pub mod scheduler;
 pub mod session;
 pub mod shutdown;
+pub mod source_watch;
 pub mod startup;
 pub mod storage;
 pub mod transition;
 pub mod windows;
 
+pub use apply::{
+    ApplyBudget, ApplyCompletion, ApplyDispatchError, ApplyError, ApplyJob, ApplyOutcome,
+    ApplyTransaction, AssignmentDraft, AssignmentJournal, CandidateCost, CommittedAssignment,
+    MemoryJournal, NoJournal, OverlapMode, SettingsFingerprint, StopPlan, TransactionStats,
+};
 pub use assignment::{
     ApplyInput, AssignmentController, AssignmentHost, AssignmentSnapshot, AssignmentState, Blocker,
     Blockers, CompletionOutcome, PreparationCompletion, PreparationDispatchError, PreparationJob,
