@@ -11,12 +11,22 @@ use std::sync::Arc;
 
 use ascii_config::{
     Constraints, Registry, ResolveError, SettingKey, SettingLayers, SettingScope, SettingSource,
-    SettingValue, resolve_settings,
+    SettingValue, reset_assignment, reset_section, resolve_settings,
 };
+
+use ascii_core::MonitorId;
 
 use crate::capability::{CapabilityFact, CapabilityState, HostCapabilities};
 use crate::displays::RuleScope;
 use crate::settings::{ControlState, SettingsGroup, control_state};
+
+mod model;
+
+pub use model::{
+    AllOutputsMode, ApplyFailure, ApplyReply, ApplyRequest, ApplyTarget, ConflictChoice,
+    EditorAction, EditorError, EditorModel, EditorPrompt, MAX_CONTENT_LABEL_BYTES, MAX_NOTICES,
+    MAX_RETAINED_DRAFTS, Notice, OutputDraft, SavedAssignment, SwitchChoice,
+};
 
 /// Maximum draft snapshots kept for undo.
 pub const MAX_UNDO_DEPTH: usize = 64;
@@ -155,6 +165,34 @@ pub enum UiCommand {
         enabled: bool,
         scope: RuleScope,
     },
+    /// Transactional, output-targeted assignment Apply (UIX-002). The controller validates,
+    /// prepares, transitions and only then commits each target against its expected revision.
+    ApplyAssignment(ApplyRequest),
+    /// Retire an in-flight Apply; a late completion must be discarded.
+    CancelApply { ticket: u64 },
+    /// Render a draft preview for exactly one output.
+    PreviewDraft {
+        ticket: u64,
+        output: MonitorId,
+        content: String,
+        edits: Vec<DraftEdit>,
+    },
+    /// Retire an in-flight preview.
+    CancelPreview { ticket: u64 },
+    /// Stop the saved wallpaper on one output. Does not touch drafts.
+    StopOutput { output: MonitorId },
+    /// Export the saved (applied) assignment of one output at a known revision.
+    ExportSaved { output: MonitorId, revision: u64 },
+    /// Save the draft's portable values as a local variant of `base_content`. Signed package
+    /// bytes are never modified.
+    SaveVariant {
+        name: String,
+        base_content: String,
+        values: Vec<(SettingKey, SettingValue)>,
+    },
+    /// Ask the controller for its current saved assignment of `output` (after a conflict or a
+    /// stale completion).
+    ReloadSaved { output: MonitorId },
 }
 
 /// Why an edit or apply was refused.
@@ -271,6 +309,72 @@ impl SettingsEditor {
         }
         self.push_undo(before);
         Ok(keys.len())
+    }
+
+    /// Stages removal of every assignment-layer override in `section` (CFG-003
+    /// [`reset_section`] semantics), revealing the preset/package values. Returns the number of
+    /// overrides staged for removal.
+    pub fn reset_section(&mut self, section: &str) -> Result<usize, EditError> {
+        self.stage_removals(|layers| {
+            reset_section(layers, SettingSource::Assignment, section);
+        })
+    }
+
+    /// Stages removal of every assignment and session override (CFG-003 [`reset_assignment`]
+    /// semantics) so the assignment's chosen preset/package shows again.
+    pub fn reset_assignment(&mut self) -> Result<usize, EditError> {
+        self.stage_removals(|layers| {
+            reset_assignment(layers);
+        })
+    }
+
+    /// The committed layers this draft is based on.
+    #[must_use]
+    pub const fn committed(&self) -> &SettingLayers {
+        &self.committed
+    }
+
+    /// Validates the draft against `constraints` without committing anything. The controller
+    /// owns the commit; the editor is rebased only after it reports success.
+    pub fn pending_edits(&self, constraints: &Constraints) -> Result<Vec<DraftEdit>, EditError> {
+        resolve_settings(&self.registry, &self.draft_layers(), constraints)
+            .map_err(EditError::Invalid)?;
+        Ok(self.draft.values().cloned().collect())
+    }
+
+    fn stage_removals(
+        &mut self,
+        reset: impl FnOnce(&mut SettingLayers),
+    ) -> Result<usize, EditError> {
+        let current = self.draft_layers();
+        let mut target = current.clone();
+        reset(&mut target);
+        let before = self.draft.clone();
+        let mut staged = 0;
+        for source in [SettingSource::Assignment, SettingSource::Session] {
+            for key in current.values(source).keys() {
+                if !target.values(source).contains_key(key) {
+                    self.draft.insert(
+                        key.clone(),
+                        DraftEdit {
+                            source,
+                            key: key.clone(),
+                            value: None,
+                        },
+                    );
+                    staged += 1;
+                }
+            }
+        }
+        if staged == 0 {
+            return Ok(0);
+        }
+        if let Err(error) = self.validate() {
+            self.draft = before;
+            return Err(error);
+        }
+        self.push_undo(before);
+        Ok(staged)
     }
 
     pub fn undo(&mut self) -> bool {

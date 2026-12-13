@@ -271,6 +271,7 @@ dependencies = [
  "ascii-convert",
  "ascii-core",
  "ascii-render",
+ "ascii-runtime",
  "ascii-scene",
 ]
 
