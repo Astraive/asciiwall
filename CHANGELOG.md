@@ -38,6 +38,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added bounded SCN-002 Matrix Rain streams with validated density, speed, trail length and RGBA; borrowed immutable glyph-table selection; independent deterministic column streams; and a no-update path for zero speed or zero density.
 - Added SCN-003 starfield snapshots from live and deterministic offline fixed-step replay. These produce the renderer's validated ASCII frame with configured sRGBA8, including alpha, and the immutable glyph-table binding. Shared draft-v1 registry validation, accepted FNT mapping, and native integration remain open ([SCN-003](docs/engine/procedural-scenes.md#scn-003-depth-projected-starfield-generator-partial-issue-remains-blocked)).
 - SCN-003 offline starfield export can resume across individually budgeted exact-step calls, including the full 2,000-particle Warp preset at step 600. Resuming preserves recorded input and reuses one reserved runtime without raising the per-call ceiling.
+- Added the partial SCN-004 deterministic wave field with bounded fixed-point phase, validated amplitude, frequency, speed and RGBA metadata, calm/contour/still presets, and immutable nearest-coverage glyph matching. Ripple effects, portable registry validation, rendered color, accepted FNT mapping and native integration remain open; historical branch evidence does not verify the successor head ([SCN-004](docs/engine/procedural-scenes.md#scn-004-deterministic-wave-field-partial-issue-remains-blocked)).
+
 
 
 ### Changed
