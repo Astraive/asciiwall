@@ -1461,10 +1461,86 @@ pub(crate) fn preflight_sampling_source(
     Ok(bytes_per_pixel)
 }
 
+/// Raster input for one conversion: a borrowed encoded view that still needs normalization, or a
+/// normalized raster retained by a caller-owned stage cache.
+///
+/// A normalized source charges no normalization work and no borrowed encoded extent; its resident
+/// linear-premultiplied bytes still count once toward each operation's raster-byte ceiling because
+/// they are live for the whole conversion.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ConversionSource<'a> {
+    View(RasterFrameView<'a>),
+    Normalized(&'a NormalizedRaster),
+}
+
+impl<'a> ConversionSource<'a> {
+    pub(crate) fn width(&self) -> u32 {
+        match self {
+            Self::View(view) => view.width(),
+            Self::Normalized(raster) => raster.width(),
+        }
+    }
+
+    pub(crate) fn height(&self) -> u32 {
+        match self {
+            Self::View(view) => view.height(),
+            Self::Normalized(raster) => raster.height(),
+        }
+    }
+
+    /// Validates encoded metadata and returns bytes per encoded pixel; normalized rasters are
+    /// already validated and report their in-memory pixel size.
+    pub(crate) fn preflight(&self) -> Result<usize, SamplingError> {
+        match self {
+            Self::View(view) => preflight_sampling_source(view),
+            Self::Normalized(_) => Ok(size_of::<LinearPremultipliedRgba>()),
+        }
+    }
+
+    /// Returns the normalized raster, normalizing an encoded view under the operation budget.
+    pub(crate) fn normalize(
+        self,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+        resources: &crate::color::NormalizedRasterResources,
+    ) -> Result<NormalizedHandle<'a>, ColorNormalizationError> {
+        match self {
+            Self::View(view) => {
+                crate::color::normalize_raster(view, budget, cancellation, resources)
+                    .map(NormalizedHandle::Owned)
+            }
+            Self::Normalized(raster) => {
+                if cancellation.is_cancelled() {
+                    return Err(Error::Cancelled.into());
+                }
+                Ok(NormalizedHandle::Borrowed(raster))
+            }
+        }
+    }
+}
+
+/// A normalized raster that is either owned by this conversion or borrowed from a stage cache.
+#[derive(Debug)]
+pub(crate) enum NormalizedHandle<'a> {
+    Owned(NormalizedRaster),
+    Borrowed(&'a NormalizedRaster),
+}
+
+impl core::ops::Deref for NormalizedHandle<'_> {
+    type Target = NormalizedRaster;
+
+    fn deref(&self) -> &NormalizedRaster {
+        match self {
+            Self::Owned(raster) => raster,
+            Self::Borrowed(raster) => raster,
+        }
+    }
+}
+
 /// Preflights allocation, retained storage, and a conservative pixel-overlap work bound.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_sampling(
-    source: &RasterFrameView<'_>,
+    source: &ConversionSource<'_>,
     bytes_per_pixel: usize,
     grid: GridSize,
     cell_width: u32,
@@ -1575,12 +1651,15 @@ pub(crate) fn prepare_sampling(
     let source_pixel_count = u64::from(source_width)
         .checked_mul(u64::from(source_height))
         .ok_or(Error::SizeOverflow)?;
-    let normalization_passes =
-        if source.color().alpha_mode() == ascii_core::AlphaMode::Premultiplied {
+    let normalization_passes = match source {
+        ConversionSource::View(view)
+            if view.color().alpha_mode() == ascii_core::AlphaMode::Premultiplied =>
+        {
             2
-        } else {
-            1
-        };
+        }
+        ConversionSource::View(_) => 1,
+        ConversionSource::Normalized(_) => 0,
+    };
     let normalization_work = source_pixel_count
         .checked_mul(normalization_passes)
         .ok_or(Error::SizeOverflow)?;
@@ -1616,20 +1695,26 @@ pub(crate) fn prepare_sampling(
     };
     let _color_buffer_layout =
         isize::try_from(color_buffer_bytes).map_err(|_| Error::SizeOverflow)?;
-    let row_bytes = usize::try_from(source.width())
-        .map_err(|_| Error::SizeOverflow)?
-        .checked_mul(bytes_per_pixel)
-        .ok_or(Error::SizeOverflow)?;
-    if source.row_stride() < row_bytes {
-        return Err(Error::Malformed(MalformedReason::RowStrideTooSmall).into());
-    }
-    let readable_extent = usize::try_from(source.height())
-        .map_err(|_| Error::SizeOverflow)?
-        .checked_sub(1)
-        .and_then(|last_row| last_row.checked_mul(source.row_stride()))
-        .and_then(|prior_rows| prior_rows.checked_add(row_bytes))
-        .ok_or(Error::SizeOverflow)?;
-    let readable_input_bytes = u64::try_from(readable_extent).map_err(|_| Error::SizeOverflow)?;
+    let readable_input_bytes = match source {
+        ConversionSource::View(view) => {
+            let row_bytes = usize::try_from(view.width())
+                .map_err(|_| Error::SizeOverflow)?
+                .checked_mul(bytes_per_pixel)
+                .ok_or(Error::SizeOverflow)?;
+            if view.row_stride() < row_bytes {
+                return Err(Error::Malformed(MalformedReason::RowStrideTooSmall).into());
+            }
+            let readable_extent = usize::try_from(view.height())
+                .map_err(|_| Error::SizeOverflow)?
+                .checked_sub(1)
+                .and_then(|last_row| last_row.checked_mul(view.row_stride()))
+                .and_then(|prior_rows| prior_rows.checked_add(row_bytes))
+                .ok_or(Error::SizeOverflow)?;
+            u64::try_from(readable_extent).map_err(|_| Error::SizeOverflow)?
+        }
+        // Resident normalized bytes are counted below as the normalized extent.
+        ConversionSource::Normalized(_) => 0,
+    };
     let base_raster_bytes = readable_input_bytes
         .checked_add(normalized_bytes)
         .and_then(|bytes| bytes.checked_add(retained_patch_bytes))
@@ -1894,7 +1979,7 @@ mod tests {
         );
         let reservation_attempted = Cell::new(false);
         let result = prepare_sampling(
-            &source,
+            &super::ConversionSource::View(source),
             1,
             GridSize::new(1, 1),
             1,

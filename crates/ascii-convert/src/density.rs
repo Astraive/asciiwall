@@ -15,7 +15,7 @@ use ascii_core::{
 
 use crate::color::{
     ColorNormalizationError, ColorNormalizationWarning, LinearRgb, NormalizedRasterResources,
-    OutputEncoding, encode_output, normalize_raster,
+    OutputEncoding, encode_output,
 };
 use crate::color_fit::{ColorFitError, ColorFitStrategy, estimate_color_fit_work, fit_color_patch};
 use crate::dither::{DitherCacheIdentity, DitherMode, DitherState, cache_identity, estimate_work};
@@ -24,8 +24,8 @@ use crate::palette::{Palette, PaletteError, PaletteKind};
 #[cfg(test)]
 use crate::sampling::SampleCancellationPoll;
 use crate::sampling::{
-    FitMode, FitTransform, PatchDimensions, QualityPatches, SamplingError, SamplingIdentity,
-    SamplingOptions, SamplingPlan, SamplingPreflight, preflight_sampling_source, prepare_sampling,
+    ConversionSource, FitMode, FitTransform, PatchDimensions, QualityPatches, SamplingError,
+    SamplingIdentity, SamplingOptions, SamplingPlan, SamplingPreflight, prepare_sampling,
 };
 use crate::structural::{
     MAX_STRUCTURAL_CANDIDATES, ReconstructionInput, ReconstructionWeights, ShortlistOptions,
@@ -531,7 +531,8 @@ pub fn preflight_sampling(
     settings: &ConversionSettings<'_>,
     budget: &Budget,
 ) -> Result<SamplingPreflight, DensityConversionError> {
-    let (sampling, _, _, _) = prepare_density_sampling(&input, glyphs, *settings, budget)?;
+    let (sampling, _, _, _) =
+        prepare_density_sampling(&ConversionSource::View(input), glyphs, *settings, budget)?;
     Ok(*sampling.preflight())
 }
 
@@ -542,6 +543,22 @@ pub fn preflight_sampling(
 /// fit and scored with its own resolved foreground/background colors before reranking.
 pub fn convert_structural(
     input: RasterFrameView<'_>,
+    glyphs: &GlyphTable,
+    settings: &ConversionSettings<'_>,
+    previous: Option<&AsciiFrame>,
+    budget: &Budget,
+) -> Result<AsciiFrame, Error> {
+    convert_structural_source(
+        ConversionSource::View(input),
+        glyphs,
+        settings,
+        previous,
+        budget,
+    )
+}
+
+pub(crate) fn convert_structural_source(
+    input: ConversionSource<'_>,
     glyphs: &GlyphTable,
     settings: &ConversionSettings<'_>,
     previous: Option<&AsciiFrame>,
@@ -575,7 +592,8 @@ pub fn convert_structural(
     let mut structural_settings = settings.with_sampling(sampling);
     structural_settings.color_fit = None;
     let resources = NormalizedRasterResources::new(budget.max_raster_bytes());
-    let bytes_per_pixel = preflight_sampling_source(&input)
+    let bytes_per_pixel = input
+        .preflight()
         .map_err(|error| DensityConversionError::from(error).into_core())?;
     let size = settings.sizing.resolve_for_sampling(
         input.width(),
@@ -661,8 +679,12 @@ pub fn convert_structural(
         budget.max_raster_bytes(),
         density_work_limit,
     );
+    // Normalize once; the density pass and the color-patch pass share the same raster.
+    let normalized = input
+        .normalize(budget, settings.cancellation, &resources)
+        .map_err(|error| DensityConversionError::ColorNormalization(error).into_core())?;
     let conversion = convert_density_detailed_impl(
-        input,
+        ConversionSource::Normalized(&normalized),
         glyphs,
         &structural_settings,
         &density_budget,
@@ -682,8 +704,6 @@ pub fn convert_structural(
     }
     drop(frame);
     let patches = patches.ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
-    let normalized = normalize_raster(input, budget, settings.cancellation, &resources)
-        .map_err(|error| DensityConversionError::ColorNormalization(error).into_core())?;
     let mut color_samples = Vec::new();
     color_samples
         .try_reserve_exact(sample_count)
@@ -769,8 +789,8 @@ pub fn convert_structural(
     )
 }
 
-fn prepare_density_sampling(
-    input: &RasterFrameView<'_>,
+pub(crate) fn prepare_density_sampling(
+    input: &ConversionSource<'_>,
     glyphs: &GlyphTable,
     settings: ConversionSettings<'_>,
     budget: &Budget,
@@ -794,7 +814,7 @@ fn prepare_density_sampling(
         if input.width() == 0 || input.height() == 0 {
             return Err(Error::Malformed(MalformedReason::EmptyDimensions).into());
         }
-        Some(preflight_sampling_source(input)?)
+        Some(input.preflight()?)
     } else {
         None
     };
@@ -866,7 +886,7 @@ fn prepare_density_sampling(
     let frame_validation_work = grid_budget.work_units();
     let bytes_per_pixel = match preflight_bytes_per_pixel {
         Some(bytes_per_pixel) => bytes_per_pixel,
-        None => preflight_sampling_source(input)?,
+        None => input.preflight()?,
     };
     let sampling = prepare_sampling(
         input,
@@ -908,6 +928,24 @@ pub fn convert_density_detailed(
     resources: &NormalizedRasterResources,
 ) -> Result<DensityConversion, DensityConversionError> {
     convert_density_detailed_impl(
+        ConversionSource::View(input),
+        glyphs,
+        settings,
+        budget,
+        resources,
+        #[cfg(test)]
+        None,
+    )
+}
+
+pub(crate) fn convert_density_source(
+    input: ConversionSource<'_>,
+    glyphs: &GlyphTable,
+    settings: &ConversionSettings<'_>,
+    budget: &Budget,
+    resources: &NormalizedRasterResources,
+) -> Result<DensityConversion, DensityConversionError> {
+    convert_density_detailed_impl(
         input,
         glyphs,
         settings,
@@ -919,7 +957,7 @@ pub fn convert_density_detailed(
 }
 
 fn convert_density_detailed_impl(
-    input: RasterFrameView<'_>,
+    input: ConversionSource<'_>,
     glyphs: &GlyphTable,
     settings: &ConversionSettings<'_>,
     budget: &Budget,
@@ -942,7 +980,7 @@ fn convert_density_detailed_impl(
         settings.cancellation,
     )?;
 
-    let normalized = normalize_raster(input, budget, settings.cancellation, resources)?;
+    let normalized = input.normalize(budget, settings.cancellation, resources)?;
     let normalization_warning = normalized.warning();
     let mut patches =
         sampling.allocate_patches(grid_budget.cell_count_usize(), settings.cancellation)?;
@@ -1483,7 +1521,7 @@ mod tests {
             };
 
             convert_density_detailed_impl(
-                raster,
+                crate::sampling::ConversionSource::View(raster),
                 &table,
                 &settings,
                 &Budget::new(64_000_000, 128_000_000, u64::MAX),

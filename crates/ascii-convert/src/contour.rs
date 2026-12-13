@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use crate::{
     ConversionSettings, DensityConversionError, GlyphTable, NormalizedRasterResources,
     PatchDescriptors, PatchDimensions, SamplingOptions, ShortlistOptions, StructuralDescriptor,
-    StructuralScratch, StructuralWeights, convert_density_detailed,
-    structural::shortlist_grid_work_bound,
+    StructuralScratch, StructuralWeights, density::convert_density_source,
+    sampling::ConversionSource, structural::shortlist_grid_work_bound,
 };
 
 const CONTOUR_VERSION: u32 = 1;
@@ -155,6 +155,22 @@ pub fn convert_contour(
     options: ContourOptions,
     budget: &Budget,
 ) -> Result<ContourConversion, Error> {
+    convert_contour_source(
+        ConversionSource::View(input),
+        glyphs,
+        settings,
+        options,
+        budget,
+    )
+}
+
+pub(crate) fn convert_contour_source(
+    input: ConversionSource<'_>,
+    glyphs: &GlyphTable,
+    settings: &ConversionSettings<'_>,
+    options: ContourOptions,
+    budget: &Budget,
+) -> Result<ContourConversion, Error> {
     let settings = *settings;
     let cancellation = settings.cancellation();
     if cancellation.is_cancelled() {
@@ -233,7 +249,7 @@ pub fn convert_contour(
         raster_limit,
         budget.max_work_units() - reserved_work,
     );
-    let sampled = convert_density_detailed(
+    let sampled = convert_density_source(
         input,
         glyphs,
         &settings.with_sampling(sampling),
