@@ -583,20 +583,21 @@ fn sanitize_error(error: RepairError) -> RepairError {
     }
 }
 
-/// Bounds a service detail and replaces anything that looks like a path with its basename.
+/// Bounds a service detail and reduces anything from the first path-like word onwards to the
+/// basename of its last component, so no directory names reach the message.
 fn redact_paths(detail: &str) -> String {
     let bounded = bounded_text(detail, MAX_DETAIL_CHARS).replace('\n', " ");
-    bounded
-        .split(' ')
-        .map(|word| {
-            if word.contains(['/', '\\']) {
-                display_basename(word)
-            } else {
-                word.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let words: Vec<&str> = bounded.split(' ').collect();
+    let Some(first_path) = words.iter().position(|word| word.contains(['/', '\\'])) else {
+        return bounded;
+    };
+    let mut kept = words[..first_path].join(" ");
+    let tail = words[first_path..].join(" ");
+    if !kept.is_empty() {
+        kept.push(' ');
+    }
+    kept.push_str(&display_basename(&tail));
+    kept
 }
 
 /// Rights that travel with a font asset.
