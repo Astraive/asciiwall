@@ -8,7 +8,7 @@ use ascii_convert::{
     OutputEncoding, decode_srgb, encode_output,
 };
 use ascii_runtime::refresh::{RefreshScope, UnknownRefreshScope};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 
 use crate::diagnostic::CliError;
 
@@ -53,6 +53,14 @@ pub enum Command {
     Convert(ConvertArgs),
     /// Ask a running controller to perform one named refresh scope.
     Refresh(RefreshArgs),
+    /// Apply, pause, resume, stop or inspect wallpaper assignments on a running controller.
+    #[command(subcommand)]
+    Wallpaper(WallpaperCommand),
+    /// List the controller's local display identifiers.
+    #[command(subcommand)]
+    Displays(DisplaysCommand),
+    /// Ask the running controller to shut down gracefully.
+    Quit(QuitArgs),
     /// Open a normal interactive preview window; never starts or claims a desktop host.
     Preview(PreviewArgs),
     /// Precompute an ASCII clip or rendered video through engine export APIs.
@@ -83,6 +91,9 @@ impl Command {
         match self {
             Self::Convert(_) => "convert",
             Self::Refresh(_) => "refresh",
+            Self::Wallpaper(_) => "wallpaper",
+            Self::Displays(_) => "displays",
+            Self::Quit(_) => "quit",
             Self::Preview(_) => "preview",
             Self::Bake(_) => "bake",
             Self::Benchmark(_) => "benchmark",
@@ -272,6 +283,74 @@ pub struct RefreshArgs {
     /// Settings revision this request was issued against; a newer committed revision conflicts.
     #[arg(long, value_name = "REVISION")]
     pub expected_revision: Option<u64>,
+    /// Request ID, to repeat this exact request safely.
+    #[arg(long, value_name = "ID")]
+    pub request_id: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct QuitArgs {
+    /// Settings revision this request was issued against; a newer committed revision conflicts.
+    #[arg(long, value_name = "REVISION")]
+    pub expected_revision: Option<u64>,
+    /// Request ID, to repeat this exact request safely.
+    #[arg(long, value_name = "ID")]
+    pub request_id: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DisplaysCommand {
+    /// Local output identifiers known to the controller.
+    List,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WallpaperCommand {
+    /// Apply an installed package to an explicit display.
+    Apply(ApplyArgs),
+    /// Add the user pause reason to an assignment.
+    Pause(TargetArgs),
+    /// Clear the user pause reason only, never a lock or power reason.
+    Resume(TargetArgs),
+    /// Detach the owned wallpaper and reveal the existing background.
+    Stop(TargetArgs),
+    /// Report assignments, effective state, pause reasons and controller capabilities.
+    Status(StatusArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    /// Report the durable state of one job (its request ID) instead of the assignments.
+    #[arg(long, value_name = "REQUEST_ID")]
+    pub job: Option<String>,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("target").required(true).args(["display", "all_displays"])))]
+pub struct TargetArgs {
+    /// Controller display ID from `displays list`.
+    #[arg(long, value_name = "ID")]
+    pub display: Option<String>,
+    /// Explicitly act on every eligible display.
+    #[arg(long)]
+    pub all_displays: bool,
+    /// Revision this decision is based on; a newer committed revision is a conflict (exit 12).
+    #[arg(long, value_name = "REVISION")]
+    pub expected_revision: Option<u64>,
+    /// Request ID, to repeat this exact request safely (requires --expected-revision).
+    #[arg(long, value_name = "ID")]
+    pub request_id: Option<String>,
+    /// Start the controller when none is running. Unavailable in this build.
+    #[arg(long)]
+    pub start: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ApplyArgs {
+    /// Installed package ID.
+    pub package: String,
+    #[command(flatten)]
+    pub target: TargetArgs,
 }
 
 fn parse_refresh_scope(value: &str) -> Result<RefreshScope, String> {
