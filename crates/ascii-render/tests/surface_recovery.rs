@@ -876,7 +876,6 @@ fn offscreen_device_replacement_rebuilds_atlas_and_rejects_retired_generation() 
     assert_eq!(recovery.next_action(), RecoveryAction::RecreateDevice);
 
     // Retire device A's renderer and atlas generation before building replacements.
-    drop(target);
     drop(renderer_a);
     let _ = device_a.poll(wgpu::Maintain::Wait);
     let retired_bytes = cache_a.reclaim_unused();
