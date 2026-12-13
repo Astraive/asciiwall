@@ -10,6 +10,7 @@ mod clock_typography;
 mod cube_wireframe;
 mod descriptor;
 mod determinism;
+mod effects;
 mod event_horizon;
 mod executor;
 mod export;
@@ -55,6 +56,10 @@ pub use descriptor::{
 pub use determinism::{
     MAX_NODE_ID_BYTES, PRNG_ALGORITHM, RandomStream, SEED_DERIVATION, derive_effect_seed,
     derive_node_seed,
+};
+pub use effects::{
+    GLYPH_COLOR_BYTES_PER_CELL, GLYPH_COLOR_DESCRIPTOR, GLYPH_COLOR_PRESETS, GlyphColorConfig,
+    GlyphColorDescriptor, GlyphColorPresetDescriptor, apply_glyph_color,
 };
 pub use event_horizon::{
     EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,

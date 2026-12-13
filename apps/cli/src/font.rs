@@ -352,12 +352,34 @@ pub fn load_glyph_table_with_repertoire(
 
 /// Loads a font from the already-opened file that passed the caller's path boundary.
 pub(crate) fn load_glyph_table_with_repertoire_from_file(
-    mut file: File,
+    file: File,
     repertoire: &GlyphRepertoire,
     config: &GlyphConfig,
     budget: &Budget,
     cancellation: &CancellationToken,
 ) -> Result<GlyphTable, FontLoadError> {
+    let bytes = read_font_bytes_from_file(file, budget, cancellation)?;
+    build_glyph_table(&bytes, repertoire, config, budget, cancellation)
+        .map_err(FontLoadError::Engine)
+}
+
+/// Opens `path` as a regular file and reads its bytes under the font input bounds.
+pub(crate) fn read_font_bytes(
+    path: &Path,
+    budget: &Budget,
+    cancellation: &CancellationToken,
+) -> Result<Vec<u8>, FontLoadError> {
+    let (file, _) = open_regular_input_file(path, cancellation)?;
+    read_font_bytes_from_file(file, budget, cancellation)
+}
+
+/// Reads a font from an already-opened file within the CLI's 16 MiB font limit and the supplied
+/// raster-byte budget, including when the file changes while being read.
+pub(crate) fn read_font_bytes_from_file(
+    mut file: File,
+    budget: &Budget,
+    cancellation: &CancellationToken,
+) -> Result<Vec<u8>, FontLoadError> {
     check_cancelled(cancellation)?;
     let metadata = file
         .metadata()
@@ -425,8 +447,7 @@ pub(crate) fn load_glyph_table_with_repertoire_from_file(
     if cancellation.is_cancelled() {
         return Err(FontLoadError::Engine(Error::Cancelled));
     }
-    build_glyph_table(&bytes, repertoire, config, budget, cancellation)
-        .map_err(FontLoadError::Engine)
+    Ok(bytes)
 }
 #[cfg(all(test, unix))]
 mod tests {

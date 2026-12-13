@@ -274,6 +274,7 @@ dependencies = [
 name = "asciiwall-cli"
 version = "0.1.0"
 dependencies = [
+ "ascii-config",
  "ascii-convert",
  "ascii-core",
  "ascii-ipc",

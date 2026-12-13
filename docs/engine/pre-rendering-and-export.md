@@ -48,7 +48,7 @@ Verification: `cargo test -p ascii-render --test export_pipeline bake -- --nocap
 
 Plain-text output contains only supported printable glyphs and structural LFs; unsafe glyph-table entries are rejected rather than copied into output. ANSI output emits only engine-generated approved color sequences and printable glyph data. Package metadata is never printed as raw escape codes. Do not embed OSC hyperlinks, clipboard sequences, terminal title changes, or arbitrary control strings from user content.
 
-`ascii-render` implements headless `.txt` and `.ans` serialization from an `ascii-core` frame and its bound `ascii-convert` glyph table. It returns a complete owned byte buffer, logical `GridSize`, and static target-loss notice. Frame/table identity, glyph indices, and glyph safety are rechecked at the export boundary. Metadata, identifiers, and source names are not serialized. The library does not select or write a destination or wire a CLI command.
+`ascii-render` implements headless `.txt` and `.ans` serialization from an `ascii-core` frame and its bound `ascii-convert` glyph table. It returns a complete owned byte buffer, logical `GridSize`, and static target-loss notice. Frame/table identity, glyph indices, and glyph safety are rechecked at the export boundary. Metadata, identifiers, and source names are not serialized. The library does not select or write a destination. The `asciiwall convert` command wires `.txt` and `.ans` through this exporter (`--format txt|ansi`, `--ansi-palette`), publishes only complete output through a staged no-clobber write (`--overwrite` to replace; the original is preserved on error or cancellation), keeps artwork and JSON status off the same stdout, and surfaces the target loss and terminal-appearance notices in `--json` and `--verbose` output. The shared VID-014 transaction, when it lands, replaces that CLI-local staging; the exporter's contract is unchanged.
 
 `ExportOutput::terminal_appearance_notice()` is `None` for text and returns a static notice for
 each ANSI mode. Truecolor can be affected by terminal color-management and display settings; ANSI16
@@ -94,6 +94,20 @@ SHA-256 of the verified sources and fixture:
 - `crates/ascii-render/src/export.rs`: `174c1999601eb08619cb1a7f46c55eb3fda36c58a4f89f93469eb3c5eec642eb`
 - `crates/ascii-render/tests/export_pipeline.rs` (golden bytes and terminal-safety payloads): `eafb243d89c0dbfffb1f99d9528be38c6ee4b6e3efba290673d289016b4662f4`
 - `crates/ascii-render/tests/support/synthetic_font.rs` (synthetic font fixture generator): `4a1baa8158dee1addcae7a7edafeee1c5bdecc3e1ad51e07cee0b597717fd34f`
+
+### Export pipeline verification at `c9f9869c` plus CLI wiring
+
+```sh
+cargo test --locked -p ascii-render --test export_pipeline
+cargo test --locked -p ascii-render --lib
+cargo test -p asciiwall-cli --test standalone_convert
+```
+
+Result: `export_pipeline` 19 passed (including `terminal_safety`, `text_ansi_golden`, `png_golden`, `png_failures`); `ascii-render` library 23 passed, 2 ignored; `standalone_convert` 27 passed, 1 ignored GPU test.
+
+Environment: Windows 11 build 10.0.26300.10248, x86_64; `rustc 1.100.0 (0ef1bc386 2026-11-09)`, host `x86_64-pc-windows-msvc`; Cargo `1.100.0`. macOS/Linux runs are deferred by user decision.
+
+SHA-256 of the committed (LF) sources: `crates/ascii-render/src/export.rs` `9261ed68c944474ece3c4a9c861843a9b250557c7be68f60a3c9ba89f849fc52`; `crates/ascii-render/tests/export_pipeline.rs` `d8519f4db4094415898657371b1dfe38ef20b1340c668d97877fe07ef735c36e`; fixture generator `crates/ascii-render/tests/support/synthetic_font.rs` `4a1baa8158dee1addcae7a7edafeee1c5bdecc3e1ad51e07cee0b597717fd34f`.
 
 ### PNG still export (VID-011)
 

@@ -26,6 +26,7 @@ mod preset;
 mod privacy;
 mod registry;
 mod resolve;
+mod standard;
 mod startup;
 mod startup_settings;
 mod storage_library;
@@ -42,7 +43,9 @@ pub use control_model::{
     ControlAvailability, ControlContext, ControlKind, ControlNote, IrrelevantReason, ResetTarget,
     SettingControl, SourceRepresentation, build_control, build_controls, unit_for,
 };
-pub use controller::{ControllerStatus, SettingChange, SettingsController, SettingsSnapshot};
+pub use controller::{
+    ControllerStatus, SettingChange, SettingsController, SettingsSnapshot, read_only_snapshot,
+};
 pub use conversion::descriptors as conversion_descriptors;
 pub use display::{display_descriptors, effective_manual_scale};
 pub use document::{
@@ -84,6 +87,7 @@ pub use resolve::{
     ConstraintReason, ConstraintRule, Constraints, EffectiveConstraint, EffectiveSettings,
     MAX_RULE_ID_BYTES, ResolveError, ResolvedValue, SettingLayers, SettingSource, resolve_settings,
 };
+pub use standard::{StandardRegistryError, standard_registry};
 pub use startup::{RestoreFailureState, RestoreGateError, RestorePolicy, RestorePolicyError};
 pub use startup_settings::{restore_policy, startup_recovery_diagnostics_descriptors};
 pub use storage_library::storage_library_descriptors;

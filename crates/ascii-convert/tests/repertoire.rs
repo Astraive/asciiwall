@@ -556,3 +556,97 @@ fn preview_budget_and_cancellation_fail_without_partial_publication() {
         Err(Error::Cancelled)
     );
 }
+
+#[test]
+fn inspection_reports_every_entry_with_reasons_and_matcher_identical_previews() {
+    use ascii_convert::{MAX_INSPECTED_ENTRIES, RepertoireEntryReport, inspect_repertoire};
+    let font = complete_repertoire_font(None);
+    let cancellation = CancellationToken::new();
+    // Space, a supported letter, ESC, a repeat of 'A', a Braille cell, CJK, emoji, a combining
+    // mark and a bidi override: every entry gets exactly one report, in order.
+    let entries = "A \u{1b}A\u{2801}\u{754c}\u{1f600}\u{301}\u{202e}";
+    let reports = inspect_repertoire(&font, entries, &config(), &budget(), &cancellation)
+        .expect("inspection never fails on a bad entry");
+    assert_eq!(reports.len(), entries.chars().count());
+    for (report, character) in reports.iter().zip(entries.chars()) {
+        assert_eq!(report.character(), character);
+    }
+    let table = build_glyph_table(
+        &font,
+        &GlyphRepertoire::new("A \u{2801}").unwrap(),
+        &config(),
+        &budget(),
+        &cancellation,
+    )
+    .unwrap();
+    for (position, character) in [(0, 'A'), (1, ' '), (4, '\u{2801}')] {
+        let RepertoireEntryReport::Accepted(preview) = &reports[position] else {
+            panic!("{character:?} must be accepted");
+        };
+        assert_eq!(preview.status(), GlyphPreviewStatus::Available);
+        assert_eq!(preview.mask(), Some(record(&table, character).mask()));
+    }
+    let rejected: Vec<(usize, char, GlyphFailureReason)> = reports
+        .iter()
+        .filter_map(|report| match report {
+            RepertoireEntryReport::Rejected {
+                index,
+                character,
+                reason,
+            } => Some((*index, *character, *reason)),
+            RepertoireEntryReport::Accepted(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        rejected,
+        vec![
+            (2, '\u{1b}', GlyphFailureReason::UnsupportedScalar),
+            (3, 'A', GlyphFailureReason::DuplicateScalar),
+            (5, '\u{754c}', GlyphFailureReason::UnsupportedScalar),
+            (6, '\u{1f600}', GlyphFailureReason::UnsupportedScalar),
+            (7, '\u{301}', GlyphFailureReason::UnsupportedScalar),
+            (8, '\u{202e}', GlyphFailureReason::UnsupportedScalar),
+        ]
+    );
+
+    // Unavailable, invisible and multi-cell glyphs stay visible as accepted-but-flagged entries.
+    let sparse = inspect_repertoire(
+        &sparse_ascii_font(),
+        "AC",
+        &config(),
+        &budget(),
+        &cancellation,
+    )
+    .unwrap();
+    assert!(
+        matches!(&sparse[1], RepertoireEntryReport::Accepted(p) if p.status() == GlyphPreviewStatus::Unavailable)
+    );
+    let invisible =
+        inspect_repertoire(&font, "\u{2800}", &config(), &budget(), &cancellation).unwrap();
+    assert!(
+        matches!(&invisible[0], RepertoireEntryReport::Accepted(p) if p.status() == GlyphPreviewStatus::Invisible)
+    );
+    let wide = complete_repertoire_font(Some('A'));
+    let multi = inspect_repertoire(&wide, "A", &config(), &budget(), &cancellation).unwrap();
+    assert!(
+        matches!(&multi[0], RepertoireEntryReport::Accepted(p) if p.status() == GlyphPreviewStatus::MultiCell)
+    );
+
+    // Bounds and cancellation publish nothing.
+    let too_many = "A".repeat(MAX_INSPECTED_ENTRIES + 1);
+    assert_eq!(
+        inspect_repertoire(&font, &too_many, &config(), &budget(), &cancellation),
+        Err(Error::BudgetExceeded(BudgetKind::WorkUnits))
+    );
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert_eq!(
+        inspect_repertoire(&font, "A", &config(), &budget(), &cancelled),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(
+        inspect_repertoire(&font, "", &config(), &budget(), &cancellation),
+        Ok(Vec::new())
+    );
+    assert!(inspect_repertoire(b"not a font", "A", &config(), &budget(), &cancellation).is_err());
+}

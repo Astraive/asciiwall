@@ -288,6 +288,7 @@ enum DirectoryChainResult {
 enum InputKind {
     Image,
     Font,
+    Config,
 }
 
 pub(crate) struct PreparedInput {
@@ -352,6 +353,8 @@ pub(crate) struct PreparedConvertIo {
     pub(crate) image: Option<PreparedInput>,
     pub(crate) font: Option<PreparedInput>,
     pub(crate) output: Option<PreparedOutput>,
+    /// The settings file, opened through the same pinned traversal as the other inputs.
+    pub(crate) config: Option<PreparedInput>,
 }
 
 enum RootPath {
@@ -518,14 +521,16 @@ pub(crate) fn prepare_offline_paths(
         (Some(root), Some(path)) => Some(open_output(root, path)?),
         _ => None,
     };
-    if let (Some(root), Some(path)) = (config_root.as_ref(), config_path.as_ref()) {
-        check_existing_path(root, path)?;
-    }
+    let config = match (config_root.as_ref(), config_path.as_ref()) {
+        (Some(root), Some(path)) => Some(open_input(root, path, InputKind::Config)?),
+        _ => None,
+    };
 
     Ok(PreparedConvertIo {
         image: Some(image),
         font,
         output,
+        config,
     })
 }
 const PARENT_COMPONENT: [u16; 2] = [b'.' as u16, b'.' as u16];
@@ -1142,7 +1147,7 @@ fn open_input(
     if info.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
         return match kind {
             InputKind::Image => Err(OfflinePathError::rejected("input file type validation")),
-            InputKind::Font => Ok(PreparedInput {
+            InputKind::Font | InputKind::Config => Ok(PreparedInput {
                 file: None,
                 error: None,
             }),
@@ -1227,37 +1232,6 @@ fn open_output(root: &RootPin, spec: &PathSpec) -> Result<PreparedOutput, Offlin
         root_volume_identity: root.volume_identity,
         state,
     })
-}
-
-fn check_existing_path(root: &RootPin, spec: &PathSpec) -> Result<(), OfflinePathError> {
-    let Some((leaf, parents)) = spec.components.split_last() else {
-        return Ok(());
-    };
-    if leaf.as_slice() == PARENT_COMPONENT.as_slice() {
-        return match open_directories(root, &spec.components)? {
-            ChainResult::Ready(_) | ChainResult::Missing(_) => Ok(()),
-        };
-    }
-    let parent = match open_directories(root, parents)? {
-        ChainResult::Ready(parent) => parent,
-        ChainResult::Missing(_) => return Ok(()),
-    };
-    match open_relative(
-        &parent,
-        leaf,
-        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-        FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
-        FILE_OPEN,
-    ) {
-        Ok(file) => {
-            checked_information(&file, root.volume_identity).map_err(|source| {
-                OfflinePathError::with_source("existing path validation", source)
-            })?;
-            Ok(())
-        }
-        Err(error) if is_missing(&error) => Ok(()),
-        Err(error) => Err(OfflinePathError::with_source("existing path open", error)),
-    }
 }
 
 fn output_parent_is_root(spec: &PathSpec) -> bool {
