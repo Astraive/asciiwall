@@ -14,6 +14,7 @@ mod presenter;
 mod preview;
 mod renderer;
 mod surface;
+pub mod transitions;
 
 pub use color::{
     COLOR_POLICY, Coverage, GPU_MAX_CHANNEL_DELTA, GPU_MEAN_CHANNEL_DELTA, Opacity,
