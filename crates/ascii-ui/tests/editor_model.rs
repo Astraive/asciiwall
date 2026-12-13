@@ -1,6 +1,8 @@
 //! UIX-006 evidence: policy, permission, display and effective-setting inspectors.
 //! UIX-002 evidence: revisioned drafts and output-targeted Apply (`draft_apply`).
 //! UIX-005 evidence: Locate and font repair flows (`source_repair`).
+//! UIX-001 evidence: shell navigation, truthful status, offline first run, tray/close/relaunch,
+//! error categories and phase-based progress (`shell`).
 //!
 //! Run with `cargo test -p ascii-ui --test editor_model -- --nocapture`.
 
@@ -1703,3 +1705,6 @@ mod preview_contract {
 mod draft_apply;
 #[path = "editor_model/source_repair.rs"]
 mod source_repair;
+
+#[path = "editor_model/shell.rs"]
+mod shell;
