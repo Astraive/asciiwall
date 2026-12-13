@@ -2,17 +2,17 @@
 mod support;
 
 use ascii_convert::{
-    ColorFitError, ColorFitStrategy, ConversionSettings, EncodedSrgb, GlyphConfig, GlyphRepertoire,
-    GlyphTable, GradientStop, GridSizing, LinearRgb, MAX_GRADIENT_STOPS, MAX_PALETTE_COLORS,
-    MAX_PALETTE_PAIR_RESOLUTION_WORK_UNITS, MAX_PALETTE_RESOLUTION_WORK_UNITS,
-    NormalizedRasterResources, OutputEncoding, Palette, PaletteDefinition, PaletteDistanceSpace,
-    PaletteError, PaletteKind, build_glyph_table,
+    ColorFitError, ColorFitStrategy, ConversionSettings, DitherMode, EncodedSrgb,
+    ErrorDiffusionKernel, GlyphConfig, GlyphRepertoire, GlyphTable, GradientStop, GridSizing,
+    LinearRgb, MAX_GRADIENT_STOPS, MAX_PALETTE_COLORS, MAX_PALETTE_PAIR_RESOLUTION_WORK_UNITS,
+    MAX_PALETTE_RESOLUTION_WORK_UNITS, NormalizedRasterResources, OrderedPattern, OutputEncoding,
+    Palette, PaletteDefinition, PaletteDistanceSpace, PaletteError, PaletteKind, build_glyph_table,
     convert_density_detailed as convert_density_detailed_with_resources, decode_srgb,
     encode_output, estimate_color_fit_work, fit_color_patch,
 };
 use ascii_core::{
     AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, Error, FrameMetadata,
-    GlyphTableId, GridSize, PixelFormat, RasterFrameView, RasterOrientation,
+    GlyphTableId, GridSize, MalformedReason, PixelFormat, RasterFrameView, RasterOrientation,
 };
 use sha2::{Digest, Sha256};
 use support::synthetic_font::synthetic_font;
@@ -1000,6 +1000,60 @@ fn assert_palette_member(
         PaletteKind::Original | PaletteKind::Monochrome => {
             panic!("explicit mode does not use nearest-color validation")
         }
+    }
+}
+
+#[test]
+fn fitted_color_requires_dither_off_without_losing_output_metadata() {
+    let table = conversion_table();
+    let pixels = [96, 144, 220].repeat(8 * 12);
+    let original = palette(PaletteDefinition::Original, PaletteDistanceSpace::LinearRgb);
+    let cancellation = CancellationToken::new();
+    let configured = conversion_settings(
+        &table,
+        &cancellation,
+        &original,
+        ColorFitStrategy::TwoColorLeastSquares,
+        8,
+        12,
+    );
+    let convert = |settings: &ConversionSettings<'_>| {
+        convert_density_detailed(
+            rgb_raster(&pixels, 8, 12),
+            &table,
+            settings,
+            &budget(LARGE_BUDGET),
+        )
+    };
+    let default = convert(&configured).expect("default fitted conversion succeeds");
+    let off = convert(&configured.with_dither(DitherMode::Off))
+        .expect("explicitly disabled dithering preserves fitted conversion");
+    assert_eq!(default.frame(), off.frame());
+    assert_eq!(
+        default.palette_cache_identity(),
+        off.palette_cache_identity()
+    );
+    assert_eq!(default.color_fit_strategy(), off.color_fit_strategy());
+    assert_eq!(
+        off.dither_cache_identity(),
+        DitherMode::Off.cache_identity()
+    );
+
+    for mode in [
+        DitherMode::Ordered {
+            pattern: OrderedPattern::Bayer8,
+            seed: 23,
+        },
+        DitherMode::ErrorDiffusion {
+            kernel: ErrorDiffusionKernel::FloydSteinberg,
+        },
+    ] {
+        assert_eq!(
+            convert(&configured.with_dither(mode)).expect_err("incompatible domains must fail"),
+            ascii_convert::DensityConversionError::Core(Error::Malformed(
+                MalformedReason::InvalidConfiguration
+            ))
+        );
     }
 }
 
