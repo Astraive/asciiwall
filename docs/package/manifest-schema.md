@@ -10,6 +10,8 @@ PKG-002 manifest semantics are enforced by the package validator in addition to 
 schema: paths must use normalized portable v1 spelling; references must resolve to
 declared assets; required and optional capabilities are disjoint; and the supplied
 inventory is reconciled for files, directories, duplicate entries, sizes, and hashes.
+The implicit root `manifest.json` is reserved as a file: an inventory entry cannot
+duplicate it or place another file or directory beneath it.
 The inventory budget counts the root manifest plus assets, directories, and duplicate
 records (maximum 4096 entries). Expanded content is capped at 2 GiB, a single asset at
 1 GiB, fonts at 16 MiB, and previews at 8 MiB. `LicenseRef-*` values require caller-

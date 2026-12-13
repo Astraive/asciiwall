@@ -489,6 +489,38 @@ fn rejects_overlapping_capabilities_and_package_path_collisions() {
 }
 
 #[test]
+fn implicit_manifest_file_cannot_collide_with_inventory_entries() {
+    for path in ["manifest.json", "manifest.json/child"] {
+        let mut inventory = inventory_for(BASIC);
+        inventory.directories.insert(path.into());
+        let error = validate_manifest(BASIC, &inventory).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Semantic, "{path}");
+        assert_eq!(error.location, "$.inventory", "{path}");
+    }
+
+    for path in ["manifest.json", "manifest.json/child.json"] {
+        let mut manifest: serde_json::Value = serde_json::from_slice(BASIC).unwrap();
+        manifest["assets"].as_array_mut().unwrap().push(serde_json::json!({
+            "path": path,
+            "media_type": "application/json",
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "size": 0,
+            "license": "CC0-1.0"
+        }));
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let inventory = inventory_for(&bytes);
+        assert!(inventory.duplicate_paths.is_empty());
+        let error = validate_manifest(&bytes, &inventory).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Semantic, "{path}");
+        assert_eq!(error.location, "$.inventory", "{path}");
+    }
+
+    let mut inventory = inventory_for(BASIC);
+    inventory.directories.insert("manifest.json-other".into());
+    assert!(validate_manifest(BASIC, &inventory).is_ok());
+}
+
+#[test]
 fn inventory_entry_budget_preflights_semantics() {
     let document = String::from_utf8(BASIC.to_vec()).unwrap().replacen(
         "\"license\": \"CC0-1.0\"",

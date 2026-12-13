@@ -154,7 +154,7 @@ pub(crate) fn validate_asset_inventory(
     manifest: &Manifest,
     inventory: &AssetInventory,
 ) -> Result<(), Error> {
-    let mut paths = BTreeSet::new();
+    let mut paths = BTreeSet::from(["manifest.json"]);
     let mut declared = BTreeSet::new();
     let mut expanded_bytes = u64::try_from(manifest_bytes.len())
         .map_err(|_| semantic("$.assets", "expanded size exceeds the supported range"))?;
@@ -189,7 +189,9 @@ pub(crate) fn validate_asset_inventory(
         expanded_bytes = expanded_bytes
             .checked_add(actual.size)
             .ok_or_else(|| semantic("$.assets", "expanded size exceeds the supported range"))?;
-        paths.insert(asset.path.as_str());
+        if !paths.insert(asset.path.as_str()) {
+            return Err(semantic("$.inventory", "package paths collide"));
+        }
     }
     for path in &inventory.directories {
         validate_portable_path(path, "$.inventory")?;
@@ -217,7 +219,7 @@ pub(crate) fn validate_asset_inventory(
     for path in &paths {
         let mut parent = *path;
         while let Some((prefix, _)) = parent.rsplit_once('/') {
-            if inventory.assets.contains_key(prefix) {
+            if prefix == "manifest.json" || inventory.assets.contains_key(prefix) {
                 return Err(semantic(
                     "$.inventory",
                     "file path conflicts with a directory path",
