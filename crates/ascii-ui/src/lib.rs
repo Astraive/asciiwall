@@ -23,6 +23,7 @@ pub mod controls;
 pub mod displays;
 pub mod editor;
 pub mod preview;
+pub mod repertoire;
 pub mod settings;
 pub mod simulation;
 
@@ -40,6 +41,7 @@ pub use preview::{
     PreviewFidelity, PreviewFrame, PreviewJob, PreviewPolicy, PreviewRequest, PreviewScheduler,
     PreviewState, SceneTime, render_preview,
 };
+pub use repertoire::{ApplyError, RepertoireEditor, RepertoireRow, RepertoireSummary, RowState};
 pub use simulation::{InteractionOrigin, SIMULATION_NOTICE, SimulatedInteraction};
 
 /// Primary navigation pages (see `docs/ui/information-architecture.md`).

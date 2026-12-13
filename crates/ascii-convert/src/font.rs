@@ -748,6 +748,94 @@ pub fn build_glyph_preview(
     })
 }
 
+/// Upper bound on the entries one [`inspect_repertoire`] call reads, in Unicode scalar values.
+///
+/// This covers every supported preset together with generous user edits while keeping the
+/// per-entry font work bounded.
+pub const MAX_INSPECTED_ENTRIES: usize = 4_096;
+
+/// One repertoire entry as an editor or validator should present it.
+#[derive(Debug, PartialEq)]
+pub enum RepertoireEntryReport {
+    /// The entry is a supported single-cell scalar; the preview carries its availability state,
+    /// coverage and matcher mask. Unavailable, invisible and multi-cell glyphs are still
+    /// `Accepted` entries with an explicit non-`Available` status.
+    Accepted(GlyphPreview),
+    /// The entry cannot belong to a strict single-cell repertoire.
+    Rejected {
+        /// Zero-based position of the scalar in the submitted text.
+        index: usize,
+        character: char,
+        /// `UnsupportedScalar` or `DuplicateScalar`.
+        reason: GlyphFailureReason,
+    },
+}
+
+impl RepertoireEntryReport {
+    #[must_use]
+    pub fn character(&self) -> char {
+        match self {
+            Self::Accepted(preview) => preview.character(),
+            Self::Rejected { character, .. } => *character,
+        }
+    }
+}
+
+/// Inspects every entry of a candidate repertoire against a font without failing on the first
+/// bad entry.
+///
+/// This is the engine-side contract for a repertoire editor: each scalar of `entries` yields
+/// exactly one report in input order. Controls, bidi controls, combining marks, multi-cell and
+/// emoji scalars and repeats are reported as rejected with the offending entry and reason, while
+/// accepted entries carry the same raster preview and coverage metadata the matcher uses. Space
+/// is preserved as an available, blank entry. Nothing is substituted or hidden.
+///
+/// Input is bounded by [`MAX_INSPECTED_ENTRIES`]; malformed fonts, budget exhaustion and
+/// cancellation are errors and publish no partial list.
+pub fn inspect_repertoire(
+    font_bytes: &[u8],
+    entries: &str,
+    config: &GlyphConfig,
+    budget: &Budget,
+    cancellation: &CancellationToken,
+) -> Result<Vec<RepertoireEntryReport>, Error> {
+    if entries.chars().take(MAX_INSPECTED_ENTRIES + 1).count() > MAX_INSPECTED_ENTRIES {
+        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
+    }
+    let mut reports = Vec::new();
+    reports
+        .try_reserve_exact(entries.chars().count())
+        .map_err(|_| Error::AllocationFailed)?;
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, character) in entries.chars().enumerate() {
+        if cancellation.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if !is_supported_single_cell_scalar(character) {
+            reports.push(RepertoireEntryReport::Rejected {
+                index,
+                character,
+                reason: GlyphFailureReason::UnsupportedScalar,
+            });
+        } else if !seen.insert(character) {
+            reports.push(RepertoireEntryReport::Rejected {
+                index,
+                character,
+                reason: GlyphFailureReason::DuplicateScalar,
+            });
+        } else {
+            reports.push(RepertoireEntryReport::Accepted(build_glyph_preview(
+                font_bytes,
+                character,
+                config,
+                budget,
+                cancellation,
+            )?));
+        }
+    }
+    Ok(reports)
+}
+
 /// Measures the narrowest whole-pixel cell width that holds every repertoire glyph's advance.
 ///
 /// Returns `ceil` of the largest advance (at least one pixel) measured with the same parser

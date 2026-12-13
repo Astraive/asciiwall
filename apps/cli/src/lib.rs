@@ -14,6 +14,8 @@ pub mod package;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod posix_output;
 mod preview;
+mod repertoire;
+mod settings;
 #[cfg(windows)]
 mod windows_path;
 
@@ -24,13 +26,14 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::{Parser, error::ErrorKind};
+use clap::{CommandFactory, FromArgMatches, error::ErrorKind, parser::ValueSource};
 
 use arguments::{
-    AnsiPalette, CatalogCommand, Cli, Color, Command, Format, LibraryCommand, Matcher,
+    AnsiPalette, CatalogCommand, Cli, Color, Command, FontCommand, Format, LibraryCommand, Matcher,
     PackageCommand,
 };
 use diagnostic::{CliError, print_error, print_help};
+use settings::{ExplicitConvertFlags, SavedSettings};
 
 use ascii_convert::{
     ColorFitError, ColorNormalizationError, DensityConversionError, GlyphConfig, GlyphTable,
@@ -96,8 +99,14 @@ fn run_with_cancellation_to(
         .take_while(|arg| arg.as_os_str() != OsStr::new("--"))
         .any(|arg| arg.as_os_str() == OsStr::new("--json"));
     let command = parse_error_command(&args);
-    let cli = match Cli::try_parse_from(args) {
-        Ok(cli) => cli,
+    let parsed = Cli::command()
+        .try_get_matches_from(args)
+        .and_then(|matches| {
+            let explicit = explicit_convert_flags(&matches);
+            Cli::from_arg_matches(&matches).map(|cli| (cli, explicit))
+        });
+    let (cli, explicit) = match parsed {
+        Ok(parsed) => parsed,
         Err(error)
             if matches!(
                 error.kind(),
@@ -125,10 +134,22 @@ fn run_with_cancellation_to(
     ) {
         return run_service(cli, cancellation, stdout);
     }
-    let result = execute(cli, cancellation, stdout);
+    let result = execute(cli, explicit, cancellation, stdout);
     finish_execution(result, |error| {
         report_error(error, json, command_name, stdout)
     })
+}
+
+/// Records which `convert` options were typed so saved settings never override them.
+fn explicit_convert_flags(matches: &clap::ArgMatches) -> ExplicitConvertFlags {
+    let Some(("convert", convert)) = matches.subcommand() else {
+        return ExplicitConvertFlags::default();
+    };
+    let typed = |name: &str| convert.value_source(name) == Some(ValueSource::CommandLine);
+    ExplicitConvertFlags {
+        matcher: typed("matcher"),
+        color: typed("color"),
+    }
 }
 
 fn parse_error_command(args: &[OsString]) -> &'static str {
@@ -160,7 +181,7 @@ fn parse_error_command(args: &[OsString]) -> &'static str {
         {
             continue;
         }
-        for name in ["convert", "preview", "bake", "benchmark"] {
+        for name in ["convert", "preview", "bake", "benchmark", "font"] {
             if argument == OsStr::new(name) {
                 return name;
             }
@@ -231,7 +252,7 @@ fn reject_unsupported_globals(
     }
     if config.is_some() {
         return Err(CliError::capability(
-            "configuration loading requires the shared settings registry",
+            "--config is only supported by convert; this command does not read settings",
         ));
     }
     Ok(())
@@ -344,7 +365,8 @@ fn service_error_command(command: &Command) -> &'static str {
         | Command::Refresh(_)
         | Command::Preview(_)
         | Command::Bake(_)
-        | Command::Benchmark(_) => command.name(),
+        | Command::Benchmark(_)
+        | Command::Font(_) => command.name(),
         Command::Package(PackageCommand::Inspect { .. }) => "package.inspect",
         Command::Package(PackageCommand::Validate { .. }) => "package.validate",
         Command::Package(PackageCommand::Pack { .. }) => "package.pack",
@@ -416,7 +438,8 @@ fn dispatch_service(
         | Command::Refresh(_)
         | Command::Preview(_)
         | Command::Bake(_)
-        | Command::Benchmark(_) => Err(CliError::usage("unsupported command")),
+        | Command::Benchmark(_)
+        | Command::Font(_) => Err(CliError::usage("unsupported command")),
         Command::Doctor(request) => doctor::report(&request),
         Command::Package(PackageCommand::Inspect { archive }) => {
             package::inspect(&archive, cancellation)
@@ -493,6 +516,7 @@ fn dispatch_service(
 
 fn execute(
     cli: Cli,
+    explicit: ExplicitConvertFlags,
     cancellation: &Arc<CancellationToken>,
     stdout: &mut impl Write,
 ) -> Result<(), ExecutionError> {
@@ -505,7 +529,7 @@ fn execute(
         command,
         ..
     } = cli;
-    let request = match command {
+    let mut request = match command {
         Command::Convert(request) => request,
         Command::Refresh(_) => return Err(refresh_unavailable().into()),
         Command::Preview(request) => {
@@ -518,6 +542,16 @@ fn execute(
         }
         Command::Package(_) | Command::Library(_) | Command::Doctor(_) => {
             return Err(CliError::usage("unsupported command").into());
+        }
+        Command::Font(FontCommand::Inspect(request)) => {
+            return repertoire::run(
+                &request,
+                json,
+                offline,
+                config.as_deref(),
+                cancellation,
+                stdout,
+            );
         }
         Command::Benchmark(request) => {
             return benchmark::run(
@@ -533,8 +567,34 @@ fn execute(
             );
         }
     };
+    // A saved network preference of "disabled" applies the same Windows path verification as
+    // `--offline`; the flag always wins over a saved "enabled". Reading the settings file is the
+    // one access that necessarily precedes knowing the preference. Without `--offline` it uses
+    // ordinary path semantics, and an offline verdict then re-verifies the config path too.
+    let mut saved: Option<SavedSettings> = None;
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut offline = offline;
+    if let Some(path) = config.as_deref()
+        && !offline
+    {
+        let loaded = settings::read_path(path, cancellation)?;
+        #[cfg(windows)]
+        if loaded.saved_offline() {
+            offline = true;
+        }
+        saved = Some(loaded);
+    }
     #[cfg(windows)]
     let mut offline_io = prepare_offline_io(offline, config.as_deref(), &request)?;
+    #[cfg(windows)]
+    if saved.is_none() && config.is_some() {
+        let input = offline_io
+            .as_mut()
+            .and_then(|prepared| prepared.config.take())
+            .ok_or_else(offline_path_error)?;
+        let file = input.into_file().map_err(settings::config_open_error)?;
+        saved = Some(settings::read_file(file, cancellation)?);
+    }
     #[cfg(not(windows))]
     if offline {
         // Path lookup itself can activate a remote mount. Without a portable pre-open locality
@@ -543,6 +603,9 @@ fn execute(
             "offline mode cannot guarantee that filesystem path resolution stays local on this platform",
         )
         .into());
+    }
+    if let Some(saved) = &saved {
+        saved.apply_to_convert(&mut request, explicit)?;
     }
     #[cfg(windows)]
     let (format, repertoire) = if let Some(output) = offline_io
@@ -561,12 +624,6 @@ fn execute(
         windows_path::test_hook(windows_path::TestHookPoint::Validated);
     }
 
-    if config.is_some() {
-        return Err(CliError::capability(
-            "configuration loading requires the shared settings registry",
-        )
-        .into());
-    }
     if cancellation.is_cancelled() {
         return Err(CliError::cancelled("conversion was cancelled").into());
     }

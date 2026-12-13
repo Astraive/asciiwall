@@ -54,6 +54,34 @@ impl SettingsSnapshot {
     }
 }
 
+/// Parses one settings document without touching the filesystem and without
+/// migrating, repairing, archiving or rewriting it.
+///
+/// Read-only consumers such as the headless CLI use this instead of
+/// [`SettingsController::open`] so that reading a file never changes it. Older
+/// schemas are migrated in memory only. Documents that need repair, use a
+/// future schema, or exceed bounds are rejected rather than partially applied.
+pub fn read_only_snapshot(
+    registry: &Registry,
+    bytes: &[u8],
+) -> Result<Arc<SettingsSnapshot>, ConfigError> {
+    let document = match decode_and_validate(registry, bytes) {
+        Ok(document) => document,
+        Err(failure) => return Err(failure.error),
+    };
+    if document.schema_version > CURRENT_SCHEMA_VERSION {
+        return Err(ConfigError::ReadOnlyFutureSchema {
+            schema_version: document.schema_version,
+        });
+    }
+    let document = if document.schema_version < CURRENT_SCHEMA_VERSION {
+        migrate(document).map_err(map_migration_error)?
+    } else {
+        document
+    };
+    build_snapshot(registry, document.revision, document.overrides)
+}
+
 /// One atomic persistent edit. Reset removes the override and exposes the
 /// registry default again.
 #[derive(Clone, Debug, PartialEq)]
