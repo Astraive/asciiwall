@@ -24,6 +24,8 @@ If Explorer changes wallpaper placement during presentation, the desktop app wai
 
 The desktop controls select the existing Particles scene or the Matrix, Starfield, Wave, and Noise scenes. Selection prepares the replacement runtime and its first color frame under the shared resource budgets before releasing the current scene; if preparation fails or wallpaper surfaces are unavailable, the current scene remains selected. The scenes share the configured glyph table and fixed output grid. Selecting a scene does not enable input observation; no click ripple is synthesized. The controls operate while paused, and a selected scene begins at its initial simulation step.
 
+The desktop Matrix configuration uses full column density and ten cells per simulated second rather than prewarming on the control thread. Streams start above the grid, so the initial frame may be empty, especially while paused. A consumer test samples for non-space glyphs over seven simulated seconds on a source-generated font; this is not a measured wall-clock or native appearance guarantee.
+
 This integration still requires native visual and interaction verification on a named Windows tuple. It does not establish accepted font mapping, a scene registry, qualified interaction, or issue acceptance.
 
 A device loss or GPU out-of-memory while presenting, including the hidden or revealed attachment frame, closes recovery for that host and hides its owned surfaces. A shell retry cannot repair that device.

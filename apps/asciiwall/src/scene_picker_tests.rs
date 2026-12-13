@@ -143,6 +143,37 @@ mod scene_picker_consumer_tests {
     }
 
     #[test]
+    fn desktop_matrix_produces_visible_glyphs_within_seven_simulated_seconds() {
+        let budget = Budget::new(512 * 1024, 32 * 1024 * 1024, 1_000_000_000);
+        let token = CancellationToken::new();
+        let table = table(&budget, &token);
+        let context = FrameContext {
+            glyphs: SceneGlyphs::from_table(&table).unwrap(),
+            glyph_table: &table,
+            budget,
+            cancellation: &token,
+        };
+        let dimensions = SceneDimensions::new(120, 68).unwrap();
+        let resources = SceneResourceBudget::new(1024 * 1024);
+        let mut scene = DesktopScene::new(SceneChoice::Matrix, &table, dimensions, &resources).unwrap();
+        let mut first_visible_second = None;
+        for second in 1..=7 {
+            for _ in 0..60 {
+                scene.advance(Duration::from_nanos(16_666_667)).unwrap();
+            }
+            let frame = scene.render(&context, second).unwrap();
+            if frame.cells().iter().any(|cell| {
+                cell.glyph() != context.glyphs.space && cell.fg_srgba8() == [0, 255, 102, 255]
+            }) {
+                first_visible_second = Some(second);
+                break;
+            }
+        }
+        assert!(first_visible_second.is_some(), "no non-space Matrix glyph within seven simulated seconds");
+        eprintln!("first sampled visible Matrix glyph: {first_visible_second:?} simulated seconds");
+    }
+
+    #[test]
     fn selection_is_transactional_and_halo_preserves_the_color_frame() {
         let budget = Budget::new(512 * 1024, 32 * 1024 * 1024, 1_000_000_000);
         let token = CancellationToken::new();

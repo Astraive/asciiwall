@@ -30,7 +30,11 @@ impl<'a> DesktopScene<'a> {
             )?),
             SceneChoice::Matrix => Self::Matrix(SceneRuntime::try_new(
                 parameters, dimensions,
-                ascii_scene::MatrixRainGenerator::new("desktop.matrix", ascii_scene::MatrixRainConfig::ambient(), table),
+                ascii_scene::MatrixRainGenerator::new(
+                    "desktop.matrix",
+                    ascii_scene::MatrixRainConfig::new(1.0, 10.0, 20, 0x00ff_66ff)?,
+                    table,
+                ),
                 budget,
             )?),
             SceneChoice::Starfield => Self::Starfield(SceneRuntime::try_new(
