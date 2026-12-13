@@ -87,7 +87,6 @@ version = "0.1.0"
 dependencies = [
  "ascii-convert",
  "ascii-core",
- "ascii-scene",
  "pollster 0.3.0",
  "sha2",
  "wgpu",
