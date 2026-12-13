@@ -111,7 +111,7 @@ fn render(
     }
     runtime.frame().to_vec()
 }
-// Independent, deliberately direct implementation of the v2 field specification.
+// Independent, deliberately direct implementation of the v3 field specification.
 // Seed derivation and glyph ordering are SCN-001/FNT inputs, not noise internals.
 fn reference_preset_cells(config: NoiseFieldConfig, terrain: Option<TerrainControls>) -> Vec<char> {
     fn lattice(seed: u64, x: u16, y: u16) -> i64 {
@@ -125,8 +125,7 @@ fn reference_preset_cells(config: NoiseFieldConfig, terrain: Option<TerrainContr
     fn weight(fraction: u16) -> i64 {
         let f = i64::from(fraction);
         let square = f * f / 65_535;
-        let cube = square * f / 65_535;
-        cube * (3 * 65_535 - 2 * f) / 65_535
+        square * (3 * 65_535 - 2 * f) / 65_535
     }
     fn interpolate(left: i64, right: i64, fraction: u16) -> i64 {
         left + (right - left) * weight(fraction) / 65_535
@@ -134,11 +133,11 @@ fn reference_preset_cells(config: NoiseFieldConfig, terrain: Option<TerrainContr
     // Exact boundary vectors, independently derived from the integer formulas.
     assert_eq!(lattice(0, 0, 0), 0);
     assert_eq!(weight(0), 0);
-    assert_eq!(weight(32_768), 16_383);
+    assert_eq!(weight(32_768), 32_767);
     assert_eq!(weight(u16::MAX), 65_535);
     assert_eq!(interpolate(100, 500, 0), 100);
     assert_eq!(interpolate(100, 500, u16::MAX), 500);
-    assert_eq!(interpolate(0, 65_535, 32_768), 16_383);
+    assert_eq!(interpolate(0, 65_535, 32_768), 32_767);
     assert_eq!(u16::MAX.wrapping_add(1), 0);
 
     let node = "builtin.noise-field.default";
@@ -199,7 +198,7 @@ fn reference_preset_cells(config: NoiseFieldConfig, terrain: Option<TerrainContr
 }
 #[test]
 fn seeded_presets_repeat_and_parameters_stay_exact_v1() {
-    assert!(NOISE_ALGORITHM.contains("v2"));
+    assert!(NOISE_ALGORITHM.contains("v3"));
     assert_eq!(
         NOISE_FIELD_DESCRIPTOR
             .parameters
@@ -216,9 +215,9 @@ fn seeded_presets_repeat_and_parameters_stay_exact_v1() {
         ["cloud", "fine-noise", "terrain"]
     );
     let expected = [
-        ("cloud", 0x9589_0574_32bb_37a3, 0x5c0c_1617_6fa6_0b0d),
-        ("fine-noise", 0xaa69_94c4_fd36_aeed, 0xc5dc_ca7a_4a33_1b7b),
-        ("terrain", 0xcc60_df6d_b371_e31f, 0x5741_de79_3006_e349),
+        ("cloud", 0x9589_0574_32bb_37a3, 0x477a_e982_19d0_5b11),
+        ("fine-noise", 0xaa69_94c4_fd36_aeed, 0x7117_d740_79ad_893f),
+        ("terrain", 0xcc60_df6d_b371_e31f, 0x126c_de4d_082a_4bc5),
     ];
     for (preset, (expected_name, expected_config, expected_cells)) in
         NOISE_FIELD_PRESETS.iter().zip(expected)

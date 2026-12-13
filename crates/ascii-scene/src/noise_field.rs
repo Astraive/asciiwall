@@ -99,7 +99,7 @@ const DESCRIPTOR_PRESETS: &[PresetDescriptor] = &[
 ];
 pub const NOISE_FIELD_NODE_ID: &str = "builtin.noise-field.default";
 pub const NOISE_ALGORITHM: &str =
-    "value-noise-q16-v2: SplitMix64 lattice hashing, fixed-point smoothstep interpolation";
+    "value-noise-q16-v3: SplitMix64 lattice hashing, fixed-point smoothstep interpolation";
 pub const NOISE_FIELD_DESCRIPTOR: GeneratorDescriptor = GeneratorDescriptor {
     id: "builtin.noise-field",
     version: 1,
@@ -433,8 +433,7 @@ fn lattice(seed: u64, x: u32, y: u32) -> u16 {
 fn fade(t: u16) -> u32 {
     let t = u64::from(t);
     let t2 = t * t / 65_535;
-    let t3 = t2 * t / 65_535;
-    (t3 * (3 * 65_535 - 2 * t) / 65_535) as u32
+    (t2 * (3 * 65_535 - 2 * t) / 65_535) as u32
 }
 fn lerp(a: u16, b: u16, t: u32) -> u16 {
     let delta = i64::from(b) - i64::from(a);
@@ -442,7 +441,14 @@ fn lerp(a: u16, b: u16, t: u32) -> u16 {
 }
 #[cfg(test)]
 mod tests {
-    use super::{offset_coordinate, sample, spatial_coordinate, time_coordinate};
+    use super::{fade, offset_coordinate, sample, spatial_coordinate, time_coordinate};
+
+    #[test]
+    fn smoothstep_has_analytic_endpoints_and_midpoint() {
+        assert_eq!(fade(0), 0);
+        assert_eq!(fade(32_768), 32_767);
+        assert_eq!(fade(u16::MAX), 65_535);
+    }
 
     #[test]
     fn bounded_parallax_offset_changes_the_sampled_field() {
