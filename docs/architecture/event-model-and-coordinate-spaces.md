@@ -2,9 +2,9 @@
 
 ## Event envelope
 
-Every event contains a source id, monotonic timestamp, sequence number, session generation, capability scope, and payload. Pointer motion is coalescible; button edges, topology changes, and explicit stop commands are not silently discarded. Bound queues and report overflow counters. The latest pointer state can replace many intermediate motion samples.
+`ascii-core::events::EventEnvelope` carries source ID, receiving-process monotonic time and epoch, sequence, generation, capability scope, and typed payload. The fixed-capacity `EventQueue<N>` coalesces adjacent motion from the same source, generation, and scope. It can evict motion for critical events and returns critical events it cannot admit for FIFO retry. Counters report coalescing, eviction, overflow, and out-of-order arrival.
 
-Use `pointer-move`, `pointer-button`, `pointer-enter`, `pointer-leave`, `window-snapshot`, `display-topology`, `power-policy`, `source-invalidated`, and `user-command` as separate event categories. Missing data is `None` with a reason, not coordinates `(0, 0)` or an empty window list that falsely means nothing covers the desktop.
+Payloads distinguish pointer motion, button edges, enter/leave, window state, topology, power, source invalidation and user commands. `Observation<T>` distinguishes missing data with a `MissingReason`; it does not fabricate geometry or coordinates.
 
 ## Coordinate domains
 
@@ -13,19 +13,23 @@ Use `pointer-move`, `pointer-button`, `pointer-enter`, `pointer-leave`, `window-
 | Native desktop coordinates | OS-defined global or logical positions; may not exist on Wayland |
 | Output-local logical units | Coordinates relative to a monitor/output before physical scaling |
 | Surface pixels | Actual render-target pixels after scale/rotation |
-| Scene normalized coordinates | Usually x and y in [0, 1] inside the fitted content rectangle |
-| Character coordinates | Column/row plus optional sub-cell offsets |
+| Scene normalized coordinates | Fitted scene positions in the closed unit square |
+| Character coordinates | Half-open column/row cells with sub-cell offsets |
 
-Conversions are named functions with an explicit topology generation. Support negative monitor origins, portrait rotation, nonuniform DPI, fractional scaling, letterboxing, cropping, and gaps between displays. Do not equate a raw mouse delta with a desktop cursor location. [S05](../research/source-register.md#s05) [S07](../research/source-register.md#s07) [S15](../research/source-register.md#s15)
+`ascii-core::coordinates::OutputTransform` requires the current topology generation. It handles signed origins, explicit rotation, positive independent axis scales, crop, letterbox, and stretch. The numeric round-trip tolerances are `1e-9` desktop-logical units and `1e-12` normalized-scene units; these are not claims about OS accuracy. [S05](../research/source-register.md#s05) [S07](../research/source-register.md#s07) [S15](../research/source-register.md#s15)
 
-For an unrotated content rectangle `(left, top, width, height)`, normalize an observed point using `u=(x-left)/width` and `v=(y-top)/height`. The validity region and fit transform determine whether the event reaches the scene. Do not clamp an out-of-bounds point into a permanent edge interaction unless the user explicitly selects edge attraction.
+The transform rejects points outside fitted content instead of clamping. Point transforms accept the exact outer edges for rotated round trips, but the exclusive right and bottom edges have no character cell. Relative mouse motion is not an absolute desktop position.
 
 ## Multi-display policies
 
-Per-display mode routes events only to the intersected output. Spanned mode maps into a virtual scene space with physical gaps preserved or explicitly collapsed by a user setting. Duplicated mode can synchronize scene clocks while retaining independent local cursor coordinates. A monitor change invalidates all cached transforms atomically.
+`TopologySnapshot<N>` routes per-display events only to matching outputs. Span routing preserves physical gaps or explicitly collapses aligned rows/columns; uncovered gaps remain unrouted. Mirror mode shares a clock group but retains each output's own transform and local cursor. Replacing a topology generation invalidates all older transforms.
 
 ## Time and ordering
 
-Input uses the receiving process's monotonic clock after a documented clock-domain mapping. Media timestamps are not input timestamps. On a large clock discontinuity or restart, generate a new epoch. Simulations consume events in order at fixed steps and interpolate rendering; they do not replay old clicks after a long pause.
+`ClockDomainMapping` maps a source epoch to the receiver's monotonic clock with checked rational scaling. `ClockEpochTracker` rejects obsolete epochs. `FixedStepScheduler` preserves ordering within each simulation bucket; `EventFreshnessGate` rejects stale generations and clicks from before Resume or beyond the configured age budget.
 
-For window movement, use last-good snapshots with a short freshness budget. If the data becomes stale, fade reactive forces out rather than leaving an invisible permanent wall.
+`WindowForceFreshness` refreshes only from known geometry, then fades forces to zero after a freshness budget. Missing or cross-epoch observations do not extend that budget.
+
+## Implementation boundary
+
+These are portable Core contracts, tested by the synthetic fixture `crates/ascii-core/tests/event_coordinates.rs` (SHA-256 `c0179469b46a09c16029179aad99a445064cb2c48245841961d67d96dd004e59`). Monitor discovery, native event routing, and OS clock calibration remain adapter work. No native desktop behavior is inferred from these tests.

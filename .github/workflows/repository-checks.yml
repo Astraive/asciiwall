@@ -31,6 +31,8 @@ jobs:
           python-version: '3.12'
       - name: Check Markdown, JSON, local links, fences, and repository file policy
         run: python scripts/check-repository.py
+      - name: Audit requirement traceability
+        run: python scripts/check-traceability.py
       - name: Parse workflow and issue-form YAML
         run: |
           ruby -ryaml -e 'Dir.glob(".github/**/*.{yml,yaml}").sort.each { |f| YAML.safe_load(File.read(f, encoding: "UTF-8")); puts "YAML OK: #{f}" }'
@@ -110,5 +112,23 @@ jobs:
         run: cargo check --locked --package ascii-core --no-default-features
       - name: Run core-only tests
         run: cargo test --locked --package ascii-core --no-default-features
+      - name: Run settings package tests
+        run: cargo test --locked --package ascii-config
+      - name: Run package contract tests
+        run: cargo test --locked --package ascii-package
       - name: Inspect core dependency boundary
         run: cargo tree --locked --package ascii-core --edges all
+
+  windows-host-probe:
+    name: Windows host hierarchy probe
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - name: Run non-disruptive host-probe and injected hierarchy tests
+        run: cargo test --locked --package ascii-platform

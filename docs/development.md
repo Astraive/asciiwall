@@ -1,6 +1,6 @@
 # Development workflow and local tooling
 
-> **Current repository state:** Today's `asciiwall` repository contains project governance files, `.github/` configuration/templates, `.githooks/`, documentation, and Python/PowerShell tooling. **There is no Rust `Cargo.toml`, application binary, or buildable installer yet.** Do not interpret future `cargo` or `asciiwall` CLI examples as currently runnable commands.
+> **Current repository state:** The Rust workspace contains the portable `ascii-core` frame contract, the `ascii-convert` glyph-table implementation, and bounded `ascii-runtime` contracts alongside project governance, documentation, and Python/PowerShell tooling. There is no application binary or buildable installer yet; future `asciiwall` CLI examples are not currently runnable.
 
 ## Current repository tooling and prerequisites
 
@@ -18,6 +18,7 @@ These scripts inspect repository files (excluding Git metadata and build/cache d
 | Check | Exact command | Scope |
 |---|---|---|
 | Repository integrity & link check | `python scripts/check-repository.py` | Validates JSON syntax, balanced Markdown code fences, relative Markdown links and heading fragments inside the repo, and ensures no forbidden external backlog/ledger files were committed |
+| Requirement traceability audit | `python scripts/check-traceability.py` | Verifies R01-R36 each link an existing spec, defined work units, responsible issues and EC-001-120 failure ranges with an explicit planned/exercised evidence status; no orphan work unit or edge case; summary crosswalk agrees; documentation index lists every document |
 | Commit / PR title conventions | `python scripts/check-conventions.py --message-file <path>` | Validates Conventional Commit subject format `type(scope): subject [TICKET-ID]` and rejects `Co-authored-by` trailers case-insensitively |
 | PR title check | `python scripts/check-conventions.py --title "type(scope): subject [TICKET-ID]"` | Mutually exclusive alternative to `--message-file` for checking a proposed pull-request title |
 | PowerShell validation | `pwsh -NoProfile -File scripts/check-powershell.ps1` | Parses repository `.ps1` files with PowerShell's AST parser without executing them |
@@ -62,9 +63,9 @@ Repository hooks live under `.githooks/` (`pre-commit`, `commit-msg`, and `.gith
 - `.githooks/commit-msg` invokes `scripts/check-conventions.py --message-file` to enforce subject format and forbid `Co-authored-by` trailers case-insensitively.
 - **Contributor identity rule:** The maintainer identity `Neeraj Sathish Kumar <neerajcodz@gmail.com>` applies **only** to this initial infrastructure setup operation. Future contributors must use their own standard Git author/committer identity (`user.name` / `user.email`); repository hooks never force or rewrite contributor identities, and no `Co-authored-by` trailers are permitted by project convention.
 
-## Future Rust workspace workflows
+## Rust workspace workflows
 
-Once `PRJ-001` establishes the Cargo workspace and crates described in [architecture](architecture.md), implementation follows the test-first loop in [contributor workflow](delivery/contributor-workflow.md) and [build environment and toolchain](tech-stack/build-environment-and-toolchain.md):
+The workspace uses the Rust toolchain pinned in `rust-toolchain.toml`. Implementation follows the test-first loop in [contributor workflow](delivery/contributor-workflow.md) and [build environment and toolchain](tech-stack/build-environment-and-toolchain.md):
 
 1. Write a failing contract test for the target work unit (`E01`–`E12`, `D01`–`D12`, `P01`–`P08`, `H01`–`H08`) and verify the intended failure.
 2. Implement the minimal complete behavior inside the owning crate without leaking platform `cfg` branches into `ascii-core` or duplicating conversion/validation logic.
