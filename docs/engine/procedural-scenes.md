@@ -13,13 +13,14 @@ Generator descriptors declare a local parameter schema/version, limits, supporte
 | Digital rain | character streams | density, speed, trail length, color | pointer deflection, click burst (separate operators) |
 | Starfield | particles/cells | depth, velocity, brightness | attraction, warp impulse |
 | Wave field | scalar field | wavelength, phase, amplitude | ripple impulses |
+| Noise field | scalar field | scale, speed, color | optional terrain parallax |
 | Fire | scalar/color field | cooling, turbulence, fuel | optional gust signal |
 | Terrain contour | field/edges | scale, seed, contour spacing | parallax |
 | Wireframe solids | projected edges | object, angular speed, camera | controlled orbit |
 | Particle garden | particles/cells | emission, lifetime, drag | pointer attraction/repulsion |
 | Clock typography | character layout | format, alignment, locale | none required |
 
-These are first-party generators, not third-party downloadable code. The bounded particle field and the incomplete SCN-002 Matrix Rain, SCN-003 starfield and SCN-004 wave-field generators are implemented in `ascii-scene`; the other families remain proposals. Matrix Rain and starfield can snapshot their current state or an exact offline step into the existing `ascii_core::AsciiFrame` consumed by `ascii_render::Renderer::present`. A community package must select a reviewed generator through a separately owned package contract and cannot provide executable code.
+These are first-party generators, not third-party downloadable code. The bounded particle field and the incomplete SCN-002 Matrix Rain, SCN-003 starfield, SCN-004 wave-field and SCN-005 noise-field generators are implemented in `ascii-scene`; the other families remain proposals. Matrix Rain, starfield and noise can snapshot their current state or an exact offline step into the existing `ascii_core::AsciiFrame` consumed by `ascii_render::Renderer::present`. A community package must select a reviewed generator through a separately owned package contract and cannot provide executable code.
 
 ### SCN-002 matrix-rain generator (partial; issue remains blocked)
 
@@ -47,7 +48,7 @@ This is not yet a portable node or native wallpaper feature. Package schema and 
 
 The previous version `1` cell hashes for ambient, dense and static were `5e536b47a9c9df32`, `f683a8d8f6813dd6` and `6d180171bde34b25`. They are historical, not version `2` evidence.
 
-The focused fixture is generated from `crates/ascii-convert/tests/support/synthetic_font.rs::synthetic_font(false)` (rights-cleared, source-generated SFNT), repertoire `BA `, and `GlyphConfig(8.0, 8, 12, 9)`. With node `matrix`, seed `0x0153`, a `32 × 16` grid, empty approved snapshots, and 600 submitted steps at 60 Hz, the immutable glyph-table fingerprint is `4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0`. The version `2` expected cell hashes are ambient `b3323a372f4abb0f`, dense `49ce4399aa85be89`, and static `6d180171bde34b25`. They were calculated with an independent reference using absolute rational displacement at each step and the shared SCN-001 PRNG, not captured from the generator. Tests compare complete output grids and hashes against that reference. The coordinator observed the ambient hash at `cd118cee`; the new full reference comparison and other expected hashes remain unverified. This synthetic fixture does not establish accepted FNT mapping.
+The focused fixture is generated from `crates/ascii-convert/tests/support/synthetic_font.rs::synthetic_font(false)` (rights-cleared, source-generated SFNT), repertoire `BA `, and `GlyphConfig(8.0, 8, 12, 9)`. With node `matrix`, seed `0x0153`, a `32 × 16` grid, empty approved snapshots, and 600 submitted steps at 60 Hz, the immutable glyph-table fingerprint is `6c6abc84e1246419c3545d76b44487fd28b23cb4e4c6e61406af16e7a87b42f4`. The version `2` expected cell hashes are ambient `b3323a372f4abb0f`, dense `49ce4399aa85be89`, and static `6d180171bde34b25`. They were calculated with an independent reference using absolute rational displacement at each step and the shared SCN-001 PRNG, not captured from the generator. Tests compare complete output grids and hashes against that reference. The coordinator observed the ambient hash at `cd118cee`; the new full reference comparison and other expected hashes remain unverified. This synthetic fixture does not establish accepted FNT mapping.
 
 The longer 27-case loop is opt-in and its version `2` expected hashes are also derived from the independent reference; no version `2` performance measurement is claimed.
 
@@ -113,7 +114,7 @@ The dedicated integration test exercises deterministic 600-step timelines, near-
 | still | 320 | 30 | 100 | 200 | 200 | 165,608 |
 | still | 320 | 60 | 100 | 200 | 200 | 165,608 |
 
-The SCN-003 synthetic fixture uses `synthetic_font(false)`, repertoire `BA `, `GlyphConfig(8.0, 8, 12, 9)`, node `starfield`, seed `0x0154`, ambient config, an `80 × 40` grid, and 600 fixed steps at 60 Hz. Its immutable glyph-table fingerprint is `4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0`; the row-major scalar-wise FNV-1a-64 cell hash is `0f7090f8c4d34773`. The same cell hash is asserted for offline export with `scene.max-particles = 500` (the ambient requested count), selected start timestamp `1735689600000`, settings fingerprint `a5` repeated 32 times, the fixture font fingerprint, and `IdleFallback`; its preflight is 461,500 work units, within the 1,000,000-unit bound. Export identity and step index are asserted by `crates/ascii-scene/tests/starfield.rs`. Recorded normalized pointer/button export replay is also tested there. This hash pins this synthetic-table implementation output, not an accepted FNT portable mapping.
+The SCN-003 synthetic fixture uses `synthetic_font(false)`, repertoire `BA `, `GlyphConfig(8.0, 8, 12, 9)`, node `starfield`, seed `0x0154`, ambient config, an `80 × 40` grid, and 600 fixed steps at 60 Hz. Its immutable glyph-table fingerprint is `6c6abc84e1246419c3545d76b44487fd28b23cb4e4c6e61406af16e7a87b42f4`; the row-major scalar-wise FNV-1a-64 cell hash is `0f7090f8c4d34773`. The same cell hash is asserted for offline export with `scene.max-particles = 500` (the ambient requested count), selected start timestamp `1735689600000`, settings fingerprint `a5` repeated 32 times, the fixture font fingerprint, and `IdleFallback`; its preflight is 461,500 work units, within the 1,000,000-unit bound. Export identity and step index are asserted by `crates/ascii-scene/tests/starfield.rs`. Recorded normalized pointer/button export replay is also tested there. This hash pins this synthetic-table implementation output, not an accepted FNT portable mapping.
 
 The colored-frame regression uses the same ambient motion with foreground `#12a4e3b7`; it checks every exported glyph and color against the live snapshot and verifies transparent cells, glyph binding, budget failures, and cancellation at the frame boundary.
 
@@ -169,6 +170,22 @@ The historical focused suite ran with `CARGO_HOME=C:/Users/gskne/.cargo/asciiwal
 | still | 320 | 20 | 100 | 100 | 100 | 230,402 |
 | still | 320 | 30 | 100 | 200 | 200 | 230,402 |
 | still | 320 | 60 | 100 | 100 | 100 | 230,402 |
+
+### SCN-005 seeded noise field (portable generator-core slice; issue remains open)
+
+`ascii_scene::NoiseFieldGenerator` samples one bounded scalar per output cell and maps it through the borrowed immutable glyph table. Its `value-noise-q16-v3` algorithm uses SplitMix64 lattice hashing and fixed-point smoothstep interpolation: for a 16-bit fraction `t`, the weight is `floor(floor(t*t/65535) * (3*65535 - 2*t) / 65535)`. This corrects v2's cubic-factor error and changes deterministic cells; v2 output is not reproduced by v3. Q16.16 spatial and temporal coordinates wrap over the full representable period, including lattice neighbors and signed parallax offsets. Scene/node seeds derive from SCN-001 independent streams; terrain uses an additional effect-derived stream mixed with its internal seed.
+
+Portable configuration is scale `0.01..=100`, speed `0..=10`, and `#RRGGBBAA` color. Presets are cloud (`2 / 0.2 / #ccccffff`), fine-noise (`20 / 0.5 / #88ffccff`), and static terrain (scale `4`, internal spacing `0.1`, seed `1`). Terrain controls are typed Rust-only values, not portable-v1 properties. Optional terrain parallax consumes only a capability-filtered normalized pointer snapshot and applies a bounded one-sample offset; it does not query or synthesize input. Scratch is fixed-size, the character frame is preallocated, and runtime dimensions and resource estimates are checked before preparation. Reduced motion and zero speed avoid phase evolution.
+
+Live `SceneRuntime::render_ascii_frame` and exact-step `ExportedFrame::render_ascii_frame` snapshot the existing noise grid without advancing simulation. Every output cell retains its grid glyph index, exact configured big-endian sRGBA8 foreground including alpha, and transparent background. The caller supplies frame metadata, byte/work budget and cancellation; glyph-table identity is validated, and export also checks the selected font identity. The renderer integration test presents an exported noise frame and checks texture readback without a window; it requires a wgpu adapter and has not been verified on the successor head.
+
+The descriptor identifies implementation version `3` independently of parameter schema version `1`. An export retains the producing descriptor; consumers must preserve its generator ID and implementation version alongside settings and font fingerprints, which do not authenticate generator identity. Shared registry missing/unknown-key and arity validation, accepted portable font mapping, application exporter integration, native surfaces and native safe-motion evidence remain open.
+
+#### Fixture provenance and verification
+
+The fixture from Noise #361 source commit `1c452b5` uses the rights-cleared source-generated `synthetic_font(false)`, repertoire `BA `, `GlyphConfig(8.0, 8, 12, 9)`, scene seed `1`, empty approved snapshots, a `32 × 16` grid, and 600 steps at 60 Hz. Its glyph-table fingerprint is `6c6abc84e1246419c3545d76b44487fd28b23cb4e4c6e61406af16e7a87b42f4`. Independent integer reference calculations give v3 row-major scalar-wise FNV-1a-64 cell hashes cloud `477ae98219d05b11`, fine-noise `7117d74079ad893f`, and terrain `126cde4d082a4bc5`; the source fixture asserts these and compares complete grids to its reference. The source coordinator reported analytic smoothstep and seeded-preset tests passing at `3e319dc`; later export provenance changes were not tested there. Historical v1 and v2 outputs do not verify v3.
+
+All successor-head checks, including scene/export snapshot and renderer tests, are unverified. The source branch's v1 timing and sampled process-working-set benchmarks predate v2 and v3 and do not establish current performance or scene-attributable peak allocation. Current performance, memory acceptance and native presentation remain unverified; the ignored 27-case timing and Windows working-set harnesses are measurement tools, not acceptance results.
 
 ## Simulation
 

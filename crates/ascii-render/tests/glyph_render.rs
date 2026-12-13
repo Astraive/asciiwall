@@ -18,8 +18,8 @@ use ascii_render::{
     SHADER_REVISION, SkippedReason,
 };
 use ascii_scene::{
-    ExportContext, ExportSignalTrack, MatrixRainConfig, MatrixRainGenerator, SceneDimensions,
-    SceneParameters, SceneResourceBudget,
+    ExportContext, ExportSignalTrack, MatrixRainConfig, MatrixRainGenerator, NoiseFieldConfig,
+    NoiseFieldGenerator, SceneDimensions, SceneParameters, SceneResourceBudget,
 };
 use sha2::{Digest, Sha256};
 
@@ -470,6 +470,57 @@ fn matrix_rain_export_presents_configured_color() {
     let frame = exported
         .render_ascii_frame(metadata, &budget, &token)
         .unwrap();
+    let output = texture(&device, frame.size());
+    let target = RenderTarget::texture(&output, 1, 1);
+    let mut renderer = Renderer::new(
+        device.clone(),
+        queue.clone(),
+        table.clone(),
+        budget,
+        token,
+        DeviceStatus::new(),
+    );
+    assert_eq!(
+        renderer.present(&frame, &target).unwrap(),
+        PresentOutcome::Presented { suboptimal: false }
+    );
+    let (pixels, stride) = read_pixels(&device, &queue, &output);
+    compare_golden(&frame, &table, &pixels, stride);
+    assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| {
+        (1..=128).contains(&pixel[3]) && pixel[1] > pixel[0] && pixel[1] > pixel[2]
+    }));
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter for offscreen Noise Field color readback"]
+fn noise_field_export_presents_configured_color() {
+    let (device, queue) = native_device();
+    let (table, budget, token) = fixtures();
+    let dimensions = SceneDimensions::new(32, 16).unwrap();
+    let parameters = SceneParameters::new(0x0153, 1.0, 0, 60, true).unwrap();
+    let config = NoiseFieldConfig::from_hex_rgba(2.0, 0.5, "#129a3580").unwrap();
+    let exported = ExportContext::new(
+        parameters,
+        0,
+        [0; 32],
+        *table.fingerprint(),
+        ExportSignalTrack::IdleFallback,
+    )
+    .unwrap()
+    .execute_frame_with(
+        dimensions,
+        600,
+        &SceneResourceBudget::default(),
+        NoiseFieldGenerator::new(&table, config),
+    )
+    .unwrap();
+    let metadata = FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 600, 1, 0, 16_667);
+    let frame = exported
+        .render_ascii_frame(metadata, &budget, &token)
+        .unwrap();
+    assert!(frame.cells().iter().all(|cell| {
+        cell.fg_srgba8() == [0x12, 0x9a, 0x35, 0x80] && cell.bg_srgba8() == [0; 4]
+    }));
     let output = texture(&device, frame.size());
     let target = RenderTarget::texture(&output, 1, 1);
     let mut renderer = Renderer::new(
