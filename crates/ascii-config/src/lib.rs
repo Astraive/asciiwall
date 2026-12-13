@@ -10,6 +10,7 @@
 mod controller;
 mod conversion;
 mod document;
+mod effects;
 mod error;
 mod grid_font;
 pub mod interaction;
@@ -31,6 +32,9 @@ pub use controller::{ControllerStatus, SettingChange, SettingsController, Settin
 pub use conversion::descriptors as conversion_descriptors;
 pub use document::{
     CURRENT_SCHEMA_VERSION, DocumentError, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, MAX_SETTING_ENTRIES,
+};
+pub use effects::{
+    descriptors as effects_descriptors, policy_constraints as effects_policy_constraints,
 };
 pub use error::ConfigError;
 pub use grid_font::{
