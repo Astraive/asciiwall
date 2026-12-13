@@ -1435,3 +1435,564 @@ mod bake {
         }
     }
 }
+
+// ---- Video export pipeline (VID-013). The encoder, target and source are in-memory doubles:
+// ---- no real encoder is linked in this build, so these tests exercise the pipeline contract only.
+
+mod video_support {
+    use std::collections::VecDeque;
+    use std::io;
+
+    use ascii_media::{
+        EncodeFrame, EncodeTimeBase, EncodedPacket, EncoderFailure, FrameEncoder, ReceiveOutcome,
+        SendOutcome, VideoContainer, VideoEncodeMode, VideoEncoderCapabilities,
+        VideoEncoderCombination, VideoExportAudio, VideoPixelFormat, VideoStreamCodec,
+    };
+    use ascii_render::{
+        VideoExportBudget, VideoExportRequest, VideoFrameSource, VideoProbe, VideoTarget,
+    };
+
+    pub const COMBOS: [VideoEncoderCombination; 1] = [VideoEncoderCombination {
+        container: VideoContainer::Ivf,
+        codec: VideoStreamCodec::Vp9,
+        pixel_format: VideoPixelFormat::Yuv420P8,
+        max_profile: 0,
+        alpha: false,
+        lossless: false,
+        audio: &[],
+    }];
+
+    pub fn caps() -> VideoEncoderCapabilities<'static> {
+        VideoEncoderCapabilities {
+            combinations: &COMBOS,
+        }
+    }
+
+    pub fn mode() -> VideoEncodeMode {
+        VideoEncodeMode {
+            container: VideoContainer::Ivf,
+            codec: VideoStreamCodec::Vp9,
+            pixel_format: VideoPixelFormat::Yuv420P8,
+            profile: 0,
+            alpha: false,
+            lossless: false,
+            audio: VideoExportAudio::Off,
+        }
+    }
+
+    pub fn request(width: u32, height: u32) -> VideoExportRequest {
+        VideoExportRequest {
+            mode: mode(),
+            width,
+            height,
+            fps_numerator: 30_000,
+            fps_denominator: 1001,
+            build_settings: "test-double encoder, no real codec".to_owned(),
+            font_density_note: "synthetic 8x12 font, density 1".to_owned(),
+            budget: VideoExportBudget {
+                max_in_flight_frames: 4,
+                max_packet_bytes: 1 << 20,
+            },
+        }
+    }
+
+    pub struct Source {
+        pub frames: u64,
+    }
+
+    impl VideoFrameSource for Source {
+        fn frame_count(&self) -> u64 {
+            self.frames
+        }
+        fn render_rgba(&mut self, index: u64, out: &mut [u8]) -> Result<(), String> {
+            for (offset, byte) in out.iter_mut().enumerate() {
+                *byte = (index as usize * 7 + offset) as u8;
+            }
+            Ok(())
+        }
+    }
+
+    /// Delays output by `delay` frames, accepts at most `capacity` unreceived frames, and
+    /// only releases the delayed tail after `finish_input`.
+    pub struct Encoder {
+        pub delay: usize,
+        pub capacity: usize,
+        pub fail_after: Option<u64>,
+        pub drop_pts: Option<u64>,
+        pub finished: bool,
+        pub queue: VecDeque<EncodeFrame>,
+        pub max_queue: usize,
+    }
+
+    impl Encoder {
+        pub fn new(delay: usize, capacity: usize) -> Self {
+            Self {
+                delay,
+                capacity,
+                fail_after: None,
+                drop_pts: None,
+                finished: false,
+                queue: VecDeque::new(),
+                max_queue: 0,
+            }
+        }
+    }
+
+    impl FrameEncoder for Encoder {
+        fn time_base(&self) -> EncodeTimeBase {
+            EncodeTimeBase {
+                numerator: 1001,
+                denominator: 30_000,
+            }
+        }
+        fn send_frame(&mut self, frame: EncodeFrame) -> Result<SendOutcome, EncoderFailure> {
+            if self.fail_after.is_some_and(|limit| frame.pts >= limit) {
+                return Err(EncoderFailure("injected encoder error".to_owned()));
+            }
+            if self.queue.len() >= self.capacity {
+                return Ok(SendOutcome::Full(frame));
+            }
+            self.queue.push_back(frame);
+            self.max_queue = self.max_queue.max(self.queue.len());
+            Ok(SendOutcome::Accepted)
+        }
+        fn finish_input(&mut self) -> Result<(), EncoderFailure> {
+            self.finished = true;
+            Ok(())
+        }
+        fn receive_packet(&mut self) -> Result<ReceiveOutcome, EncoderFailure> {
+            if !self.finished && self.queue.len() <= self.delay {
+                return Ok(ReceiveOutcome::NeedInput);
+            }
+            match self.queue.pop_front() {
+                Some(frame) if Some(frame.pts) == self.drop_pts => self.receive_packet(),
+                Some(frame) => Ok(ReceiveOutcome::Packet(EncodedPacket {
+                    pts: frame.pts,
+                    duration: frame.duration,
+                    data: vec![0xAB; 16],
+                })),
+                None if self.finished => Ok(ReceiveOutcome::Finished),
+                None => Ok(ReceiveOutcome::NeedInput),
+            }
+        }
+    }
+
+    #[derive(Default)]
+    pub struct Target {
+        pub packets: Vec<EncodedPacket>,
+        pub width: u32,
+        pub height: u32,
+        pub fail_write_at: Option<usize>,
+        pub fail_finalize: bool,
+        pub aborted: bool,
+        pub finalized: bool,
+        pub reopen_override: Option<VideoProbe>,
+    }
+
+    impl VideoTarget for Target {
+        fn write_packet(&mut self, packet: &EncodedPacket) -> io::Result<()> {
+            if self.fail_write_at == Some(self.packets.len()) {
+                return Err(io::Error::other("disk full"));
+            }
+            self.packets.push(packet.clone());
+            Ok(())
+        }
+        fn finalize(&mut self) -> io::Result<()> {
+            if self.fail_finalize {
+                return Err(io::Error::other("disk full"));
+            }
+            self.finalized = true;
+            Ok(())
+        }
+        fn reopen(&mut self) -> Result<VideoProbe, String> {
+            if let Some(probe) = self.reopen_override.clone() {
+                return Ok(probe);
+            }
+            let mut pts: Vec<u64> = self.packets.iter().map(|packet| packet.pts).collect();
+            pts.sort_unstable();
+            Ok(VideoProbe {
+                width: self.width,
+                height: self.height,
+                time_base: EncodeTimeBase {
+                    numerator: 1001,
+                    denominator: 30_000,
+                },
+                frame_count: pts.len() as u64,
+                last_pts: pts.last().copied().unwrap_or(0),
+                decoded_sample_pts: pts.iter().take(3).copied().collect(),
+            })
+        }
+        fn abort(&mut self) {
+            self.aborted = true;
+            self.packets.clear();
+        }
+    }
+}
+
+use ascii_media::{
+    VideoContainer, VideoEncodeCapabilityError, VideoEncoderCapabilities, VideoExportAudio,
+    VideoPixelFormat, VideoStreamCodec, video_encoder_capabilities,
+};
+use ascii_render::{ByteLedger, VIDEO_EXPORT_NOTICE, VideoExportError, export_video};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+fn run_video(
+    request: &ascii_render::VideoExportRequest,
+    encoder: video_support::Encoder,
+    target: &mut video_support::Target,
+    frames: u64,
+    ledger: &ByteLedger,
+    cancel: &AtomicBool,
+) -> Result<ascii_render::VideoExportReceipt, VideoExportError> {
+    target.width = request.width;
+    target.height = request.height;
+    export_video(
+        request,
+        &video_support::caps(),
+        |_, _, _| Ok(encoder),
+        &mut video_support::Source { frames },
+        target,
+        ledger,
+        cancel,
+    )
+}
+
+#[test]
+fn video_timing_delayed_output_drains_at_eof_with_bounded_queue() {
+    let request = video_support::request(16, 8);
+    let ledger = ByteLedger::new(1 << 20);
+    let mut target = video_support::Target::default();
+    let receipt = run_video(
+        &request,
+        video_support::Encoder::new(3, 4),
+        &mut target,
+        40,
+        &ledger,
+        &AtomicBool::new(false),
+    )
+    .expect("export succeeds");
+    assert_eq!(receipt.frames, 40);
+    assert_eq!((receipt.width, receipt.height), (16, 8));
+    assert_eq!(receipt.time_base.numerator, 1001);
+    assert_eq!(receipt.time_base.denominator, 30_000);
+    assert_eq!(receipt.notice, VIDEO_EXPORT_NOTICE);
+    assert!(receipt.audio_behavior.contains("visual-only"));
+    assert!(receipt.font_density_note.contains("density"));
+    assert!(target.finalized && !target.aborted);
+    let mut pts: Vec<u64> = target.packets.iter().map(|packet| packet.pts).collect();
+    pts.sort_unstable();
+    assert_eq!(pts, (0..40).collect::<Vec<_>>(), "no delayed frame omitted");
+    // 16x8 RGBA readback is 512 bytes; in-flight frames are 192 bytes each plus a 16-byte packet.
+    assert!(receipt.peak_reserved_bytes <= 512 + 5 * 192 + 16);
+    assert_eq!(ledger.reserved(), 0);
+}
+
+#[test]
+fn video_timing_frame_budget_exceeded_by_encoder_delay_is_denied() {
+    let mut request = video_support::request(16, 8);
+    request.budget.max_in_flight_frames = 2;
+    let ledger = ByteLedger::new(1 << 20);
+    let mut target = video_support::Target::default();
+    let error = run_video(
+        &request,
+        video_support::Encoder::new(5, 8),
+        &mut target,
+        20,
+        &ledger,
+        &AtomicBool::new(false),
+    )
+    .unwrap_err();
+    assert!(matches!(error, VideoExportError::InFlightLimit(2)));
+    assert!(target.aborted);
+    assert_eq!(ledger.reserved(), 0);
+}
+
+#[test]
+fn video_timing_reopen_mismatch_is_rejected() {
+    let request = video_support::request(16, 8);
+    let ledger = ByteLedger::new(1 << 20);
+    let mut target = video_support::Target {
+        reopen_override: Some(ascii_render::VideoProbe {
+            width: 16,
+            height: 8,
+            time_base: ascii_media::EncodeTimeBase {
+                numerator: 1,
+                denominator: 30,
+            },
+            frame_count: 5,
+            last_pts: 4,
+            decoded_sample_pts: vec![0],
+        }),
+        ..Default::default()
+    };
+    let error = run_video(
+        &request,
+        video_support::Encoder::new(0, 2),
+        &mut target,
+        5,
+        &ledger,
+        &AtomicBool::new(false),
+    )
+    .unwrap_err();
+    assert!(matches!(error, VideoExportError::Validation(_)));
+    assert!(target.aborted);
+}
+
+#[test]
+fn codec_errors_shipped_build_offers_no_encoder() {
+    let capabilities = video_encoder_capabilities();
+    assert!(capabilities.combinations.is_empty());
+    assert_eq!(capabilities.doctor_lines(), vec!["encode: none".to_owned()]);
+    let request = video_support::request(16, 8);
+    let ledger = ByteLedger::new(1 << 20);
+    let mut target = video_support::Target::default();
+    let mut opened = false;
+    let error = export_video(
+        &request,
+        &capabilities,
+        |_, _, _| {
+            opened = true;
+            Ok(video_support::Encoder::new(0, 1))
+        },
+        &mut video_support::Source { frames: 2 },
+        &mut target,
+        &ledger,
+        &AtomicBool::new(false),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        VideoExportError::Capability(VideoEncodeCapabilityError::NoEncoderAvailable)
+    ));
+    assert!(!opened && !target.finalized && target.packets.is_empty());
+}
+
+#[test]
+fn codec_errors_invalid_combinations_report_distinct_capability_errors() {
+    let capabilities = video_support::caps();
+    let base = video_support::mode();
+    let check = |mode: ascii_media::VideoEncodeMode| capabilities.check(&mode);
+    assert_eq!(check(base), Ok(()));
+    assert_eq!(
+        check(ascii_media::VideoEncodeMode {
+            container: VideoContainer::Mp4,
+            ..base
+        }),
+        Err(VideoEncodeCapabilityError::ContainerUnsupported(
+            VideoContainer::Mp4
+        ))
+    );
+    for codec in [VideoStreamCodec::H264, VideoStreamCodec::Av1] {
+        assert_eq!(
+            check(ascii_media::VideoEncodeMode { codec, ..base }),
+            Err(VideoEncodeCapabilityError::CodecUnsupported {
+                container: VideoContainer::Ivf,
+                codec
+            })
+        );
+    }
+    assert_eq!(
+        check(ascii_media::VideoEncodeMode {
+            pixel_format: VideoPixelFormat::Yuv444,
+            ..base
+        }),
+        Err(VideoEncodeCapabilityError::PixelFormatUnsupported(
+            VideoPixelFormat::Yuv444
+        ))
+    );
+    assert_eq!(
+        check(ascii_media::VideoEncodeMode { profile: 2, ..base }),
+        Err(VideoEncodeCapabilityError::ProfileUnsupported(2))
+    );
+    assert_eq!(
+        check(ascii_media::VideoEncodeMode {
+            alpha: true,
+            ..base
+        }),
+        Err(VideoEncodeCapabilityError::AlphaUnsupported)
+    );
+    assert_eq!(
+        check(ascii_media::VideoEncodeMode {
+            lossless: true,
+            ..base
+        }),
+        Err(VideoEncodeCapabilityError::LosslessUnsupported)
+    );
+    for audio in [
+        VideoExportAudio::Retain,
+        VideoExportAudio::Reencode,
+        VideoExportAudio::Drop,
+    ] {
+        assert_eq!(
+            check(ascii_media::VideoEncodeMode { audio, ..base }),
+            Err(VideoEncodeCapabilityError::AudioModeUnsupported(audio))
+        );
+    }
+    // Only listed combinations are advertised.
+    assert_eq!(
+        capabilities.doctor_lines(),
+        vec!["encode: ivf vp9 profile<=0 alpha=false lossless=false".to_owned()]
+    );
+    let empty = VideoEncoderCapabilities { combinations: &[] };
+    assert_eq!(
+        empty.check(&base),
+        Err(VideoEncodeCapabilityError::NoEncoderAvailable)
+    );
+}
+
+#[test]
+fn codec_errors_invalid_pixel_format_and_geometry_are_distinct() {
+    let ledger = ByteLedger::new(1 << 20);
+    let mut target = video_support::Target::default();
+    let mut request = video_support::request(16, 8);
+    request.mode.pixel_format = VideoPixelFormat::Other;
+    let error = run_video(
+        &request,
+        video_support::Encoder::new(0, 1),
+        &mut target,
+        2,
+        &ledger,
+        &AtomicBool::new(false),
+    )
+    .unwrap_err();
+    assert!(matches!(error, VideoExportError::InvalidPixelFormat(_)));
+    let odd = video_support::request(15, 8);
+    let error = run_video(
+        &odd,
+        video_support::Encoder::new(0, 1),
+        &mut target,
+        2,
+        &ledger,
+        &AtomicBool::new(false),
+    )
+    .unwrap_err();
+    assert!(matches!(error, VideoExportError::InvalidPixelFormat(_)));
+    assert!(target.packets.is_empty() && !target.finalized);
+}
+
+#[test]
+fn video_failures_encoder_error_budget_cancel_and_disk_full_leave_no_success() {
+    let request = video_support::request(16, 8);
+    let never = AtomicBool::new(false);
+
+    // Encoder error mid-stream.
+    let ledger = ByteLedger::new(1 << 20);
+    let mut target = video_support::Target::default();
+    let mut encoder = video_support::Encoder::new(1, 2);
+    encoder.fail_after = Some(3);
+    let error = run_video(&request, encoder, &mut target, 10, &ledger, &never).unwrap_err();
+    assert!(matches!(error, VideoExportError::Encoder(_)));
+    assert!(target.aborted && !target.finalized);
+    assert_eq!(ledger.reserved(), 0);
+
+    // Encoder omits a delayed frame at drain.
+    let ledger = ByteLedger::new(1 << 20);
+    let mut target = video_support::Target::default();
+    let mut encoder = video_support::Encoder::new(2, 4);
+    encoder.drop_pts = Some(4);
+    let error = run_video(&request, encoder, &mut target, 10, &ledger, &never).unwrap_err();
+    assert!(matches!(error, VideoExportError::Encoder(_)));
+    assert!(target.aborted && !target.finalized);
+    assert_eq!(ledger.reserved(), 0);
+
+    // Denied budget (cannot even reserve the readback buffer).
+    let ledger = ByteLedger::new(100);
+    let mut target = video_support::Target::default();
+    let error = run_video(
+        &request,
+        video_support::Encoder::new(0, 1),
+        &mut target,
+        2,
+        &ledger,
+        &never,
+    )
+    .unwrap_err();
+    assert!(matches!(error, VideoExportError::BudgetDenied { .. }));
+    assert_eq!(ledger.reserved(), 0);
+
+    // Disk full while writing, and while finalizing.
+    let ledger = ByteLedger::new(1 << 20);
+    let mut target = video_support::Target {
+        fail_write_at: Some(2),
+        ..Default::default()
+    };
+    let error = run_video(
+        &request,
+        video_support::Encoder::new(1, 2),
+        &mut target,
+        10,
+        &ledger,
+        &never,
+    )
+    .unwrap_err();
+    assert!(matches!(error, VideoExportError::Target(_)));
+    assert!(target.aborted && target.packets.is_empty());
+    assert_eq!(ledger.reserved(), 0);
+    let mut target = video_support::Target {
+        fail_finalize: true,
+        ..Default::default()
+    };
+    let error = run_video(
+        &request,
+        video_support::Encoder::new(1, 2),
+        &mut target,
+        4,
+        &ledger,
+        &never,
+    )
+    .unwrap_err();
+    assert!(matches!(error, VideoExportError::Target(_)));
+    assert!(target.aborted && !target.finalized);
+    assert_eq!(ledger.reserved(), 0);
+
+    // Cancellation before any frame, and while draining.
+    let canceled = AtomicBool::new(true);
+    let mut target = video_support::Target::default();
+    let error = run_video(
+        &request,
+        video_support::Encoder::new(2, 4),
+        &mut target,
+        10,
+        &ledger,
+        &canceled,
+    )
+    .unwrap_err();
+    assert!(matches!(error, VideoExportError::Canceled));
+    assert!(target.aborted && !target.finalized);
+    assert_eq!(ledger.reserved(), 0);
+    canceled.store(false, Ordering::Relaxed);
+}
+
+#[test]
+fn video_failures_cancel_during_eof_drain_aborts() {
+    // Cancel is observed by the source on its last frame, so the failure lands in the drain.
+    struct CancelingSource<'a>(&'a AtomicBool);
+    impl ascii_render::VideoFrameSource for CancelingSource<'_> {
+        fn frame_count(&self) -> u64 {
+            6
+        }
+        fn render_rgba(&mut self, index: u64, _out: &mut [u8]) -> Result<(), String> {
+            if index == 5 {
+                self.0.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        }
+    }
+    let cancel = AtomicBool::new(false);
+    let ledger = ByteLedger::new(1 << 20);
+    let mut target = video_support::Target::default();
+    let request = video_support::request(16, 8);
+    let error = export_video(
+        &request,
+        &video_support::caps(),
+        |_, _, _| Ok(video_support::Encoder::new(3, 4)),
+        &mut CancelingSource(&cancel),
+        &mut target,
+        &ledger,
+        &cancel,
+    )
+    .unwrap_err();
+    assert!(matches!(error, VideoExportError::Canceled));
+    assert!(target.aborted && !target.finalized);
+    assert_eq!(ledger.reserved(), 0);
+}

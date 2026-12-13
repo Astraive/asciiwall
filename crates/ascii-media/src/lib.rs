@@ -15,6 +15,7 @@ mod clip_reader;
 mod clip_writer;
 mod confinement;
 mod decoded_frame;
+mod encoder;
 mod image;
 mod resources;
 
@@ -60,5 +61,10 @@ pub use confinement::{
     IsolationState, MediaOrigin,
 };
 pub use decoded_frame::DecodedFrame;
+pub use encoder::{
+    EncodeFrame, EncodeTimeBase, EncodedPacket, EncoderFailure, FrameEncoder, ReceiveOutcome,
+    SendOutcome, VideoEncodeCapabilityError, VideoEncodeMode, VideoEncoderCapabilities,
+    VideoEncoderCombination, VideoExportAudio, video_encoder_capabilities,
+};
 pub use image::{DecodeLimits, ReadSeek, decode_animation, decode_image};
 pub use resources::DecodeResources;

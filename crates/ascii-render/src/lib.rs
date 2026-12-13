@@ -15,6 +15,7 @@ mod preview;
 mod renderer;
 mod surface;
 pub mod transitions;
+mod video_export;
 
 pub use color::{
     COLOR_POLICY, Coverage, GPU_MAX_CHANNEL_DELTA, GPU_MEAN_CHANNEL_DELTA, Opacity,
@@ -46,4 +47,9 @@ pub use surface::{
     PresentOutcome, RecoverableReason, RecoveryAction, RecoveryEvent, RecoveryPolicy,
     RecoveryStats, RenderTarget, SafeAssignment, SkippedReason, SurfaceRecovery, SurfaceSelection,
     required_device_limits,
+};
+pub use video_export::{
+    ByteLedger, MAX_VIDEO_EXPORT_EXTENT, Reservation, VIDEO_EXPORT_NOTICE, VideoExportBudget,
+    VideoExportError, VideoExportReceipt, VideoExportRequest, VideoFrameSource, VideoProbe,
+    VideoTarget, export_video,
 };
