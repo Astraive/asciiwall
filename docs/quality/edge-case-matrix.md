@@ -346,6 +346,19 @@ Manual procedures are in [`tests/platform/displays_resources.md`](../../tests/pl
 ### QA-117 scenario status (EC-081 to EC-085)
 
 EC-081 through EC-085 are automated and PASS on Windows 11 x64 (headless, CPU-only) via `cargo test -p ascii-package --test settings_transactions -- --nocapture` ([`tests/quality/settings_transactions.rs`](../../tests/quality/settings_transactions.rs)). Each run prints a `QA-117 receipt` line; records are in `tests/evidence/qa-117/`. They exercise the settings controller, the package manifest validator and the runtime assignment controller; no native desktop, GPU or assistive-technology result is claimed. macOS/Linux variants are deferred by user decision.
+### QA-118 scenario status (EC-086 to EC-090)
+
+`tests/quality/settings_transactions_ec086_090.rs` (registered as the `settings_transactions_ec086_090` test of `ascii-runtime`; run `cargo test -p ascii-runtime --test settings_transactions_ec086_090 -- --nocapture`) exercises the scenarios on a Windows 11 x64 headless CPU harness with source-generated or temporary-directory fixtures only. Receipts are in `tests/evidence/qa-118/`; each carries the source, test-binary and fixture SHA-256 values. They are automated regression evidence from `claude-agent`, not independent human review.
+
+| ID | Status | Scope of the evidence |
+|---|---|---|
+| EC-086 | PASS (automated) | 200 Apply requests during a running 1000 ms transition: at most two scenes retained, obsolete preparing jobs cancelled (`Cancelled` events, `Stale` rejections), committed assignment never moves to an unpresented candidate, retained resources return to one scene. |
+| EC-087 | PASS (automated) | Two `SettingsController` instances on one file (UI-like and CLI-like): the stale writer gets `Conflict`, the file keeps the first write, and a reopen shows no lost update. No CLI binary or UI is exercised. |
+| EC-088 | NOT RUN | No preset inheritance resolver exists (presets are a flat resolver layer); the test is an ignored placeholder and the receipt is `not-run`. |
+| EC-089 | PASS (automated) | Disk-full injection at every `AtomicWriteStage` of `Storage::save_config_with_hook`: main is exactly the old or new document, the `.last-good` backup survives intact, no temporary file remains. A legacy v1 config whose backup slot is blocked fails to migrate and keeps its bytes, then migrates once unblocked. The parent-directory-sync stage is not reached on Windows. Real disk exhaustion was not produced. |
+| EC-090 | PASS (plan level) | `UninstallPlan` for cache-clear and factory-reset choices is executed on a real temporary tree; referenced originals outside and inside the cleared roots survive and the containing roots are kept. No user-facing reset executor exists, so this is the planning boundary only. |
+
+macOS and Linux runs are deferred by user decision. No native, assistive-technology or independent-review evidence is claimed.
 
 ## Catalog and distribution
 
