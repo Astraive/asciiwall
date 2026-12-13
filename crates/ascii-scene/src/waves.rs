@@ -277,8 +277,8 @@ impl SceneGenerator for WaveFieldGenerator<'_> {
         _max_catch_up_steps: u8,
     ) -> Result<u64, Error> {
         let cells = u64::try_from(dimensions.cell_count()).map_err(|_| Error::SizeOverflow)?;
-        let glyphs = u64::try_from(self.glyph_table.glyphs().len())
-            .map_err(|_| Error::SizeOverflow)?;
+        let glyphs =
+            u64::try_from(self.glyph_table.glyphs().len()).map_err(|_| Error::SizeOverflow)?;
         cells.checked_mul(glyphs).ok_or(Error::SizeOverflow)
     }
 

@@ -179,9 +179,12 @@ fn zero_amplitude_uses_nearest_measured_coverage() {
     assert_eq!(glyphs.glyphs()[1].character(), 'A');
     let config = WaveFieldConfig::new(0.0, 20.0, 10.0, 0).unwrap();
     let mut wave = runtime(config, &glyphs, 8, 4, 60);
-    let middle = glyphs.glyphs()[ascii_convert::match_coverage(&glyphs, 0.5).unwrap() as usize].character();
+    let middle =
+        glyphs.glyphs()[ascii_convert::match_coverage(&glyphs, 0.5).unwrap() as usize].character();
     assert!(wave.frame().iter().all(|cell| *cell == middle));
-    let report = wave.advance(Duration::from_secs(1), &ApprovedSnapshots::empty()).unwrap();
+    let report = wave
+        .advance(Duration::from_secs(1), &ApprovedSnapshots::empty())
+        .unwrap();
     assert_eq!(wave.simulation_step_count(), 0);
     assert!(!report.output_refreshed());
     assert!(wave.frame().iter().all(|cell| *cell == middle));
@@ -192,7 +195,8 @@ fn full_amplitude_reaches_both_extrema_at_equal_simulation_times() {
     let glyphs = table();
     let config = WaveFieldConfig::new(10.0, 0.0, 0.25, 0xffff_ffff).unwrap();
     let matched = |coverage| {
-        glyphs.glyphs()[ascii_convert::match_coverage(&glyphs, coverage).unwrap() as usize].character()
+        glyphs.glyphs()[ascii_convert::match_coverage(&glyphs, coverage).unwrap() as usize]
+            .character()
     };
     for fps in [20, 30, 60] {
         let mut wave = runtime(config, &glyphs, 8, 4, 60);
@@ -301,7 +305,12 @@ fn approved_button_batches_do_not_become_wave_impulses() {
     ];
     let snapshots = ApprovedSnapshots::filter(
         SnapshotCapabilities::new(true, true, false, false),
-        SnapshotCandidates::new(Some(NormalizedPoint::new(32_768, 32_768)), Some(&events), None, None),
+        SnapshotCandidates::new(
+            Some(NormalizedPoint::new(32_768, 32_768)),
+            Some(&events),
+            None,
+            None,
+        ),
     );
     assert_eq!(snapshots.pointer_buttons(), Some(events.as_slice()));
     for frame in 0..60 {
@@ -309,7 +318,10 @@ fn approved_button_batches_do_not_become_wave_impulses() {
         observed.advance(elapsed, &snapshots).unwrap();
         idle.advance(elapsed, &ApprovedSnapshots::empty()).unwrap();
         assert_eq!(observed.frame(), idle.frame());
-        assert_eq!(observed.simulation_step_count(), idle.simulation_step_count());
+        assert_eq!(
+            observed.simulation_step_count(),
+            idle.simulation_step_count()
+        );
     }
     assert_eq!(observed.simulation_step_count(), 60);
 }

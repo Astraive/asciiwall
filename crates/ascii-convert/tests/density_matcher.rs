@@ -127,7 +127,8 @@ fn scalar_matcher_agrees_with_linear_raster_conversion() {
             &settings,
             &budget(),
             unlimited_raster_resources(),
-        ).unwrap();
+        )
+        .unwrap();
         let matched = ascii_convert::match_coverage(&table, f64::from(value) / 255.0).unwrap();
         assert_eq!(matched, converted.frame().cells()[0].glyph());
 
@@ -139,7 +140,8 @@ fn scalar_matcher_agrees_with_linear_raster_conversion() {
             &settings,
             &budget(),
             unlimited_raster_resources(),
-        ).unwrap();
+        )
+        .unwrap();
         let contained_coverage = f64::from(value) * 2.0 / (255.0 * 3.0);
         assert_eq!(
             ascii_convert::match_coverage(&table, contained_coverage).unwrap(),
