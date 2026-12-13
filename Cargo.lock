@@ -78,6 +78,19 @@ name = "ascii-core"
 version = "0.1.0"
 
 [[package]]
+name = "ascii-ipc"
+version = "0.1.0"
+dependencies = [
+ "ascii-core",
+ "ascii-runtime",
+ "getrandom",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows-sys",
+]
+
+[[package]]
 name = "ascii-media"
 version = "0.1.0"
 dependencies = [
@@ -106,6 +119,8 @@ version = "0.1.0"
 dependencies = [
  "ascii-convert",
  "ascii-core",
+ "ascii-scene",
+ "png",
  "pollster",
  "sha2",
  "wgpu",
@@ -129,6 +144,7 @@ dependencies = [
 name = "ascii-scene"
 version = "0.1.0"
 dependencies = [
+ "ascii-convert",
  "ascii-core",
 ]
 

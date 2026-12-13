@@ -1,8 +1,30 @@
+#[cfg(feature = "worker-boundary-probe")]
+use super::process::{page_bytes, receive_probe};
 use std::{
     cell::Cell,
     ffi::{CStr, c_char, c_int, c_void},
     io::{Read, Write},
     ptr, slice,
+};
+#[cfg(feature = "worker-boundary-probe")]
+use std::{
+    ffi::OsString,
+    os::windows::ffi::OsStringExt,
+    os::windows::io::{AsRawHandle, OwnedHandle},
+    process::Command,
+    time::Duration,
+};
+#[cfg(feature = "worker-boundary-probe")]
+use windows_sys::Win32::Networking::WinSock::{
+    AF_INET, FD_SET, FIONBIO, IN_ADDR, IN_ADDR_0, INVALID_SOCKET, IPPROTO_TCP, SO_ERROR,
+    SOCK_STREAM, SOCKADDR_IN, SOL_SOCKET, TIMEVAL, WSACleanup, WSADATA, WSAEACCES, WSAEALREADY,
+    WSAECONNREFUSED, WSAEINPROGRESS, WSAETIMEDOUT, WSAEWOULDBLOCK, WSAGetLastError, WSAStartup,
+    closesocket, connect, getsockopt, ioctlsocket, select, socket,
+};
+#[cfg(feature = "worker-boundary-probe")]
+use windows_sys::Win32::System::{
+    Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree},
+    Threading::{GetCurrentProcess, SetEvent, WaitForSingleObject},
 };
 
 use ascii_core::{ColorPrimaries, Error, TransferFunction, UnsupportedReason};
@@ -15,9 +37,13 @@ use ffmpeg_sys_next as av;
 use super::{
     INVALID_DATA, RASTER_LIMIT, VideoCodec, VideoColorMatrix, VideoColorRange, VideoFrameMetadata,
     VideoSourceColor, VideoStreamMetadata,
+    channel::{BOOTSTRAP_BYTES, CANDIDATES, Channel, Locations},
     input::{FILE_HEADER, Record, header_metadata, pixel_count, record},
     native::{COPY, END_INPUT, INIT_LEN, RECEIVE, REWIND, SEND, encode_error, encode_metadata},
-    process::{Snapshot, UNAVAILABLE, connect_to_parent, receive_snapshot},
+    process::{
+        Snapshot, UNAVAILABLE, WORKER_EXIT_ARGUMENTS, WORKER_EXIT_CHANNEL, WORKER_EXIT_SESSION,
+        WORKER_EXIT_SNAPSHOT, receive_snapshot, validate_worker_job,
+    },
 };
 
 const NO_DATA: c_int = av::AVERROR(libc::EAGAIN);
@@ -34,43 +60,529 @@ const COLOR: Error = Error::Unsupported(UnsupportedReason::ColorDescription);
 /// The worker must be invoked by the trusted packaged launcher, which supplies the
 /// private connection and duplicates its published, immutable section into this process.
 #[doc(hidden)]
-pub unsafe fn run_worker() -> std::process::ExitCode {
-    let Some((nonce, parent)) = launch_args() else {
-        return std::process::ExitCode::FAILURE;
-    };
-    let Ok(pipe) = connect_to_parent(nonce, parent) else {
-        return std::process::ExitCode::FAILURE;
-    };
-    // SAFETY: the caller establishes the launcher trust contract and this pipe was
-    // checked against its reported PID before accepting a section handle.
-    let result = unsafe { receive_snapshot(&pipe) }.and_then(|snapshot| {
-        run_session(
-            snapshot,
-            &pipe,
-            &pipe,
-            #[cfg(test)]
-            None,
-        )
-    });
-    if let Err(error) = result {
-        let _ = (&pipe).write_all(&[encode_error(error)]);
-        return std::process::ExitCode::FAILURE;
+pub unsafe fn run_worker() -> i32 {
+    #[cfg(feature = "worker-boundary-probe")]
+    if is_probe_sentinel() {
+        std::thread::sleep(Duration::from_secs(3));
+        return 0;
     }
-    std::process::ExitCode::SUCCESS
+    let Some((challenge, locations, mode)) = launch_args() else {
+        return startup_failure(WORKER_EXIT_ARGUMENTS);
+    };
+    #[cfg(not(feature = "worker-boundary-probe"))]
+    let _ = mode;
+    #[cfg(feature = "worker-boundary-probe")]
+    if mode == LaunchMode::EarlyExit {
+        return 0;
+    }
+    #[cfg(feature = "worker-boundary-probe")]
+    if mode == LaunchMode::StallConnect {
+        // Only this test-owned worker is blocked; the parent's startup timer terminates it.
+        unsafe { WaitForSingleObject(GetCurrentProcess(), 60_000) };
+        return startup_failure(WORKER_EXIT_SESSION);
+    }
+    let Ok(Channel { mut rx, mut tx }) = Channel::child(&locations, challenge) else {
+        return startup_failure(WORKER_EXIT_CHANNEL);
+    };
+    if validate_worker_job().is_err() {
+        return startup_failure(WORKER_EXIT_CHANNEL);
+    }
+    if tx.write_all(&challenge.to_le_bytes()).is_err() {
+        return startup_failure(WORKER_EXIT_CHANNEL);
+    }
+    // SAFETY: the caller is the trusted launcher. The private channel's handles were
+    // installed by that launcher before the worker ran; there is no public accept endpoint.
+    let snapshot = match unsafe { receive_snapshot(&mut rx) } {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            let _ = tx.write_all(&[encode_error(error)]);
+            return startup_failure(WORKER_EXIT_SNAPSHOT);
+        }
+    };
+    #[cfg(feature = "worker-boundary-probe")]
+    if mode == LaunchMode::BoundaryProbe {
+        let result = run_boundary_access_probe(&mut rx);
+        match result {
+            Ok((result, connect_incomplete)) => {
+                if tx.write_all(&result).is_ok() {
+                    // The base response is already published before optional OS diagnosis.
+                    // Its socket status and denial bits are never modified by the diagnosis.
+                    let records = super::network_probe::observe(connect_incomplete);
+                    let _ = tx.write_all(&records);
+                }
+                return 0;
+            }
+            Err(error) => {
+                let _ = tx.write_all(&[encode_error(error)]);
+                return startup_failure(WORKER_EXIT_SESSION);
+            }
+        }
+    }
+    #[cfg(feature = "worker-boundary-probe")]
+    let probe = if matches!(mode, LaunchMode::LifecycleProbe | LaunchMode::StallInit) {
+        let (ready, cap) = match receive_probe(&mut rx) {
+            Ok(value) => value,
+            Err(_) => return startup_failure(WORKER_EXIT_SESSION),
+        };
+        if mode == LaunchMode::StallInit {
+            // Prove the worker mapped its snapshot and reached the pre-INIT stall.
+            unsafe {
+                if SetEvent(ready.as_raw_handle()) != 0 {
+                    WaitForSingleObject(GetCurrentProcess(), 60_000);
+                }
+            }
+            return startup_failure(WORKER_EXIT_SESSION);
+        }
+        Some(CodecProbe { ready, cap })
+    } else {
+        None
+    };
+    if let Err(error) = run_session(
+        snapshot,
+        &mut rx,
+        &mut tx,
+        #[cfg(feature = "worker-boundary-probe")]
+        probe,
+    ) {
+        let _ = tx.write_all(&[encode_error(error)]);
+        return startup_failure(WORKER_EXIT_SESSION);
+    }
+    0
 }
 
-fn launch_args() -> Option<(u128, u32)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LaunchMode {
+    Decoder,
+    #[cfg(feature = "worker-boundary-probe")]
+    BoundaryProbe,
+    #[cfg(feature = "worker-boundary-probe")]
+    LifecycleProbe,
+    #[cfg(feature = "worker-boundary-probe")]
+    StallConnect,
+    #[cfg(feature = "worker-boundary-probe")]
+    StallInit,
+    #[cfg(feature = "worker-boundary-probe")]
+    EarlyExit,
+}
+
+fn launch_args() -> Option<(u128, Locations, LaunchMode)> {
     let mut args = std::env::args_os().skip(1);
-    let nonce = u128::from_str_radix(args.next()?.to_str()?, 16).ok()?;
-    let parent = args.next()?.to_str()?.parse().ok()?;
-    args.next().is_none().then_some((nonce, parent))
+    let challenge = u128::from_str_radix(args.next()?.to_str()?, 16).ok()?;
+    if args.next()?.to_str()?.parse::<usize>().ok()? != BOOTSTRAP_BYTES {
+        return None;
+    }
+    let mut locations = [0; CANDIDATES];
+    for address in &mut locations {
+        *address = usize::from_str_radix(args.next()?.to_str()?, 16).ok()?;
+        if *address == 0 {
+            return None;
+        }
+    }
+    let mode = match args.next() {
+        None => LaunchMode::Decoder,
+        #[cfg(feature = "worker-boundary-probe")]
+        Some(arg) if arg == "--boundary-probe" => LaunchMode::BoundaryProbe,
+        #[cfg(feature = "worker-boundary-probe")]
+        Some(arg) if arg == "--lifecycle-probe" => LaunchMode::LifecycleProbe,
+        #[cfg(feature = "worker-boundary-probe")]
+        Some(arg) if arg == "--lifecycle-stall-connect" => LaunchMode::StallConnect,
+        #[cfg(feature = "worker-boundary-probe")]
+        Some(arg) if arg == "--lifecycle-stall-init" => LaunchMode::StallInit,
+        #[cfg(feature = "worker-boundary-probe")]
+        Some(arg) if arg == "--worker-test-early-exit" => LaunchMode::EarlyExit,
+        _ => return None,
+    };
+    args.next()
+        .is_none()
+        .then_some((challenge, locations, mode))
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn is_probe_sentinel() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    args.next().as_deref() == Some(std::ffi::OsStr::new("--worker-test-child-sentinel"))
+        && args.next().is_none()
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+// Microsoft Win32 header: `ERROR_CHILD_PROCESS_BLOCKED` (367), “The process creation has been blocked.”
+const ERROR_CHILD_PROCESS_BLOCKED: i32 = 367;
+
+#[cfg(feature = "worker-boundary-probe")]
+fn run_boundary_access_probe(mut pipe: impl Read) -> Result<([u8; 24], bool), Error> {
+    const HEADER: usize = 14;
+    const MAX_UNITS: usize = (4096 - HEADER) / 2;
+    let mut header = [0u8; HEADER];
+    pipe.read_exact(&mut header).map_err(|_| UNAVAILABLE)?;
+    if header[..8].iter().any(|byte| *byte != 0) {
+        return Err(UNAVAILABLE);
+    }
+    let port = u16::from_le_bytes(header[8..10].try_into().map_err(|_| UNAVAILABLE)?);
+    let units = u32::from_le_bytes(header[10..14].try_into().map_err(|_| UNAVAILABLE)?) as usize;
+    if port == 0 || units == 0 || units > MAX_UNITS {
+        return Err(UNAVAILABLE);
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(units * 2)
+        .map_err(|_| Error::AllocationFailed)?;
+    bytes.resize(units * 2, 0);
+    pipe.read_exact(&mut bytes).map_err(|_| UNAVAILABLE)?;
+    let wide: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|unit| u16::from_le_bytes(*unit))
+        .collect();
+    if wide.contains(&0) {
+        return Err(UNAVAILABLE);
+    }
+    let path = std::path::PathBuf::from(OsString::from_wide(&wide));
+    if !path.is_absolute() {
+        return Err(UNAVAILABLE);
+    }
+
+    let mut reply = [0u8; 24];
+    let mut denied = 0u32;
+    match std::fs::File::open(&path) {
+        Ok(file) => drop(file),
+        Err(error) => {
+            if record_probe_status(&mut reply, 0, Some(&error), false) {
+                denied |= 1;
+            }
+        }
+    }
+    match std::fs::OpenOptions::new().write(true).open(&path) {
+        Ok(file) => drop(file),
+        Err(error) => {
+            if record_probe_status(&mut reply, 1, Some(&error), false) {
+                denied |= 2;
+            }
+        }
+    }
+    let (status, code) = probe_loopback_connect(port);
+    if record_probe_value(&mut reply, 2, status, code) {
+        denied |= 4;
+    }
+    let executable = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
+    match Command::new(executable)
+        .arg("--worker-test-child-sentinel")
+        .spawn()
+    {
+        Err(error) => {
+            if record_probe_status(&mut reply, 3, Some(&error), true) {
+                denied |= 8;
+            }
+        }
+        Ok(mut child) => {
+            record_probe_status(&mut reply, 3, None, true);
+            // Only this probe executable is spawned. Its sentinel mode is bounded and
+            // immediately killed/reaped if process creation is permitted.
+            child.kill().map_err(|_| UNAVAILABLE)?;
+            child.wait().map_err(|_| UNAVAILABLE)?;
+        }
+    }
+    reply[..4].copy_from_slice(&denied.to_le_bytes());
+    // Statuses 1..=23 refer to connect results or an attempt still pending at the
+    // deadline; 24..=28 are setup/observation errors, not a diagnosed connect failure.
+    Ok((reply, matches!(status, 1..=23)))
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn record_probe_status(
+    reply: &mut [u8; 24],
+    index: usize,
+    error: Option<&std::io::Error>,
+    child_process: bool,
+) -> bool {
+    let (kind, code) = match error {
+        None => (0, 0),
+        Some(error) => {
+            let raw_code = error.raw_os_error();
+            let kind = if child_process {
+                if raw_code == Some(ERROR_CHILD_PROCESS_BLOCKED) {
+                    20
+                } else {
+                    probe_error_kind(error.kind())
+                }
+            } else if error.kind() == std::io::ErrorKind::PermissionDenied {
+                1
+            } else {
+                probe_error_kind(error.kind())
+            };
+            (kind, raw_code.map_or(u32::MAX, |code| code as u32))
+        }
+    };
+    record_probe_value(reply, index, kind, code)
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn record_probe_value(reply: &mut [u8; 24], index: usize, kind: u8, code: u32) -> bool {
+    let offset = 4 + index * 5;
+    reply[offset] = kind;
+    reply[offset + 1..offset + 5].copy_from_slice(&code.to_le_bytes());
+    kind == 1 || kind == 20
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn probe_error_kind(kind: std::io::ErrorKind) -> u8 {
+    use std::io::ErrorKind;
+    match kind {
+        ErrorKind::TimedOut => 2,
+        ErrorKind::WouldBlock => 3,
+        ErrorKind::NotFound => 4,
+        ErrorKind::ConnectionRefused => 5,
+        ErrorKind::ConnectionReset => 6,
+        ErrorKind::ConnectionAborted => 7,
+        ErrorKind::NotConnected => 8,
+        ErrorKind::AddrInUse => 9,
+        ErrorKind::AddrNotAvailable => 10,
+        ErrorKind::BrokenPipe => 11,
+        ErrorKind::AlreadyExists => 12,
+        ErrorKind::InvalidInput => 13,
+        ErrorKind::InvalidData => 14,
+        ErrorKind::WriteZero => 15,
+        ErrorKind::Interrupted => 16,
+        ErrorKind::UnexpectedEof => 17,
+        ErrorKind::OutOfMemory => 18,
+        _ => 19,
+    }
+}
+#[cfg(feature = "worker-boundary-probe")]
+fn probe_loopback_connect(port: u16) -> (u8, u32) {
+    probe_loopback_connect_with_timeout(
+        port,
+        TIMEVAL {
+            tv_sec: 0,
+            tv_usec: 500_000,
+        },
+    )
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn probe_loopback_connect_with_timeout(port: u16, timeout: TIMEVAL) -> (u8, u32) {
+    let mut started = false;
+    let mut probe_socket = INVALID_SOCKET;
+    let result = (|| {
+        let mut data: WSADATA = unsafe { std::mem::zeroed() };
+        let startup = unsafe { WSAStartup(0x0202, &mut data) };
+        if startup != 0 {
+            return probe_wsa_failure(WsaProbeFailure::Startup, startup);
+        }
+        started = true;
+
+        probe_socket = unsafe { socket(AF_INET as i32, SOCK_STREAM, IPPROTO_TCP) };
+        if probe_socket == INVALID_SOCKET {
+            let code = unsafe { WSAGetLastError() };
+            return probe_wsa_failure(WsaProbeFailure::Socket, code);
+        }
+
+        let mut nonblocking = 1;
+        if unsafe { ioctlsocket(probe_socket, FIONBIO, &mut nonblocking) } == -1 {
+            let code = unsafe { WSAGetLastError() };
+            return probe_wsa_failure(WsaProbeFailure::Nonblocking, code);
+        }
+
+        let address = SOCKADDR_IN {
+            sin_family: AF_INET,
+            sin_port: port.to_be(),
+            sin_addr: IN_ADDR {
+                S_un: IN_ADDR_0 {
+                    S_addr: u32::from_ne_bytes([127, 0, 0, 1]),
+                },
+            },
+            sin_zero: [0; 8],
+        };
+        let connect_result = unsafe {
+            connect(
+                probe_socket,
+                (&address as *const SOCKADDR_IN).cast(),
+                std::mem::size_of::<SOCKADDR_IN>() as i32,
+            )
+        };
+        if connect_result == 0 {
+            return (0, 0);
+        }
+        let initial_error = unsafe { WSAGetLastError() };
+        if initial_error != WSAEWOULDBLOCK
+            && initial_error != WSAEINPROGRESS
+            && initial_error != WSAEALREADY
+        {
+            return probe_wsa_failure(WsaProbeFailure::Connect, initial_error);
+        }
+
+        let mut writable = FD_SET {
+            fd_count: 1,
+            fd_array: [probe_socket; 64],
+        };
+        // A failed nonblocking connect is reported in exceptfds, not writefds.
+        // https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-select
+        let mut exceptional = FD_SET {
+            fd_count: 1,
+            fd_array: [probe_socket; 64],
+        };
+        let selected = unsafe {
+            select(
+                0,
+                std::ptr::null_mut(),
+                &mut writable,
+                &mut exceptional,
+                &timeout,
+            )
+        };
+        if selected == 0 {
+            // Pending until timeout is deliberately not counted as an OS denial.
+            return (21, initial_error as u32);
+        }
+        if selected == -1 {
+            let code = unsafe { WSAGetLastError() };
+            return probe_wsa_failure(WsaProbeFailure::Select, code);
+        }
+
+        let mut socket_error = 0i32;
+        let mut socket_error_size = std::mem::size_of::<i32>() as i32;
+        let option_result = unsafe {
+            getsockopt(
+                probe_socket,
+                SOL_SOCKET,
+                SO_ERROR,
+                (&mut socket_error as *mut i32).cast(),
+                &mut socket_error_size,
+            )
+        };
+        if option_result == -1 {
+            let code = unsafe { WSAGetLastError() };
+            return probe_wsa_failure(WsaProbeFailure::SocketErrorQuery, code);
+        }
+        if socket_error == 0 {
+            (0, 0)
+        } else {
+            probe_wsa_failure(WsaProbeFailure::Connect, socket_error)
+        }
+    })();
+
+    if probe_socket != INVALID_SOCKET {
+        unsafe {
+            closesocket(probe_socket);
+        }
+    }
+    if started {
+        unsafe {
+            WSACleanup();
+        }
+    }
+    result
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+#[derive(Clone, Copy)]
+enum WsaProbeFailure {
+    Startup,
+    Socket,
+    Nonblocking,
+    Select,
+    SocketErrorQuery,
+    Connect,
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn probe_wsa_failure(stage: WsaProbeFailure, code: i32) -> (u8, u32) {
+    let status = match stage {
+        WsaProbeFailure::Startup => 24,
+        WsaProbeFailure::Socket => 25,
+        WsaProbeFailure::Nonblocking => 26,
+        WsaProbeFailure::Select => 27,
+        WsaProbeFailure::SocketErrorQuery => 28,
+        // Only a connect error or a successfully queried SO_ERROR describes the
+        // connection attempt itself. Failures in setup or observation do not.
+        WsaProbeFailure::Connect => probe_wsa_error_kind(code),
+    };
+    (status, code as u32)
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn probe_wsa_error_kind(code: i32) -> u8 {
+    match code {
+        WSAEACCES => 1,
+        WSAETIMEDOUT => 2,
+        WSAEWOULDBLOCK => 3,
+        WSAECONNREFUSED => 5,
+        WSAEINPROGRESS => 22,
+        WSAEALREADY => 23,
+        _ => 19,
+    }
+}
+
+fn startup_failure(stage: u32) -> i32 {
+    #[cfg(feature = "worker-diagnostics")]
+    {
+        // Fixed stage IDs plus bounded Win32 status only; no caller data enters the code.
+        stage as i32
+    }
+    #[cfg(not(feature = "worker-diagnostics"))]
+    {
+        let _ = stage;
+        1
+    }
+}
+#[cfg(feature = "worker-boundary-probe")]
+pub(super) struct CodecProbe {
+    ready: OwnedHandle,
+    cap: usize,
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+impl CodecProbe {
+    pub(super) fn enter(&self) -> Result<(), Error> {
+        // This is called synchronously by FFmpeg while its first frame allocation is in flight.
+        if self.cap == usize::MAX {
+            let mut count = 0u64;
+            if unsafe { SetEvent(self.ready.as_raw_handle()) } != 0 {
+                loop {
+                    count = count.wrapping_add(1);
+                    std::hint::black_box(count);
+                }
+            }
+            return Err(UNAVAILABLE);
+        }
+        if self.cap == 0 {
+            // SAFETY: only the test-owned event is signaled. Waiting on our own process
+            // holds this callback until the parent terminates and reaps the private job.
+            unsafe {
+                if SetEvent(self.ready.as_raw_handle()) != 0 {
+                    WaitForSingleObject(GetCurrentProcess(), u32::MAX);
+                }
+            }
+            return Err(UNAVAILABLE);
+        }
+
+        let page = page_bytes(1)? as usize;
+        // SAFETY: reserve private address space owned only by this helper. The cap is
+        // larger than one page and page-aligned; we never dereference the reservation.
+        unsafe {
+            let base = VirtualAlloc(ptr::null(), self.cap, MEM_RESERVE, PAGE_READWRITE);
+            if base.is_null() {
+                return Err(UNAVAILABLE);
+            }
+            // The child has already committed private memory. Committing the whole cap
+            // must fail, while committing just one page at the same address must work.
+            let denied = VirtualAlloc(base, self.cap, MEM_COMMIT, PAGE_READWRITE).is_null();
+            let can_commit =
+                denied && !VirtualAlloc(base, page, MEM_COMMIT, PAGE_READWRITE).is_null();
+            let released = VirtualFree(base, 0, MEM_RELEASE) != 0;
+            if can_commit && released && SetEvent(self.ready.as_raw_handle()) != 0 {
+                return Err(Error::AllocationFailed);
+            }
+        }
+        Err(UNAVAILABLE)
+    }
 }
 
 pub(super) fn run_session(
     snapshot: Snapshot,
     mut input: impl Read,
     mut output: impl Write,
-    #[cfg(test)] probe: Option<super::tests::CodecProbe>,
+    #[cfg(feature = "worker-boundary-probe")] probe: Option<CodecProbe>,
 ) -> Result<(), Error> {
     let bytes = snapshot.bytes();
     let mut init = [0; INIT_LEN];
@@ -88,7 +600,7 @@ pub(super) fn run_session(
         metadata,
         max_width,
         max_height,
-        #[cfg(test)]
+        #[cfg(feature = "worker-boundary-probe")]
         probe,
     };
     let mut decoder = Decoder::open(&io)?;
@@ -157,8 +669,8 @@ struct Io {
     metadata: VideoStreamMetadata,
     max_width: u32,
     max_height: u32,
-    #[cfg(test)]
-    probe: Option<super::tests::CodecProbe>,
+    #[cfg(feature = "worker-boundary-probe")]
+    probe: Option<CodecProbe>,
 }
 
 impl Io {
@@ -584,12 +1096,12 @@ unsafe extern "C" fn get_buffer(
         io.fail(error);
         return BAD_DATA;
     }
-    #[cfg(test)]
-    if let Some(probe) = &io.probe {
-        if let Err(error) = probe.enter() {
-            io.fail(error);
-            return av::AVERROR(libc::ENOMEM);
-        }
+    #[cfg(feature = "worker-boundary-probe")]
+    if let Some(probe) = &io.probe
+        && let Err(error) = probe.enter()
+    {
+        io.fail(error);
+        return av::AVERROR(libc::ENOMEM);
     }
     unsafe { av::avcodec_default_get_buffer2(context, frame, flags) }
 }
@@ -756,6 +1268,131 @@ impl Coefficients {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(feature = "worker-boundary-probe")]
+    fn boundary_contract_loopback_denial_requires_connect_error() {
+        let mut reply = [0; 24];
+        for (stage, expected) in [
+            (WsaProbeFailure::Startup, 24),
+            (WsaProbeFailure::Socket, 25),
+            (WsaProbeFailure::Nonblocking, 26),
+            (WsaProbeFailure::Select, 27),
+            (WsaProbeFailure::SocketErrorQuery, 28),
+        ] {
+            let (status, code) = probe_wsa_failure(stage, WSAEACCES);
+            assert_eq!((status, code), (expected, WSAEACCES as u32));
+            assert!(!record_probe_value(&mut reply, 2, status, code));
+        }
+        // Both a direct connect error and a completed SO_ERROR use this path.
+        let (status, code) = probe_wsa_failure(WsaProbeFailure::Connect, WSAEACCES);
+        assert_eq!((status, code), (1, WSAEACCES as u32));
+        assert!(record_probe_value(&mut reply, 2, status, code));
+        let (status, code) = probe_wsa_failure(WsaProbeFailure::Connect, WSAECONNREFUSED);
+        assert_eq!((status, code), (5, WSAECONNREFUSED as u32));
+        assert!(!record_probe_value(&mut reply, 2, status, code));
+    }
+
+    #[test]
+    #[cfg(feature = "worker-boundary-probe")]
+    fn boundary_contract_child_probe_requires_explicit_blocked_error() {
+        let mut reply = [0; 24];
+        let access_denied = std::io::Error::from_raw_os_error(5);
+        assert!(!record_probe_status(
+            &mut reply,
+            3,
+            Some(&access_denied),
+            true
+        ));
+        assert_ne!(reply[19], 1);
+        assert_ne!(reply[19], 20);
+        let blocked = std::io::Error::from_raw_os_error(ERROR_CHILD_PROCESS_BLOCKED);
+        assert!(record_probe_status(&mut reply, 3, Some(&blocked), true));
+        assert_eq!(reply[19], 20);
+        assert_eq!(u32::from_le_bytes(reply[20..24].try_into().unwrap()), 367);
+    }
+
+    #[test]
+    #[cfg(feature = "worker-boundary-probe")]
+    fn boundary_contract_loopback_probe_distinguishes_success_from_refusal() {
+        use std::net::{Ipv4Addr, TcpListener};
+        use windows_sys::Win32::Networking::WinSock::{
+            SO_EXCLUSIVEADDRUSE, bind, getsockname, setsockopt,
+        };
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        assert_eq!(
+            probe_loopback_connect(listener.local_addr().unwrap().port()),
+            (0, 0)
+        );
+
+        // Keep an exclusively bound, non-listening socket alive: the port cannot be
+        // stolen between discovering it and probing, and no unrelated service is used.
+        struct Socket(windows_sys::Win32::Networking::WinSock::SOCKET);
+        impl Drop for Socket {
+            fn drop(&mut self) {
+                unsafe {
+                    closesocket(self.0);
+                }
+            }
+        }
+        let socket = Socket(unsafe { socket(AF_INET as i32, SOCK_STREAM, IPPROTO_TCP) });
+        assert_ne!(socket.0, INVALID_SOCKET);
+        let exclusive = 1i32;
+        assert_eq!(
+            unsafe {
+                setsockopt(
+                    socket.0,
+                    SOL_SOCKET,
+                    SO_EXCLUSIVEADDRUSE,
+                    (&exclusive as *const i32).cast(),
+                    std::mem::size_of::<i32>() as i32,
+                )
+            },
+            0
+        );
+        let mut address = SOCKADDR_IN {
+            sin_family: AF_INET,
+            sin_port: 0,
+            sin_addr: IN_ADDR {
+                S_un: IN_ADDR_0 {
+                    S_addr: u32::from_ne_bytes([127, 0, 0, 1]),
+                },
+            },
+            sin_zero: [0; 8],
+        };
+        assert_eq!(
+            unsafe {
+                bind(
+                    socket.0,
+                    (&address as *const SOCKADDR_IN).cast(),
+                    std::mem::size_of::<SOCKADDR_IN>() as i32,
+                )
+            },
+            0
+        );
+        let mut address_size = std::mem::size_of::<SOCKADDR_IN>() as i32;
+        assert_eq!(
+            unsafe {
+                getsockname(
+                    socket.0,
+                    (&mut address as *mut SOCKADDR_IN).cast(),
+                    &mut address_size,
+                )
+            },
+            0
+        );
+        // Windows may retransmit a refused SYN before reporting WSAECONNREFUSED;
+        // give this local negative control a longer but still bounded wait.
+        let timeout = TIMEVAL {
+            tv_sec: 10,
+            tv_usec: 0,
+        };
+        assert_eq!(
+            probe_loopback_connect_with_timeout(u16::from_be(address.sin_port), timeout),
+            (5, WSAECONNREFUSED as u32),
+        );
+    }
 
     #[test]
     fn boundary_contract_copies_padded_native_color_planes() {

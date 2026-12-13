@@ -8,12 +8,14 @@
 #![deny(unsafe_code)]
 
 mod controller;
+mod conversion;
 mod document;
 mod error;
 mod grid_font;
 pub mod interaction;
 mod migrate;
 mod model;
+pub mod playback_scene;
 mod registry;
 mod resolve;
 mod startup;
@@ -26,6 +28,7 @@ mod windows_acl;
 mod property_tests;
 
 pub use controller::{ControllerStatus, SettingChange, SettingsController, SettingsSnapshot};
+pub use conversion::descriptors as conversion_descriptors;
 pub use document::{
     CURRENT_SCHEMA_VERSION, DocumentError, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, MAX_SETTING_ENTRIES,
 };
@@ -36,8 +39,9 @@ pub use grid_font::{
 };
 pub use interaction::descriptors as interaction_descriptors;
 pub use model::{
-    DescriptorError, InvalidationClass, KeyError, SemanticValidator, SettingDescriptor, SettingKey,
-    SettingPhase, SettingScope, SettingType, SettingValue, TypeViolation, ValueError, ValueKind,
+    DescriptorError, InvalidationClass, KeyError, Rgba8, RgbaError, SemanticValidator,
+    SettingDescriptor, SettingKey, SettingPhase, SettingScope, SettingType, SettingValue,
+    TypeViolation, ValueError, ValueKind, parse_rgba8,
 };
 pub use registry::{Registry, RegistryError};
 pub use resolve::{

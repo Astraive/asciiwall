@@ -4,10 +4,12 @@
  param(
      [Parameter(Mandatory = $true)]
      [string] $InstallRoot,
-     [Parameter(Mandatory = $true)]
-     [string] $WorkerExe,
-     [Parameter(Mandatory = $true)]
-     [string[]] $RuntimeDirectories
+    [Parameter(Mandatory = $true)]
+    [string] $WorkerExe,
+    [Parameter(Mandatory = $true)]
+    [string[]] $RuntimeDirectories,
+    [Parameter(Mandatory = $false)]
+    [string] $TestExecutable
  )
 
 $ErrorActionPreference = 'Stop'
@@ -49,6 +51,19 @@ if (-not (Test-Path -LiteralPath $provenancePath -PathType Leaf)) { throw 'FFmpe
  $WorkerExe = [IO.Path]::GetFullPath($WorkerExe)
  if (-not (Test-Path -LiteralPath $WorkerExe -PathType Leaf)) { throw "Missing worker executable: $WorkerExe" }
  if ([IO.Path]::GetFileName($WorkerExe) -ne 'ascii-media-video-worker.exe') { throw 'Unexpected video-worker executable name.' }
+$testExecutableItem = $null
+if (-not [string]::IsNullOrWhiteSpace($TestExecutable)) {
+    $candidate = Get-Item -LiteralPath ([IO.Path]::GetFullPath($TestExecutable))
+    if ($candidate -isnot [IO.FileInfo] -or
+        $candidate.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'TestExecutable must be a regular non-reparse file.'
+    }
+    $testExecutableItem = $candidate
+    $runtimePaths = @($RuntimeDirectories | ForEach-Object { [IO.Path]::GetFullPath($_) })
+    if ($runtimePaths -notcontains $testExecutableItem.DirectoryName) {
+        throw 'TestExecutable must be in one of the AppContainer-readable runtime directories.'
+    }
+}
  foreach ($directory in $RuntimeDirectories) {
      $destination = [IO.Path]::GetFullPath($directory)
      if (-not (Test-Path -LiteralPath $destination -PathType Container)) { throw "Runtime directory does not exist: $destination" }
@@ -68,5 +83,41 @@ if (-not (Test-Path -LiteralPath $provenancePath -PathType Leaf)) { throw 'FFmpe
              Copy-Item -LiteralPath $file.FullName -Destination $target
          }
      }
+    # AppContainer needs only traverse access to this directory plus non-inheriting
+    # read/execute ACEs on the exact staged runtime binaries and optional test executable.
+    $allAppPackagesSid = [System.Security.Principal.SecurityIdentifier]::new('S-1-15-2-1')
+    $directoryAcl = Get-Acl -LiteralPath $destination
+    $directoryRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+        $allAppPackagesSid,
+        [System.Security.AccessControl.FileSystemRights]::Traverse,
+        [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    $directoryAcl.AddAccessRule($directoryRule)
+    Set-Acl -LiteralPath $destination -AclObject $directoryAcl
+    foreach ($file in $filesToStage) {
+        $target = Join-Path $destination $file.Name
+        $fileAcl = Get-Acl -LiteralPath $target
+        $fileRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            $allAppPackagesSid,
+            [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        $fileAcl.AddAccessRule($fileRule)
+        Set-Acl -LiteralPath $target -AclObject $fileAcl
+    }
+    if ($testExecutableItem -and [string]::Equals(
+        $testExecutableItem.DirectoryName,
+        $destination,
+        [StringComparison]::OrdinalIgnoreCase
+    )) {
+        $fileAcl = Get-Acl -LiteralPath $testExecutableItem.FullName
+        $fileRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            $allAppPackagesSid,
+            [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        $fileAcl.AddAccessRule($fileRule)
+        Set-Acl -LiteralPath $testExecutableItem.FullName -AclObject $fileAcl
+    }
  }
- Write-Output 'Pinned worker and FFmpeg DLLs staged beside test executable; no PATH change was made.'
+Write-Output 'Pinned worker and FFmpeg DLLs staged with narrow AppContainer runtime ACEs; no PATH change was made.'
