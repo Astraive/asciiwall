@@ -67,7 +67,7 @@ These are fixed in advance so a failed spike changes scope, not safety:
 | Plasma/GNOME presenter path | LNX-005, LNX-007 | OPEN |
 | Hardware decode benefit | PERF-004, VID-002 | OPEN |
 | Sandbox primitives per OS/distribution | SEC-002 (Windows primitives recorded in the [receipt](../../tests/platform/windows-worker-confinement.md#sec-002-confinement-spike-decision)), SEC-003, SEC-004 | OPEN |
-| Catalog key operation and rotation | SEC-008, REL-001 | OPEN |
+| Catalog key operation and rotation | SEC-008 (process and nonproduction rehearsal in [catalog key operations](../security/catalog-key-operations.md#recovery-rehearsal-record)), REL-001 (production key ceremony) | OPEN |
 
 ### Spike receipt template
 
