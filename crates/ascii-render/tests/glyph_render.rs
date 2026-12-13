@@ -444,7 +444,9 @@ fn dithered_density_png_decodes_selected_glyphs_and_colors() {
             assert_eq!(cell.bg_srgba8(), [0, 0, 0, 255]);
         }
         let mut encoded = Vec::new();
-        exporter.write_png(frame, &mut encoded).expect("PNG export succeeds");
+        exporter
+            .write_png(frame, &mut encoded)
+            .expect("PNG export succeeds");
         let mut reader = png::Decoder::new(std::io::Cursor::new(encoded))
             .read_info()
             .expect("PNG header decodes");

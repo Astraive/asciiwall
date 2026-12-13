@@ -4,10 +4,9 @@ mod support;
 use ascii_convert::{
     ColorFitError, ColorFitStrategy, ConversionSettings, DitherMode, EncodedSrgb,
     ErrorDiffusionKernel, GlyphConfig, GlyphRepertoire, GlyphTable, GradientStop, GridSizing,
-    LinearRgb, MAX_GRADIENT_STOPS, MAX_PALETTE_COLORS, OrderedPattern,
-    MAX_PALETTE_PAIR_RESOLUTION_WORK_UNITS, MAX_PALETTE_RESOLUTION_WORK_UNITS,
-    NormalizedRasterResources, OutputEncoding, Palette, PaletteDefinition, PaletteDistanceSpace,
-    PaletteError, PaletteKind, build_glyph_table,
+    LinearRgb, MAX_GRADIENT_STOPS, MAX_PALETTE_COLORS, MAX_PALETTE_PAIR_RESOLUTION_WORK_UNITS,
+    MAX_PALETTE_RESOLUTION_WORK_UNITS, NormalizedRasterResources, OrderedPattern, OutputEncoding,
+    Palette, PaletteDefinition, PaletteDistanceSpace, PaletteError, PaletteKind, build_glyph_table,
     convert_density_detailed as convert_density_detailed_with_resources, decode_srgb,
     encode_output, estimate_color_fit_work, fit_color_patch,
 };
@@ -1030,9 +1029,15 @@ fn fitted_color_requires_dither_off_without_losing_output_metadata() {
     let off = convert(&configured.with_dither(DitherMode::Off))
         .expect("explicitly disabled dithering preserves fitted conversion");
     assert_eq!(default.frame(), off.frame());
-    assert_eq!(default.palette_cache_identity(), off.palette_cache_identity());
+    assert_eq!(
+        default.palette_cache_identity(),
+        off.palette_cache_identity()
+    );
     assert_eq!(default.color_fit_strategy(), off.color_fit_strategy());
-    assert_eq!(off.dither_cache_identity(), DitherMode::Off.cache_identity());
+    assert_eq!(
+        off.dither_cache_identity(),
+        DitherMode::Off.cache_identity()
+    );
 
     for mode in [
         DitherMode::Ordered {
