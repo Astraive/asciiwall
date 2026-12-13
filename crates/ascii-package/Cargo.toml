@@ -28,3 +28,7 @@ path = "../../tests/quality/archive_packages.rs"
 [[test]]
 name = "scenes_clips"
 path = "../../tests/quality/scenes_clips.rs"
+
+[[test]]
+name = "archive_transport"
+path = "../../tests/quality/archive_transport.rs"
