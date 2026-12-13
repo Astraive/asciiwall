@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::{self, Write};
 
 /// A stable exit category and a terminal-safe human explanation.
@@ -6,7 +7,9 @@ pub struct CliError {
     pub exit: u8,
     pub code: &'static str,
     pub category: &'static str,
-    pub message: &'static str,
+    pub message: Cow<'static, str>,
+    /// Optional deterministic `result` object reported with a failed JSON status.
+    pub result: Option<serde_json::Value>,
 }
 
 impl CliError {
@@ -36,6 +39,17 @@ impl CliError {
         Self::new(6, "cli.media", "media", message)
     }
 
+    /// A capability failure whose message names build-specific facts such as an encoder list.
+    pub fn capability_detail(message: String, result: Option<serde_json::Value>) -> Self {
+        Self {
+            exit: 4,
+            code: "cli.capability-unavailable",
+            category: "capability",
+            message: Cow::Owned(message),
+            result,
+        }
+    }
+
     pub fn cancelled(message: &'static str) -> Self {
         Self::new(10, "cli.cancelled", "cancelled", message)
     }
@@ -49,7 +63,8 @@ impl CliError {
             exit,
             code,
             category,
-            message,
+            message: Cow::Borrowed(message),
+            result: None,
         }
     }
 }
@@ -116,7 +131,7 @@ pub fn print_error(
     command: &'static str,
     stdout: &mut impl Write,
 ) -> io::Result<()> {
-    let mut message = strip_terminal_controls(error.message);
+    let mut message = strip_terminal_controls(&error.message);
     if let Some((index, _)) = message.char_indices().nth(4096) {
         message.truncate(index);
     }
@@ -131,7 +146,7 @@ pub fn print_error(
                 "message": message,
                 "retryable": false
             },
-            "result": null
+            "result": error.result.clone().unwrap_or(serde_json::Value::Null)
         });
         serde_json::to_writer(&mut *stdout, &result)?;
         writeln!(stdout)?;
