@@ -31,6 +31,8 @@ jobs:
           python-version: '3.12'
       - name: Check Markdown, JSON, local links, fences, and repository file policy
         run: python scripts/check-repository.py
+      - name: Audit requirement traceability
+        run: python scripts/check-traceability.py
       - name: Parse workflow and issue-form YAML
         run: |
           ruby -ryaml -e 'Dir.glob(".github/**/*.{yml,yaml}").sort.each { |f| YAML.safe_load(File.read(f, encoding: "UTF-8")); puts "YAML OK: #{f}" }'
