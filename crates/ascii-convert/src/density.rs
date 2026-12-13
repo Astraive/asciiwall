@@ -880,9 +880,16 @@ mod tests {
             )
         };
         let below_half = f64::from_bits(0.5_f64.to_bits() - 1);
-        assert!(sizing.resolve_for_sampling(1, 1, 1, 1, options(below_half)).is_err());
+        assert!(
+            sizing
+                .resolve_for_sampling(1, 1, 1, 1, options(below_half))
+                .is_err()
+        );
         assert_eq!(
-            sizing.resolve_for_sampling(1, 1, 1, 1, options(0.5)).unwrap().rows(),
+            sizing
+                .resolve_for_sampling(1, 1, 1, 1, options(0.5))
+                .unwrap()
+                .rows(),
             1
         );
     }
