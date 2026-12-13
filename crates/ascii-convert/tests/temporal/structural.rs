@@ -1,12 +1,10 @@
-//! End-to-end temporal structural conversion over deterministic synthetic video sequences.
-//!
-//! Metrics per sequence: churn (published glyph changes after the first frame), reconstruction
-//! error (sum of |source - selected glyph mask| over every pixel), and lag (frames a published
-//! glyph trails a changed independent winner that then stays put).
+// End-to-end temporal structural conversion over deterministic synthetic video sequences.
+//
+// Metrics per sequence: churn (published glyph changes after the first frame), reconstruction
+// error (sum of |source - selected glyph mask| over every pixel), and lag (frames a published
+// glyph trails a changed independent winner that then stays put).
 
-#[allow(dead_code)]
-mod support;
-
+use crate::support::synthetic_font::equal_area_orientation_font;
 use ascii_convert::{
     ConversionSettings, GlyphConfig, GlyphRepertoire, GlyphTable, GridSizing, LinearRgb,
     TemporalFrameContext, TemporalOptions, TemporalReset, TemporalStructuralConverter,
@@ -16,7 +14,6 @@ use ascii_core::{
     AlphaMode, AsciiFrame, Budget, CancellationToken, ColorDescription, ColorPrimaries, Error,
     FrameMetadata, GlyphTableId, PixelFormat, RasterFrameView, RasterOrientation, TransferFunction,
 };
-use support::synthetic_font::equal_area_orientation_font;
 
 const CELL_WIDTH: u32 = 8;
 const CELL_HEIGHT: u32 = 12;
@@ -241,7 +238,7 @@ fn run_sequence(
 }
 
 #[test]
-fn synthetic_video_noisy_static_slow_pan_fast_detail_and_hard_cut_metrics() {
+fn motion_response_synthetic_video_noisy_static_slow_pan_fast_detail_and_hard_cut() {
     let table = table();
     let mut seed = 0x9e37_79b9_7f4a_7c15;
     let noisy: Vec<Vec<u8>> = (0..24).map(|_| noisy_static(&mut seed)).collect();
@@ -463,5 +460,46 @@ fn motion_response_structural_invalid_motion_scale_is_rejected() {
     let options = TemporalOptions::new(1.0, 1.0, 1_000_000_000).unwrap();
     for scale in [0.0, -0.1, 1.5, f64::NAN, f64::INFINITY] {
         assert!(TemporalStructuralConverter::new(options, scale).is_err());
+    }
+}
+
+#[test]
+fn reset_matrix_zero_weight_structural_equals_independent_frames_across_resets() {
+    let table = table();
+    let cancellation = CancellationToken::new();
+    let settings = settings(&table, &cancellation);
+    let mut converter = converter(0.0);
+    let mut seed = 11;
+    let resets = [
+        TemporalReset::None,
+        TemporalReset::Seek,
+        TemporalReset::None,
+        TemporalReset::SourceChange,
+        TemporalReset::FontOrGridChange,
+        TemporalReset::DecodeDiscontinuity,
+        TemporalReset::HardCut,
+        TemporalReset::None,
+    ];
+    for (index, reset) in resets.into_iter().enumerate() {
+        let pixels = if index % 3 == 0 {
+            noisy_static(&mut seed)
+        } else {
+            bars(index as u32, index % 2 == 0)
+        };
+        let result = converter
+            .convert(
+                view(&pixels),
+                &table,
+                &settings,
+                context(&table, 1, index as u64).with_reset(reset),
+                &BUDGET,
+            )
+            .expect("zero-weight frame converts");
+        assert_eq!(result.retained_cells(), 0);
+        assert_eq!(
+            result.frame(),
+            &convert_structural(view(&pixels), &table, &settings, None, &BUDGET).unwrap(),
+            "frame {index} ({reset:?}) equals independent conversion"
+        );
     }
 }

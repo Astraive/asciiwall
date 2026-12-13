@@ -193,8 +193,9 @@ A prior glyph can be retained when the new candidate's improvement is smaller th
 Implemented by `TemporalStructuralConverter` (CNV-010); the metric table and reset/generation rules
 are in [temporal structural conversion](conversion-pipeline.md#temporal-structural-conversion-cnv-010).
 Evidence on Windows 11 x64 MSVC, rustc/Cargo 1.100.0: `cargo test -p ascii-convert --test temporal
---test temporal_boundaries --test temporal_structural`. Fixture SHA-256:
-`tests/temporal_structural.rs` `88e493ccab6a6fb3359b64da625263de2acf95134d2dab32877b2edb2b1e4ac0`,
+--test temporal_boundaries` (filters `motion_response`, `reset_matrix`, `stale_completion` select the
+structural sequence cases). Fixture SHA-256:
+`tests/temporal/structural.rs` `2725a8473d1d686848bc665d8cf7ac21e8093023d76c4245b6163ec35a9434dc`,
 `tests/support/synthetic_font.rs` `4209595b7463f09ba0e602010194e89c5e6a1c4f33cff86ffa6cf558b81a9b4d`.
 macOS/Linux deferred by user decision.
 

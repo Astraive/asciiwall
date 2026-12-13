@@ -132,7 +132,7 @@ font/grid, decode discontinuity), fingerprint/geometry changes, backward or over
 newer generations discard history; superseded generations fail with `Cancelled` before work, and
 failed frames publish nothing. Weight zero is bit-exact with independent `convert_structural`.
 
-Synthetic evidence (`cargo test -p ascii-convert --test temporal_structural -- --nocapture`, 8x4
+Synthetic evidence (`cargo test -p ascii-convert --test temporal motion_response -- --nocapture`; reset and stale cases: `--test temporal reset_matrix`, `--test temporal stale_completion`, 8x4
 grid, 8x12 cells, 30 fps, weight 1, threshold 1, motion scale 0.25):
 
 | Sequence | Churn (independent -> temporal) | Reconstruction error | Max lag frames |
