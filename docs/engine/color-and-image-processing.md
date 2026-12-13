@@ -179,6 +179,14 @@ outputs remain alive. Their pixels and ledger charges must survive failed and su
 and the charges must be released when the outputs are dropped. This test does not establish
 coverage for blocking readers or an external consumer's admission policy.
 
+The isolated admission helper also contains a channel-ordered cross-format scenario: it retains
+PNG and GIF output, holds admitted APNG and JPEG snapshots, rejects another GIF at the shared
+decode-slot limit, cancels APNG, and rejects a CRC-corrupted PNG while JPEG remains admitted.
+It checks live output pixels and exact ledger charges through each transition, then retries all
+four original corpus inputs and checks that each output releases its reservation. Its 5-second
+channel timeouts and 30-second helper timeout are deadlock guards, not performance claims.
+This scenario requires execution on the current head before it constitutes test evidence.
+
 The isolated `fuzz/` cargo-fuzz workspace seeds `image_decode` with valid small PNG, JPEG, APNG, and
 GIF files while retaining malformed PNG/JPEG/GIF signature and truncated-GIF inputs. Source values
 are the repository-owned `png()`, `jpeg()`, `apng()`, and `gif()` fixtures in
@@ -195,11 +203,21 @@ is included. The checked-in files are the canonical bytes; SHA-256 (file name: d
 * `repo-jpeg-2x1`: `e61856a6e51f8987cab333fd4ccb1576eb314a22abeb50bb5a22fba4ce34041f`
 * `repo-apng-1x1`: `05a878c75d857d40ed5d50fef085c233337f2f531526f179dc0a9dd1b1741ed5`
 * `repo-gif-1x1`: `b3f33710ac622e7e8ba3c414ee4d9329ef9a233d2f705811484924add38ff253`
+* `jpeg-markers`: `32461d5bd1773012acef0ba15636752949bd7c2ce50f9172159d9f56cf0dd9af`
+* `png-signature`: `4c4b6a3be1314ab86138bef4314dde022e600960d8689a2c8f8631802d20dab6`
+* `tiny-gif`: `3b7b8a4b411ddf8db9bacc2f3aabf406f8e4c0c087829b336ca331c40adfdff1`
+* `truncated-gif`: `610f5ae4d76e332636a17bd357fd6ce99029316a99d320280d4d77a746bf29e8`
+
+The build configuration specifies Rust `1.100.0` in `rust-toolchain.toml`; `ascii-media` pins
+`image` 0.25.10 with only PNG/JPEG features, `png` 0.18.0, `gif` 0.14.0 with `std`, and
+`zune-jpeg` 0.5.5 with `std`. `Cargo.lock` and `fuzz/Cargo.lock` record the corresponding dependency
+graphs; the fuzz workspace pins `libfuzzer-sys` 0.4.10. These are repository configuration facts,
+not a claim about the toolchain or features used in any unrecorded execution.
 
 `image_decode.rs` and `animation_decode.rs` assert the valid still/animation seeds decode through
 their intended APIs and release ledger reservations. On the original IMG-004 branch, one Windows
 ASan libFuzzer run completed 234,046 executions over eight seeds without a crash; that historical
-run does not verify this integration. Concurrent admission remains unverified.
+run does not verify this integration or establish a current-head fuzz pass.
 
 ### Image capability contract (IMG-002)
 

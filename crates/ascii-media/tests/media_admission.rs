@@ -676,11 +676,163 @@ fn run_retained_output_pressure_scenario() {
     assert_eq!(resources.cpu_bytes_in_use(), 0);
 }
 
+fn run_cross_format_admission_scenario() {
+    const ENTRY_TIMEOUT: Duration = Duration::from_secs(5);
+    let png = include_bytes!("../../../fuzz/corpus/image_decode/repo-png-1x1");
+    let jpeg = include_bytes!("../../../fuzz/corpus/image_decode/repo-jpeg-2x1");
+    let apng = include_bytes!("../../../fuzz/corpus/image_decode/repo-apng-1x1");
+    let gif = include_bytes!("../../../fuzz/corpus/image_decode/repo-gif-1x1");
+    let resources = DecodeResources::new(2, 1 << 20);
+    let decode_limits = limits(resources.clone());
+    let token = CancellationToken::new();
+    let baseline = (resources.cpu_bytes_in_use(), resources.active_decodes());
+    let still = decode_image(&mut Cursor::new(png), &decode_limits, &token).unwrap();
+    let animation = decode_animation(&mut Cursor::new(gif), &decode_limits, &token).unwrap();
+    let still_pixels = still.pixels().to_vec();
+    let animation_pixels = animation.frames()[0].image().pixels().to_vec();
+    let retained = resources.cpu_bytes_in_use();
+    assert_eq!(still_pixels, [10, 20, 30]);
+    assert_eq!(animation_pixels, [255, 0, 0, 255]);
+    assert!(retained > 0);
+    assert_eq!(resources.active_decodes(), 0);
+    let apng_len = u64::try_from(apng.len()).unwrap();
+    let jpeg_len = u64::try_from(jpeg.len()).unwrap();
+
+    thread::scope(|scope| {
+        let (animation_entered_tx, animation_entered_rx) = mpsc::channel();
+        let (animation_release_tx, animation_release_rx) = mpsc::channel();
+        let cancel = Arc::new(CancellationToken::new());
+        let worker_cancel = Arc::clone(&cancel);
+        let worker_limits = decode_limits.clone();
+        let animation_worker = scope.spawn(move || {
+            let mut input = HeldReader {
+                cursor: Cursor::new(apng.to_vec()),
+                entered: animation_entered_tx,
+                release: animation_release_rx,
+                reads: 0,
+            };
+            decode_animation(&mut input, &worker_limits, &worker_cancel)
+        });
+        animation_entered_rx
+            .recv_timeout(ENTRY_TIMEOUT)
+            .expect("APNG snapshot admitted");
+        assert_eq!(
+            (resources.cpu_bytes_in_use(), resources.active_decodes()),
+            (retained + apng_len, 1)
+        );
+
+        let (still_entered_tx, still_entered_rx) = mpsc::channel();
+        let (still_release_tx, still_release_rx) = mpsc::channel();
+        let worker_limits = decode_limits.clone();
+        let still_worker = scope.spawn(move || {
+            let mut input = HeldReader {
+                cursor: Cursor::new(jpeg.to_vec()),
+                entered: still_entered_tx,
+                release: still_release_rx,
+                reads: 0,
+            };
+            decode_image(&mut input, &worker_limits, &CancellationToken::new())
+        });
+        still_entered_rx
+            .recv_timeout(ENTRY_TIMEOUT)
+            .expect("JPEG snapshot admitted");
+        assert_eq!(
+            (resources.cpu_bytes_in_use(), resources.active_decodes()),
+            (retained + apng_len + jpeg_len, 2)
+        );
+        assert!(matches!(
+            decode_animation(&mut Cursor::new(gif), &decode_limits, &token),
+            Err(Error::BudgetExceeded(BudgetKind::DecodeConcurrency))
+        ));
+        assert_eq!(
+            (resources.cpu_bytes_in_use(), resources.active_decodes()),
+            (retained + apng_len + jpeg_len, 2)
+        );
+
+        cancel.cancel();
+        animation_release_tx.send(()).expect("APNG reader held");
+        assert!(matches!(
+            animation_worker.join().unwrap(),
+            Err(Error::Cancelled)
+        ));
+        assert_eq!(
+            (resources.cpu_bytes_in_use(), resources.active_decodes()),
+            (retained + jpeg_len, 1)
+        );
+
+        let mut malformed = png.to_vec();
+        *malformed.last_mut().unwrap() ^= 1;
+        assert!(matches!(
+            decode_image(&mut Cursor::new(malformed), &decode_limits, &token),
+            Err(Error::Malformed(_))
+        ));
+        assert_eq!(
+            (resources.cpu_bytes_in_use(), resources.active_decodes()),
+            (retained + jpeg_len, 1)
+        );
+        assert_eq!(still.pixels(), still_pixels);
+        assert_eq!(animation.frames()[0].image().pixels(), animation_pixels);
+
+        still_release_tx.send(()).expect("JPEG reader held");
+        let decoded_jpeg = still_worker.join().unwrap().expect("JPEG decode succeeds");
+        assert_eq!((decoded_jpeg.width(), decoded_jpeg.height()), (2, 1));
+        let jpeg_pixels = decoded_jpeg.pixels().to_vec();
+        assert_eq!(resources.active_decodes(), 0);
+        assert!(resources.cpu_bytes_in_use() > retained);
+        drop(decoded_jpeg);
+        assert_eq!(
+            (resources.cpu_bytes_in_use(), resources.active_decodes()),
+            (retained, 0)
+        );
+
+        let recovered = decode_animation(&mut Cursor::new(apng), &decode_limits, &token).unwrap();
+        assert_eq!(recovered.frames().len(), 1);
+        assert_eq!(recovered.frames()[0].image().pixels(), [10, 20, 30, 255]);
+        assert!(resources.cpu_bytes_in_use() > retained);
+        drop(recovered);
+        assert_eq!(
+            (resources.cpu_bytes_in_use(), resources.active_decodes()),
+            (retained, 0)
+        );
+        let retried_jpeg = decode_image(&mut Cursor::new(jpeg), &decode_limits, &token).unwrap();
+        assert_eq!(retried_jpeg.pixels(), jpeg_pixels);
+        drop(retried_jpeg);
+        assert_eq!(
+            (resources.cpu_bytes_in_use(), resources.active_decodes()),
+            (retained, 0)
+        );
+        let retried_png = decode_image(&mut Cursor::new(png), &decode_limits, &token).unwrap();
+        assert_eq!(retried_png.pixels(), still_pixels);
+        drop(retried_png);
+        assert_eq!(
+            (resources.cpu_bytes_in_use(), resources.active_decodes()),
+            (retained, 0)
+        );
+        let retried_gif = decode_animation(&mut Cursor::new(gif), &decode_limits, &token).unwrap();
+        assert_eq!(retried_gif.frames()[0].image().pixels(), animation_pixels);
+        drop(retried_gif);
+        assert_eq!(
+            (resources.cpu_bytes_in_use(), resources.active_decodes()),
+            (retained, 0)
+        );
+        assert_eq!(still.pixels(), still_pixels);
+        assert_eq!(animation.frames()[0].image().pixels(), animation_pixels);
+    });
+    drop(still);
+    assert_eq!(
+        (resources.cpu_bytes_in_use(), resources.active_decodes()),
+        (retained - still_pixels.len() as u64, 0)
+    );
+    drop(animation);
+    assert_eq!((resources.cpu_bytes_in_use(), resources.active_decodes()), baseline);
+}
+
 #[test]
 fn overlapping_admissions_reclaim_cancelled_and_failed_reservations() {
     if is_helper_process() {
         run_concurrent_admission_scenario();
         run_retained_output_pressure_scenario();
+        run_cross_format_admission_scenario();
     } else {
         run_isolated_admission_scenario();
     }
