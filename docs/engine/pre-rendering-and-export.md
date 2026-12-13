@@ -60,6 +60,24 @@ SHA-256 of the historical sources:
 - `crates/ascii-render/src/export.rs` (validator and focused test): `f70ad4cafdc3234c550ddc1583a63e822721cac1e6ec20ee148d16aaa8f03bfb`
 - `crates/ascii-render/tests/support/synthetic_font.rs` (included unit-test fixture source): `4a1baa8158dee1addcae7a7edafeee1c5bdecc3e1ad51e07cee0b597717fd34f`
 
+### Export pipeline verification on main integration
+
+The rebased VID-010 integration ran the full export pipeline and unit suites:
+
+```sh
+cargo test --locked -p ascii-render --test export_pipeline
+cargo test --locked -p ascii-render --lib
+```
+
+Result: `export_pipeline` 9 passed (including `terminal_safety` and `text_ansi_golden`); library unit tests 13 passed, 1 ignored.
+
+Environment: Windows 11 build 10.0.26300.10248, x86_64; `rustc 1.100.0 (0ef1bc386 2026-11-09)`, host `x86_64-pc-windows-msvc`; Cargo `1.100.0 (3acc79c0c 2026-11-05)`.
+
+SHA-256 of the verified sources and fixture:
+- `crates/ascii-render/src/export.rs`: `174c1999601eb08619cb1a7f46c55eb3fda36c58a4f89f93469eb3c5eec642eb`
+- `crates/ascii-render/tests/export_pipeline.rs` (golden bytes and terminal-safety payloads): `eafb243d89c0dbfffb1f99d9528be38c6ee4b6e3efba290673d289016b4662f4`
+- `crates/ascii-render/tests/support/synthetic_font.rs` (synthetic font fixture generator): `4a1baa8158dee1addcae7a7edafeee1c5bdecc3e1ad51e07cee0b597717fd34f`
+
 ## Package export
 
 Portable export embeds every required redistributable asset and attribution. It does not merely rename a project folder or a video. Relink/replace missing or restricted assets before packing. The package exporter and importer share the same schema and validation rules, and every export should pass a fresh import validation test.
