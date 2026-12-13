@@ -1,4 +1,7 @@
 #[cfg(windows)]
+mod font_geometry;
+
+#[cfg(windows)]
 fn main() {
     if let Err(error) = run() {
         eprintln!("asciiwall: {error}");
@@ -64,9 +67,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let budget = Budget::new(MAX_FRAME_BYTES, MAX_RASTER_BYTES, MAX_WORK_UNITS);
     let cancellation = CancellationToken::new();
     let repertoire = GlyphRepertoire::new(" .:-=+*#%@")?;
-    let glyph_config = GlyphConfig::new(16.0, 8, 16, 13)?;
+    // The cell width is measured from the font after it is read; charge the retained table for
+    // the widest accepted cell so the ledger stays an upper bound.
+    let reserved_glyph_config = GlyphConfig::new(
+        font_geometry::DEFAULT_RASTER_SIZE,
+        font_geometry::MAX_DERIVED_CELL_WIDTH,
+        font_geometry::DEFAULT_CELL_HEIGHT,
+        font_geometry::DEFAULT_BASELINE,
+    )?;
     let (glyph_table_bytes, glyph_table_payload_bytes) =
-        glyph_table_memory_bytes(&repertoire, &glyph_config)?;
+        glyph_table_memory_bytes(&repertoire, &reserved_glyph_config)?;
     let glyph_table_overhead_bytes = glyph_table_bytes
         .checked_sub(glyph_table_payload_bytes)
         .ok_or(RuntimeError::SizeOverflow)?;
@@ -111,6 +121,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or(RuntimeError::MemoryBudgetExceeded)?;
     let _glyph_build_memory =
         runtime_resources.try_reserve_memory(MemoryUsage::new(glyph_build_memory_bytes, 0))?;
+    let glyph_config =
+        font_geometry::default_glyph_config(&font_bytes, &repertoire, &budget, &cancellation)?;
+    if glyph_config.cell_width() > reserved_glyph_config.cell_width() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "font advance is wider than the supported cell width",
+        )
+        .into());
+    }
     let glyph_table = Arc::new(build_glyph_table(
         &font_bytes,
         &repertoire,

@@ -518,3 +518,52 @@ fn one_pixel_cells_have_nonzero_normalized_edge_descriptors() {
     assert!(edges.vertical() > 0.0);
     assert!((edges.horizontal() + edges.vertical() - 1.0).abs() < 0.0001);
 }
+
+#[test]
+fn measured_cell_width_is_the_narrowest_width_passing_the_advance_check() {
+    use ascii_convert::measure_cell_width;
+
+    // The fixture advance is 600/1000 em, so 16 px measures 9.6 px and 10 px measures 6 px.
+    let font = synthetic_font(false);
+    let token = CancellationToken::new();
+    let glyphs = repertoire(" AB");
+    let budget = budget(1_000_000, 1_000_000);
+    for (raster_size, expected) in [(16.0, 10), (10.0, 6)] {
+        let width = measure_cell_width(&font, &glyphs, raster_size, &budget, &token)
+            .expect("fixture font measures");
+        assert_eq!(width, expected);
+        let config = GlyphConfig::new(raster_size, width, 16, 13).unwrap();
+        build_glyph_table(&font, &glyphs, &config, &budget, &token)
+            .expect("measured width passes the single-cell check");
+        let narrower = GlyphConfig::new(raster_size, width - 1, 16, 13).unwrap();
+        assert!(matches!(
+            build_glyph_table(&font, &glyphs, &narrower, &budget, &token),
+            Err(Error::Glyph {
+                reason: GlyphFailureReason::MultiCellMetrics,
+                ..
+            })
+        ));
+    }
+
+    assert!(matches!(
+        measure_cell_width(&font, &repertoire(" AZ"), 16.0, &budget, &token),
+        Err(Error::Glyph {
+            character: 'Z',
+            reason: GlyphFailureReason::GlyphUnavailable,
+        })
+    ));
+    assert!(matches!(
+        measure_cell_width(&font, &glyphs, f32::NAN, &budget, &token),
+        Err(Error::Malformed(MalformedReason::InvalidConfiguration))
+    ));
+    assert!(matches!(
+        measure_cell_width(&font, &glyphs, 16.0, &self::budget(16, 1_000_000), &token),
+        Err(Error::BudgetExceeded(BudgetKind::RasterBytes))
+    ));
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(matches!(
+        measure_cell_width(&font, &glyphs, 16.0, &budget, &cancelled),
+        Err(Error::Cancelled)
+    ));
+}

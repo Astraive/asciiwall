@@ -1,6 +1,10 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+#[path = "../font_geometry.rs"]
+mod font_geometry;
+
+#[cfg(windows)]
 mod desktop {
     use std::{
         error::Error,
@@ -12,7 +16,7 @@ mod desktop {
         time::{Duration, Instant},
     };
 
-    use ascii_convert::{GlyphConfig, GlyphRepertoire, GlyphTable, build_glyph_table};
+    use ascii_convert::{GlyphRepertoire, GlyphTable, build_glyph_table};
     use ascii_core::{
         AsciiCell, AsciiFrame, Budget, CancellationToken, FrameMetadata, Generation, GlyphTableId,
         MonitorId,
@@ -105,7 +109,12 @@ mod desktop {
             MAX_WORK_UNITS,
         );
         let glyph_repertoire = GlyphRepertoire::new(" .+*")?;
-        let glyph_config = GlyphConfig::new(16.0, 8, 16, 13)?;
+        let glyph_config = super::font_geometry::default_glyph_config(
+            &font_bytes,
+            &glyph_repertoire,
+            &frame_budget,
+            &CancellationToken::new(),
+        )?;
         let glyph_table = Arc::new(build_glyph_table(
             &font_bytes,
             &glyph_repertoire,
