@@ -11,6 +11,7 @@ mod diagnostic;
 mod diagnostic_report;
 mod doctor;
 pub mod error;
+mod export;
 pub mod font;
 pub mod library;
 pub mod output;
@@ -47,7 +48,7 @@ use ascii_core::{Budget, CancellationToken, Error, GlyphFailureReason};
 use ascii_media::{DecodeLimits, DecodeResources, decode_image};
 use ascii_render::{
     AnsiColorMode, DeviceStatus, Error as RenderError, ExportError, ExportTarget, PngExportError,
-    Renderer, export,
+    PngExportProducer, Renderer, TextExportProducer, export,
 };
 #[cfg(windows)]
 use font::load_glyph_table_with_repertoire_from_file;
@@ -859,45 +860,43 @@ fn execute(
     .map_err(density_error)?;
     if format == Format::Png {
         progress(verbose, "rendering PNG output");
-        let mut renderer = create_png_renderer(Arc::new(glyphs), budget, cancellation)?;
+        let (mut renderer, adapter_info) =
+            create_png_renderer(Arc::new(glyphs), budget, cancellation)?;
+        let mut receipt = None;
         if request.output.as_os_str() == OsStr::new("-") {
             renderer
                 .write_png(&converted, &mut *stdout)
                 .map_err(png_export_error)?;
         } else {
-            let mut render_failure = None;
             #[cfg(windows)]
-            let publish_result = if offline {
-                let prepared = offline_io
-                    .as_ref()
-                    .and_then(|prepared| prepared.output.as_ref())
-                    .ok_or_else(offline_path_error)?;
-                prepared.publish(request.overwrite, cancellation, |file| {
-                    renderer.write_png(&converted, file).map_err(|error| {
-                        render_failure = Some(png_export_error(error));
-                        io::Error::other("PNG export failed")
-                    })
-                })
+            let committer = export::CliCommitter::new(if offline {
+                Some(
+                    offline_io
+                        .as_ref()
+                        .and_then(|prepared| prepared.output.as_ref())
+                        .ok_or_else(offline_path_error)?,
+                )
             } else {
-                output::publish_file(&request.output, request.overwrite, cancellation, |file| {
-                    renderer.write_png(&converted, file).map_err(|error| {
-                        render_failure = Some(png_export_error(error));
-                        io::Error::other("PNG export failed")
-                    })
-                })
-            };
+                None
+            });
             #[cfg(not(windows))]
-            let publish_result =
-                output::publish_file(&request.output, request.overwrite, cancellation, |file| {
-                    renderer.write_png(&converted, file).map_err(|error| {
-                        render_failure = Some(png_export_error(error));
-                        io::Error::other("PNG export failed")
-                    })
-                });
-            if let Some(error) = render_failure {
-                return Err(error.into());
-            }
-            publish_result.map_err(publish_error)?;
+            let committer = export::CliCommitter::new();
+            let producer = PngExportProducer::new(
+                &mut renderer,
+                &converted,
+                &adapter_info,
+                export::MAX_EXPORT_BYTES,
+            );
+            receipt = Some(
+                export::run_export(
+                    &producer,
+                    &committer,
+                    &request.output,
+                    request.overwrite,
+                    cancellation,
+                )
+                .map_err(export::failure_error)?,
+            );
         }
         report_success(
             SuccessReport {
@@ -909,6 +908,7 @@ fn execute(
                 rows: converted.size().rows(),
                 loss_notice: "PNG output rasterizes the rendered glyph grid.",
                 terminal_appearance_notice: None,
+                receipt: receipt.as_ref().map(export::receipt_json),
             },
             |status| write_success_status(stdout, status),
         )
@@ -929,34 +929,52 @@ fn execute(
         Format::Png => unreachable!("PNG was handled above"),
     };
 
+    if request.output.as_os_str() != OsStr::new("-") {
+        #[cfg(windows)]
+        let committer = export::CliCommitter::new(if offline {
+            Some(
+                offline_io
+                    .as_ref()
+                    .and_then(|prepared| prepared.output.as_ref())
+                    .ok_or_else(offline_path_error)?,
+            )
+        } else {
+            None
+        });
+        #[cfg(not(windows))]
+        let committer = export::CliCommitter::new();
+        let producer = TextExportProducer::new(&converted, &glyphs, target, &budget);
+        let receipt = export::run_export(
+            &producer,
+            &committer,
+            &request.output,
+            request.overwrite,
+            cancellation,
+        )
+        .map_err(export::failure_error)?;
+        report_success(
+            SuccessReport {
+                json,
+                quiet,
+                verbose,
+                format,
+                columns: converted.size().columns(),
+                rows: converted.size().rows(),
+                loss_notice: receipt.limitations.first().map_or("", String::as_str),
+                terminal_appearance_notice: receipt.limitations.get(1).map(String::as_str),
+                receipt: Some(export::receipt_json(&receipt)),
+            },
+            |status| write_success_status(stdout, status),
+        )
+        .map_err(ExecutionError::SuccessStatus)?;
+        return Ok(());
+    }
+
     let exported =
         export(&converted, &glyphs, target, &budget, cancellation).map_err(export_error)?;
     let bytes = exported.bytes();
     let terminal_appearance_notice = exported.terminal_appearance_notice();
-    if request.output.as_os_str() == OsStr::new("-") {
-        publish_stdout(bytes, cancellation, stdout)?;
-    } else {
-        #[cfg(windows)]
-        let publish_result = if offline {
-            let prepared = offline_io
-                .as_ref()
-                .and_then(|prepared| prepared.output.as_ref())
-                .ok_or_else(offline_path_error)?;
-            prepared.publish(request.overwrite, cancellation, |file| {
-                file.write_all(bytes)
-            })
-        } else {
-            output::publish_file(&request.output, request.overwrite, cancellation, |file| {
-                file.write_all(bytes)
-            })
-        };
-        #[cfg(not(windows))]
-        let publish_result =
-            output::publish_file(&request.output, request.overwrite, cancellation, |file| {
-                file.write_all(bytes)
-            });
-        publish_result.map_err(publish_error)?;
-    }
+    publish_stdout(bytes, cancellation, stdout)?;
 
     report_success(
         SuccessReport {
@@ -968,6 +986,7 @@ fn execute(
             rows: exported.size().rows(),
             loss_notice: exported.loss_notice(),
             terminal_appearance_notice,
+            receipt: None,
         },
         |status| write_success_status(stdout, status),
     )
@@ -979,7 +998,7 @@ fn create_png_renderer(
     glyphs: Arc<GlyphTable>,
     budget: Budget,
     cancellation: &Arc<CancellationToken>,
-) -> Result<Renderer, CliError> {
+) -> Result<(Renderer, wgpu::AdapterInfo), CliError> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
@@ -987,6 +1006,7 @@ fn create_png_renderer(
         force_fallback_adapter: false,
     }))
     .ok_or_else(|| CliError::capability("no offscreen graphics adapter is available"))?;
+    let adapter_info = adapter.get_info();
     let (device, queue) = pollster::block_on(adapter.request_device(
         &wgpu::DeviceDescriptor {
             label: Some("AsciiWall CLI offscreen PNG renderer"),
@@ -1004,13 +1024,16 @@ fn create_png_renderer(
         wgpu::Error::OutOfMemory { .. } => gpu_error_status.mark_out_of_memory(),
         wgpu::Error::Validation { .. } => gpu_error_status.mark_failed(),
     }));
-    Ok(Renderer::new(
-        Arc::new(device),
-        Arc::new(queue),
-        glyphs,
-        budget,
-        Arc::clone(cancellation),
-        status,
+    Ok((
+        Renderer::new(
+            Arc::new(device),
+            Arc::new(queue),
+            glyphs,
+            budget,
+            Arc::clone(cancellation),
+            status,
+        ),
+        adapter_info,
     ))
 }
 
@@ -1067,6 +1090,7 @@ struct SuccessReport<'a> {
     rows: u32,
     loss_notice: &'a str,
     terminal_appearance_notice: Option<&'a str>,
+    receipt: Option<serde_json::Value>,
 }
 
 fn report_success(
@@ -1082,6 +1106,7 @@ fn report_success(
         rows,
         loss_notice,
         terminal_appearance_notice,
+        receipt,
     } = report;
     if json {
         let mut status = serde_json::json!({
@@ -1095,6 +1120,9 @@ fn report_success(
         });
         if let Some(notice) = terminal_appearance_notice {
             status["terminal_appearance_notice"] = serde_json::json!(notice);
+        }
+        if let Some(receipt) = receipt {
+            status["receipt"] = receipt;
         }
         status_writer(&status)?;
     } else if !quiet {
