@@ -108,6 +108,8 @@ The [CFG-001 implementation boundary](../settings/validation-and-migrations.md#c
 
 **Produces:** `Library::install_receipt(&mut self, receipt: ImportReceipt) -> Result<LibraryEntry, Error>`
 
+**Status:** implemented as `crates/ascii-library/src/index.rs` with tests in `tests/local_index.rs` (LIBAPP-001); behavior and limits are documented in `docs/library/local-index.md`. Variants and managed deletion are not part of that change.
+
 **Dependencies:** P03.
 
 - [ ] Write the failing contract test in `crates/ascii-library/tests/local_index.rs`. Assertions: Duplicate hash deduplicates; index rebuild preserves packages/overrides; removing managed entry never deletes referenced original; active dependency blocks unsafe delete.

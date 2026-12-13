@@ -49,6 +49,18 @@ pub enum ErrorCode {
     TrustStateIo,
     TrustStateConflict,
     RecoveryInvalid,
+    ReceiptInvalid,
+    StagedReceipt,
+    ReceiptNotCommitted,
+    IdentityConflict,
+    IndexCorrupt,
+    IndexVersion,
+    IndexIo,
+    IndexLocked,
+    IndexTooLarge,
+    TagInvalid,
+    EntryNotFound,
+    QueryInvalid,
 }
 
 impl ErrorCode {
@@ -101,6 +113,18 @@ impl ErrorCode {
             Self::TrustStateIo => "trust_state_io",
             Self::TrustStateConflict => "trust_state_conflict",
             Self::RecoveryInvalid => "recovery_invalid",
+            Self::ReceiptInvalid => "receipt_invalid",
+            Self::StagedReceipt => "staged_receipt",
+            Self::ReceiptNotCommitted => "receipt_not_committed",
+            Self::IdentityConflict => "identity_conflict",
+            Self::IndexCorrupt => "index_corrupt",
+            Self::IndexVersion => "index_version",
+            Self::IndexIo => "index_io",
+            Self::IndexLocked => "index_locked",
+            Self::IndexTooLarge => "index_too_large",
+            Self::TagInvalid => "tag_invalid",
+            Self::EntryNotFound => "entry_not_found",
+            Self::QueryInvalid => "query_invalid",
         }
     }
 }
