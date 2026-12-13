@@ -2,15 +2,20 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::ptr::{NonNull, null_mut};
 
-use windows_sys::Win32::Foundation::{DuplicateHandle, ERROR_ALREADY_EXISTS, HANDLE, HANDLE_FLAG_INHERIT,
-    INVALID_HANDLE_VALUE, SetHandleInformation};
-use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW,
-    ConvertStringSidToSidW};
+use windows_sys::Win32::Foundation::{
+    DuplicateHandle, ERROR_ALREADY_EXISTS, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    SetHandleInformation,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
+};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-use windows_sys::Win32::System::Threading::{AddIntegrityLabelToBoundaryDescriptor, AddSIDToBoundaryDescriptor,
-    ClosePrivateNamespace, CreateBoundaryDescriptorW, CreatePrivateNamespaceW, DeleteBoundaryDescriptor,
-    GetCurrentProcess, PRIVATE_NAMESPACE_FLAG_DESTROY, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows_sys::Win32::System::Threading::{
+    AddIntegrityLabelToBoundaryDescriptor, AddSIDToBoundaryDescriptor, ClosePrivateNamespace,
+    CreateBoundaryDescriptorW, CreatePrivateNamespaceW, DeleteBoundaryDescriptor,
+    GetCurrentProcess, PRIVATE_NAMESPACE_FLAG_DESTROY, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 use crate::Error;
 use crate::peer::{ControllerProcess, Local, Principal, owned, require};
@@ -30,7 +35,10 @@ impl ControllerRendezvous {
     /// query-limited-information and synchronize access. Do not open a PID from a file or request.
     pub fn from_launcher(route: &str, controller: OwnedHandle) -> Result<Self, Error> {
         validate_route(route)?;
-        Ok(Self { route: route.into(), owner: ControllerProcess::from_handle(controller)? })
+        Ok(Self {
+            route: route.into(),
+            owner: ControllerProcess::from_handle(controller)?,
+        })
     }
 
     /// Takes the bootstrap argument and associated inherited handle from [`crate::ControllerPipe::spawn_host`].
@@ -41,8 +49,10 @@ impl ControllerRendezvous {
     /// handle must be the unclaimed, live handle inherited by that launch into this process. Do
     /// not pass arbitrary command-line, IPC, or package data, or take an already owned handle.
     pub unsafe fn from_inherited_argument(argument: &str) -> Result<Self, Error> {
-        let (route, number) = argument.strip_prefix(BOOTSTRAP_PREFIX)
-            .and_then(|argument| argument.split_once(':')).ok_or(Error::InvalidEndpoint)?;
+        let (route, number) = argument
+            .strip_prefix(BOOTSTRAP_PREFIX)
+            .and_then(|argument| argument.split_once(':'))
+            .ok_or(Error::InvalidEndpoint)?;
         validate_route(route)?;
         if number.is_empty() || number.len() > size_of::<usize>() * 2 {
             return Err(Error::InvalidEndpoint);
@@ -58,13 +68,21 @@ impl ControllerRendezvous {
         Self::from_launcher(route, handle)
     }
 
-    pub(crate) fn route(&self) -> &str { &self.route }
+    pub(crate) fn route(&self) -> &str {
+        &self.route
+    }
 
-    pub(crate) fn owner(&self) -> &ControllerProcess { &self.owner }
+    pub(crate) fn owner(&self) -> &ControllerProcess {
+        &self.owner
+    }
 }
 
 fn validate_route(route: &str) -> Result<(), Error> {
-    if route.len() != 32 || !route.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')) {
+    if route.len() != 32
+        || !route
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    {
         return Err(Error::InvalidEndpoint);
     }
     Ok(())
@@ -76,14 +94,24 @@ pub(crate) fn current_controller_handle(inheritable: bool) -> Result<OwnedHandle
     // No handle in another process is read or modified. Give the duplicate only query and wait.
     require(unsafe {
         let current = GetCurrentProcess();
-        DuplicateHandle(current, current, current, &mut handle,
-            PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, i32::from(inheritable), 0)
+        DuplicateHandle(
+            current,
+            current,
+            current,
+            &mut handle,
+            PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+            i32::from(inheritable),
+            0,
+        )
     })?;
     owned(handle)
 }
 
 pub(crate) fn bootstrap_argument(route: &str, handle: &OwnedHandle) -> String {
-    format!("{BOOTSTRAP_PREFIX}{route}:{:x}", handle.as_raw_handle() as usize)
+    format!(
+        "{BOOTSTRAP_PREFIX}{route}:{:x}",
+        handle.as_raw_handle() as usize
+    )
 }
 
 /// Ownership of a freshly created kernel namespace, not merely a named object opened by a caller.
@@ -109,28 +137,44 @@ impl Election {
         // keep the current value for the next addition and for DeleteBoundaryDescriptor.
         require(unsafe { AddSIDToBoundaryDescriptor(&mut boundary.0, user.0.as_ptr()) })?;
         require(unsafe { AddSIDToBoundaryDescriptor(&mut boundary.0, logon.0.as_ptr()) })?;
-        require(unsafe { AddIntegrityLabelToBoundaryDescriptor(&mut boundary.0, integrity.0.as_ptr()) })?;
+        require(unsafe {
+            AddIntegrityLabelToBoundaryDescriptor(&mut boundary.0, integrity.0.as_ptr())
+        })?;
         // Even if Win32 does not check the boundary on open, there is no public namespace
         // open path. OWNER RIGHTS removes implicit WRITE_DAC; the creator uses its original
         // new-namespace handle rather than acquiring object-management access through the DACL.
-        let sddl = wide(&format!("D:P(A;;RC;;;OW)S:(ML;;NRNWNX;;;{})", principal.integrity_sid()));
+        let sddl = wide(&format!(
+            "D:P(A;;RC;;;OW)S:(ML;;NRNWNX;;;{})",
+            principal.integrity_sid()
+        ));
         let mut descriptor = null_mut();
         // SAFETY: NUL-terminated SDDL and a writable out pointer.
-        require(unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1,
-            &mut descriptor, null_mut()) })?;
+        require(unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut descriptor,
+                null_mut(),
+            )
+        })?;
         let descriptor = Local::new(descriptor)?;
-        let attributes = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.0.as_ptr(), bInheritHandle: 0 };
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.0.as_ptr(),
+            bInheritHandle: 0,
+        };
         // SAFETY: The descriptor, name, and boundary are live. CreatePrivateNamespaceW returns
         // a handle only for a new namespace. Do not use OpenPrivateNamespaceW on any error.
         let raw = unsafe { CreatePrivateNamespaceW(&attributes, boundary.0, name.as_ptr()) };
         let Some(handle) = NonNull::new(raw) else {
             let error = io::Error::last_os_error();
-            return Err(if error.raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) {
-                Error::ControllerOccupied
-            } else {
-                error.into()
-            });
+            return Err(
+                if error.raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) {
+                    Error::ControllerOccupied
+                } else {
+                    error.into()
+                },
+            );
         };
         Ok(Self(handle))
     }

@@ -65,9 +65,14 @@ impl Registry {
                 }
             }
             state = if pending {
-                self.changed.wait_timeout(state, REAP_INTERVAL).unwrap_or_else(PoisonError::into_inner).0
+                self.changed
+                    .wait_timeout(state, REAP_INTERVAL)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
             } else {
-                self.changed.wait(state).unwrap_or_else(PoisonError::into_inner)
+                self.changed
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner)
             };
         }
     }
@@ -80,12 +85,22 @@ pub(crate) struct RetirementReservation(Option<RetirementWatch>);
 impl RetirementReservation {
     pub(super) fn reserve() -> Result<Self, SectionError> {
         let mut state = REAPER.lock();
-        let index = state.slots.iter().position(|slot| matches!(slot, Slot::Vacant))
+        let index = state
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, Slot::Vacant))
             .ok_or(SectionError::RetirementCapacity)?;
         let serial = state.next_serial;
-        let next = serial.checked_add(1).ok_or(SectionError::RetirementCapacity)?;
+        let next = serial
+            .checked_add(1)
+            .ok_or(SectionError::RetirementCapacity)?;
         if !state.started {
-            drop(thread::Builder::new().name("ascii-section-reaper".into()).spawn(|| REAPER.run()).map_err(Error::Io)?);
+            drop(
+                thread::Builder::new()
+                    .name("ascii-section-reaper".into())
+                    .spawn(|| REAPER.run())
+                    .map_err(Error::Io)?,
+            );
             state.started = true;
         }
         state.next_serial = next;
@@ -99,13 +114,19 @@ impl RetirementReservation {
         charge: MemoryPermit,
         timeout: Duration,
     ) -> Result<(), (Error, RetirementWatch)> {
-        let retired = RetiredSection { process: host.close_job(), _charge: charge };
+        let retired = RetiredSection {
+            process: host.close_job(),
+            _charge: charge,
+        };
         let error = match wait_process(&retired.process, timeout) {
             Ok(true) => return Ok(()),
             Ok(false) => Error::TimedOut,
             Err(error) => error,
         };
-        let watch = self.0.take().expect("this reservation is consumed only once");
+        let watch = self
+            .0
+            .take()
+            .expect("this reservation is consumed only once");
         REAPER.lock().slots[watch.index] = Slot::Retiring(watch.serial, retired);
         REAPER.changed.notify_one();
         Err((error, watch))

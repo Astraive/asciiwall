@@ -15,10 +15,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_READ_DATA, FILE_WRITE_DATA, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
     SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE, WriteFile,
 };
-use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED};
+use windows_sys::Win32::System::IO::{
+    CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED,
+};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PeekNamedPipe,
-    PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PeekNamedPipe,
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent};
 
@@ -31,7 +33,10 @@ const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const PIPE_BUFFER_BYTES: u32 = 16 << 10;
 
 fn pipe_name(route: &str) -> Vec<u16> {
-    format!(r"\\.\pipe\asciiwall-ipc-{route}").encode_utf16().chain([0]).collect()
+    format!(r"\\.\pipe\asciiwall-ipc-{route}")
+        .encode_utf16()
+        .chain([0])
+        .collect()
 }
 
 pub(crate) struct Pipe {
@@ -46,12 +51,22 @@ impl Pipe {
         let name = pipe_name(route);
         // Private/no inherited ACEs. The logon SID is stricter than a user SID shared across many
         // logons. OWNER RIGHTS prevents the normal owner-only implicit WRITE_DAC grant.
-        let sddl: Vec<u16> = format!("D:P(A;;0x{CLIENT_ACCESS:x};;;{})(A;;RC;;;OW)", principal.logon_sid)
-            .encode_utf16().chain([0]).collect();
+        let sddl: Vec<u16> = format!(
+            "D:P(A;;0x{CLIENT_ACCESS:x};;;{})(A;;RC;;;OW)",
+            principal.logon_sid
+        )
+        .encode_utf16()
+        .chain([0])
+        .collect();
         let mut descriptor = null_mut();
         // SAFETY: SDDL is NUL-terminated and the descriptor output is writable.
         require(unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut descriptor, null_mut())
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut descriptor,
+                null_mut(),
+            )
         })?;
         let descriptor = Local::new(descriptor)?;
         let attributes = SECURITY_ATTRIBUTES {
@@ -63,9 +78,16 @@ impl Pipe {
         // makes occupants (including foreign/stale endpoint owners) an error rather than attaching
         // to or replacing them. We retain this sole instance through all client disconnects.
         let file = owned(unsafe {
-            CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS, 1,
-                PIPE_BUFFER_BYTES, PIPE_BUFFER_BYTES, 0, &attributes)
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                PIPE_BUFFER_BYTES,
+                PIPE_BUFFER_BYTES,
+                0,
+                &attributes,
+            )
         })?;
         Self::new(file, true)
     }
@@ -80,8 +102,15 @@ impl Pipe {
         // the exact trusted controller process. Identification level gives even a wrong server no
         // impersonation rights. No inherited handles or globally shared objects are used.
         let file = owned(unsafe {
-            CreateFileW(name.as_ptr(), CLIENT_ACCESS, 0, null(), OPEN_EXISTING,
-                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | security, null_mut())
+            CreateFileW(
+                name.as_ptr(),
+                CLIENT_ACCESS,
+                0,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | security,
+                null_mut(),
+            )
         })?;
         Self::new(file, false)
     }
@@ -89,7 +118,12 @@ impl Pipe {
     fn new(file: OwnedHandle, server: bool) -> Result<Self, Error> {
         // SAFETY: Creates a noninheritable unnamed manual-reset event for serialized overlapped I/O.
         let event = owned(unsafe { CreateEventW(null(), 1, 0, null()) })?;
-        Ok(Self { file, event, data: Vec::new(), server })
+        Ok(Self {
+            file,
+            event,
+            data: Vec::new(),
+            server,
+        })
     }
 
     pub(crate) fn raw(&self) -> HANDLE {
@@ -103,7 +137,9 @@ impl Pipe {
         });
         match result {
             Ok(_) => Ok(()),
-            Err(Error::Io(err)) if err.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => Ok(()),
+            Err(Error::Io(err)) if err.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => {
+                Ok(())
+            }
             Err(err) => {
                 self.disconnect();
                 Err(err)
@@ -124,7 +160,14 @@ impl Pipe {
         // SAFETY: This is an overlapped pipe with a single read owner. We ask only for
         // metadata; `available` is writable and no pointers escape the call.
         require(unsafe {
-            PeekNamedPipe(self.raw(), null_mut(), 0, null_mut(), &mut available, null_mut())
+            PeekNamedPipe(
+                self.raw(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut available,
+                null_mut(),
+            )
         })?;
         Ok(available != 0)
     }
@@ -133,7 +176,11 @@ impl Pipe {
     /// final reply. Stop sooner if it closes or tries to send another frame.
     pub(crate) fn wait_for_client_at_limit(&self) {
         let mut prefix = [0; 4];
-        let _ = self.read(Instant::now() + IO_TIMEOUT, prefix.as_mut_ptr(), prefix.len());
+        let _ = self.read(
+            Instant::now() + IO_TIMEOUT,
+            prefix.as_mut_ptr(),
+            prefix.len(),
+        );
     }
 
     pub(crate) fn receive<T: DeserializeOwned>(
@@ -151,7 +198,10 @@ impl Pipe {
         let deadline = Instant::now() + IO_TIMEOUT;
         let mut prefix = [0; 4];
         if self.server {
-            if !matches!(self.read(deadline, prefix.as_mut_ptr(), prefix.len())?, Transfer::MoreData) {
+            if !matches!(
+                self.read(deadline, prefix.as_mut_ptr(), prefix.len())?,
+                Transfer::MoreData
+            ) {
                 return Err(Error::InvalidFrame);
             }
         } else {
@@ -165,7 +215,8 @@ impl Pipe {
         self.data.resize(len, 0);
         let buffer = self.data.as_mut_ptr();
         if self.server {
-            if !matches!(self.read(deadline, buffer, len)?, Transfer::Complete(read) if read as usize == len) {
+            if !matches!(self.read(deadline, buffer, len)?, Transfer::Complete(read) if read as usize == len)
+            {
                 return Err(Error::InvalidFrame);
             }
         } else {
@@ -219,12 +270,17 @@ impl Pipe {
         deadline: Instant,
         start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
     ) -> Result<Transfer, Error> {
-        let remaining = deadline.checked_duration_since(Instant::now()).ok_or(Error::TimedOut)?;
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(Error::TimedOut)?;
         let event = self.event.as_raw_handle();
         let file = self.raw();
         // SAFETY: The event belongs exclusively to this serialized I/O owner.
         require(unsafe { ResetEvent(event) })?;
-        let mut ov = OVERLAPPED { hEvent: event, ..OVERLAPPED::default() };
+        let mut ov = OVERLAPPED {
+            hEvent: event,
+            ..OVERLAPPED::default()
+        };
         let started = start(file, &mut ov);
         if started == 0 {
             let error = io::Error::last_os_error();
@@ -237,7 +293,16 @@ impl Pipe {
         let mut count = 0;
         // SAFETY: A single operation owns these pointers until this function returns. For an
         // immediate completion this collects the byte count without waiting.
-        if unsafe { GetOverlappedResultEx(file, &ov, &mut count, remaining.as_millis().max(1) as u32, 0) } != 0 {
+        if unsafe {
+            GetOverlappedResultEx(
+                file,
+                &ov,
+                &mut count,
+                remaining.as_millis().max(1) as u32,
+                0,
+            )
+        } != 0
+        {
             return Ok(Transfer::Complete(count));
         }
         let error = io::Error::last_os_error();
@@ -277,9 +342,18 @@ mod tests {
         // SAFETY: A disposable test name and null security attributes create an independent
         // endpoint with the OS default DACL, not an instance made by the application.
         let existing = owned(unsafe {
-            CreateNamedPipeW(path.as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                PIPE_TYPE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS, 1, 4096, 4096, 0, null())
-        }).unwrap();
+            CreateNamedPipeW(
+                path.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                4096,
+                4096,
+                0,
+                null(),
+            )
+        })
+        .unwrap();
         // Windows can report the single instance as busy before checking the first-instance flag.
         // Test that bind returns no usable server, not which failing kernel check ran first.
         match Pipe::bind(&owner, &name) {
@@ -301,7 +375,10 @@ mod tests {
         let mut message = [0; 5];
         message[..4].copy_from_slice(&(MAX_CONTROL_BYTES as u32 + 1).to_le_bytes());
         client.send_encoded(&message).unwrap();
-        assert!(matches!(server.receive::<ClientHello>(|_| panic!("oversized frame must not reach auth")), Err(Error::MessageTooLarge)));
+        assert!(matches!(
+            server.receive::<ClientHello>(|_| panic!("oversized frame must not reach auth")),
+            Err(Error::MessageTooLarge)
+        ));
         assert_eq!(server.data.capacity(), 0);
     }
 
@@ -313,8 +390,17 @@ mod tests {
         // SECURITY_ANONYMOUS is the zero quality-of-service level.
         let mut client = Pipe::open_as(&name, 0).unwrap();
         server.accept().unwrap();
-        client.send(&ClientHello { protocol_version: PROTOCOL_VERSION }).unwrap();
-        assert!(matches!(server.receive::<ClientHello>(|handle| PeerIdentity::authenticate(handle, &owner).map(|_| ())), Err(Error::UnauthorizedPeer)));
+        client
+            .send(&ClientHello {
+                protocol_version: PROTOCOL_VERSION,
+            })
+            .unwrap();
+        assert!(matches!(
+            server.receive::<ClientHello>(
+                |handle| PeerIdentity::authenticate(handle, &owner).map(|_| ())
+            ),
+            Err(Error::UnauthorizedPeer)
+        ));
         assert_eq!(server.data.capacity(), 0);
     }
 
@@ -325,12 +411,21 @@ mod tests {
         let mut server = Pipe::bind(&owner, &name).unwrap();
         let mut client = Pipe::open(&name).unwrap();
         server.accept().unwrap();
-        client.send(&ClientHello { protocol_version: PROTOCOL_VERSION + 1 }).unwrap();
+        client
+            .send(&ClientHello {
+                protocol_version: PROTOCOL_VERSION + 1,
+            })
+            .unwrap();
         let mut peer = None;
-        let hello = server.receive(|handle| {
-            peer = Some(PeerIdentity::authenticate(handle, &owner)?);
-            Ok(())
-        }).unwrap();
-        assert!(matches!(accept_session(&peer.unwrap(), hello), Err(Error::IncompatibleVersion)));
+        let hello = server
+            .receive(|handle| {
+                peer = Some(PeerIdentity::authenticate(handle, &owner)?);
+                Ok(())
+            })
+            .unwrap();
+        assert!(matches!(
+            accept_session(&peer.unwrap(), hello),
+            Err(Error::IncompatibleVersion)
+        ));
     }
 }

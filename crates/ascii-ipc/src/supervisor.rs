@@ -23,7 +23,11 @@ pub struct RestartPolicy {
 impl RestartPolicy {
     #[must_use]
     pub const fn new(assignment: AssignmentId) -> Self {
-        Self { assignment, attempts: [None; MAX_RETRIES], decision: None }
+        Self {
+            assignment,
+            attempts: [None; MAX_RETRIES],
+            decision: None,
+        }
     }
 
     #[must_use]
@@ -51,7 +55,9 @@ impl RestartPolicy {
 
     /// Consumes a single due retry permit before attempting the (possibly failing) native launch.
     pub fn take_retry(&mut self, now: Instant) -> bool {
-        let Some(RestartDecision::RetryAt(due)) = self.decision else { return false };
+        let Some(RestartDecision::RetryAt(due)) = self.decision else {
+            return false;
+        };
         if now < due {
             return false;
         }

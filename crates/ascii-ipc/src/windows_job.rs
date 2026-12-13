@@ -7,7 +7,9 @@ use std::ptr::{null, null_mut};
 use std::time::Duration;
 
 use ascii_core::AssignmentId;
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    ERROR_INSUFFICIENT_BUFFER, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
@@ -15,8 +17,8 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetProcessId, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, STARTUPINFOEXW, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
+    STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use crate::Error;
@@ -38,24 +40,46 @@ pub struct OwnedHost {
 impl OwnedHost {
     /// Starts only a controller-selected first-party binary. Never pass package-controlled paths or
     /// arguments. Windows 10+ assigns the job during creation; no unowned suspend/attach gap exists.
-    pub fn spawn(assignment: AssignmentId, executable: &Path, args: &[OsString]) -> Result<Self, Error> {
+    pub fn spawn(
+        assignment: AssignmentId,
+        executable: &Path,
+        args: &[OsString],
+    ) -> Result<Self, Error> {
         Self::spawn_inner(assignment, executable, args, None)
     }
 
     pub(crate) fn spawn_inheriting(
-        assignment: AssignmentId, executable: &Path, args: &[OsString], argument: &OsStr, inherited: &OwnedHandle,
+        assignment: AssignmentId,
+        executable: &Path,
+        args: &[OsString],
+        argument: &OsStr,
+        inherited: &OwnedHandle,
     ) -> Result<Self, Error> {
         Self::spawn_inner(assignment, executable, args, Some((argument, inherited)))
     }
 
     fn spawn_inner(
-        assignment: AssignmentId, executable: &Path, args: &[OsString], bootstrap: Option<(&OsStr, &OwnedHandle)>,
+        assignment: AssignmentId,
+        executable: &Path,
+        args: &[OsString],
+        bootstrap: Option<(&OsStr, &OwnedHandle)>,
     ) -> Result<Self, Error> {
-        if !executable.is_absolute() || executable.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("exe")) {
+        if !executable.is_absolute()
+            || executable
+                .extension()
+                .is_none_or(|ext| !ext.eq_ignore_ascii_case("exe"))
+        {
             return Err(Error::InvalidExecutable);
         }
-        let executable_wide: Vec<_> = executable.as_os_str().encode_wide().take(MAX_COMMAND_UNITS).collect();
-        if executable_wide.len() == MAX_COMMAND_UNITS || executable_wide.contains(&0) || executable_wide.contains(&34) {
+        let executable_wide: Vec<_> = executable
+            .as_os_str()
+            .encode_wide()
+            .take(MAX_COMMAND_UNITS)
+            .collect();
+        if executable_wide.len() == MAX_COMMAND_UNITS
+            || executable_wide.contains(&0)
+            || executable_wide.contains(&34)
+        {
             return Err(Error::InvalidExecutable);
         }
         let mut application = executable_wide;
@@ -75,15 +99,22 @@ impl OwnedHost {
         // SAFETY: Creates an unnamed, non-inheritable job with default process-token security.
         let job = owned(unsafe { CreateJobObjectW(null(), null()) })?;
         let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
-            BasicLimitInformation: windows_sys::Win32::System::JobObjects::JOBOBJECT_BASIC_LIMIT_INFORMATION {
-                LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                ..Default::default()
-            },
+            BasicLimitInformation:
+                windows_sys::Win32::System::JobObjects::JOBOBJECT_BASIC_LIMIT_INFORMATION {
+                    LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                    ..Default::default()
+                },
             ..Default::default()
         };
         // SAFETY: The job is exclusively owned and the correctly typed information block is live.
-        require(unsafe { SetInformationJobObject(job.as_raw_handle(), JobObjectExtendedLimitInformation,
-            (&raw const limits).cast(), size_of_val(&limits) as u32) })?;
+        require(unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            )
+        })?;
         let job_handles = [job.as_raw_handle()];
         let inherited_handles = bootstrap.map(|(_, handle)| [handle.as_raw_handle()]);
         let attributes = Attributes::for_job(&job_handles, inherited_handles.as_ref())?;
@@ -100,13 +131,26 @@ impl OwnedHost {
         // the process enters its job before its first execution. When enabled, Windows inherits
         // only the expressly listed query/wait handle, not every inheritable parent handle.
         require(unsafe {
-            CreateProcessW(application.as_ptr(), command.as_mut_ptr(), null(), null(), i32::from(bootstrap.is_some()),
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, null(), null(), &startup.StartupInfo,
-                &mut result)
+            CreateProcessW(
+                application.as_ptr(),
+                command.as_mut_ptr(),
+                null(),
+                null(),
+                i32::from(bootstrap.is_some()),
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+                null(),
+                null(),
+                &startup.StartupInfo,
+                &mut result,
+            )
         })?;
         let process = owned(result.hProcess)?;
         drop(owned(result.hThread)?);
-        Ok(Self { job, process, assignment })
+        Ok(Self {
+            job,
+            process,
+            assignment,
+        })
     }
 
     pub(crate) fn process_handle(&self) -> BorrowedHandle<'_> {
@@ -119,7 +163,9 @@ impl OwnedHost {
     }
 
     #[must_use]
-    pub fn assignment(&self) -> AssignmentId { self.assignment }
+    pub fn assignment(&self) -> AssignmentId {
+        self.assignment
+    }
 
     /// Diagnostic PID only; operations act on the original kernel handles, never on this number.
     #[must_use]
@@ -195,12 +241,17 @@ impl Attributes {
         // SAFETY: The null list asks only for the required buffer size.
         let status = unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes) };
         let error = io::Error::last_os_error();
-        if status != 0 || error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) || bytes == 0 {
+        if status != 0
+            || error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32)
+            || bytes == 0
+        {
             return Err(error.into());
         }
         let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
         // SAFETY: The aligned block has the required size and stays fixed after initialization.
-        require(unsafe { InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), count, 0, &mut bytes) })?;
+        require(unsafe {
+            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), count, 0, &mut bytes)
+        })?;
         let attributes = Self(storage);
         attributes.insert(PROC_THREAD_ATTRIBUTE_JOB_LIST as usize, handles)?;
         if let Some(inherited) = inherited {
@@ -212,11 +263,22 @@ impl Attributes {
     fn insert(&self, attribute: usize, handles: &[HANDLE; 1]) -> Result<(), Error> {
         // SAFETY: Caller's arrays and handles outlive the attribute list. The list always
         // specifies a correctly typed Win32 process-creation attribute and one handle.
-        require(unsafe { UpdateProcThreadAttribute(self.raw(), 0, attribute,
-            handles.as_ptr().cast(), size_of_val(handles), null_mut(), null()) })
+        require(unsafe {
+            UpdateProcThreadAttribute(
+                self.raw(),
+                0,
+                attribute,
+                handles.as_ptr().cast(),
+                size_of_val(handles),
+                null_mut(),
+                null(),
+            )
+        })
     }
 
-    fn raw(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST { self.0.as_ptr().cast_mut().cast() }
+    fn raw(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.0.as_ptr().cast_mut().cast()
+    }
 }
 
 impl Drop for Attributes {

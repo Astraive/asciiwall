@@ -58,7 +58,10 @@ impl JobContext {
     /// cancellation cannot undo it. Do not do blocking work or wait on the pipe in this phase.
     pub fn begin_commit(&self) -> Result<(), Failure> {
         self.expire();
-        match self.phase.compare_exchange(RUNNING, COMMITTING, Ordering::AcqRel, Ordering::Acquire) {
+        match self
+            .phase
+            .compare_exchange(RUNNING, COMMITTING, Ordering::AcqRel, Ordering::Acquire)
+        {
             Ok(_) => Ok(()),
             Err(COMMITTING | FINISHED_WITHOUT_COMMIT) => Err(Failure::OperationFailed),
             Err(stopped) => Err(stop_reason(stopped)),
@@ -72,7 +75,9 @@ impl JobContext {
             return Err(Error::InvalidProgress);
         }
         self.progress
-            .fetch_update(Ordering::Release, Ordering::Relaxed, |last| (last <= percent).then_some(percent + 1))
+            .try_update(Ordering::Release, Ordering::Relaxed, |last| {
+                (last <= percent).then_some(percent + 1)
+            })
             .map(|_| ())
             .map_err(|_| Error::InvalidProgress)
     }
@@ -88,7 +93,11 @@ impl JobContext {
     }
 
     pub(crate) fn stop(&self, reason: Stop) -> bool {
-        if self.phase.compare_exchange(RUNNING, reason as u8, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        if self
+            .phase
+            .compare_exchange(RUNNING, reason as u8, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
             self.cancellation.cancel();
             true
         } else {
@@ -104,19 +113,36 @@ impl JobContext {
         let outcome = if self.commit_started() {
             Outcome::Indeterminate
         } else {
-            Outcome::Failed { reason: Failure::OperationFailed }
+            Outcome::Failed {
+                reason: Failure::OperationFailed,
+            }
         };
         self.finish(outcome, false)
     }
 
     pub(crate) fn finish(&self, outcome: Outcome, mutating: bool) -> Outcome {
         self.expire();
-        match self.phase.compare_exchange(RUNNING, FINISHED_WITHOUT_COMMIT, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) if mutating && matches!(outcome, Outcome::Succeeded { .. } | Outcome::SucceededWithoutResult { .. }) => {
-                Outcome::Failed { reason: Failure::OperationFailed }
+        match self.phase.compare_exchange(
+            RUNNING,
+            FINISHED_WITHOUT_COMMIT,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_)
+                if mutating
+                    && matches!(
+                        outcome,
+                        Outcome::Succeeded { .. } | Outcome::SucceededWithoutResult { .. }
+                    ) =>
+            {
+                Outcome::Failed {
+                    reason: Failure::OperationFailed,
+                }
             }
             Ok(_) | Err(COMMITTING | FINISHED_WITHOUT_COMMIT) => outcome,
-            Err(stopped) => Outcome::Failed { reason: stop_reason(stopped) },
+            Err(stopped) => Outcome::Failed {
+                reason: stop_reason(stopped),
+            },
         }
     }
 }
@@ -143,8 +169,15 @@ mod tests {
         assert!(context.cancellation().is_cancelled());
         assert!(!context.stop(Stop::Requested));
         assert_eq!(
-            context.finish(Outcome::Failed { reason: Failure::OperationFailed }, true),
-            Outcome::Failed { reason: Failure::TimedOut },
+            context.finish(
+                Outcome::Failed {
+                    reason: Failure::OperationFailed
+                },
+                true
+            ),
+            Outcome::Failed {
+                reason: Failure::TimedOut
+            },
         );
     }
 
@@ -161,10 +194,18 @@ mod tests {
         assert!(!context.stop(Stop::Requested));
         assert!(!context.stop(Stop::Disconnected));
         assert!(!context.cancellation().is_cancelled());
-        let outcome = || Outcome::Succeeded { revision: Some(2), result: serde_json::Value::Null };
+        let outcome = || Outcome::Succeeded {
+            revision: Some(2),
+            result: serde_json::Value::Null,
+        };
         assert_eq!(context.finish(outcome(), true), outcome());
 
         let context = JobContext::new(deadline);
-        assert_eq!(context.finish(outcome(), true), Outcome::Failed { reason: Failure::OperationFailed });
+        assert_eq!(
+            context.finish(outcome(), true),
+            Outcome::Failed {
+                reason: Failure::OperationFailed
+            }
+        );
     }
 }

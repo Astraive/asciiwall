@@ -1,11 +1,10 @@
 //! Local IPC framing and ownership contracts. The Windows transport uses real, local-only named
 //! pipes. No application executable, native wallpaper consumer, or Unix endpoint is provided.
 
-mod envelope;
-mod handles;
-mod supervisor;
 #[cfg(windows)]
 mod controller;
+mod envelope;
+mod handles;
 #[cfg(windows)]
 mod job;
 #[cfg(windows)]
@@ -14,20 +13,20 @@ mod peer;
 mod rendezvous;
 #[cfg(windows)]
 mod section;
+mod supervisor;
 #[cfg(windows)]
 mod transport;
 #[cfg(windows)]
 mod windows_job;
 
+#[cfg(windows)]
+pub use controller::{AuthorizedScope, Client, ControllerPipe, Handler, ServerConnection};
 pub use envelope::{
     Acknowledgement, ClientHello, Envelope, Failure, MAX_CONTROL_BYTES, MAX_JSON_DEPTH, Operation,
     Outcome, PROTOCOL_VERSION, Rejection, Response, Session, checked_body_len, decode_body,
     encode_frame,
 };
 pub use handles::{FrameError, FrameSlots, FrameTimestampRange};
-pub use supervisor::{RestartDecision, RestartPolicy};
-#[cfg(windows)]
-pub use controller::{AuthorizedScope, Client, ControllerPipe, Handler, ServerConnection};
 #[cfg(windows)]
 pub use job::JobContext;
 #[cfg(windows)]
@@ -36,6 +35,7 @@ pub use peer::PeerIdentity;
 pub use rendezvous::ControllerRendezvous;
 #[cfg(windows)]
 pub use section::{FrameLayout, FrameLease, FrameReceiver, FrameSender, SectionError};
+pub use supervisor::{RestartDecision, RestartPolicy};
 #[cfg(windows)]
 pub use windows_job::OwnedHost;
 
@@ -71,11 +71,19 @@ impl std::fmt::Display for Error {
             Self::EntropyUnavailable => f.write_str("cannot issue a random IPC identifier"),
             Self::Disconnected => f.write_str("IPC connection disconnected"),
             Self::TimedOut => f.write_str("local IPC I/O deadline elapsed"),
-            Self::InvalidProgress => f.write_str("progress must strictly increase from 0 through 99"),
+            Self::InvalidProgress => {
+                f.write_str("progress must strictly increase from 0 through 99")
+            }
             Self::InvalidNamespace => f.write_str("invalid application pipe namespace"),
-            Self::InvalidEndpoint => f.write_str("invalid controller rendezvous endpoint or bootstrap"),
-            Self::ControllerOccupied => f.write_str("controller election namespace is already occupied"),
-            Self::InvalidExecutable => f.write_str("invalid absolute executable path or command line"),
+            Self::InvalidEndpoint => {
+                f.write_str("invalid controller rendezvous endpoint or bootstrap")
+            }
+            Self::ControllerOccupied => {
+                f.write_str("controller election namespace is already occupied")
+            }
+            Self::InvalidExecutable => {
+                f.write_str("invalid absolute executable path or command line")
+            }
         }
     }
 }

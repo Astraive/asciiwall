@@ -1,8 +1,10 @@
 use std::io;
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
-use std::ptr::{null_mut, NonNull};
+use std::ptr::{NonNull, null_mut};
 
-use windows_sys::Win32::Foundation::{ERROR_NO_TOKEN, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    ERROR_NO_TOKEN, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
     GetTokenInformation, IsTokenRestricted, PSID, RevertToSelf, TOKEN_ELEVATION, TOKEN_GROUPS,
@@ -37,12 +39,21 @@ impl Principal {
     }
 
     pub(crate) fn election_name(&self, application: &str) -> String {
-        format!("asciiwall-ipc-{application}-{}-{}-{}", self.session, self.integrity_sid, u8::from(self.elevated))
+        format!(
+            "asciiwall-ipc-{application}-{}-{}-{}",
+            self.session,
+            self.integrity_sid,
+            u8::from(self.elevated)
+        )
     }
 
-    pub(crate) fn user_sid(&self) -> &str { &self.user_sid }
+    pub(crate) fn user_sid(&self) -> &str {
+        &self.user_sid
+    }
 
-    pub(crate) fn integrity_sid(&self) -> &str { &self.integrity_sid }
+    pub(crate) fn integrity_sid(&self) -> &str {
+        &self.integrity_sid
+    }
 
     fn of_process(process: HANDLE) -> Result<Self, Error> {
         let mut token = null_mut();
@@ -52,7 +63,10 @@ impl Principal {
     }
 
     fn of_token(token: &OwnedHandle) -> Result<Self, Error> {
-        let mut info = TokenInfo { words: [0; 128], len: 0 };
+        let mut info = TokenInfo {
+            words: [0; 128],
+            len: 0,
+        };
         // SAFETY: The owned token is live and has TOKEN_QUERY access.
         if unsafe { IsTokenRestricted(token.as_raw_handle()) } != 0
             || token_scalar::<u32>(token, TokenIsAppContainer)? != 0
@@ -71,10 +85,18 @@ impl Principal {
             return Err(Error::UnauthorizedPeer);
         }
         let logon_sid = sid_string(logon.Groups[0].Sid)?;
-        let integrity = info.query(token, TokenIntegrityLevel)?.get::<TOKEN_MANDATORY_LABEL>()?;
+        let integrity = info
+            .query(token, TokenIntegrityLevel)?
+            .get::<TOKEN_MANDATORY_LABEL>()?;
         let integrity_sid = sid_string(integrity.Label.Sid)?;
         let elevation = token_scalar::<TOKEN_ELEVATION>(token, TokenElevation)?;
-        Ok(Self { user_sid, logon_sid, session, integrity_sid, elevated: elevation.TokenIsElevated != 0 })
+        Ok(Self {
+            user_sid,
+            logon_sid,
+            session,
+            integrity_sid,
+            elevated: elevation.TokenIsElevated != 0,
+        })
     }
 }
 
@@ -98,7 +120,8 @@ impl PeerIdentity {
             return Err(Error::UnauthorizedPeer);
         }
         // SAFETY: Opens only query/wait rights to the OS-reported local process ID.
-        let process = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, id) })?;
+        let process =
+            owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, id) })?;
         ensure_alive(process.as_raw_handle())?;
         let peer = Self { process };
         if Principal::of_process(peer.process.as_raw_handle())? != *expected {
@@ -125,11 +148,13 @@ impl PeerIdentity {
         }
         // SAFETY: Called on the pipe I/O thread after reading the first four bytes of a Windows
         // message. Win32 selects the client's security context for that message, not its JSON.
-        require(unsafe { ImpersonateNamedPipeClient(pipe) }).map_err(|_| Error::UnauthorizedPeer)?;
+        require(unsafe { ImpersonateNamedPipeClient(pipe) })
+            .map_err(|_| Error::UnauthorizedPeer)?;
         let revert = Revert;
         // SAFETY: The thread is impersonating. OpenAsSelf grants only the server's permission to
         // query the token; no I/O, user callbacks or thread switching occur during impersonation.
-        let opened = require(unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) });
+        let opened =
+            require(unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) });
         drop(revert);
         opened.map_err(|_| Error::UnauthorizedPeer)?;
         if Principal::of_token(&owned(token)?)? != *expected {
@@ -158,7 +183,8 @@ impl ControllerProcess {
         let process = self.0.as_raw_handle();
         let (id, session) = endpoint(pipe, true)?;
         ensure_alive(process)?;
-        if id != process_id(process)? || session != expected.session
+        if id != process_id(process)?
+            || session != expected.session
             || Principal::of_process(process)? != *expected
         {
             return Err(Error::UnauthorizedPeer);
@@ -176,7 +202,10 @@ pub(crate) fn accept_session(peer: &PeerIdentity, hello: ClientHello) -> Result<
         return Err(Error::IncompatibleVersion);
     }
     peer.ensure_alive()?;
-    Ok(Session { protocol_version: PROTOCOL_VERSION, session_id: random_id()? })
+    Ok(Session {
+        protocol_version: PROTOCOL_VERSION,
+        session_id: random_id()?,
+    })
 }
 
 pub(crate) fn random_id() -> Result<String, Error> {
@@ -210,7 +239,11 @@ fn endpoint(pipe: HANDLE, server: bool) -> Result<(u32, u32), Error> {
 fn process_id(process: HANDLE) -> Result<u32, Error> {
     // SAFETY: The caller keeps the process handle alive.
     let id = unsafe { GetProcessId(process) };
-    if id == 0 { Err(io::Error::last_os_error().into()) } else { Ok(id) }
+    if id == 0 {
+        Err(io::Error::last_os_error().into())
+    } else {
+        Ok(id)
+    }
 }
 
 fn ensure_alive(process: HANDLE) -> Result<(), Error> {
@@ -234,14 +267,23 @@ impl Drop for Revert {
     }
 }
 
-fn token_scalar<T: Copy + Default>(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<T, Error> {
+fn token_scalar<T: Copy + Default>(
+    token: &OwnedHandle,
+    class: TOKEN_INFORMATION_CLASS,
+) -> Result<T, Error> {
     let mut value = T::default();
     let mut returned = 0;
     let len = size_of::<T>() as u32;
     // SAFETY: Private callers pair the documented POD type with its information class.
     // In particular TokenElevation requires exactly sizeof(TOKEN_ELEVATION), not a larger buffer.
     require(unsafe {
-        GetTokenInformation(token.as_raw_handle(), class, (&raw mut value).cast(), len, &mut returned)
+        GetTokenInformation(
+            token.as_raw_handle(),
+            class,
+            (&raw mut value).cast(),
+            len,
+            &mut returned,
+        )
     })?;
     if returned != len {
         return Err(Error::UnauthorizedPeer);
@@ -255,12 +297,21 @@ struct TokenInfo {
 }
 
 impl TokenInfo {
-    fn query(&mut self, token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<&Self, Error> {
+    fn query(
+        &mut self,
+        token: &OwnedHandle,
+        class: TOKEN_INFORMATION_CLASS,
+    ) -> Result<&Self, Error> {
         let mut returned = 0;
         // SAFETY: This aligned writable block stays fixed while the SID pointers are used.
         require(unsafe {
-            GetTokenInformation(token.as_raw_handle(), class, self.words.as_mut_ptr().cast(),
-                size_of_val(&self.words) as u32, &mut returned)
+            GetTokenInformation(
+                token.as_raw_handle(),
+                class,
+                self.words.as_mut_ptr().cast(),
+                size_of_val(&self.words) as u32,
+                &mut returned,
+            )
         })?;
         self.len = returned as usize;
         Ok(self)
@@ -309,7 +360,11 @@ impl Drop for Local {
 }
 
 pub(crate) fn require(result: i32) -> Result<(), Error> {
-    if result == 0 { Err(io::Error::last_os_error().into()) } else { Ok(()) }
+    if result == 0 {
+        Err(io::Error::last_os_error().into())
+    } else {
+        Ok(())
+    }
 }
 
 pub(crate) fn owned(raw: HANDLE) -> Result<OwnedHandle, Error> {

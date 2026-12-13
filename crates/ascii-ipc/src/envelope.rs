@@ -120,7 +120,10 @@ impl Operation {
 
     #[cfg(windows)]
     pub(crate) const fn requires_revision(self) -> bool {
-        !matches!(self, Self::DisplaysList | Self::WallpaperStatus | Self::JobCancel)
+        !matches!(
+            self,
+            Self::DisplaysList | Self::WallpaperStatus | Self::JobCancel
+        )
     }
 }
 
@@ -158,10 +161,17 @@ pub enum Failure {
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
-    Succeeded { revision: Option<u64>, result: Value },
+    Succeeded {
+        revision: Option<u64>,
+        result: Value,
+    },
     /// Publication succeeded, but its optional result exceeded the wire limits.
-    SucceededWithoutResult { revision: Option<u64> },
-    Failed { reason: Failure },
+    SucceededWithoutResult {
+        revision: Option<u64>,
+    },
+    Failed {
+        reason: Failure,
+    },
     /// Publication started but its effect is unknown. Read authoritative state; do not retry.
     Indeterminate,
 }
@@ -169,9 +179,18 @@ pub enum Outcome {
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
-    Ack { request_id: String, acknowledgement: Acknowledgement },
-    Progress { request_id: String, percent: u8 },
-    Final { request_id: String, outcome: Outcome },
+    Ack {
+        request_id: String,
+        acknowledgement: Acknowledgement,
+    },
+    Progress {
+        request_id: String,
+        percent: u8,
+    },
+    Final {
+        request_id: String,
+        outcome: Outcome,
+    },
 }
 
 /// Validates the transport prefix without even reading the body.
@@ -256,7 +275,10 @@ pub(crate) fn encode_frame_limited<T: Serialize>(
     buffer.clear();
     buffer.extend_from_slice(&[0; 4]);
     serde_json::to_writer(
-        BoundedWriter { bytes: buffer, limit: limit + 4 },
+        BoundedWriter {
+            bytes: buffer,
+            limit: limit + 4,
+        },
         value,
     )
     .map_err(Error::Json)?;
@@ -270,5 +292,7 @@ pub(crate) fn encode_frame_limited<T: Serialize>(
 pub(crate) fn valid_request_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
-        && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }

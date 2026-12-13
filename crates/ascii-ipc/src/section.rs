@@ -4,15 +4,23 @@ use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 
-use ascii_core::{AlphaMode, Budget, CancellationToken, ColorDescription, PixelChannels, PixelFormat,
-    RasterFrameView, RasterOrientation, ValidatedRasterFrameView, validate_raster_frame};
-use ascii_runtime::{ConcurrencyPermit, FrameDescriptor, MemoryPermit, MemoryUsage, ResourceBudget, RuntimeError};
+use ascii_core::{
+    AlphaMode, Budget, CancellationToken, ColorDescription, PixelChannels, PixelFormat,
+    RasterFrameView, RasterOrientation, ValidatedRasterFrameView, validate_raster_frame,
+};
+use ascii_runtime::{
+    ConcurrencyPermit, FrameDescriptor, MemoryPermit, MemoryUsage, ResourceBudget, RuntimeError,
+};
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::Foundation::{CloseHandle, CompareObjectHandles, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, CompareObjectHandles, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE,
-    MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
-    PAGE_READONLY, PAGE_READWRITE, SEC_COMMIT, UnmapViewOfFile, VirtualQuery};
+use windows_sys::Win32::System::Memory::{
+    CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEM_COMMIT, MEM_MAPPED,
+    MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READONLY,
+    PAGE_READWRITE, SEC_COMMIT, UnmapViewOfFile, VirtualQuery,
+};
 use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -22,9 +30,11 @@ use crate::peer::{ControllerProcess, owned, require};
 use crate::transport::Pipe;
 
 mod retirement;
+use crate::{
+    Acknowledgement, Client, Envelope, Error, FrameError, FrameSlots, FrameTimestampRange,
+    OwnedHost, PROTOCOL_VERSION, Rejection, Response, ServerConnection, Session,
+};
 pub(crate) use retirement::{RetirementReservation, RetirementWatch};
-use crate::{Acknowledgement, Client, Envelope, Error, FrameError, FrameSlots,
-    FrameTimestampRange, OwnedHost, PROTOCOL_VERSION, Rejection, Response, ServerConnection, Session};
 
 pub(crate) const FRAME_METADATA_BYTES: usize = 2048;
 const ATTACH: &str = "frame.attach";
@@ -50,7 +60,9 @@ impl fmt::Display for SectionError {
             Self::Rejected(reason) => write!(f, "frame attachment rejected: {reason:?}"),
             Self::Frame(error) => write!(f, "invalid section frame: {error:?}"),
             Self::Resources(error) => write!(f, "{error}"),
-            Self::RetirementCapacity => f.write_str("Windows frame section retirement capacity exhausted"),
+            Self::RetirementCapacity => {
+                f.write_str("Windows frame section retirement capacity exhausted")
+            }
         }
     }
 }
@@ -58,15 +70,21 @@ impl fmt::Display for SectionError {
 impl std::error::Error for SectionError {}
 
 impl From<Error> for SectionError {
-    fn from(error: Error) -> Self { Self::Transport(error) }
+    fn from(error: Error) -> Self {
+        Self::Transport(error)
+    }
 }
 
 impl From<FrameError> for SectionError {
-    fn from(error: FrameError) -> Self { Self::Frame(error) }
+    fn from(error: FrameError) -> Self {
+        Self::Frame(error)
+    }
 }
 
 impl From<RuntimeError> for SectionError {
-    fn from(error: RuntimeError) -> Self { Self::Resources(error) }
+    fn from(error: RuntimeError) -> Self {
+        Self::Resources(error)
+    }
 }
 
 /// An exact frame layout preset by the trusted assignment owner on both sides. It is not
@@ -90,27 +108,44 @@ impl FrameLayout {
         slot_bytes: u64,
         timestamps: FrameTimestampRange,
     ) -> Result<Self, SectionError> {
-        let layout = Self { pool_identity, generation, slot_count, slot_bytes,
-            first_timestamp_ns: timestamps.first_ns, last_timestamp_ns: timestamps.last_ns };
+        let layout = Self {
+            pool_identity,
+            generation,
+            slot_count,
+            slot_bytes,
+            first_timestamp_ns: timestamps.first_ns,
+            last_timestamp_ns: timestamps.last_ns,
+        };
         layout.slots()?;
         Ok(layout)
     }
 
     fn slot_len(self) -> Result<usize, FrameError> {
-        usize::try_from(self.slot_bytes).ok().filter(|&len| (1..=MAX_SLOT_BYTES).contains(&len))
+        usize::try_from(self.slot_bytes)
+            .ok()
+            .filter(|&len| (1..=MAX_SLOT_BYTES).contains(&len))
             .ok_or(FrameError::Layout)
     }
 
     fn logical_len(self) -> Result<usize, FrameError> {
-        self.slot_len()?.checked_mul(self.slot_count as usize)
-            .filter(|&len| len <= MAX_SECTION_BYTES - SECTION_HEADER_BYTES).ok_or(FrameError::Layout)
+        self.slot_len()?
+            .checked_mul(self.slot_count as usize)
+            .filter(|&len| len <= MAX_SECTION_BYTES - SECTION_HEADER_BYTES)
+            .ok_or(FrameError::Layout)
     }
 
     fn slots(self) -> Result<FrameSlots, FrameError> {
-        FrameSlots::new(self.pool_identity, self.generation, self.slot_count as usize,
-            self.slot_len()?, self.logical_len()?, FrameTimestampRange {
-                first_ns: self.first_timestamp_ns, last_ns: self.last_timestamp_ns,
-            })
+        FrameSlots::new(
+            self.pool_identity,
+            self.generation,
+            self.slot_count as usize,
+            self.slot_len()?,
+            self.logical_len()?,
+            FrameTimestampRange {
+                first_ns: self.first_timestamp_ns,
+                last_ns: self.last_timestamp_ns,
+            },
+        )
     }
 }
 
@@ -149,14 +184,23 @@ struct FrameKey {
 
 impl From<FrameDescriptor> for FrameKey {
     fn from(frame: FrameDescriptor) -> Self {
-        Self { pool_identity: frame.pool_identity, generation: frame.generation,
-            slot_id: frame.slot_id, publication_id: frame.publication_id }
+        Self {
+            pool_identity: frame.pool_identity,
+            generation: frame.generation,
+            slot_id: frame.slot_id,
+            publication_id: frame.publication_id,
+        }
     }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum WireFormat { Gray8, Rgb8, Rgba8Straight, Rgba8Premultiplied }
+enum WireFormat {
+    Gray8,
+    Rgb8,
+    Rgba8Straight,
+    Rgba8Premultiplied,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -181,9 +225,16 @@ impl WireFrame {
             (PixelChannels::Rgba, AlphaMode::Premultiplied) => WireFormat::Rgba8Premultiplied,
             _ => unreachable!("core rejected the raster before encoding"),
         };
-        Self { key: frame.into(), width: frame.width, height: frame.height, row_stride: frame.row_stride,
-            format, byte_length: frame.byte_length, mapped_offset: frame.mapped_offset,
-            media_timestamp_ns: frame.media_timestamp_ns }
+        Self {
+            key: frame.into(),
+            width: frame.width,
+            height: frame.height,
+            row_stride: frame.row_stride,
+            format,
+            byte_length: frame.byte_length,
+            mapped_offset: frame.mapped_offset,
+            media_timestamp_ns: frame.media_timestamp_ns,
+        }
     }
 
     fn descriptor(self) -> FrameDescriptor {
@@ -193,16 +244,29 @@ impl WireFrame {
             WireFormat::Rgba8Straight => (PixelFormat::rgba8(), AlphaMode::Straight),
             WireFormat::Rgba8Premultiplied => (PixelFormat::rgba8(), AlphaMode::Premultiplied),
         };
-        FrameDescriptor { pool_identity: self.key.pool_identity, generation: self.key.generation,
-            slot_id: self.key.slot_id, publication_id: self.key.publication_id, width: self.width,
-            height: self.height, row_stride: self.row_stride, format, color: ColorDescription::srgb(alpha),
-            orientation: RasterOrientation::TopDown, byte_length: self.byte_length,
-            mapped_offset: self.mapped_offset, media_timestamp_ns: self.media_timestamp_ns }
+        FrameDescriptor {
+            pool_identity: self.key.pool_identity,
+            generation: self.key.generation,
+            slot_id: self.key.slot_id,
+            publication_id: self.key.publication_id,
+            width: self.width,
+            height: self.height,
+            row_stride: self.row_stride,
+            format,
+            color: ColorDescription::srgb(alpha),
+            orientation: RasterOrientation::TopDown,
+            byte_length: self.byte_length,
+            mapped_offset: self.mapped_offset,
+            media_timestamp_ns: self.media_timestamp_ns,
+        }
     }
 }
 
 fn section_extent(layout: FrameLayout) -> Result<usize, FrameError> {
-    let logical = layout.logical_len()?.checked_add(SECTION_HEADER_BYTES).ok_or(FrameError::Layout)?;
+    let logical = layout
+        .logical_len()?
+        .checked_add(SECTION_HEADER_BYTES)
+        .ok_or(FrameError::Layout)?;
     let mut info = SYSTEM_INFO::default();
     // SAFETY: This is a writable local structure of the documented type.
     unsafe { GetSystemInfo(&mut info) };
@@ -210,7 +274,9 @@ fn section_extent(layout: FrameLayout) -> Result<usize, FrameError> {
     if !page.is_power_of_two() {
         return Err(FrameError::Layout);
     }
-    logical.checked_next_multiple_of(page).filter(|&extent| extent <= MAX_SECTION_BYTES)
+    logical
+        .checked_next_multiple_of(page)
+        .filter(|&extent| extent <= MAX_SECTION_BYTES)
         .ok_or(FrameError::Layout)
 }
 
@@ -222,8 +288,19 @@ struct MappedView {
 impl MappedView {
     fn map(section: HANDLE, extent: usize, writable: bool) -> Result<Self, SectionError> {
         // SAFETY: Windows validates the section and maps offset zero with a nonzero policy size.
-        let address = unsafe { MapViewOfFile(section,
-            if writable { FILE_MAP_WRITE } else { FILE_MAP_READ }, 0, 0, extent) };
+        let address = unsafe {
+            MapViewOfFile(
+                section,
+                if writable {
+                    FILE_MAP_WRITE
+                } else {
+                    FILE_MAP_READ
+                },
+                0,
+                0,
+                extent,
+            )
+        };
         if address.Value.is_null() {
             return Err(Error::Io(io::Error::last_os_error()).into());
         }
@@ -231,10 +308,18 @@ impl MappedView {
         let mut info = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: The view is still mapped, and `info` is live and writable.
         let written = unsafe { VirtualQuery(view.address.Value, &mut info, size_of_val(&info)) };
-        if written != size_of_val(&info) || info.BaseAddress != view.address.Value
-            || info.AllocationBase != view.address.Value || info.RegionSize != extent
-            || info.State != MEM_COMMIT || info.Type != MEM_MAPPED
-            || info.Protect != if writable { PAGE_READWRITE } else { PAGE_READONLY }
+        if written != size_of_val(&info)
+            || info.BaseAddress != view.address.Value
+            || info.AllocationBase != view.address.Value
+            || info.RegionSize != extent
+            || info.State != MEM_COMMIT
+            || info.Type != MEM_MAPPED
+            || info.Protect
+                != if writable {
+                    PAGE_READWRITE
+                } else {
+                    PAGE_READONLY
+                }
         {
             return Err(FrameError::InvalidExtent.into());
         }
@@ -248,18 +333,34 @@ impl MappedView {
         Ok(self.address.Value.cast::<u8>().wrapping_add(offset))
     }
 
-    fn write(&mut self, offset: usize, pixels: &[u8], cancellation: &CancellationToken) -> Result<(), FrameError> {
+    fn write(
+        &mut self,
+        offset: usize,
+        pixels: &[u8],
+        cancellation: &CancellationToken,
+    ) -> Result<(), FrameError> {
         let target = self.checked_ptr(offset, pixels.len())?;
         for (i, chunk) in pixels.chunks(COPY_CHUNK).enumerate() {
             checkpoint(cancellation)?;
             // SAFETY: The span fits this exclusively written mapping; source is private Rust
             // storage and the peer has read-only access. No mapping-backed Rust reference exists.
-            unsafe { std::ptr::copy_nonoverlapping(chunk.as_ptr(), target.add(i * COPY_CHUNK), chunk.len()) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    chunk.as_ptr(),
+                    target.add(i * COPY_CHUNK),
+                    chunk.len(),
+                )
+            };
         }
         checkpoint(cancellation)
     }
 
-    fn snapshot(&self, offset: usize, dst: &mut [u8], cancellation: &CancellationToken) -> Result<(), SectionError> {
+    fn snapshot(
+        &self,
+        offset: usize,
+        dst: &mut [u8],
+        cancellation: &CancellationToken,
+    ) -> Result<(), SectionError> {
         let source = self.checked_ptr(offset, dst.len())?;
         for (i, chunk) in dst.chunks_mut(COPY_CHUNK).enumerate() {
             checkpoint(cancellation)?;
@@ -267,8 +368,15 @@ impl MappedView {
             // SAFETY: The kernel copies from our own live read-only view into this exclusive
             // initialized scratch span. It can return partial copy/failure. No Rust pointer is
             // dereferenced against mutable shared pages, and no peer process access is requested.
-            require(unsafe { ReadProcessMemory(GetCurrentProcess(), source.wrapping_add(i * COPY_CHUNK).cast(),
-                chunk.as_mut_ptr().cast(), chunk.len(), &mut count) })?;
+            require(unsafe {
+                ReadProcessMemory(
+                    GetCurrentProcess(),
+                    source.wrapping_add(i * COPY_CHUNK).cast(),
+                    chunk.as_mut_ptr().cast(),
+                    chunk.len(),
+                    &mut count,
+                )
+            })?;
             if count != chunk.len() {
                 return Err(FrameError::InvalidExtent.into());
             }
@@ -286,18 +394,37 @@ impl Drop for MappedView {
 }
 
 fn checkpoint(cancellation: &CancellationToken) -> Result<(), FrameError> {
-    if cancellation.is_cancelled() { Err(FrameError::Raster(ascii_core::Error::Cancelled)) } else { Ok(()) }
+    if cancellation.is_cancelled() {
+        Err(FrameError::Raster(ascii_core::Error::Cancelled))
+    } else {
+        Ok(())
+    }
 }
 
-fn validate_pixels<'a>(frame: FrameDescriptor, pixels: &'a [u8], budget: &Budget, cancellation: &CancellationToken)
-    -> Result<ValidatedRasterFrameView<'a>, FrameError>
-{
+fn validate_pixels<'a>(
+    frame: FrameDescriptor,
+    pixels: &'a [u8],
+    budget: &Budget,
+    cancellation: &CancellationToken,
+) -> Result<ValidatedRasterFrameView<'a>, FrameError> {
     if usize::try_from(frame.byte_length).ok() != Some(pixels.len()) {
         return Err(FrameError::InvalidExtent);
     }
     let stride = usize::try_from(frame.row_stride).map_err(|_| FrameError::InvalidExtent)?;
-    let view = validate_raster_frame(RasterFrameView::new(frame.width, frame.height, stride, frame.format,
-        frame.color, frame.orientation, pixels), budget, cancellation).map_err(FrameError::Raster)?;
+    let view = validate_raster_frame(
+        RasterFrameView::new(
+            frame.width,
+            frame.height,
+            stride,
+            frame.format,
+            frame.color,
+            frame.orientation,
+            pixels,
+        ),
+        budget,
+        cancellation,
+    )
+    .map_err(FrameError::Raster)?;
     if view.required_extent() != pixels.len() {
         return Err(FrameError::InvalidExtent);
     }
@@ -308,7 +435,6 @@ struct ProducerStorage {
     view: MappedView,
     charge: MemoryPermit,
 }
-
 
 struct PendingFrame {
     descriptor: FrameDescriptor,
@@ -347,7 +473,12 @@ impl<'pipe> ServerConnection<'pipe> {
         }
         let same_host = host.as_ref().is_some_and(|host| {
             // SAFETY: Both handles are live, pinned process objects. No lookup or comparison by PID.
-            unsafe { CompareObjectHandles(self.frame_peer().as_handle().as_raw_handle(), host.process_handle().as_raw_handle()) != 0 }
+            unsafe {
+                CompareObjectHandles(
+                    self.frame_peer().as_handle().as_raw_handle(),
+                    host.process_handle().as_raw_handle(),
+                ) != 0
+            }
         });
         let rejection = if request.protocol_version != PROTOCOL_VERSION {
             Some(Rejection::Version)
@@ -375,16 +506,31 @@ impl<'pipe> ServerConnection<'pipe> {
         let retirement = RetirementReservation::reserve()?;
         // SAFETY: An unnamed, non-inheritable, committed paging-file section owned by us. It is
         // not executable, does not refer to a user file and is not discoverable by a public name.
-        let section = owned(unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, null(),
-            PAGE_READWRITE | SEC_COMMIT, 0, extent as u32, null()) })?;
+        let section = owned(unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                null(),
+                PAGE_READWRITE | SEC_COMMIT,
+                0,
+                extent as u32,
+                null(),
+            )
+        })?;
         let mut view = MappedView::map(section.as_raw_handle(), extent, true)?;
         let mut nonce = [0; SECTION_HEADER_BYTES];
         getrandom::fill(&mut nonce).map_err(|_| Error::EntropyUnavailable)?;
         view.write(0, &nonce, &CancellationToken::new())?;
         self.accept_frames_request(id)?;
-        let mut sender = FrameSender { conn: Some(self), host: host.take(),
-            storage: Some(ProducerStorage { view, charge }), retirement: Some(retirement), slots,
-            pending: std::array::from_fn(|_| None), resources: resources.clone(), budget };
+        let mut sender = FrameSender {
+            conn: Some(self),
+            host: host.take(),
+            storage: Some(ProducerStorage { view, charge }),
+            retirement: Some(retirement),
+            slots,
+            pending: std::array::from_fn(|_| None),
+            resources: resources.clone(),
+            budget,
+        };
         let transfer = sender.transfer(&section, layout, nonce);
         drop(section);
         if let Err(error) = transfer {
@@ -397,9 +543,12 @@ impl<'pipe> ServerConnection<'pipe> {
 }
 
 impl FrameSender<'_> {
-    fn transfer(&mut self, section: &OwnedHandle, layout: FrameLayout, nonce: [u8; SECTION_HEADER_BYTES])
-        -> Result<(), SectionError>
-    {
+    fn transfer(
+        &mut self,
+        section: &OwnedHandle,
+        layout: FrameLayout,
+        nonce: [u8; SECTION_HEADER_BYTES],
+    ) -> Result<(), SectionError> {
         let connection = self.conn.as_mut().ok_or(Error::Disconnected)?;
         connection.frame_peer().ensure_alive()?;
         let host = self.host.as_ref().ok_or(Error::Disconnected)?;
@@ -407,9 +556,22 @@ impl FrameSender<'_> {
         // SAFETY: The destination is the exact verified owned child. The controller-owned source
         // handle stays live through duplication and receipt. The result is owned by the child;
         // never wrap it as a local handle or try to close its numeric value in that process.
-        require(unsafe { DuplicateHandle(GetCurrentProcess(), section.as_raw_handle(),
-            host.process_handle().as_raw_handle(), &mut remote, FILE_MAP_READ, 0, 0) })?;
-        connection.frame_send(&Offer { layout, handle: remote as usize, nonce })?;
+        require(unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                section.as_raw_handle(),
+                host.process_handle().as_raw_handle(),
+                &mut remote,
+                FILE_MAP_READ,
+                0,
+                0,
+            )
+        })?;
+        connection.frame_send(&Offer {
+            layout,
+            handle: remote as usize,
+            nonce,
+        })?;
         let Control { session, message }: Control<String> = connection.frame_receive()?;
         if session != connection.frame_session().id()
             || !matches!(message, ControlMessage::Ready { nonce: returned } if returned == nonce)
@@ -421,7 +583,11 @@ impl FrameSender<'_> {
 
     /// Used by the I/O owner while idle to observe disconnect without consuming a release.
     pub fn check_connection(&mut self) -> Result<(), SectionError> {
-        let link = self.conn.as_ref().ok_or(Error::Disconnected)?.frame_check_link();
+        let link = self
+            .conn
+            .as_ref()
+            .ok_or(Error::Disconnected)?
+            .frame_check_link();
         if let Err(error) = link {
             self.disconnect()?;
             return Err(error.into());
@@ -429,7 +595,12 @@ impl FrameSender<'_> {
         Ok(())
     }
 
-    pub fn publish(&mut self, frame: FrameDescriptor, pixels: &[u8], cancellation: &CancellationToken) -> Result<(), SectionError> {
+    pub fn publish(
+        &mut self,
+        frame: FrameDescriptor,
+        pixels: &[u8],
+        cancellation: &CancellationToken,
+    ) -> Result<(), SectionError> {
         self.check_connection()?;
         let connection = self.conn.as_mut().ok_or(Error::Disconnected)?;
         let storage = self.storage.as_mut().ok_or(Error::Disconnected)?;
@@ -438,13 +609,23 @@ impl FrameSender<'_> {
         let output = self.resources.try_acquire_output()?;
         self.slots.publish(frame)?;
         let span = self.slots.published_span(&frame)?;
-        let sent = storage.view.write(SECTION_HEADER_BYTES + span.start, pixels, cancellation).map_err(SectionError::from)
-            .and_then(|()| connection.frame_send(&WireFrame::from_validated(frame)).map_err(SectionError::from));
+        let sent = storage
+            .view
+            .write(SECTION_HEADER_BYTES + span.start, pixels, cancellation)
+            .map_err(SectionError::from)
+            .and_then(|()| {
+                connection
+                    .frame_send(&WireFrame::from_validated(frame))
+                    .map_err(SectionError::from)
+            });
         if let Err(error) = sent {
             self.disconnect()?;
             return Err(error);
         }
-        self.pending[frame.slot_id as usize] = Some(PendingFrame { descriptor: frame, _output: output });
+        self.pending[frame.slot_id as usize] = Some(PendingFrame {
+            descriptor: frame,
+            _output: output,
+        });
         Ok(())
     }
 
@@ -467,11 +648,16 @@ impl FrameSender<'_> {
     fn reclaim(&mut self) -> Result<FrameDescriptor, SectionError> {
         let connection = self.conn.as_mut().ok_or(Error::Disconnected)?;
         let Control { session, message }: Control<String> = connection.frame_receive()?;
-        let ControlMessage::Release { key } = message else { return Err(Error::InvalidFrame.into()) };
+        let ControlMessage::Release { key } = message else {
+            return Err(Error::InvalidFrame.into());
+        };
         if session != connection.frame_session().id() {
             return Err(Error::UnauthorizedPeer.into());
         }
-        let pending = self.pending.get_mut(key.slot_id as usize).ok_or(FrameError::InvalidSlot)?;
+        let pending = self
+            .pending
+            .get_mut(key.slot_id as usize)
+            .ok_or(FrameError::InvalidSlot)?;
         let descriptor = pending.as_ref().ok_or(FrameError::InvalidState)?.descriptor;
         if FrameKey::from(descriptor) != key {
             return Err(FrameError::StaleOwner.into());
@@ -493,17 +679,32 @@ impl FrameSender<'_> {
     fn disconnect_with_timeout(&mut self, timeout: Duration) -> Result<(), SectionError> {
         self.slots.disconnect();
         self.pending.fill_with(|| None);
-        let Some(mut connection) = self.conn.take() else { return Ok(()) };
-        let host = self.host.take().expect("an active frame connection owns its verified host");
-        let ProducerStorage { view, charge } = self.storage.take().expect("an active frame connection owns its section");
-        let reservation = self.retirement.take().expect("an active section reserved retirement capacity");
+        let Some(mut connection) = self.conn.take() else {
+            return Ok(());
+        };
+        let host = self
+            .host
+            .take()
+            .expect("an active frame connection owns its verified host");
+        let ProducerStorage { view, charge } = self
+            .storage
+            .take()
+            .expect("an active frame connection owns its section");
+        let reservation = self
+            .retirement
+            .take()
+            .expect("an active section reserved retirement capacity");
         drop(view);
-        connection.retire_frame_host(host, charge, reservation, timeout).map_err(SectionError::from)
+        connection
+            .retire_frame_host(host, charge, reservation, timeout)
+            .map_err(SectionError::from)
     }
 }
 
 impl Drop for FrameSender<'_> {
-    fn drop(&mut self) { let _ = self.disconnect(); }
+    fn drop(&mut self) {
+        let _ = self.disconnect();
+    }
 }
 
 struct ReceiverStorage {
@@ -527,28 +728,46 @@ pub struct FrameReceiver<'owner> {
 impl<'owner> Client<'owner> {
     /// Consumes the authenticated command client and attaches the expected frame layout. The
     /// launcher's trusted controller handle has query/synchronize rights, not duplicate rights.
-    pub fn attach_frames(self, request_id: String, layout: FrameLayout, resources: &ResourceBudget, budget: Budget)
-        -> Result<FrameReceiver<'owner>, SectionError>
-    {
+    pub fn attach_frames(
+        self,
+        request_id: String,
+        layout: FrameLayout,
+        resources: &ResourceBudget,
+        budget: Budget,
+    ) -> Result<FrameReceiver<'owner>, SectionError> {
         if !valid_request_id(&request_id) {
             return Err(Error::InvalidFrame.into());
         }
         let slots = layout.slots()?;
         let extent = section_extent(layout)?;
-        let scratch_len = layout.slot_len()?.min(usize::try_from(budget.max_raster_bytes()).unwrap_or(usize::MAX));
+        let scratch_len = layout
+            .slot_len()?
+            .min(usize::try_from(budget.max_raster_bytes()).unwrap_or(usize::MAX));
         let charge = resources.try_reserve_memory(MemoryUsage::new(scratch_len as u64, 0))?;
         let mut scratch = Vec::new();
-        scratch.try_reserve_exact(scratch_len).map_err(|_| RuntimeError::AllocationFailed)?;
+        scratch
+            .try_reserve_exact(scratch_len)
+            .map_err(|_| RuntimeError::AllocationFailed)?;
         scratch.resize(scratch_len, 0);
         let (mut pipe, owner, session) = self.into_frame_parts()?;
         let payload = serde_json::to_value(layout).map_err(Error::Json)?;
-        let request = Envelope { protocol_version: PROTOCOL_VERSION, session_id: session.id().into(),
-            request_id, generation: layout.generation, operation: ATTACH.into(), expected_revision: None, payload };
+        let request = Envelope {
+            protocol_version: PROTOCOL_VERSION,
+            session_id: session.id().into(),
+            request_id,
+            generation: layout.generation,
+            operation: ATTACH.into(),
+            expected_revision: None,
+            payload,
+        };
         owner.ensure_alive()?;
         pipe.send(&request)?;
         match pipe.receive_limited(FRAME_METADATA_BYTES, |_| owner.ensure_alive())? {
-            Response::Ack { request_id, acknowledgement } if request_id == request.request_id => match acknowledgement {
-                Acknowledgement::Accepted { replayed: false } => {},
+            Response::Ack {
+                request_id,
+                acknowledgement,
+            } if request_id == request.request_id => match acknowledgement {
+                Acknowledgement::Accepted { replayed: false } => {}
                 Acknowledgement::Rejected { reason } => return Err(SectionError::Rejected(reason)),
                 _ => return Err(Error::InvalidFrame.into()),
             },
@@ -571,38 +790,70 @@ impl<'owner> Client<'owner> {
         // mapped section contains this offer's fresh nonce, and only this owner closes it.
         // On mismatches leave an unknown numeric handle untouched; the controller retires us.
         require(unsafe { CloseHandle(remote) })?;
-        pipe.send(&Control { session: session.id(), message: ControlMessage::Ready { nonce } })?;
-        Ok(FrameReceiver { pipe: Some(pipe), owner, session, storage: Some(ReceiverStorage { view, scratch, _charge: charge }),
-            slots, resources: resources.clone(), budget })
+        pipe.send(&Control {
+            session: session.id(),
+            message: ControlMessage::Ready { nonce },
+        })?;
+        Ok(FrameReceiver {
+            pipe: Some(pipe),
+            owner,
+            session,
+            storage: Some(ReceiverStorage {
+                view,
+                scratch,
+                _charge: charge,
+            }),
+            slots,
+            resources: resources.clone(),
+            budget,
+        })
     }
 }
 
 impl<'owner> FrameReceiver<'owner> {
-    pub fn receive_frame<'lease>(&'lease mut self, cancellation: &CancellationToken)
-        -> Result<FrameLease<'lease, 'owner>, SectionError>
-    {
+    pub fn receive_frame<'lease>(
+        &'lease mut self,
+        cancellation: &CancellationToken,
+    ) -> Result<FrameLease<'lease, 'owner>, SectionError> {
         if self.pipe.is_none() {
             return Err(FrameError::Disconnected.into());
         }
         let output = self.resources.try_acquire_output()?;
         match self.copy_frame(cancellation) {
-            Ok(descriptor) => Ok(FrameLease { owner: self, descriptor, released: false, _output: output }),
-            Err(error) => { self.disconnect(); Err(error) }
+            Ok(descriptor) => Ok(FrameLease {
+                owner: self,
+                descriptor,
+                released: false,
+                _output: output,
+            }),
+            Err(error) => {
+                self.disconnect();
+                Err(error)
+            }
         }
     }
 
-    fn copy_frame(&mut self, cancellation: &CancellationToken) -> Result<FrameDescriptor, SectionError> {
+    fn copy_frame(
+        &mut self,
+        cancellation: &CancellationToken,
+    ) -> Result<FrameDescriptor, SectionError> {
         checkpoint(cancellation)?;
         let pipe = self.pipe.as_mut().ok_or(Error::Disconnected)?;
-        let frame: WireFrame = pipe.receive_limited(FRAME_METADATA_BYTES, |_| self.owner.ensure_alive())?;
+        let frame: WireFrame =
+            pipe.receive_limited(FRAME_METADATA_BYTES, |_| self.owner.ensure_alive())?;
         let descriptor = frame.descriptor();
         self.slots.publish(descriptor)?;
         let span = self.slots.published_span(&descriptor)?;
         let storage = self.storage.as_mut().ok_or(Error::Disconnected)?;
-        let scratch = storage.scratch.get_mut(..span.len()).ok_or(FrameError::InvalidExtent)?;
+        let scratch = storage
+            .scratch
+            .get_mut(..span.len())
+            .ok_or(FrameError::InvalidExtent)?;
         let _cpu = self.resources.try_acquire_cpu()?;
         validate_pixels(descriptor, scratch, &self.budget, cancellation)?; // metadata-only before any mapping read
-        storage.view.snapshot(SECTION_HEADER_BYTES + span.start, scratch, cancellation)?;
+        storage
+            .view
+            .snapshot(SECTION_HEADER_BYTES + span.start, scratch, cancellation)?;
         self.owner.ensure_alive()?;
         pipe.readable()?; // Observe a broken pipe without consuming a queued publication.
         self.slots.consume_snapshot(&descriptor)?;
@@ -612,7 +863,11 @@ impl<'owner> FrameReceiver<'owner> {
     /// Used by a host I/O owner while idle. Do not call from a native callback.
     pub fn check_connection(&mut self) -> Result<(), SectionError> {
         let link = self.owner.ensure_alive().and_then(|()| {
-            self.pipe.as_ref().ok_or(Error::Disconnected)?.readable().map(|_| ())
+            self.pipe
+                .as_ref()
+                .ok_or(Error::Disconnected)?
+                .readable()
+                .map(|_| ())
         });
         if let Err(error) = link {
             self.disconnect();
@@ -641,21 +896,39 @@ pub struct FrameLease<'lease, 'owner> {
 }
 
 impl FrameLease<'_, '_> {
-    pub const fn descriptor(&self) -> FrameDescriptor { self.descriptor }
+    pub const fn descriptor(&self) -> FrameDescriptor {
+        self.descriptor
+    }
 
-    pub fn raster(&mut self, cancellation: &CancellationToken) -> Result<ValidatedRasterFrameView<'_>, SectionError> {
+    pub fn raster(
+        &mut self,
+        cancellation: &CancellationToken,
+    ) -> Result<ValidatedRasterFrameView<'_>, SectionError> {
         self.owner.check_connection()?;
-        let len = usize::try_from(self.descriptor.byte_length).map_err(|_| FrameError::InvalidExtent)?;
+        let len =
+            usize::try_from(self.descriptor.byte_length).map_err(|_| FrameError::InvalidExtent)?;
         let storage = self.owner.storage.as_ref().ok_or(Error::Disconnected)?;
-        Ok(validate_pixels(self.descriptor, &storage.scratch[..len], &self.owner.budget, cancellation)?)
+        Ok(validate_pixels(
+            self.descriptor,
+            &storage.scratch[..len],
+            &self.owner.budget,
+            cancellation,
+        )?)
     }
 
     pub fn release(mut self) -> Result<(), SectionError> {
         self.owner.owner.ensure_alive()?;
         self.owner.slots.release(&self.descriptor)?;
-        self.owner.pipe.as_mut().ok_or(Error::Disconnected)?.send(&Control {
-            session: self.owner.session.id(), message: ControlMessage::Release { key: self.descriptor.into() },
-        })?;
+        self.owner
+            .pipe
+            .as_mut()
+            .ok_or(Error::Disconnected)?
+            .send(&Control {
+                session: self.owner.session.id(),
+                message: ControlMessage::Release {
+                    key: self.descriptor.into(),
+                },
+            })?;
         self.owner.slots.acknowledge_release(&self.descriptor)?;
         self.released = true;
         Ok(())
