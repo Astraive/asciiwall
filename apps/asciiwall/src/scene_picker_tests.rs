@@ -193,6 +193,7 @@ mod scene_picker_consumer_tests {
         let mut id = 4;
         assert!(switch_scene(
             SceneChoice::Wave, &mut scene, &context, &SceneResourceBudget::new(0), &mut frame, &mut id,
+            |_| panic!("preparation failure must not present"),
         ).is_err());
         assert!(std::sync::Arc::ptr_eq(&frame, &original));
         assert_eq!(id, 4);
@@ -209,13 +210,44 @@ mod scene_picker_consumer_tests {
         };
         assert!(switch_scene(
             SceneChoice::Noise, &mut scene, &cancelled_context, &resources, &mut frame, &mut id,
+            |_| panic!("cancelled preparation must not present"),
         ).is_err());
         assert!(std::sync::Arc::ptr_eq(&frame, &original));
         assert_eq!(id, 4);
         assert_eq!(resources.reserved_bytes(), original_reserved);
         assert!(matches!(scene, DesktopScene::Particles(_)));
 
-        switch_scene(SceneChoice::Wave, &mut scene, &context, &resources, &mut frame, &mut id).unwrap();
+        assert!(!switch_scene(
+            SceneChoice::Wave, &mut scene, &context, &resources, &mut frame, &mut id,
+            |candidate| {
+                assert_eq!(candidate.frame_id(), 5);
+                assert!(resources.reserved_bytes() > original_reserved);
+                Ok(false) // Retired lease, deferred present, or incomplete native presentation.
+            },
+        ).unwrap());
+        assert!(std::sync::Arc::ptr_eq(&frame, &original));
+        assert_eq!(id, 4);
+        assert_eq!(resources.reserved_bytes(), original_reserved);
+        assert!(matches!(scene, DesktopScene::Particles(_)));
+
+        assert!(switch_scene(
+            SceneChoice::Wave, &mut scene, &context, &resources, &mut frame, &mut id,
+            |_| Err(std::io::Error::other("native presentation failed").into()),
+        ).is_err());
+        assert!(std::sync::Arc::ptr_eq(&frame, &original));
+        assert_eq!(id, 4);
+        assert_eq!(resources.reserved_bytes(), original_reserved);
+        assert!(matches!(scene, DesktopScene::Particles(_)));
+
+        assert!(switch_scene(
+            SceneChoice::Wave, &mut scene, &context, &resources, &mut frame, &mut id,
+            |candidate| {
+                assert_eq!(candidate.frame_id(), 5);
+                assert!(resources.reserved_bytes() > original_reserved);
+                assert!(resources.reserved_bytes() <= resources.maximum_bytes());
+                Ok(true)
+            },
+        ).unwrap());
         assert!(matches!(scene, DesktopScene::Wave(_)));
         assert_eq!(id, 5);
         assert_eq!(frame.frame_id(), 5);

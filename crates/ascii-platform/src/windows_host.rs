@@ -480,6 +480,41 @@ impl RecoverySchedule {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReplacementStep<L> {
+    Present(L),
+    Validate,
+    Restore(L),
+}
+
+// No state is committed here. Every failed or stale attempt visits every original lease for
+// rollback; the caller retires surfaces when a rollback cannot be confirmed.
+fn replacement_sequence<L: Copy, E>(
+    leases: &[L],
+    mut step: impl FnMut(ReplacementStep<L>) -> Result<bool, E>,
+) -> (Result<bool, E>, bool) {
+    let mut result = Ok(true);
+    for &lease in leases {
+        result = step(ReplacementStep::Present(lease));
+        if !matches!(result, Ok(true)) {
+            break;
+        }
+    }
+    if matches!(result, Ok(true)) {
+        result = step(ReplacementStep::Validate);
+    }
+    if matches!(result, Ok(true)) {
+        return (result, true);
+    }
+    let mut restored = true;
+    for &lease in leases {
+        if !matches!(step(ReplacementStep::Restore(lease)), Ok(true)) {
+            restored = false;
+        }
+    }
+    (result, restored)
+}
+
 /// Experimental Windows adapter for a bounded Explorer wallpaper-surface lifecycle.
 ///
 /// Construction creates only a hidden controller window. Wallpaper HWNDs are created as hidden,
@@ -697,6 +732,90 @@ impl WindowsHost {
         base: Arc<AsciiFrame>,
         overlay: Option<&AsciiFrame>,
     ) -> Result<ascii_render::PresentOutcome, WindowsHostError> {
+        self.present_internal(lease, base, overlay, true)
+    }
+
+    /// Presents a replacement on every current lease before retaining it for recovery.
+    ///
+    /// A rejected or failed attempt retains the previous recovery frame and attempts to redraw it
+    /// on every still-active lease. If rollback cannot be confirmed, affected surfaces are retired
+    /// for normal host recovery. `false` means no replacement was committed. A successful return
+    /// confirms native present calls, not compositor visibility or saved assignment persistence.
+    pub fn present_replacement(
+        &mut self,
+        leases: &[SurfaceLease],
+        replacement: Arc<AsciiFrame>,
+    ) -> Result<bool, WindowsHostError> {
+        self.ensure_owner_thread()?;
+        self.check_session(SessionCheck::Present)?;
+        if !self.matches_active_leases(leases) {
+            return Ok(false);
+        }
+        let previous = Arc::clone(&self.current_frame);
+        let (result, rollback_complete) = replacement_sequence(leases, |step| match step {
+            ReplacementStep::Validate => {
+                self.check_session(SessionCheck::Present)?;
+                check_cancellation(&self.cancellation)?;
+                if self.device_status.is_lost() {
+                    self.fail_device();
+                    return Err(WindowsHostError::DeviceLost);
+                }
+                Ok(self.matches_active_leases(leases))
+            }
+            ReplacementStep::Present(lease) | ReplacementStep::Restore(lease) => {
+                if !self
+                    .surfaces
+                    .iter()
+                    .flatten()
+                    .any(|active| active.lease == lease)
+                {
+                    return Ok(false);
+                }
+                let frame = match step {
+                    ReplacementStep::Present(_) => &replacement,
+                    ReplacementStep::Restore(_) => &previous,
+                    ReplacementStep::Validate => unreachable!(),
+                };
+                // A transition and its rollback require actual presents, not cache hits.
+                self.renderer.invalidate();
+                Ok(matches!(
+                    self.present_internal(lease, Arc::clone(frame), None, false)?,
+                    ascii_render::PresentOutcome::Presented { suboptimal: false }
+                ))
+            }
+        });
+        if matches!(result, Ok(true)) {
+            self.current_frame = replacement;
+            return Ok(true);
+        }
+        if !rollback_complete && !self.session_blocked && !self.device_status.is_lost() {
+            self.invalidate_shell();
+        }
+        result
+    }
+
+    fn matches_active_leases(&self, leases: &[SurfaceLease]) -> bool {
+        !leases.is_empty()
+            && leases.len() == self.surfaces.iter().flatten().count()
+            && leases.iter().enumerate().all(|(index, &lease)| {
+                !leases[..index].contains(&lease)
+                    && self.surfaces.iter().flatten().any(|active| {
+                        active.lease == lease
+                            && self
+                                .leases
+                                .validate_present(lease, active.hosted.display.identity)
+                                .is_ok()
+                    })
+            })
+    }
+
+    fn present_internal(
+        &mut self,
+        lease: SurfaceLease,
+        base: Arc<AsciiFrame>,
+        overlay: Option<&AsciiFrame>,
+        update_recovery: bool,
+    ) -> Result<ascii_render::PresentOutcome, WindowsHostError> {
         self.ensure_owner_thread()?;
         self.check_session(SessionCheck::Present)?;
         if self.cancellation.is_cancelled() {
@@ -742,7 +861,9 @@ impl WindowsHost {
         };
         let _ = check_render_device(&result, || self.fail_device());
         let outcome = result.map_err(WindowsHostError::Renderer)?;
-        self.current_frame = base;
+        if update_recovery {
+            self.current_frame = base;
+        }
         match outcome {
             ascii_render::PresentOutcome::Recoverable(
                 ascii_render::RecoverableReason::SurfaceLost
@@ -2142,6 +2263,48 @@ mod tests {
         error: None,
         win32_error: None,
     };
+
+    #[test]
+    fn replacement_sequence_commits_only_after_all_presents_and_validation() {
+        use ReplacementStep::{Present, Restore, Validate};
+
+        let mut calls = Vec::new();
+        let (result, restored) = replacement_sequence(&[1, 2], |step| {
+            calls.push(step);
+            Ok::<_, &'static str>(true)
+        });
+        assert_eq!(result, Ok(true));
+        assert!(restored);
+        assert_eq!(calls, [Present(1), Present(2), Validate]);
+
+        calls.clear();
+        let (result, restored) = replacement_sequence(&[1, 2], |step| {
+            calls.push(step);
+            if step == Present(2) {
+                Err("present failed")
+            } else {
+                Ok(true)
+            }
+        });
+        assert_eq!(result, Err("present failed"));
+        assert!(restored);
+        assert_eq!(calls, [Present(1), Present(2), Restore(1), Restore(2)]);
+
+        calls.clear();
+        let (result, restored) = replacement_sequence(&[1, 2], |step| {
+            calls.push(step);
+            Ok::<_, &'static str>(step != Validate && step != Restore(2))
+        });
+        assert_eq!(result, Ok(false));
+        assert!(
+            !restored,
+            "a retired lease must prevent claiming rollback succeeded"
+        );
+        assert_eq!(
+            calls,
+            [Present(1), Present(2), Validate, Restore(1), Restore(2)]
+        );
+    }
 
     #[test]
     fn recovery_schedule_spends_five_attempts_and_requires_an_explicit_reset() {
