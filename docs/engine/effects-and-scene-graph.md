@@ -54,6 +54,18 @@ Do not claim equivalent results when the same visual label operates in different
 - Presets: `off` (disabled, reset value) and `subtle` (enabled, 0.1) via `SCANLINES_PRESETS`; CFG owns persistence and UI binding. Reduced motion does not affect this operator (static, time-independent); saved seed/palette are never altered.
 - No p95 timing or GPU-tolerance claims are made; output is an exact CPU function checked by fixtures. GPU shader parity (RND-001 pass) is not implemented here.
 
+### Composite operator contract (FX-007)
+
+`composite` is a first-party bounded character-space operator: slot 0 is the base, slot 1 the overlay, mode is `over`, `add` or `multiply`, and `opacity` is required in `0..=1` (nonfinite or out-of-range values are rejected at compile time, before any frame is allocated). It is not a pixel composite and does not claim to be a portable cell merge: it selects one glyph per cell and blends colors under the rules below. Implementation: `ascii_scene::composite_frames` (shared by wallpaper, preview and deterministic bake).
+
+- Inputs must share one grid; the executor cache scope pins one font table. A different grid is a typed `InvalidConfiguration` error. Cross-font or cross-grid presentation uses render-layer composition (FX-013); foreign glyph indices are never interpreted and no glyph tables are merged.
+- Colors are sRGBA8, straight alpha at frame boundaries and premultiplied inside the kernel. Opacity scales overlay alpha. Outputs are clamped to `0..=255` and premultiplied color never exceeds alpha.
+- Glyph selection: the overlay glyph is selected when it is visible and its opacity-scaled glyph alpha is at least 128/255; glyphs are never mixed. `over` and `add` take the overlay glyph when selected, otherwise keep the base glyph and fg. `multiply` is color-only: the base glyph and alpha are always kept, so multiplying onto a transparent base is a no-op.
+- Backgrounds: `over` is premultiplied source-over, `add` is a clamped premultiplied add, `multiply` is `base * (1 - a + a * overlay)`.
+- Identity: opacity 0 and a blank overlay cell return the base cell exactly. The operator adds no history and no offscreen target; its cost is one output frame (already counted per node).
+- Safe presets (`COMPOSITE_PRESETS`, reset = `over`): `over` at 1.0, `subtle-add` at 0.2, `multiply` at 0.5, each with a label and tooltip for the node descriptor.
+- Evidence: `crates/ascii-scene/tests/composite.rs` holds 4x4 numeric fixtures and a 240x68, 600-step reproducibility run. No performance (p95) or GPU-tolerance claims are made; none were measured.
+
 ## Ordering and state
 
 Graph order is explicit, stable, and included in cache keys. A temporal effect owns history tagged by source generation, grid size, font table, and timeline epoch. Any incompatible change resets or migrates that history deliberately. Trail buffers must decay while active and be cleared on privacy/session boundaries.

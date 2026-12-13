@@ -1,10 +1,15 @@
 //! First-party bounded character-frame effect operators.
 
+pub(crate) mod composite;
 mod glitch;
 mod glyph_color;
 mod scanlines;
 pub mod trails;
 
+pub use composite::{
+    COMPOSITE_PRESETS, COMPOSITE_RESET, CompositePresetDescriptor, GLYPH_COVERAGE_THRESHOLD,
+    OPACITY_ONE_Q8, composite_cell, composite_frames, opacity_to_q8,
+};
 pub use glitch::{
     GLITCH_BYTES_PER_CELL, GLITCH_DESCRIPTOR, GLITCH_GLYPHS, GLITCH_PRESETS, GlitchBurst,
     GlitchConfig, GlitchDescriptor, GlitchPresetDescriptor, INTERVAL_MAX_MS, INTERVAL_MIN_MS,
