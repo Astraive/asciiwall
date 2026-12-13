@@ -37,6 +37,7 @@ use crate::structural::{
     StructuralDescriptor, StructuralScratch, StructuralWeights, rerank_candidates,
     shortlist_grid_work_bound,
 };
+use crate::temporal::TemporalPass;
 const CANCELLATION_CELL_INTERVAL: usize = 32;
 const CANCELLATION_GLYPH_INTERVAL: usize = 64;
 
@@ -620,6 +621,30 @@ pub(crate) fn convert_structural_source(
     previous: Option<&AsciiFrame>,
     budget: &Budget,
 ) -> Result<AsciiFrame, Error> {
+    convert_structural_impl(input, glyphs, settings, previous, None, budget)
+}
+
+/// Structural conversion that also records, per cell, the independent winner, the retained
+/// previous glyph scored under the current frame, and a local motion estimate. The returned frame
+/// holds the independent winners; the temporal stabilizer selects the published glyphs.
+pub(crate) fn convert_structural_temporal(
+    input: ConversionSource<'_>,
+    glyphs: &GlyphTable,
+    settings: &ConversionSettings<'_>,
+    pass: &mut TemporalPass<'_>,
+    budget: &Budget,
+) -> Result<AsciiFrame, Error> {
+    convert_structural_impl(input, glyphs, settings, None, Some(pass), budget)
+}
+
+fn convert_structural_impl(
+    input: ConversionSource<'_>,
+    glyphs: &GlyphTable,
+    settings: &ConversionSettings<'_>,
+    previous: Option<&AsciiFrame>,
+    mut temporal: Option<&mut TemporalPass<'_>>,
+    budget: &Budget,
+) -> Result<AsciiFrame, Error> {
     let settings = *settings;
     if settings.dither != DitherMode::Off {
         return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
@@ -640,11 +665,12 @@ pub(crate) fn convert_structural_source(
         let grid = adjusted.plan.preflight().grid_size();
         let pass =
             adjusted_pass_settings(settings, grid, glyphs.cell_width(), glyphs.cell_height())?;
-        return convert_structural_source(
+        return convert_structural_impl(
             ConversionSource::Normalized(&adjusted.raster),
             glyphs,
             &pass,
             previous,
+            temporal,
             &adjusted.remaining,
         );
     }
@@ -792,6 +818,9 @@ pub(crate) fn convert_structural_source(
         return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
     }
     let mut cells = reserve_output_cells(cell_count, settings.cancellation)?;
+    if let Some(pass) = temporal.as_deref_mut() {
+        pass.begin(cell_count, budget, settings.cancellation)?;
+    }
     for cell_index in 0..cell_count {
         if cell_index.is_multiple_of(CANCELLATION_CELL_INTERVAL)
             && settings.cancellation.is_cancelled()
@@ -830,9 +859,14 @@ pub(crate) fn convert_structural_source(
             settings.cancellation,
             &mut color_samples,
         )?;
-        let previous_glyph = previous
-            .and_then(|frame| frame.cells().get(cell_index))
-            .map(|cell| cell.glyph());
+        let previous_glyph = if temporal.is_some() {
+            // Hysteresis replaces the per-cell glyph-change penalty in temporal conversion.
+            None
+        } else {
+            previous
+                .and_then(|frame| frame.cells().get(cell_index))
+                .map(|cell| cell.glyph())
+        };
         let selected = rerank_candidates(
             ReconstructionInput {
                 samples,
@@ -853,11 +887,53 @@ pub(crate) fn convert_structural_source(
             settings.cancellation,
         )
         .map_err(|error| DensityConversionError::ColorFit(error).into_core())?;
-        cells.push(AsciiCell::new(
+        let winner = AsciiCell::new(
             selected.candidate.table_position(),
             output_color(selected.foreground),
             output_color(selected.background),
-        ));
+        );
+        if let Some(pass) = temporal.as_deref_mut() {
+            let retained = match pass.previous_glyph(cell_index) {
+                Some(glyph) if glyph != winner.glyph() => {
+                    let candidate = scratch.score_glyph(glyphs, glyph)?;
+                    let rescored = rerank_candidates(
+                        ReconstructionInput {
+                            samples,
+                            color_samples: &color_samples,
+                            dimensions: patch_dimensions,
+                            descriptor: &descriptor,
+                            glyphs,
+                            candidates: core::slice::from_ref(&candidate),
+                            foreground: settings.foreground,
+                            background: settings.background,
+                            foreground_luminance,
+                            background_luminance,
+                            color_fit: settings.color_fit,
+                            previous_glyph: None,
+                            weights: settings.reconstruction_weights,
+                        },
+                        budget,
+                        settings.cancellation,
+                    )
+                    .map_err(|error| DensityConversionError::ColorFit(error).into_core())?;
+                    Some((
+                        AsciiCell::new(
+                            glyph,
+                            output_color(rescored.foreground),
+                            output_color(rescored.background),
+                        ),
+                        rescored.score,
+                    ))
+                }
+                Some(_) => Some((winner, selected.score)),
+                None => None,
+            };
+            let descriptor = patches
+                .descriptor(cell_index)
+                .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
+            pass.record(cell_index, winner, selected.score, retained, descriptor)?;
+        }
+        cells.push(winner);
     }
     AsciiFrame::try_new(
         size,

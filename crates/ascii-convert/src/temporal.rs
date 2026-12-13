@@ -6,7 +6,14 @@
 
 use core::mem::size_of;
 
-use ascii_core::{Budget, BudgetKind, CancellationToken, Error, MalformedReason};
+use ascii_core::{
+    AsciiCell, AsciiFrame, Budget, BudgetKind, CancellationToken, Error, MalformedReason,
+    RasterFrameView,
+};
+
+use crate::density::{ConversionSettings, convert_structural_temporal};
+use crate::font::GlyphTable;
+use crate::sampling::{ConversionSource, PatchDescriptors};
 
 /// Hard cap on retained or processed temporal cell state for one grid.
 pub const MAX_TEMPORAL_CELLS: usize = 1_000_000;
@@ -313,17 +320,350 @@ impl TemporalScratch {
         context: TemporalFrameContext,
         options: TemporalOptions,
     ) -> Option<u64> {
-        let previous = self.context?;
-        let elapsed = context.media_time_ns.checked_sub(previous.media_time_ns)?;
-        (previous.generation == context.generation
-            && previous.grid_width == context.grid_width
-            && previous.grid_height == context.grid_height
-            && previous.source_fingerprint == context.source_fingerprint
-            && previous.glyph_fingerprint == context.glyph_fingerprint
-            && previous.settings_fingerprint == context.settings_fingerprint
-            && elapsed > 0
-            && elapsed <= options.maximum_history_gap_ns)
-            .then_some(elapsed)
+        compatible_elapsed(self.context?, context, options)
+    }
+
+    /// Returns the published glyph history when `context` may reuse it: same generation,
+    /// geometry, fingerprints, no explicit reset, and a forward media-time step within the gap.
+    pub(crate) fn reusable_history(
+        &self,
+        context: TemporalFrameContext,
+        options: TemporalOptions,
+    ) -> Option<&[u32]> {
+        if context.reset != TemporalReset::None
+            || self
+                .active_generation
+                .is_some_and(|generation| generation != context.generation)
+        {
+            return None;
+        }
+        self.compatible_elapsed(context, options)?;
+        Some(&self.history)
+    }
+
+    pub(crate) const fn active_generation(&self) -> Option<u64> {
+        self.active_generation
+    }
+}
+
+fn compatible_elapsed(
+    previous: TemporalFrameContext,
+    context: TemporalFrameContext,
+    options: TemporalOptions,
+) -> Option<u64> {
+    let elapsed = context.media_time_ns.checked_sub(previous.media_time_ns)?;
+    (previous.generation == context.generation
+        && previous.grid_width == context.grid_width
+        && previous.grid_height == context.grid_height
+        && previous.source_fingerprint == context.source_fingerprint
+        && previous.glyph_fingerprint == context.glyph_fingerprint
+        && previous.settings_fingerprint == context.settings_fingerprint
+        && elapsed > 0
+        && elapsed <= options.maximum_history_gap_ns)
+        .then_some(elapsed)
+}
+
+/// Per-cell evidence collected by one temporal structural pass.
+#[derive(Debug)]
+pub(crate) struct TemporalPass<'a> {
+    previous_glyphs: Option<&'a [u32]>,
+    previous_features: Option<&'a [[f32; 3]]>,
+    motion_scale: f64,
+    retained: Vec<Option<AsciiCell>>,
+    candidates: Vec<TemporalCandidate>,
+    features: Vec<[f32; 3]>,
+}
+
+impl<'a> TemporalPass<'a> {
+    pub(crate) fn begin(
+        &mut self,
+        cell_count: usize,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<(), Error> {
+        if cancellation.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if self
+            .previous_glyphs
+            .is_some_and(|glyphs| glyphs.len() != cell_count)
+        {
+            self.previous_glyphs = None;
+        }
+        if self
+            .previous_features
+            .is_some_and(|features| features.len() != cell_count)
+        {
+            self.previous_features = None;
+        }
+        let per_cell =
+            size_of::<Option<AsciiCell>>() + size_of::<TemporalCandidate>() + size_of::<[f32; 3]>();
+        let bytes = cell_count
+            .checked_mul(per_cell)
+            .and_then(|bytes| u64::try_from(bytes).ok())
+            .ok_or(Error::SizeOverflow)?;
+        if cell_count > MAX_TEMPORAL_CELLS || bytes > budget.max_raster_bytes() {
+            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+        }
+        self.retained
+            .try_reserve_exact(cell_count)
+            .map_err(|_| Error::AllocationFailed)?;
+        self.candidates
+            .try_reserve_exact(cell_count)
+            .map_err(|_| Error::AllocationFailed)?;
+        self.features
+            .try_reserve_exact(cell_count)
+            .map_err(|_| Error::AllocationFailed)?;
+        Ok(())
+    }
+
+    pub(crate) fn previous_glyph(&self, cell_index: usize) -> Option<u32> {
+        self.previous_glyphs?.get(cell_index).copied()
+    }
+
+    pub(crate) fn record(
+        &mut self,
+        cell_index: usize,
+        winner: AsciiCell,
+        best_score: f64,
+        retained: Option<(AsciiCell, f64)>,
+        descriptor: PatchDescriptors,
+    ) -> Result<(), Error> {
+        if cell_index != self.candidates.len() || !best_score.is_finite() {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        let features = [
+            descriptor.mean_luminance(),
+            descriptor.mean_absolute_dx(),
+            descriptor.mean_absolute_dy(),
+        ];
+        let motion = match self
+            .previous_features
+            .and_then(|previous| previous.get(cell_index))
+        {
+            Some(previous) => {
+                let change = f64::from((features[0] - previous[0]).abs())
+                    + 0.5
+                        * (f64::from((features[1] - previous[1]).abs())
+                            + f64::from((features[2] - previous[2]).abs()));
+                (change / self.motion_scale).clamp(0.0, 1.0)
+            }
+            // Without comparable history every cell is treated as moving.
+            None => 1.0,
+        };
+        let best_score = best_score.clamp(0.0, 1.0);
+        self.candidates.push(TemporalCandidate {
+            glyph_id: winner.glyph(),
+            best_score,
+            previous_score: retained.map_or(best_score, |(_, score)| score.clamp(0.0, 1.0)),
+            motion,
+        });
+        self.retained.push(retained.map(|(cell, _)| cell));
+        self.features.push(features);
+        Ok(())
+    }
+}
+
+/// One stabilized frame plus the evidence needed to measure churn, fidelity, and lag.
+#[derive(Debug, PartialEq)]
+pub struct TemporalStructuralFrame {
+    frame: AsciiFrame,
+    independent: Vec<u32>,
+    changed_cells: usize,
+    retained_cells: usize,
+}
+
+impl TemporalStructuralFrame {
+    /// Returns the published, stabilized frame.
+    #[must_use]
+    pub const fn frame(&self) -> &AsciiFrame {
+        &self.frame
+    }
+
+    /// Consumes the result and returns the published frame.
+    #[must_use]
+    pub fn into_frame(self) -> AsciiFrame {
+        self.frame
+    }
+
+    /// Returns the independent-frame winner of every cell (what zero temporal weight publishes).
+    #[must_use]
+    pub fn independent_glyphs(&self) -> &[u32] {
+        &self.independent
+    }
+
+    /// Returns how many published glyphs differ from the previously published frame; every cell
+    /// counts as changed after a reset or without compatible history.
+    #[must_use]
+    pub const fn changed_cells(&self) -> usize {
+        self.changed_cells
+    }
+
+    /// Returns how many cells kept their previous glyph instead of the independent winner.
+    #[must_use]
+    pub const fn retained_cells(&self) -> usize {
+        self.retained_cells
+    }
+}
+
+/// Structural conversion of a frame sequence with bounded, motion-aware glyph hysteresis.
+///
+/// Each frame is matched independently first; the previous glyph is then re-scored against the
+/// current frame and kept only when the independent winner's improvement is below
+/// `maximum_threshold * weight * min(elapsed / 1 s, 1) * (1 - motion)`. Local motion per cell is
+/// `min(1, (|d mean| + (|d dx| + |d dy|) / 2) / motion_scale)` over the retained patch
+/// descriptors of consecutive compatible frames. All history (glyphs and motion features) resets
+/// on any [`TemporalReset`], on generation, geometry, source, glyph, or settings changes, and on
+/// backward or over-long media-time steps. A generation older than the newest invalidation is
+/// rejected with [`Error::Cancelled`] before any work, and failed frames publish nothing.
+#[derive(Debug)]
+pub struct TemporalStructuralConverter {
+    stabilizer: TemporalScratch,
+    options: TemporalOptions,
+    motion_scale: f64,
+    features: Vec<[f32; 3]>,
+    features_context: Option<TemporalFrameContext>,
+}
+
+impl TemporalStructuralConverter {
+    /// Creates a converter. `motion_scale` in `(0, 1]` is the descriptor change treated as full
+    /// motion.
+    pub fn new(options: TemporalOptions, motion_scale: f64) -> Result<Self, Error> {
+        if !motion_scale.is_finite() || motion_scale <= 0.0 || motion_scale > 1.0 {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        Ok(Self {
+            stabilizer: TemporalScratch::default(),
+            options,
+            motion_scale,
+            features: Vec::new(),
+            features_context: None,
+        })
+    }
+
+    /// Establishes a newer generation as the only one that may publish; older in-flight frames
+    /// fail with [`Error::Cancelled`] and all history is discarded.
+    pub fn invalidate(&mut self, generation: u64) {
+        if self
+            .stabilizer
+            .active_generation()
+            .is_some_and(|active| generation <= active)
+        {
+            return;
+        }
+        self.stabilizer.invalidate(generation);
+        self.features = Vec::new();
+        self.features_context = None;
+    }
+
+    /// Converts one frame of the sequence. `context` must describe this frame's generation,
+    /// media time, grid, and source/glyph/settings fingerprints.
+    pub fn convert(
+        &mut self,
+        input: RasterFrameView<'_>,
+        glyphs: &GlyphTable,
+        settings: &ConversionSettings<'_>,
+        context: TemporalFrameContext,
+        budget: &Budget,
+    ) -> Result<TemporalStructuralFrame, Error> {
+        let cancellation = settings.cancellation();
+        if self
+            .stabilizer
+            .active_generation()
+            .is_some_and(|generation| generation != context.generation)
+        {
+            return Err(Error::Cancelled);
+        }
+        let previous_features = self
+            .features_context
+            .filter(|_| context.reset == TemporalReset::None)
+            .and_then(|previous| compatible_elapsed(previous, context, self.options))
+            .map(|_| self.features.as_slice());
+        let history = self.stabilizer.reusable_history(context, self.options);
+        let mut pass = TemporalPass {
+            previous_glyphs: history,
+            previous_features,
+            motion_scale: self.motion_scale,
+            retained: Vec::new(),
+            candidates: Vec::new(),
+            features: Vec::new(),
+        };
+        let independent = convert_structural_temporal(
+            ConversionSource::View(input),
+            glyphs,
+            settings,
+            &mut pass,
+            budget,
+        )?;
+        let size = independent.size();
+        if u64::from(size.columns()) != u64::from(context.grid_width)
+            || u64::from(size.rows()) != u64::from(context.grid_height)
+        {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        let previous_published: Option<Vec<u32>> = match pass.previous_glyphs {
+            Some(glyphs) => {
+                let mut copy = Vec::new();
+                copy.try_reserve_exact(glyphs.len())
+                    .map_err(|_| Error::AllocationFailed)?;
+                copy.extend_from_slice(glyphs);
+                Some(copy)
+            }
+            None => None,
+        };
+        let TemporalPass {
+            retained,
+            candidates,
+            features,
+            ..
+        } = pass;
+        let selected =
+            self.stabilizer
+                .stabilize(context, &candidates, self.options, budget, cancellation)?;
+        let mut cells = Vec::new();
+        cells
+            .try_reserve_exact(selected.len())
+            .map_err(|_| Error::AllocationFailed)?;
+        let mut independent_glyphs = Vec::new();
+        independent_glyphs
+            .try_reserve_exact(selected.len())
+            .map_err(|_| Error::AllocationFailed)?;
+        let (mut changed_cells, mut retained_cells) = (0, 0);
+        for (index, &glyph) in selected.iter().enumerate() {
+            let winner = independent.cells()[index];
+            independent_glyphs.push(winner.glyph());
+            let cell = if glyph == winner.glyph() {
+                winner
+            } else {
+                retained_cells += 1;
+                retained[index]
+                    .filter(|cell| cell.glyph() == glyph)
+                    .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?
+            };
+            changed_cells += usize::from(
+                previous_published
+                    .as_ref()
+                    .is_none_or(|previous| previous[index] != glyph),
+            );
+            cells.push(cell);
+        }
+        let glyph_count = u32::try_from(glyphs.glyphs().len()).map_err(|_| Error::SizeOverflow)?;
+        let frame = AsciiFrame::try_new(
+            size,
+            settings.metadata(),
+            cells,
+            glyph_count,
+            budget,
+            cancellation,
+        )?;
+        self.features = features;
+        self.features_context = Some(context);
+        Ok(TemporalStructuralFrame {
+            frame,
+            independent: independent_glyphs,
+            changed_cells,
+            retained_cells,
+        })
     }
 }
 
