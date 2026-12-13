@@ -29,3 +29,5 @@ Document key rotation and emergency catalog replacement before the first public 
 The desktop maintains a local metadata index with package ID/version/hash, installation location, tags, compatibility, trust state, and last-use data. JSON or an embedded database is an implementation choice; neither implies a backend server. Start with atomic indexed files, migrate to embedded SQLite only if measured scale warrants it.
 
 Keep index reconstruction possible from immutable installed packages. Corrupted search metadata must not destroy source packages or user overrides. Removed media is surfaced as missing, not silently redownloaded.
+
+Implemented draft: see [local-index.md](local-index.md) for the schema, atomic storage and rebuild behavior.
