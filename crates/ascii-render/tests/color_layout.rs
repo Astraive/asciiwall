@@ -1,5 +1,7 @@
 //! RND-004 evidence: declared coverage/alpha/color policy, stable cell geometry at display
 //! scales, and glyph-index-only input. CPU tests always run; GPU tests need a real adapter.
+// Shared fixture module; this suite uses only the plain synthetic font.
+#[allow(dead_code)]
 #[path = "../../ascii-convert/tests/support/synthetic_font.rs"]
 mod synthetic_font;
 
@@ -332,7 +334,20 @@ fn escape_and_control_input_is_not_a_glyph() {
 // ---- GPU evidence -----------------------------------------------------------------------------
 
 fn native_device() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
+    // Same backend selection as the `glyph_render` evidence procedure.
+    let backends = match std::env::var("ASCIIWALL_WGPU_BACKEND").as_deref() {
+        Ok("vulkan") => wgpu::Backends::VULKAN,
+        Ok("dx12") => wgpu::Backends::DX12,
+        Ok("metal") => wgpu::Backends::METAL,
+        Ok("gl") => wgpu::Backends::GL,
+        Ok(other) => panic!("unsupported ASCIIWALL_WGPU_BACKEND: {other}"),
+        Err(std::env::VarError::NotPresent) => wgpu::Backends::all(),
+        Err(error) => panic!("invalid ASCIIWALL_WGPU_BACKEND: {error}"),
+    };
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        ..Default::default()
+    });
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .expect("native evidence requires an available adapter; unavailable is not a pass");
@@ -411,24 +426,38 @@ fn target_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Textu
     })
 }
 
-/// Reads the target back as tightly packed RGBA8 rows.
-fn read_pixels(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<u8> {
-    let row = texture.width() as usize * 4;
-    let stride = (texture.width() * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-        * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+fn padded_row(texture: &wgpu::Texture) -> u32 {
+    (texture.width() * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+        * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
+}
+
+/// One readback buffer per target, reused for every frame so the trace does not churn
+/// driver allocations.
+fn readback_buffer(device: &wgpu::Device, texture: &wgpu::Texture) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("rnd-004 readback"),
-        size: u64::from(stride) * u64::from(texture.height()),
+        size: u64::from(padded_row(texture)) * u64::from(texture.height()),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
-    });
+    })
+}
+
+/// Reads the target back as tightly packed RGBA8 rows.
+fn read_pixels(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    buffer: &wgpu::Buffer,
+) -> Vec<u8> {
+    let row = texture.width() as usize * 4;
+    let stride = padded_row(texture);
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("rnd-004 copy"),
     });
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
         wgpu::ImageCopyBuffer {
-            buffer: &buffer,
+            buffer,
             layout: wgpu::ImageDataLayout {
                 offset: 0,
                 bytes_per_row: Some(stride),
@@ -477,11 +506,12 @@ fn presenter_matches_reference_compositing_fixtures() {
     );
     let (width, height) = (size.columns() * 8, 12);
     let output = target_texture(&device, width, height);
+    let readback = readback_buffer(&device, &output);
     assert_eq!(
         renderer.present(&fixture, &RenderTarget::texture(&output, 1, 1)),
         Ok(PresentOutcome::Presented { suboptimal: false })
     );
-    let pixels = read_pixels(&device, &queue, &output);
+    let pixels = read_pixels(&device, &queue, &output, &readback);
     let mask = table.glyphs()[glyph as usize].mask();
     let (mut worst, mut sum, mut partial) = (0u8, 0u64, 0usize);
     for y in 0..height as usize {
@@ -563,6 +593,7 @@ fn presented_grid_is_identical_for_300_frames_at_four_scales() {
                     CellGeometry::new(grid, cell_width, cell_height, scale, policy).unwrap();
                 let (width, height) = geometry.extent();
                 let output = target_texture(&device, width, height);
+                let readback = readback_buffer(&device, &output);
                 let mut first_identity = None;
                 let mut first_glyphs = None;
                 for _ in 0..FRAMES {
@@ -575,7 +606,7 @@ fn presented_grid_is_identical_for_300_frames_at_four_scales() {
                             renderer.present(source, &RenderTarget::texture(&output, 1, revision)),
                             Ok(PresentOutcome::Presented { suboptimal: false })
                         );
-                        let pixels = read_pixels(&device, &queue, &output);
+                        let pixels = read_pixels(&device, &queue, &output, &readback);
                         match first {
                             None => *first = Some(pixels),
                             Some(expected) => assert!(
