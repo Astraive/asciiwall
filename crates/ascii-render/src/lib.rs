@@ -6,6 +6,8 @@
 #![forbid(unsafe_code)]
 
 mod color;
+pub mod commit;
+mod commit_targets;
 mod cpu_raster;
 mod export;
 mod layout;
@@ -22,6 +24,7 @@ pub use color::{
     PremultipliedLinear, REFERENCE_MAX_CHANNEL_DELTA, composite_cell, linear_to_srgb,
     reference_cell_pixel, srgb_to_linear,
 };
+pub use commit_targets::{PngExportProducer, TextExportProducer};
 pub use cpu_raster::{StaticRaster, rasterize_static};
 pub use export::{AnsiColorMode, ExportError, ExportOutput, ExportTarget, export};
 pub use layout::{

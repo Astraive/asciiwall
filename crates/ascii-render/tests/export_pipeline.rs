@@ -1996,3 +1996,498 @@ fn video_failures_cancel_during_eof_drain_aborts() {
     assert!(target.aborted && !target.finalized);
     assert_eq!(ledger.reserved(), 0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// VID-014: transactional commit, failure injection and receipts.
+// ---------------------------------------------------------------------------------------------
+
+use ascii_render::commit::{
+    ExportRequest, FailureOutcome as Outcome, FailureReason as Reason, LocalCommitter, TargetKind,
+};
+use std::io;
+use std::path::Path;
+
+mod transaction {
+    use std::cell::Cell;
+    use std::fs::{self, File};
+    use std::io::{self, Read, Write};
+    use std::path::Path;
+
+    use ascii_core::CancellationToken;
+    use ascii_render::commit::{
+        CommitError, Committer, ExportAdmission, ExportProducer, ExportRequest, ProduceError,
+        ProducedMetadata, TargetKind, ValidationReport, export,
+    };
+
+    pub const EXISTING: &[u8] = b"existing destination bytes";
+
+    pub struct Scripted<'a> {
+        pub kind: TargetKind,
+        pub body: &'static [u8],
+        pub produce_error: Cell<Option<io::ErrorKind>>,
+        pub cancel_during_produce: Option<&'a CancellationToken>,
+        pub invalid: bool,
+        pub produced: Cell<u32>,
+    }
+
+    impl<'a> Scripted<'a> {
+        pub fn ok() -> Self {
+            Self {
+                kind: TargetKind::Text,
+                body: b"complete\n",
+                produce_error: Cell::new(None),
+                cancel_during_produce: None,
+                invalid: false,
+                produced: Cell::new(0),
+            }
+        }
+    }
+
+    impl ExportProducer for Scripted<'_> {
+        fn target(&self) -> TargetKind {
+            self.kind
+        }
+
+        fn produce(
+            &self,
+            out: &mut dyn Write,
+            cancel: &CancellationToken,
+        ) -> Result<ProducedMetadata, ProduceError> {
+            self.produced.set(self.produced.get() + 1);
+            out.write_all(&self.body[..4]).map_err(ProduceError::Io)?;
+            if let Some(kind) = self.produce_error.take() {
+                return Err(ProduceError::Io(io::Error::new(kind, "injected")));
+            }
+            if let Some(token) = self.cancel_during_produce {
+                token.cancel();
+                return if cancel.is_cancelled() {
+                    Err(ProduceError::Cancelled)
+                } else {
+                    Ok(ProducedMetadata::default())
+                };
+            }
+            out.write_all(&self.body[4..]).map_err(ProduceError::Io)?;
+            Ok(ProducedMetadata::default())
+        }
+
+        fn validate(
+            &self,
+            file: &mut File,
+            _metadata: &ProducedMetadata,
+            _cancel: &CancellationToken,
+        ) -> Result<ValidationReport, String> {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            if self.invalid || bytes != self.body {
+                return Err("scripted reader rejected the output".to_owned());
+            }
+            Ok(ValidationReport {
+                reader: "scripted",
+                detail: "ok".to_owned(),
+            })
+        }
+    }
+
+    /// Stages and validates through the real committer path, then fails like a refused rename.
+    pub struct RenameFails;
+
+    impl Committer for RenameFails {
+        fn commit(
+            &self,
+            destination: &Path,
+            _overwrite: bool,
+            _cancel: &CancellationToken,
+            write: &mut dyn FnMut(&mut File) -> io::Result<()>,
+        ) -> Result<(), CommitError> {
+            let parent = destination.parent().unwrap();
+            let mut staging = tempfile::Builder::new()
+                .prefix(".asciiwall-export-")
+                .tempfile_in(parent)
+                .map_err(CommitError::Io)?;
+            write(staging.as_file_mut()).map_err(CommitError::Io)?;
+            Err(CommitError::Io(io::Error::other("forced rename failure")))
+        }
+
+        fn guarantee(&self) -> &'static str {
+            "test double"
+        }
+    }
+
+    pub fn run(
+        producer: &dyn ExportProducer,
+        committer: &dyn Committer,
+        destination: &Path,
+        overwrite: bool,
+        admission: &ExportAdmission,
+        cancel: &CancellationToken,
+    ) -> Result<ascii_render::commit::ExportReceipt, ascii_render::commit::ExportFailure> {
+        export(
+            &ExportRequest {
+                destination: destination.to_owned(),
+                overwrite,
+                producer,
+                committer,
+                admission,
+                max_output_bytes: 1 << 20,
+            },
+            cancel,
+        )
+    }
+
+    pub fn directory_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    pub fn setup() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("out.txt");
+        fs::write(&destination, EXISTING).unwrap();
+        (dir, destination)
+    }
+
+    pub fn assert_preserved(dir: &Path, destination: &Path) {
+        assert_eq!(fs::read(destination).unwrap(), EXISTING);
+        assert_eq!(
+            directory_names(dir),
+            ["out.txt"],
+            "owned staging must be cleaned"
+        );
+    }
+
+    pub fn failure_kind(
+        result: Result<ascii_render::commit::ExportReceipt, ascii_render::commit::ExportFailure>,
+    ) -> ascii_render::commit::ExportFailure {
+        let failure = result.expect_err("export must fail");
+        assert!(!failure.committed);
+        failure
+    }
+}
+
+#[test]
+fn atomic_output_cancel_preserves_existing_bytes_and_cleans_staging() {
+    use transaction::*;
+    let (dir, destination) = setup();
+    let cancel = CancellationToken::new();
+    let producer = Scripted {
+        cancel_during_produce: Some(&cancel),
+        ..Scripted::ok()
+    };
+    let failure = failure_kind(run(
+        &producer,
+        &ascii_render::commit::LocalCommitter,
+        &destination,
+        true,
+        &ascii_render::commit::ExportAdmission::new(1),
+        &cancel,
+    ));
+    assert_eq!(failure.outcome, Outcome::Canceled);
+    assert!(matches!(failure.reason, Reason::Cancelled));
+    assert!(failure.existing_output_preserved);
+    assert_preserved(dir.path(), &destination);
+}
+
+#[test]
+fn atomic_output_disk_full_preserves_existing_bytes() {
+    use transaction::*;
+    let (dir, destination) = setup();
+    let producer = Scripted::ok();
+    producer.produce_error.set(Some(io::ErrorKind::StorageFull));
+    let failure = failure_kind(run(
+        &producer,
+        &ascii_render::commit::LocalCommitter,
+        &destination,
+        true,
+        &ascii_render::commit::ExportAdmission::new(1),
+        &CancellationToken::new(),
+    ));
+    assert_eq!(failure.outcome, Outcome::Failed);
+    assert!(
+        matches!(&failure.reason, Reason::Io(error) if error.kind() == io::ErrorKind::StorageFull)
+    );
+    assert_preserved(dir.path(), &destination);
+}
+
+#[test]
+fn atomic_output_invalid_completed_output_is_not_committed() {
+    use transaction::*;
+    let (dir, destination) = setup();
+    let producer = Scripted {
+        invalid: true,
+        ..Scripted::ok()
+    };
+    let failure = failure_kind(run(
+        &producer,
+        &ascii_render::commit::LocalCommitter,
+        &destination,
+        true,
+        &ascii_render::commit::ExportAdmission::new(1),
+        &CancellationToken::new(),
+    ));
+    assert!(matches!(failure.reason, Reason::Validation(_)));
+    assert_preserved(dir.path(), &destination);
+}
+
+#[test]
+fn atomic_output_forced_rename_failure_preserves_existing_bytes() {
+    use transaction::*;
+    let (dir, destination) = setup();
+    let failure = failure_kind(run(
+        &Scripted::ok(),
+        &RenameFails,
+        &destination,
+        true,
+        &ascii_render::commit::ExportAdmission::new(1),
+        &CancellationToken::new(),
+    ));
+    assert!(matches!(&failure.reason, Reason::Io(error) if error.to_string().contains("rename")));
+    assert_preserved(dir.path(), &destination);
+}
+
+#[test]
+fn atomic_output_overwrite_requires_explicit_intent() {
+    use transaction::*;
+    let (dir, destination) = setup();
+    let admission = ascii_render::commit::ExportAdmission::new(1);
+    let producer = Scripted::ok();
+    let failure = failure_kind(run(
+        &producer,
+        &ascii_render::commit::LocalCommitter,
+        &destination,
+        false,
+        &admission,
+        &CancellationToken::new(),
+    ));
+    assert!(matches!(failure.reason, Reason::DestinationExists));
+    assert_eq!(producer.produced.get(), 0, "refused before any work");
+    assert_preserved(dir.path(), &destination);
+
+    let receipt = run(
+        &producer,
+        &ascii_render::commit::LocalCommitter,
+        &destination,
+        true,
+        &admission,
+        &CancellationToken::new(),
+    )
+    .expect("explicit overwrite commits");
+    assert!(receipt.replaced_existing);
+    assert_eq!(std::fs::read(&destination).unwrap(), b"complete\n");
+    assert_eq!(receipt.output_bytes, 9);
+    assert_eq!(directory_names(dir.path()), ["out.txt"]);
+}
+
+#[test]
+fn atomic_output_no_clobber_commit_race_fails_closed() {
+    use transaction::*;
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("out.txt");
+    // The destination appears after the early existence check, before the commit.
+    struct Racing<'a>(&'a Path);
+    impl ascii_render::commit::Committer for Racing<'_> {
+        fn commit(
+            &self,
+            destination: &Path,
+            overwrite: bool,
+            cancel: &CancellationToken,
+            write: &mut dyn FnMut(&mut std::fs::File) -> io::Result<()>,
+        ) -> Result<(), ascii_render::commit::CommitError> {
+            let mut racer_write = |file: &mut std::fs::File| {
+                write(file)?;
+                std::fs::write(self.0, EXISTING)
+            };
+            LocalCommitter.commit(destination, overwrite, cancel, &mut racer_write)
+        }
+        fn guarantee(&self) -> &'static str {
+            "race"
+        }
+    }
+    let failure = failure_kind(run(
+        &Scripted::ok(),
+        &Racing(&destination),
+        &destination,
+        false,
+        &ascii_render::commit::ExportAdmission::new(1),
+        &CancellationToken::new(),
+    ));
+    assert!(matches!(failure.reason, Reason::DestinationExists));
+    assert_eq!(std::fs::read(&destination).unwrap(), EXISTING);
+    assert_eq!(directory_names(dir.path()), ["out.txt"]);
+}
+
+#[test]
+fn atomic_output_unsupported_target_and_busy_admission_commit_nothing() {
+    use transaction::*;
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("out.svg");
+    let svg = Scripted {
+        kind: TargetKind::Svg,
+        ..Scripted::ok()
+    };
+    let admission = ascii_render::commit::ExportAdmission::new(1);
+    let failure = failure_kind(run(
+        &svg,
+        &LocalCommitter,
+        &destination,
+        false,
+        &admission,
+        &CancellationToken::new(),
+    ));
+    assert!(matches!(
+        failure.reason,
+        Reason::UnsupportedTarget(TargetKind::Svg)
+    ));
+    assert_eq!(svg.produced.get(), 0);
+
+    let held = admission.try_admit().expect("one slot");
+    let producer = Scripted::ok();
+    let failure = failure_kind(run(
+        &producer,
+        &LocalCommitter,
+        &destination,
+        false,
+        &admission,
+        &CancellationToken::new(),
+    ));
+    assert!(matches!(failure.reason, Reason::Busy));
+    assert_eq!(producer.produced.get(), 0);
+    drop(held);
+    assert_eq!(admission.active(), 0);
+    assert!(directory_names(dir.path()).is_empty());
+}
+
+#[test]
+fn atomic_output_oversized_artifact_is_not_committed() {
+    use transaction::*;
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("out.txt");
+    let failure = failure_kind(ascii_render::commit::export(
+        &ExportRequest {
+            destination: destination.clone(),
+            overwrite: false,
+            producer: &Scripted::ok(),
+            committer: &LocalCommitter,
+            admission: &ascii_render::commit::ExportAdmission::new(1),
+            max_output_bytes: 6,
+        },
+        &CancellationToken::new(),
+    ));
+    assert!(matches!(failure.reason, Reason::OutputTooLarge(6)));
+    assert!(directory_names(dir.path()).is_empty());
+}
+
+fn text_receipt_for(
+    target: ExportTarget,
+    dir: &std::path::Path,
+    name: &str,
+) -> ascii_render::commit::ExportReceipt {
+    use ascii_render::commit::{ExportAdmission, ExportRequest, LocalCommitter};
+    let (table, frame) = valid_fixture();
+    let producer = ascii_render::TextExportProducer::new(&frame, &table, target, &FONT_BUDGET);
+    ascii_render::commit::export(
+        &ExportRequest {
+            destination: dir.join(name),
+            overwrite: false,
+            producer: &producer,
+            committer: &LocalCommitter,
+            admission: &ExportAdmission::new(1),
+            max_output_bytes: 1 << 20,
+        },
+        &CancellationToken::new(),
+    )
+    .expect("export commits")
+}
+
+#[test]
+fn cli_receipts_text_and_ansi_targets_validate_and_record_identity() {
+    use ascii_render::commit::TargetKind;
+    let dir = tempfile::tempdir().unwrap();
+    let (table, frame) = valid_fixture();
+    for (target, kind, name) in [
+        (ExportTarget::Text, TargetKind::Text, "a.txt"),
+        (
+            ExportTarget::Ansi(AnsiColorMode::Ansi16),
+            TargetKind::Ansi,
+            "b.ansi",
+        ),
+        (
+            ExportTarget::Ansi(AnsiColorMode::Ansi256),
+            TargetKind::Ansi,
+            "c.ansi",
+        ),
+        (
+            ExportTarget::Ansi(AnsiColorMode::TrueColor),
+            TargetKind::Ansi,
+            "d.ansi",
+        ),
+    ] {
+        let receipt = text_receipt_for(target, dir.path(), name);
+        let expected = export(
+            &frame,
+            &table,
+            target,
+            &FONT_BUDGET,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        // Fresh validation: the committed file equals an independent serialization.
+        assert_eq!(
+            std::fs::read(dir.path().join(name)).unwrap(),
+            expected.bytes()
+        );
+        assert_eq!(receipt.target, kind);
+        assert_eq!(receipt.output_bytes, expected.bytes().len() as u64);
+        assert_eq!(receipt.grid, Some((3, 2)));
+        assert_eq!(receipt.font_fingerprint, Some(*table.fingerprint()));
+        assert_ne!(receipt.source_digest, [0; 32]);
+        assert_eq!(receipt.validation.reader, "utf-8 grid reader");
+        assert!(!receipt.limitations.is_empty());
+        assert!(!receipt.replaced_existing);
+        assert!(!receipt.backend.is_empty() && !receipt.algorithm.is_empty());
+    }
+    // Different modes of the same frame have distinct source/spec digests.
+    let a = text_receipt_for(ExportTarget::Text, dir.path(), "e.txt");
+    let b = text_receipt_for(
+        ExportTarget::Ansi(AnsiColorMode::Ansi16),
+        dir.path(),
+        "f.ansi",
+    );
+    assert_ne!(a.source_digest, b.source_digest);
+}
+
+#[test]
+fn cli_receipts_png_target_decodes_and_records_backend() {
+    use ascii_render::commit::{ExportAdmission, ExportRequest, LocalCommitter};
+    let _gpu = GPU_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (table, frame) = png_fixture();
+    let token = std::sync::Arc::new(CancellationToken::new());
+    let (mut renderer, info) = png_renderer(&table, &token, ascii_render::DeviceStatus::new());
+    let dir = tempfile::tempdir().unwrap();
+    let producer = ascii_render::PngExportProducer::new(&mut renderer, &frame, &info, 1 << 24);
+    let receipt = ascii_render::commit::export(
+        &ExportRequest {
+            destination: dir.path().join("out.png"),
+            overwrite: false,
+            producer: &producer,
+            committer: &LocalCommitter,
+            admission: &ExportAdmission::new(1),
+            max_output_bytes: 1 << 24,
+        },
+        &CancellationToken::new(),
+    )
+    .expect("png export commits");
+    let bytes = std::fs::read(dir.path().join("out.png")).unwrap();
+    assert_eq!(receipt.output_bytes, bytes.len() as u64);
+    assert_eq!(receipt.validation.reader, "png decoder");
+    assert_eq!(receipt.grid, Some((2, 2)));
+    assert!(receipt.backend.contains(&format!("{:?}", info.backend)));
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let reader = decoder.read_info().unwrap();
+    assert_eq!(reader.info().width, 2 * table.cell_width());
+}
