@@ -1,11 +1,26 @@
 //! First-party bounded character-frame effect operators.
 
+mod bloom;
+mod cell_displacement;
 pub(crate) mod composite;
 mod glitch;
 mod glyph_color;
+mod glyph_substitution;
+mod pixel_noise;
 mod scanlines;
 pub mod trails;
+mod vignette;
 
+pub use bloom::{
+    BLOOM_BYTES_PER_PIXEL, BLOOM_DESCRIPTOR, BLOOM_PRESETS, BLOOM_THRESHOLD, BloomCapability,
+    BloomConfig, BloomDescriptor, BloomDisposition, BloomPlan, BloomPresetDescriptor, BloomState,
+    DEFAULT_BLOOM_STRENGTH, MAX_BLOOM_DIMENSION, MAX_BLOOM_LEVELS, MAX_BLOOM_STRENGTH,
+};
+pub use cell_displacement::{
+    CELL_DISPLACEMENT_BYTES_PER_CELL, CELL_DISPLACEMENT_DESCRIPTOR, CELL_DISPLACEMENT_MAX_OFFSET,
+    CELL_DISPLACEMENT_PRESETS, CellDisplacementConfig, CellDisplacementDescriptor,
+    CellDisplacementPresetDescriptor, apply_cell_displacement, displacement_at,
+};
 pub use composite::{
     COMPOSITE_PRESETS, COMPOSITE_RESET, CompositePresetDescriptor, GLYPH_COVERAGE_THRESHOLD,
     OPACITY_ONE_Q8, composite_cell, composite_frames, opacity_to_q8,
@@ -20,8 +35,24 @@ pub use glyph_color::{
     GLYPH_COLOR_BYTES_PER_CELL, GLYPH_COLOR_DESCRIPTOR, GLYPH_COLOR_PRESETS, GlyphColorConfig,
     GlyphColorDescriptor, GlyphColorPresetDescriptor, apply_glyph_color,
 };
+pub use glyph_substitution::{
+    GLYPH_SUBSTITUTION_BYTES_PER_CELL, GLYPH_SUBSTITUTION_DESCRIPTOR, GLYPH_SUBSTITUTION_PRESETS,
+    GlyphSubstitutionConfig, GlyphSubstitutionDescriptor, GlyphSubstitutionLookup,
+    GlyphSubstitutionPresetDescriptor, MAX_REPLACEMENT_GLYPHS, SUBSTITUTION_STEPS_PER_SECOND,
+    apply_glyph_substitution, substitution_step,
+};
+pub use pixel_noise::{
+    NOISE_STEPS_PER_SECOND, NoiseRecord, PIXEL_NOISE_BYTES_PER_CELL, PIXEL_NOISE_DESCRIPTOR,
+    PIXEL_NOISE_MAX_STRENGTH_MILLI, PIXEL_NOISE_PRESETS, PixelNoiseConfig, PixelNoiseDescriptor,
+    PixelNoisePresetDescriptor, ScreenshotNoise, apply_pixel_noise, noise_step, screenshot_noise,
+};
 pub use scanlines::{
     SCANLINES_DESCRIPTOR, SCANLINES_MAX_DPI_SCALE_PERCENT, SCANLINES_MAX_STRENGTH,
     SCANLINES_PRESETS, ScanlinesConfig, ScanlinesDescriptor, ScanlinesPresetDescriptor,
     apply_scanlines,
+};
+pub use vignette::{
+    MAX_VIGNETTE_DIMENSION, MAX_VIGNETTE_PIXELS, VIGNETTE_BYTES_PER_PIXEL, VIGNETTE_DESCRIPTOR,
+    VIGNETTE_GENTLE_STRENGTH, VIGNETTE_INNER_RADIUS, VIGNETTE_PRESETS, VignetteConfig,
+    VignetteDescriptor, VignettePresetDescriptor, apply_vignette, apply_vignette_in_place,
 };

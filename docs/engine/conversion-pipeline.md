@@ -146,6 +146,45 @@ grid, 8x12 cells, 30 fps, weight 1, threshold 1, motion scale 0.25):
 
 Independent cell descriptors and candidate evaluation can be split across rows/tiles using a bounded pool. Error-diffusion dithering introduces order dependencies; do not parallelize it as though each pixel/cell were independent. Ordered dithering is a simpler deterministic parallel alternative.
 
+### Bounded conversion workers (CNV-011)
+
+`convert_density_workers` runs density conversion (including quality patches, original-palette
+color fit and ordered dither) across a bounded worker pool. The grid is split into stable row
+tiles (`WorkerOptions`: 1–64 workers, 1–64 rows per tile). The calling thread plus scoped helper
+threads pull tiles from one queue and write disjoint row-major cell, patch-luminance and
+descriptor slices. Every cell runs the same per-cell code as the serial converter
+(`DensityCellContext::cell`), so output, patches and descriptors are identical for every worker
+count and tile height. The immutable glyph table and normalized raster are borrowed by all
+workers, never copied. Error-diffusion dithering and adjusted conversions are order dependent or
+staged and run serially on one admitted worker.
+
+`ConversionWorkerPool` is the clonable aggregate owner shared by concurrent previews. Before
+allocating, a job reserves its output cells, quality patches, tile queue and glyph-table share
+against one byte ceiling, plus a worker-slot count. Each worker's color-sample scratch comes from
+the pool's idle buffers or a new reservation. Admission fails explicitly with
+`BudgetExceeded(RasterBytes)` (bytes) or `BudgetExceeded(WorkUnits)` (no worker slot); a job is
+never partially admitted. Idle scratch stays reserved for reuse until `trim`. `peak_bytes` never
+exceeds the ceiling, and reservations return to baseline after success, failure or cancellation.
+
+`GenerationController` owns the current generation. A job is rejected if its generation is
+stale at admission. It checks cancellation and generation before every tile and every 32 cells,
+so a superseded job stops within one tile per worker and releases its buffers. It checks again
+before completion. Cancellation from any stage is reported as `Core(Cancelled)`.
+`WorkerConversion::publish_if_current` serializes publication against `advance`, so only
+current-generation results publish. Decode, preprocessing, matching and post-render tint stay
+separate stages: tint never enqueues decode or matching (`ConversionPipeline`, see the
+`conversion_pipeline` invalidation tests).
+
+Evidence (Windows 11 x64 MSVC, rustc/Cargo 1.100.0; macOS/Linux deferred by user decision):
+`cargo test -p ascii-convert --test conversion_worker generations -- --nocapture` (A superseded
+while running, only B publishes, cancellation overrun 0 tiles against a bound of 4);
+`... deterministic_pool` (6 modes x workers 1/2/3/8 x tile rows 1/3/64 equal serial, error
+diffusion serialized); `... aggregate_budget` (explicit rejection, scratch reuse, failure recovery,
+racing previews within the ceiling). Fixture SHA-256: `tests/conversion_worker.rs`
+`3afb0147512a5ddb5b769c7d7dc4f13026776341cf396a5d9003d1c0e39e35e6`,
+`tests/support/synthetic_font.rs`
+`4209595b7463f09ba0e602010194e89c5e6a1c4f33cff86ffa6cf558b81a9b4d`.
+
 The density path checks cancellation every 32 output cells, every 64 glyph candidates, and every 256 sampling/patch operations. It polls again immediately before output-cell allocation, and its aggregate work ceiling includes final frame-cell validation. Results carry the caller's original generation, frame and timing identity so stale conversions can be discarded after settings change.
 
 ## Numerical behavior

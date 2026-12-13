@@ -1112,6 +1112,166 @@ pub(crate) fn convert_density_source(
     )
 }
 
+/// Immutable per-conversion state shared by every cell (and every worker) of a density pass.
+#[derive(Clone, Copy)]
+pub(crate) struct DensityCellContext<'a> {
+    sampling: SamplingPlan,
+    normalized: &'a NormalizedRaster,
+    glyphs: &'a GlyphTable,
+    settings: ConversionSettings<'a>,
+    budget: &'a Budget,
+    foreground_luminance: f64,
+    background_luminance: f64,
+    foreground: [u8; 4],
+    background: [u8; 4],
+}
+
+impl<'a> DensityCellContext<'a> {
+    pub(crate) fn new(
+        sampling: SamplingPlan,
+        normalized: &'a NormalizedRaster,
+        glyphs: &'a GlyphTable,
+        settings: ConversionSettings<'a>,
+        budget: &'a Budget,
+    ) -> Self {
+        Self {
+            sampling,
+            normalized,
+            glyphs,
+            settings,
+            budget,
+            foreground_luminance: settings.foreground.luminance().value(),
+            background_luminance: settings.background.luminance().value(),
+            foreground: output_color(settings.foreground),
+            background: output_color(settings.background),
+        }
+    }
+
+    /// Samples and matches one cell. Every cell depends only on immutable inputs except for
+    /// error-diffusion state in `dither`, which callers must visit in row-major order.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn cell(
+        &self,
+        row: u32,
+        column: u32,
+        patch_output: Option<&mut [f32]>,
+        color_samples: Option<&mut Vec<LinearRgb>>,
+        dither: &mut DitherState,
+        #[cfg(test)] sample_cancel_poll: Option<&SampleCancellationPoll<'_>>,
+    ) -> Result<(AsciiCell, Option<crate::sampling::PatchDescriptors>), DensityConversionError>
+    {
+        let settings = self.settings;
+        let glyphs = self.glyphs;
+        let (target_luminance, descriptors) =
+            if settings.color_fit.is_some() && patch_output.is_none() {
+                (0.0, None)
+            } else {
+                self.sampling.sample_cell(
+                    self.normalized,
+                    column,
+                    row,
+                    glyphs.cell_width(),
+                    glyphs.cell_height(),
+                    settings.background,
+                    settings.cancellation,
+                    patch_output,
+                    #[cfg(test)]
+                    sample_cancel_poll,
+                )?
+            };
+        let glyph_records = glyphs.glyphs();
+        if let Some((palette, strategy)) = settings.color_fit {
+            let samples =
+                color_samples.ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
+            self.sampling.sample_color_patch(
+                self.normalized,
+                column,
+                row,
+                glyphs.cell_width(),
+                glyphs.cell_height(),
+                settings.background,
+                settings.cancellation,
+                samples,
+            )?;
+            let mut best: Option<(usize, f64, u16, u32, crate::color_fit::ColorFit)> = None;
+            for (table_position, glyph) in glyph_records.iter().enumerate() {
+                if table_position.is_multiple_of(CANCELLATION_GLYPH_INTERVAL)
+                    && settings.cancellation.is_cancelled()
+                {
+                    return Err(Error::Cancelled.into());
+                }
+                let fit = fit_color_patch(
+                    samples,
+                    glyph.mask(),
+                    palette,
+                    strategy,
+                    self.budget,
+                    settings.cancellation,
+                )?;
+                let score = fit.mean_squared_error();
+                let glyph_key = (glyph.glyph_index(), glyph.character() as u32);
+                let replace = match best {
+                    None => true,
+                    Some((_, best_score, best_glyph_index, best_scalar, _)) => {
+                        score < best_score
+                            || (score == best_score && glyph_key < (best_glyph_index, best_scalar))
+                    }
+                };
+                if replace {
+                    best = Some((
+                        table_position,
+                        score,
+                        glyph.glyph_index(),
+                        glyph.character() as u32,
+                        fit,
+                    ));
+                }
+            }
+            let (table_position, _, _, _, fit) =
+                best.ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
+            let glyph = u32::try_from(table_position).map_err(|_| Error::SizeOverflow)?;
+            return Ok((
+                AsciiCell::new(
+                    glyph,
+                    output_color(fit.foreground().color()),
+                    output_color(fit.background().color()),
+                ),
+                descriptors,
+            ));
+        }
+        let row = usize::try_from(row).map_err(|_| Error::SizeOverflow)?;
+        let column = usize::try_from(column).map_err(|_| Error::SizeOverflow)?;
+        let luminance_span = self.foreground_luminance - self.background_luminance;
+        let target_coverage =
+            ((target_luminance - self.background_luminance) / luminance_span).clamp(0.0, 1.0);
+        let target_coverage = dither.adjusted(row, column, target_coverage)?;
+        let glyph = if let Some(threshold) = dither.ordered_threshold(row, column) {
+            ordered_glyph(glyph_records.iter(), target_coverage, threshold, || {
+                settings.cancellation.is_cancelled()
+            })?
+        } else {
+            best_glyph(glyph_records.iter(), target_coverage, || {
+                settings.cancellation.is_cancelled()
+            })?
+        };
+        let selected_coverage = glyph_records
+            .get(usize::try_from(glyph).map_err(|_| Error::SizeOverflow)?)
+            .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?
+            .mean_coverage();
+        dither.record(
+            row,
+            column,
+            target_coverage,
+            f64::from(selected_coverage),
+            settings.cancellation,
+        )?;
+        Ok((
+            AsciiCell::new(glyph, self.foreground, self.background),
+            descriptors,
+        ))
+    }
+}
+
 fn convert_density_detailed_impl(
     input: ConversionSource<'_>,
     glyphs: &GlyphTable,
@@ -1165,7 +1325,6 @@ fn convert_density_detailed_impl(
     let (sampling, grid_budget, glyph_count, color_samples_per_cell) =
         prepare_density_sampling(&input, glyphs, settings, budget)?;
     let size = sampling.preflight().grid_size();
-    let glyph_records = glyphs.glyphs();
     let mut dither = DitherState::new(
         settings.dither,
         usize::try_from(size.columns()).map_err(|_| Error::SizeOverflow)?,
@@ -1195,12 +1354,7 @@ fn convert_density_detailed_impl(
     } else {
         None
     };
-    let foreground_luminance = settings.foreground.luminance().value();
-    let background_luminance = settings.background.luminance().value();
-    let luminance_span = foreground_luminance - background_luminance;
-    let foreground = output_color(settings.foreground);
-    let background = output_color(settings.background);
-
+    let context = DensityCellContext::new(sampling, &normalized, glyphs, settings, budget);
     let mut cells = reserve_output_cells(grid_budget.cell_count_usize(), settings.cancellation)?;
 
     for row in 0..size.rows() {
@@ -1211,136 +1365,54 @@ fn convert_density_detailed_impl(
             {
                 return Err(Error::Cancelled.into());
             }
-            let (target_luminance, descriptors) =
-                if settings.color_fit.is_some() && patches.is_none() {
-                    (0.0, None)
-                } else if let Some(patches) = patches.as_mut() {
-                    let patch_output = patches.luminance_for_cell_mut(index)?;
-                    sampling.sample_cell(
-                        &normalized,
-                        column,
-                        row,
-                        glyphs.cell_width(),
-                        glyphs.cell_height(),
-                        settings.background,
-                        settings.cancellation,
-                        Some(patch_output),
-                        #[cfg(test)]
-                        sample_cancel_poll,
-                    )?
-                } else {
-                    sampling.sample_cell(
-                        &normalized,
-                        column,
-                        row,
-                        glyphs.cell_width(),
-                        glyphs.cell_height(),
-                        settings.background,
-                        settings.cancellation,
-                        None,
-                        #[cfg(test)]
-                        sample_cancel_poll,
-                    )?
-                };
-            if let (Some(patches), Some(descriptor)) = (patches.as_mut(), descriptors) {
+            let patch_output = match patches.as_mut() {
+                Some(patches) => Some(patches.luminance_for_cell_mut(index)?),
+                None => None,
+            };
+            let (cell, descriptor) = context.cell(
+                row,
+                column,
+                patch_output,
+                color_samples.as_mut(),
+                &mut dither,
+                #[cfg(test)]
+                sample_cancel_poll,
+            )?;
+            if let (Some(patches), Some(descriptor)) = (patches.as_mut(), descriptor) {
                 patches.push_descriptor(descriptor);
             }
-            if let Some((palette, strategy)) = settings.color_fit {
-                let samples = color_samples
-                    .as_mut()
-                    .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
-                sampling.sample_color_patch(
-                    &normalized,
-                    column,
-                    row,
-                    glyphs.cell_width(),
-                    glyphs.cell_height(),
-                    settings.background,
-                    settings.cancellation,
-                    samples,
-                )?;
-                let mut best: Option<(usize, f64, u16, u32, crate::color_fit::ColorFit)> = None;
-                for (table_position, glyph) in glyph_records.iter().enumerate() {
-                    if table_position.is_multiple_of(CANCELLATION_GLYPH_INTERVAL)
-                        && settings.cancellation.is_cancelled()
-                    {
-                        return Err(Error::Cancelled.into());
-                    }
-                    let fit = fit_color_patch(
-                        samples,
-                        glyph.mask(),
-                        palette,
-                        strategy,
-                        budget,
-                        settings.cancellation,
-                    )?;
-                    let score = fit.mean_squared_error();
-                    let glyph_key = (glyph.glyph_index(), glyph.character() as u32);
-                    let replace = match best {
-                        None => true,
-                        Some((_, best_score, best_glyph_index, best_scalar, _)) => {
-                            score < best_score
-                                || (score == best_score
-                                    && glyph_key < (best_glyph_index, best_scalar))
-                        }
-                    };
-                    if replace {
-                        best = Some((
-                            table_position,
-                            score,
-                            glyph.glyph_index(),
-                            glyph.character() as u32,
-                            fit,
-                        ));
-                    }
-                }
-                let (table_position, _, _, _, fit) =
-                    best.ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
-                let glyph = u32::try_from(table_position).map_err(|_| Error::SizeOverflow)?;
-                cells.push(AsciiCell::new(
-                    glyph,
-                    output_color(fit.foreground().color()),
-                    output_color(fit.background().color()),
-                ));
-            } else {
-                let target_coverage =
-                    ((target_luminance - background_luminance) / luminance_span).clamp(0.0, 1.0);
-                let target_coverage = dither.adjusted(
-                    usize::try_from(row).map_err(|_| Error::SizeOverflow)?,
-                    usize::try_from(column).map_err(|_| Error::SizeOverflow)?,
-                    target_coverage,
-                )?;
-                let glyph = if let Some(threshold) = dither.ordered_threshold(
-                    usize::try_from(row).map_err(|_| Error::SizeOverflow)?,
-                    usize::try_from(column).map_err(|_| Error::SizeOverflow)?,
-                ) {
-                    ordered_glyph(glyph_records.iter(), target_coverage, threshold, || {
-                        settings.cancellation.is_cancelled()
-                    })?
-                } else {
-                    best_glyph(glyph_records.iter(), target_coverage, || {
-                        settings.cancellation.is_cancelled()
-                    })?
-                };
-                let selected_coverage = glyph_records
-                    .get(usize::try_from(glyph).map_err(|_| Error::SizeOverflow)?)
-                    .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?
-                    .mean_coverage();
-                dither.record(
-                    usize::try_from(row).map_err(|_| Error::SizeOverflow)?,
-                    usize::try_from(column).map_err(|_| Error::SizeOverflow)?,
-                    target_coverage,
-                    f64::from(selected_coverage),
-                    settings.cancellation,
-                )?;
-                cells.push(AsciiCell::new(glyph, foreground, background));
-            }
+            cells.push(cell);
         }
     }
 
     if settings.cancellation.is_cancelled() {
         return Err(Error::Cancelled.into());
     }
+    finish_density_conversion(
+        cells,
+        patches,
+        sampling,
+        glyphs,
+        settings,
+        glyph_count,
+        normalization_warning,
+        budget,
+    )
+}
+
+/// Validates completed cells into a frame and attaches the conversion's identities.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finish_density_conversion(
+    cells: Vec<AsciiCell>,
+    patches: Option<QualityPatches>,
+    sampling: SamplingPlan,
+    glyphs: &GlyphTable,
+    settings: ConversionSettings<'_>,
+    glyph_count: u32,
+    normalization_warning: Option<ColorNormalizationWarning>,
+    budget: &Budget,
+) -> Result<DensityConversion, DensityConversionError> {
+    let size = sampling.preflight().grid_size();
     let frame = AsciiFrame::try_new(
         size,
         settings.metadata,

@@ -43,6 +43,18 @@ Do not claim equivalent results when the same visual label operates in different
 - Presets (`GLITCH_PRESETS`): `off`, `safe-default` (registry defaults, off until enabled), `restrained` (enabled, 0.05 every 5000 ms), `reduced-motion` (no glitch). Tooltips ship in the descriptors.
 - Evidence: fixtures on 4x4 and 240x68 grids (plus 1-column grids) with exact cell hashes over a 600-step run; no p95 timing or GPU-tolerance claims are made.
 
+### cell-displacement contract (FX-017)
+
+`cell-displacement` is a first-party bounded character-space operator at the `character-effect` stage (not a draft-v1 graph node, `CELL_DISPLACEMENT_DESCRIPTOR.is_graph_node == false`), implemented in `crates/ascii-scene/src/effects/cell_displacement.rs`. It is a pure function of `(input frame, config, timeline time, reduced-motion flag, Budget)`, so wallpaper, preview and deterministic bake produce identical cells. It moves whole cells and is not a pixel-space warp of a baked image.
+
+- Config (registry keys are consumed, not owned): integer `max_offset_cells` in `0..=32` (default 0) and an independent `u32` seed. Anything else is rejected before any allocation. There is no external field socket or expression in v1; the field is an internal integer triangle-wave function of cell, time and seed (see the module docs), with `|dx|, |dy| <= max_offset_cells`.
+- Gather rule: output cell `(x, y)` takes the input cell at `(x + dx, y + dy)` from an immutable input snapshot into a separate output buffer written once per cell, so there are no mid-pass mutations or torn writes. Glyph, colors and the grid/font contract are preserved.
+- Clipping/fill policy: a source outside the grid yields the blank cell; nothing outside the grid is read. Offset 0 is the exact identity.
+- Identity and resources: offset 0 or reduced motion returns the input unchanged. No history and no offscreen target; the only logical allocation is the output frame (12 bytes per cell, 0 when identity), checked against `Budget::max_frame_bytes` before allocation.
+- Reduced motion selects identity; it is read each call and never alters the saved seed or palette.
+- Presets (`CELL_DISPLACEMENT_PRESETS`): `identity` (0, reset value) and `gentle` (max 1 cell), with tooltips.
+- Evidence: exact fixtures on 4x4, 240x68 and 1-column grids with cell hashes over 600 steps; no p95 timing or GPU-tolerance claims are made.
+
 ### scanlines contract (FX-009)
 
 `scanlines` is an optional pixel-space operator implemented in `crates/ascii-scene/src/effects/scanlines.rs` (stage `pixel-effect`, after rasterization). It never reads or writes character cells, so cell identity, glyph references and alpha are unaffected; wallpaper, preview and deterministic bake share the same pure function. It is not a glyph-space effect and adds no portable schema node.
@@ -65,6 +77,55 @@ Do not claim equivalent results when the same visual label operates in different
 - Identity: opacity 0 and a blank overlay cell return the base cell exactly. The operator adds no history and no offscreen target; its cost is one output frame (already counted per node).
 - Safe presets (`COMPOSITE_PRESETS`, reset = `over`): `over` at 1.0, `subtle-add` at 0.2, `multiply` at 0.5, each with a label and tooltip for the node descriptor.
 - Evidence: `crates/ascii-scene/tests/composite.rs` holds 4x4 numeric fixtures and a 240x68, 600-step reproducibility run. No performance (p95) or GPU-tolerance claims are made; none were measured.
+
+### glyph-substitution contract (FX-014)
+
+`glyph-substitution` is an engine effect/preset at the character-effect stage, not a draft-v1 graph node (`GLYPH_SUBSTITUTION_DESCRIPTOR.is_graph_node == false`). It is implemented in `crates/ascii-scene/src/effects/glyph_substitution.rs` as a pure function of `(input frame, bound lookup, timeline time, reduced-motion flag, Budget)`, so wallpaper, preview and deterministic bake produce identical cells.
+
+- Config (registry keys are consumed, not owned): `enabled` (default false), `probability` finite `0..=1` (default 0, milli-unit precision), an explicit replacement character set (at most 256 distinct characters; empty or duplicated sets are rejected for non-identity configs) and an independent `u32` seed. Invalid values are rejected before the output is allocated.
+- Font binding: `GlyphSubstitutionLookup::bind` validates that every replacement is a glyph of the active `GlyphTable` and records its fingerprint. Applying with a different table is rejected (`GlyphTableMismatch`), so a font change must re-bind, which remaps or rejects the set before use. No stale glyph reference can reach the output.
+- Selection: time is cut into 100 ms steps; each non-blank cell is replaced when a SplitMix64 draw over `(seed, step, cell index)` in `0..1000` is below `probability_milli`, using an independent draw to pick from the set. Probability 0 never replaces; probability 1 replaces every non-blank cell using only the validated set. Colors and blank cells are never changed.
+- Identity: disabled or zero probability returns the input unchanged with no budget check. Otherwise the only logical allocation is the output frame (12 bytes per cell) checked against `Budget::max_frame_bytes` first. There is no history, queue or offscreen target.
+- Reduced motion: pins the selection step to 0, so the substitution is static (no flicker); seed and palette are never altered.
+- Presets (`GLYPH_SUBSTITUTION_PRESETS`): `identity` (probability 0, reset value), `subtle` (0.02), `reduced-motion` (0.02, frozen). Tooltips ship in the descriptors.
+- Evidence: fixtures on 4x4 and 240x68 grids over 600 steps check exact identity, set membership, determinism, observed rate (about 50% at 0.5) and budget rejection. No p95 timing or GPU-tolerance claims are made; the output is a pure CPU function.
+
+### vignette contract (FX-010)
+
+`vignette` is a pixel-space operator (not a draft-v1 character-frame graph node) implemented in `crates/ascii-scene/src/effects/vignette.rs` and shared by wallpaper, preview and deterministic bake. It runs after glyph raster/compositing and before presentation-only passes; setting `effects.vignette` (CFG owns persistence and UI binding) is its strength.
+
+- Config: `strength` is a finite number in `0..=1`, default `0`. NaN, infinities and out-of-range values are rejected before any allocation. Presets: `off` (0, reset value) and `gentle` (0.15); descriptors and tooltips are `VIGNETTE_DESCRIPTOR` / `VIGNETTE_PRESETS`.
+- Rule: input is a tightly packed straight sRGBA8 raster. Pixel-center distance from the raster center is divided by the center-to-corner distance (aspect-aware, circular in pixels, corners at 1), `falloff = smoothstep(0.5, 1, d)`, and RGB is multiplied by `1 - strength * falloff` in Q8 fixed point (round half up). Alpha and palette data are never modified; the falloff is mirror-symmetric on both axes for wide and tall targets.
+- Identity: strength 0 returns before touching the raster. The in-place API needs no history and no offscreen target (0 scratch bytes besides one `width` sized row table); the copying API's only allocation is the output raster (4 bytes per pixel).
+- Budget: edges up to 16384 and at most 33,177,600 pixels (8K UHD); zero dimensions, a wrong buffer length and over-budget rasters are rejected with typed errors before allocation.
+- Reduced motion does not affect this operator (stateless, time-independent); seed and palette are untouched.
+- Evidence: fixtures on 4x4 and 240x68 over 600 repeated applications compare exact pinned FNV-1a hashes (CPU, deterministic IEEE basic operations plus `sqrt`). No GPU parity, p95 timing or performance claims are made.
+
+### pixel-noise contract (FX-011)
+
+`pixel-noise` is an engine effect at the character-effect stage, not a draft-v1 graph node (`PIXEL_NOISE_DESCRIPTOR.is_graph_node == false`). It is implemented in `crates/ascii-scene/src/effects/pixel_noise.rs` and is a pure function of `(input frame, config, timeline time, reduced-motion flag, Budget)`, so wallpaper, preview and deterministic bake produce identical cells. It runs in the cell-color domain; no GPU pass is added and no GPU tolerance claim is made.
+
+- Config (registry keys `effects.pixel_noise.*` are consumed, not owned): `enabled` (default false), `strength` finite `0..=0.5` (default 0, stored as milli-units) and an independent `u32` seed. Malformed, nonfinite or out-of-range values are rejected before any allocation.
+- Noise: the timeline is cut into 30 steps per second (frame-rate independent). Per cell, one grain value in `-amp..=amp` (`amp = round(strength * 255)`, at most 128) comes from a stateless SplitMix64 mix of the derived noise seed, the step and the cell index. It is added to the fg RGB of non-blank cells and the bg RGB of cells with non-zero bg alpha, clamped to `0..=255`; glyphs and alpha are unchanged. Only the noise seed is used, so no scene random stream is advanced and nothing is queued or retained between frames.
+- Identity: disabled or zero strength returns the input unchanged, with no budget check, history or offscreen target. Otherwise the only logical allocation is the output frame (12 bytes per cell) checked against `Budget::max_frame_bytes` before allocation.
+- Reduced motion pins the step to 0 (a static grain); the saved seed and palette are never altered.
+- Screenshot policy: `screenshot_noise(config, requested, time_ms)` disables noise unless explicitly requested and returns a `NoiseRecord { seed, time_ms, strength_milli }` for the capture record when noise is applied. No wall-clock or random-device entropy is used.
+- Presets (`PIXEL_NOISE_PRESETS`): `off` (reset, used for deterministic screenshots), `subtle-grain` (0.05), `maximum` (0.5). Tooltips ship in the descriptors.
+- Evidence: fixtures on 4x4 and 240x68 (plus 1x1 and 7x3) grids with 600-step hash reproducibility, bound/clamp checks and budget rejection; no p95 timing claims are made.
+
+### bloom contract (FX-012)
+
+`bloom` is a pixel-space engine effect (not a draft-v1 graph node: `BLOOM_DESCRIPTOR.is_graph_node == false`) implemented in `crates/ascii-scene/src/effects/bloom.rs`. It is a pure integer function of `(RGBA8 pixels, config, plan)`, so wallpaper, preview and deterministic bake share one reference. Stable pass order: `bright-pass -> blur (fine to coarse levels) -> combine`.
+
+- Config (registry keys `effects.bloom.*` are consumed, not owned): `enabled` (default false) and `strength` finite `0..=2` (default 0.2, Q8 weight `round(strength*256)`). Nonfinite or out-of-range values, zero/oversized dimensions (max 16384) and levels outside 1..=4 are rejected before any allocation.
+- Algorithm: bright pass at luma threshold 128, 2x2 box downsample per level plus a separable 3-tap blur, levels averaged, scaled by the weight and added to source RGB with saturation at 255. Alpha is preserved. SDR output only; HDR is not implied.
+- Resources: three RGBA8 targets per level (raw, blur scratch, blurred), estimated by `BloomPlan::negotiate` before allocation and checked against `Budget` (source bytes vs `max_raster_bytes`, targets vs `max_frame_bytes`, work vs `max_work_units`). A budget miss steps down to fewer levels (cheaper effective profile) and returns `BudgetExceeded` if even one level does not fit. `BloomState` reuses one scratch buffer and frees it (`release`) when bloom becomes inactive.
+- Identity: disabled or zero strength allocates no bloom-only target, keeps no history and returns the pixels unchanged.
+- Capability: a presenter that cannot render bloom yields `BloomDisposition::Unsupported` (disclosed, no allocation, pixels untouched). The current presenter baseline creates no bloom target.
+- Effective config: `BloomConfig::effective(reduced_motion, policy_disabled)` disables bloom for reduced motion or the adaptive optional-postprocessing policy without altering the requested strength, seed or palette.
+- Presets (`BLOOM_PRESETS`): `off` (baseline) and `subtle` (enabled, 0.2), with tooltips.
+- Evidence: `cargo test -p ascii-scene --test bloom -- --nocapture` replays 4x4 and 240x68 fixtures for 600 steps with exact hashes and prints extra bytes and p50/p95 per frame for the `cpu-reference` backend. A debug-build run on the Windows 11 development machine measured 240x68 at 64,440 extra bytes (3 levels), p50 about 9.9 ms and p95 about 15 ms (informational, unoptimised; not a performance claim).
+- Not yet implemented: a GPU presenter bloom pass and its perceptual-tolerance/p95 evidence (no GPU presenter pass exists), and macOS/Linux evidence (deferred by user decision).
 
 ## Ordering and state
 
