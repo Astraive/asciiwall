@@ -36,6 +36,7 @@
 //! not acknowledge completion.
 
 mod assignment;
+pub mod benchmark;
 mod buffer_pool;
 pub mod cache;
 pub mod capabilities;
