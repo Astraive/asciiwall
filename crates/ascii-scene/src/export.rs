@@ -5,6 +5,7 @@ use ascii_core::{
 use crate::descriptor::ResourceEstimate;
 use crate::generator::{ParticleFieldGenerator, SceneGenerator, SceneRuntime};
 use crate::matrix_rain::MatrixRainGenerator;
+use crate::noise_field::NoiseFieldGenerator;
 use crate::params::{MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters};
 use crate::resource::SceneResourceBudget;
 use crate::snapshots::{
@@ -162,6 +163,23 @@ impl ExportedFrame<'_, MatrixRainGenerator<'_>> {
         }
         self.runtime
             .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, NoiseFieldGenerator<'_>> {
+    /// Snapshots the exact exported field without replaying or advancing it.
+    ///
+    /// The metadata must name both the selected export font and the generator's glyph table.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime.render_ascii_frame(metadata, budget, cancellation)
     }
 }
 
