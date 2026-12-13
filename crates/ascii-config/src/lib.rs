@@ -25,6 +25,7 @@ mod registry;
 mod resolve;
 mod startup;
 mod startup_settings;
+mod storage_library;
 mod store;
 mod ui;
 #[cfg(windows)]
@@ -69,6 +70,7 @@ pub use resolve::{
 };
 pub use startup::{RestoreFailureState, RestoreGateError, RestorePolicy, RestorePolicyError};
 pub use startup_settings::{restore_policy, startup_recovery_diagnostics_descriptors};
+pub use storage_library::storage_library_descriptors;
 pub use store::{PersistStage, StoreError, StoreOperation};
 pub use ui::{
     CloseBehavior, LanguageFallback, LanguageResolution, SystemPreference,
