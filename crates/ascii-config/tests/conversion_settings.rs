@@ -138,17 +138,24 @@ fn controller_rejects_invalid_matcher_batch_atomically_and_recovers() {
         .unwrap();
     assert_eq!(valid_color.revision(), 2);
     assert_eq!(
-        valid_color.effective().get(&foreground).unwrap().requested(),
+        valid_color
+            .effective()
+            .get(&foreground)
+            .unwrap()
+            .requested(),
         &SettingValue::text("#11223344"),
     );
     assert_eq!(
-        valid_color.effective().get(&brightness).unwrap().requested(),
+        valid_color
+            .effective()
+            .get(&brightness)
+            .unwrap()
+            .requested(),
         &SettingValue::Number(-0.5),
     );
 }
 #[test]
 fn every_cfg005_default_and_domain_metadata_is_exact() {
-
     let registry = Registry::new(conversion_descriptors().unwrap()).unwrap();
     let defaults = [
         ("conversion.matcher", SettingValue::text("density")),
@@ -181,7 +188,10 @@ fn every_cfg005_default_and_domain_metadata_is_exact() {
         assert_eq!(descriptor.capability(), None, "{key}");
         assert_eq!(
             descriptor.invalidation(),
-            if matches!(key, "color.foreground" | "color.background" | "color.secondary" | "color.opacity") {
+            if matches!(
+                key,
+                "color.foreground" | "color.background" | "color.secondary" | "color.opacity"
+            ) {
                 InvalidationClass::Uniform
             } else {
                 InvalidationClass::Conversion
@@ -192,15 +202,25 @@ fn every_cfg005_default_and_domain_metadata_is_exact() {
     for (key, values) in [
         ("conversion.matcher", &["density", "structural"][..]),
         ("conversion.sample", &["area", "bilinear"][..]),
-        ("conversion.dither", &["none", "ordered", "error-diffusion"][..]),
+        (
+            "conversion.dither",
+            &["none", "ordered", "error-diffusion"][..],
+        ),
         ("conversion.alpha", &["composite", "preserve"][..]),
-        ("color.mode", &["monochrome", "source", "ansi16", "ansi256", "duotone"][..]),
+        (
+            "color.mode",
+            &["monochrome", "source", "ansi16", "ansi256", "duotone"][..],
+        ),
     ] {
-        let SettingType::Enum { values: declared } = registry.get_str(key).unwrap().value_type() else {
+        let SettingType::Enum { values: declared } = registry.get_str(key).unwrap().value_type()
+        else {
             panic!("{key} must be an enum");
         };
         assert_eq!(
-            declared.iter().map(|value| value.as_ref()).collect::<Vec<_>>(),
+            declared
+                .iter()
+                .map(|value| value.as_ref())
+                .collect::<Vec<_>>(),
             values,
             "{key}"
         );
@@ -225,7 +245,10 @@ fn every_cfg005_default_and_domain_metadata_is_exact() {
         );
     }
     assert_eq!(
-        registry.get_str("conversion.candidate-count").unwrap().value_type(),
+        registry
+            .get_str("conversion.candidate-count")
+            .unwrap()
+            .value_type(),
         &SettingType::Integer { min: 1, max: 128 }
     );
     for key in ["color.foreground", "color.background", "color.secondary"] {
@@ -235,7 +258,10 @@ fn every_cfg005_default_and_domain_metadata_is_exact() {
         );
     }
     assert_eq!(
-        registry.get_str("color.palette-dither").unwrap().value_type(),
+        registry
+            .get_str("color.palette-dither")
+            .unwrap()
+            .value_type(),
         &SettingType::Boolean
     );
 }
@@ -268,7 +294,10 @@ fn declared_numeric_endpoints_and_rejections_resolve_as_declared() {
                 "{key} must include {endpoint}"
             );
         }
-        for invalid in [min - f64::EPSILON * min.abs().max(1.0), max + f64::EPSILON * max.abs().max(1.0)] {
+        for invalid in [
+            min - f64::EPSILON * min.abs().max(1.0),
+            max + f64::EPSILON * max.abs().max(1.0),
+        ] {
             let mut layers = SettingLayers::default();
             layers.set(
                 SettingSource::Package,
@@ -375,7 +404,10 @@ fn zero_matcher_weights_fail_for_requested_and_effective_pairs() {
             reason: ConstraintReason::ResourceLimit,
         },
     );
-    assert_eq!(resolve_settings(&registry, &layers, &constraints), violation);
+    assert_eq!(
+        resolve_settings(&registry, &layers, &constraints),
+        violation
+    );
 
     layers.remove(SettingSource::Preset, &shape);
     let settings = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
@@ -396,7 +428,10 @@ fn zero_matcher_weights_fail_for_requested_and_effective_pairs() {
             reason: ConstraintReason::ResourceLimit,
         },
     );
-    assert_eq!(resolve_settings(&registry, &layers, &constraints), violation);
+    assert_eq!(
+        resolve_settings(&registry, &layers, &constraints),
+        violation
+    );
 }
 
 #[test]
@@ -434,10 +469,7 @@ fn rgba_hooks_validate_defaults_without_requiring_other_descriptors() {
     .unwrap();
     assert_eq!(
         Registry::new([descriptor]).unwrap_err(),
-        RegistryError::InvalidDefaults(ResolveError::SemanticViolation {
-            key,
-            related: None,
-        }),
+        RegistryError::InvalidDefaults(ResolveError::SemanticViolation { key, related: None }),
     );
 }
 
@@ -447,9 +479,15 @@ fn enum_domains_reject_unknown_and_wrong_typed_requests() {
     for (name, values) in [
         ("conversion.matcher", &["density", "structural"][..]),
         ("conversion.sample", &["area", "bilinear"][..]),
-        ("conversion.dither", &["none", "ordered", "error-diffusion"][..]),
+        (
+            "conversion.dither",
+            &["none", "ordered", "error-diffusion"][..],
+        ),
         ("conversion.alpha", &["composite", "preserve"][..]),
-        ("color.mode", &["monochrome", "source", "ansi16", "ansi256", "duotone"][..]),
+        (
+            "color.mode",
+            &["monochrome", "source", "ansi16", "ansi256", "duotone"][..],
+        ),
     ] {
         let key = SettingKey::new(name).unwrap();
         for value in values {
@@ -459,8 +497,7 @@ fn enum_domains_reject_unknown_and_wrong_typed_requests() {
                 key.clone(),
                 SettingValue::text(*value),
             );
-            let resolved =
-                resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+            let resolved = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
             assert_eq!(
                 resolved.get(&key).unwrap().requested(),
                 &SettingValue::text(*value),
@@ -524,11 +561,7 @@ fn numeric_domains_reject_non_finite_values_and_integer_overflow() {
         );
     }
     let mut layers = SettingLayers::default();
-    layers.set(
-        SettingSource::Package,
-        key,
-        SettingValue::Number(12.0),
-    );
+    layers.set(SettingSource::Package, key, SettingValue::Number(12.0));
     assert!(resolve_settings(&registry, &layers, &Constraints::default()).is_err());
 }
 

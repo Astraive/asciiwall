@@ -7,8 +7,8 @@
 //! resources only from a validated immutable [`SettingsSnapshot`].
 #![deny(unsafe_code)]
 
-mod conversion;
 mod controller;
+mod conversion;
 mod document;
 mod error;
 mod grid_font;
