@@ -1,5 +1,6 @@
 //! First-party bounded character-frame effect operators.
 
+mod bloom;
 mod cell_displacement;
 pub(crate) mod composite;
 mod glitch;
@@ -10,6 +11,11 @@ mod scanlines;
 pub mod trails;
 mod vignette;
 
+pub use bloom::{
+    BLOOM_BYTES_PER_PIXEL, BLOOM_DESCRIPTOR, BLOOM_PRESETS, BLOOM_THRESHOLD, BloomCapability,
+    BloomConfig, BloomDescriptor, BloomDisposition, BloomPlan, BloomPresetDescriptor, BloomState,
+    DEFAULT_BLOOM_STRENGTH, MAX_BLOOM_DIMENSION, MAX_BLOOM_LEVELS, MAX_BLOOM_STRENGTH,
+};
 pub use cell_displacement::{
     CELL_DISPLACEMENT_BYTES_PER_CELL, CELL_DISPLACEMENT_DESCRIPTOR, CELL_DISPLACEMENT_MAX_OFFSET,
     CELL_DISPLACEMENT_PRESETS, CellDisplacementConfig, CellDisplacementDescriptor,

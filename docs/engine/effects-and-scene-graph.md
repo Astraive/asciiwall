@@ -113,6 +113,20 @@ Do not claim equivalent results when the same visual label operates in different
 - Presets (`PIXEL_NOISE_PRESETS`): `off` (reset, used for deterministic screenshots), `subtle-grain` (0.05), `maximum` (0.5). Tooltips ship in the descriptors.
 - Evidence: fixtures on 4x4 and 240x68 (plus 1x1 and 7x3) grids with 600-step hash reproducibility, bound/clamp checks and budget rejection; no p95 timing claims are made.
 
+### bloom contract (FX-012)
+
+`bloom` is a pixel-space engine effect (not a draft-v1 graph node: `BLOOM_DESCRIPTOR.is_graph_node == false`) implemented in `crates/ascii-scene/src/effects/bloom.rs`. It is a pure integer function of `(RGBA8 pixels, config, plan)`, so wallpaper, preview and deterministic bake share one reference. Stable pass order: `bright-pass -> blur (fine to coarse levels) -> combine`.
+
+- Config (registry keys `effects.bloom.*` are consumed, not owned): `enabled` (default false) and `strength` finite `0..=2` (default 0.2, Q8 weight `round(strength*256)`). Nonfinite or out-of-range values, zero/oversized dimensions (max 16384) and levels outside 1..=4 are rejected before any allocation.
+- Algorithm: bright pass at luma threshold 128, 2x2 box downsample per level plus a separable 3-tap blur, levels averaged, scaled by the weight and added to source RGB with saturation at 255. Alpha is preserved. SDR output only; HDR is not implied.
+- Resources: three RGBA8 targets per level (raw, blur scratch, blurred), estimated by `BloomPlan::negotiate` before allocation and checked against `Budget` (source bytes vs `max_raster_bytes`, targets vs `max_frame_bytes`, work vs `max_work_units`). A budget miss steps down to fewer levels (cheaper effective profile) and returns `BudgetExceeded` if even one level does not fit. `BloomState` reuses one scratch buffer and frees it (`release`) when bloom becomes inactive.
+- Identity: disabled or zero strength allocates no bloom-only target, keeps no history and returns the pixels unchanged.
+- Capability: a presenter that cannot render bloom yields `BloomDisposition::Unsupported` (disclosed, no allocation, pixels untouched). The current presenter baseline creates no bloom target.
+- Effective config: `BloomConfig::effective(reduced_motion, policy_disabled)` disables bloom for reduced motion or the adaptive optional-postprocessing policy without altering the requested strength, seed or palette.
+- Presets (`BLOOM_PRESETS`): `off` (baseline) and `subtle` (enabled, 0.2), with tooltips.
+- Evidence: `cargo test -p ascii-scene --test bloom -- --nocapture` replays 4x4 and 240x68 fixtures for 600 steps with exact hashes and prints extra bytes and p50/p95 per frame for the `cpu-reference` backend. A debug-build run on the Windows 11 development machine measured 240x68 at 64,440 extra bytes (3 levels), p50 about 9.9 ms and p95 about 15 ms (informational, unoptimised; not a performance claim).
+- Not yet implemented: a GPU presenter bloom pass and its perceptual-tolerance/p95 evidence (no GPU presenter pass exists), and macOS/Linux evidence (deferred by user decision).
+
 ## Ordering and state
 
 Graph order is explicit, stable, and included in cache keys. A temporal effect owns history tagged by source generation, grid size, font table, and timeline epoch. Any incompatible change resets or migrates that history deliberately. Trail buffers must decay while active and be cleared on privacy/session boundaries.
