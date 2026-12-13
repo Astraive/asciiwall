@@ -42,9 +42,11 @@ pub mod capabilities;
 pub mod clock;
 pub mod metrics;
 pub mod pause;
+pub mod power;
 mod queues;
 mod raster_consumer;
 pub mod scheduler;
+pub mod session;
 pub mod storage;
 
 pub use assignment::{
@@ -57,6 +59,12 @@ pub use pause::{
     PauseAction, PausePolicyError, PlaybackPositionPolicy, ResumeClock, ResumePlan,
     SurfaceDisposition, SuspendPolicy, SuspendResourcePolicy, TransitionPolicy, pause_action,
 };
+pub use power::{
+    ArbiterError, EffectiveMode, ObserverDirective, PauseArbiter, PauseDecision, PauseReason,
+    PolicyResponse, PowerResponses, PriorityTier, ReasonDetail, ReasonOrigin, ReasonScope,
+    ReasonSet, SignalOutcome,
+};
+pub use session::{SessionEffect, SessionLifecycle, SessionSignal};
 
 pub use buffer_pool::{
     BufferPool, CompletionToken, FillLease, FrameDescriptor, FrameLease, RasterDescriptorMetadata,

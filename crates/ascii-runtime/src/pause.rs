@@ -95,6 +95,7 @@ impl std::error::Error for PausePolicyError {}
 
 fn hard_blocker_present(blockers: Blockers) -> bool {
     blockers.contains(Blocker::SessionLocked)
+        || blockers.contains(Blocker::SystemSuspend)
         || blockers.contains(Blocker::DisplayOff)
         || blockers.contains(Blocker::HostUnavailable)
 }
