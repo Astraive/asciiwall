@@ -116,17 +116,22 @@ pub(super) fn run_session(
             SEND if !have_frame => {
                 let mut offset = [0; 8];
                 input.read_exact(&mut offset).map_err(|_| UNAVAILABLE)?;
-                let offset = usize::try_from(u64::from_le_bytes(offset)).map_err(|_| UNAVAILABLE)?;
+                let offset =
+                    usize::try_from(u64::from_le_bytes(offset)).map_err(|_| UNAVAILABLE)?;
                 let expected = record(
                     io.snapshot.bytes(),
                     metadata.codec,
                     pixel_count(metadata),
                     offset,
                 )?
-                    .ok_or(INVALID_DATA)?;
+                .ok_or(INVALID_DATA)?;
                 write(
                     &mut output,
-                    &[if decoder.send(expected)? { 0 } else { NEED_OUTPUT }],
+                    &[if decoder.send(expected)? {
+                        0
+                    } else {
+                        NEED_OUTPUT
+                    }],
                 )?;
             }
             COPY if have_frame => {
@@ -201,8 +206,13 @@ struct Decoder<'a> {
 impl Decoder<'_> {
     fn open(io: &Io) -> Result<Decoder<'_>, Error> {
         let mut decoder = Decoder {
-            io, format: ptr::null_mut(), avio: ptr::null_mut(), codec: ptr::null_mut(),
-            frame: ptr::null_mut(), packet: ptr::null_mut(), pending_packet: false,
+            io,
+            format: ptr::null_mut(),
+            avio: ptr::null_mut(),
+            codec: ptr::null_mut(),
+            frame: ptr::null_mut(),
+            packet: ptr::null_mut(),
+            pending_packet: false,
         };
         let opaque = ptr::from_ref(io).cast_mut().cast();
         // SAFETY: every native allocation is either already owned by `decoder` or is freed
@@ -317,15 +327,18 @@ impl Decoder<'_> {
                 av::av_packet_unref(self.packet);
                 self.status(av::av_read_frame(self.format, self.packet))?;
                 let packet = &*self.packet;
-                if packet.stream_index != 0 || packet.pos != record.start as i64
-                    || packet.size as usize != record.size || packet.pts != record.pts
+                if packet.stream_index != 0
+                    || packet.pos != record.start as i64
+                    || packet.size as usize != record.size
+                    || packet.pts != record.pts
                     || packet.flags & av::AV_PKT_FLAG_CORRUPT as c_int != 0
                 {
                     return Err(INVALID_DATA);
                 }
             } else {
                 let packet = &*self.packet;
-                if packet.pos != record.start as i64 || packet.size as usize != record.size
+                if packet.pos != record.start as i64
+                    || packet.size as usize != record.size
                     || packet.pts != record.pts
                 {
                     return Err(INVALID_DATA);
@@ -783,9 +796,9 @@ mod tests {
 
     #[test]
     fn vp9_packet_oracle_matches_consumer_eof_reset_and_cancel() {
-        use ascii_core::{Budget, CancellationToken, Error};
-        use crate::{DecodeLimits, DecodeResources};
         use super::super::{VideoDecodeLimits, VideoDecoder};
+        use crate::{DecodeLimits, DecodeResources};
+        use ascii_core::{Budget, CancellationToken, Error};
         use std::io::Cursor;
 
         // Same repository-authored two-pass fixture and provenance as video_decode.rs.
@@ -833,9 +846,14 @@ mod tests {
         assert_eq!(receive_available(&mut native, &mut reference, false), 0);
         let mut offset = FILE_HEADER;
         let mut packet_outputs = Vec::new();
-        while let Some(packet) = record(bytes, metadata.codec, pixel_count(metadata), offset).unwrap() {
+        while let Some(packet) =
+            record(bytes, metadata.codec, pixel_count(metadata), offset).unwrap()
+        {
             assert!(packet_outputs.len() < 96);
-            assert!(native.send(packet).unwrap(), "receive-before-send must make progress");
+            assert!(
+                native.send(packet).unwrap(),
+                "receive-before-send must make progress"
+            );
             packet_outputs.push(receive_available(&mut native, &mut reference, false));
             offset = packet.end;
         }
@@ -845,7 +863,10 @@ mod tests {
         assert!(matches!(native.receive().unwrap(), Received::Eof));
         assert_eq!(reference.len(), 96);
         assert_eq!(
-            reference.iter().map(|(frame, _)| frame.pts).collect::<Vec<_>>(),
+            reference
+                .iter()
+                .map(|(frame, _)| frame.pts)
+                .collect::<Vec<_>>(),
             (0..96).map(Some).collect::<Vec<_>>()
         );
         eprintln!("native packet output counts: {packet_outputs:?}; EOF tail: {tail}");
@@ -856,7 +877,10 @@ mod tests {
             decode: DecodeLimits::new(
                 Budget::new(0, 64 * 1024 * 1024, 10_000_000),
                 DecodeResources::new(1, 64 * 1024 * 1024),
-                64, 48, bytes.len() as u64, 32 * 1024 * 1024,
+                64,
+                48,
+                bytes.len() as u64,
+                32 * 1024 * 1024,
             ),
             max_packet_bytes: 1_333,
             max_packets: 300,
@@ -890,7 +914,10 @@ mod tests {
         cancel.cancel();
         assert_eq!(consumer.next_frame(&cancel).err(), Some(Error::Cancelled));
         assert_eq!(limits.decode.resources.active_decodes(), 0);
-        assert_eq!(limits.decode.resources.cpu_bytes_in_use(), retained.pixels().len() as u64);
+        assert_eq!(
+            limits.decode.resources.cpu_bytes_in_use(),
+            retained.pixels().len() as u64
+        );
         compare(&retained, &reference[0]);
         drop(retained);
         assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);

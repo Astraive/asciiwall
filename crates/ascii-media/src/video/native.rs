@@ -91,10 +91,7 @@ impl Native {
         accepted_or_need_output(&mut self.worker, cancel)
     }
 
-    pub(super) fn end_input(
-        &mut self,
-        cancel: &CancellationToken,
-    ) -> Result<bool, Error> {
+    pub(super) fn end_input(&mut self, cancel: &CancellationToken) -> Result<bool, Error> {
         self.worker.request(&[END_INPUT], cancel)?;
         accepted_or_need_output(&mut self.worker, cancel)
     }
@@ -154,10 +151,7 @@ fn response(worker: &mut Worker, cancel: &CancellationToken) -> Result<u8, Error
     Ok(byte[0])
 }
 
-fn accepted_or_need_output(
-    worker: &mut Worker,
-    cancel: &CancellationToken,
-) -> Result<bool, Error> {
+fn accepted_or_need_output(worker: &mut Worker, cancel: &CancellationToken) -> Result<bool, Error> {
     match response(worker, cancel)? {
         0 => Ok(true),
         NEED_OUTPUT => Ok(false),

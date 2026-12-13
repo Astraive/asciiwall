@@ -5,9 +5,7 @@ use std::{
     ptr, thread,
 };
 
-use ascii_core::{
-    AlphaMode, Budget, CancellationToken, Error, PixelChannels, RasterOrientation,
-};
+use ascii_core::{AlphaMode, Budget, CancellationToken, Error, PixelChannels, RasterOrientation};
 use windows_sys::Win32::{
     Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
@@ -19,9 +17,11 @@ use windows_sys::Win32::{
 use crate::{DecodeLimits, DecodeResources, DecodedFrame, decoded_frame::DecodedFrameData};
 
 use super::{
-    BackpressureState, INVALID_DATA, Phase, RASTER_LIMIT, Session, VideoDecodeLimits,
-    VideoDecoder, VideoFrameMetadata, VideoIo, VideoSourceColor, VideoColorMatrix,
-    VideoColorRange, VideoTimeBase, input::{FILE_HEADER, Record}, native::ReadResult,
+    BackpressureState, INVALID_DATA, Phase, RASTER_LIMIT, Session, VideoColorMatrix,
+    VideoColorRange, VideoDecodeLimits, VideoDecoder, VideoFrameMetadata, VideoIo,
+    VideoSourceColor, VideoTimeBase,
+    input::{FILE_HEADER, Record},
+    native::ReadResult,
     native::encode_error,
     process::{
         UNAVAILABLE, Worker, connect_to_parent, page_bytes, receive_probe, receive_snapshot,
@@ -115,7 +115,10 @@ fn scripted_frame(pts: i64) -> VideoFrameMetadata {
     VideoFrameMetadata {
         pts: Some(pts),
         duration: Some(1),
-        time_base: VideoTimeBase { numerator: 1, denominator: 30 },
+        time_base: VideoTimeBase {
+            numerator: 1,
+            denominator: 30,
+        },
         source_color: VideoSourceColor {
             matrix: VideoColorMatrix::Unspecified,
             range: VideoColorRange::Unspecified,
@@ -216,10 +219,8 @@ impl VideoIo for ScriptedIo {
 
     fn rewind(&mut self, _: &CancellationToken) -> Result<(), Error> {
         self.rewinds += 1;
-        self.receives = VecDeque::from([
-            ReadResult::NeedInput,
-            ReadResult::Frame(scripted_frame(30)),
-        ]);
+        self.receives =
+            VecDeque::from([ReadResult::NeedInput, ReadResult::Frame(scripted_frame(30))]);
         self.sends = VecDeque::from([true]);
         self.eof_sends = VecDeque::from([true]);
         Ok(())
@@ -233,9 +234,13 @@ impl VideoIo for ScriptedIo {
         cancel: &CancellationToken,
     ) -> Result<DecodedFrame, Error> {
         let mut pixels = Vec::new();
-        pixels.try_reserve_exact(18 * 10 * 3).map_err(|_| Error::AllocationFailed)?;
+        pixels
+            .try_reserve_exact(18 * 10 * 3)
+            .map_err(|_| Error::AllocationFailed)?;
         pixels.resize(18 * 10 * 3, 0);
-        let permit = limits.resources.try_reserve_memory(pixels.capacity() as u64)?;
+        let permit = limits
+            .resources
+            .try_reserve_memory(pixels.capacity() as u64)?;
         DecodedFrame::new(
             DecodedFrameData {
                 width: 18,
@@ -336,8 +341,7 @@ fn session_reset_releases_pending_packet_and_resumes_valid_decode() {
 fn session_cancellation_releases_pending_decode_ownership() {
     let limits = limits();
     let resources = limits.decode.resources.clone();
-    let mut session =
-        scripted_session_with_limits(ScriptedIo::cancel_on_send(), limits);
+    let mut session = scripted_session_with_limits(ScriptedIo::cancel_on_send(), limits);
     let cancel = CancellationToken::new();
 
     assert!(matches!(session.next(&cancel), Err(Error::Cancelled)));
@@ -367,7 +371,11 @@ fn backpressure_fixture() -> Cursor<Vec<u8>> {
 fn fill_native_until_backpressure(decoder: &mut VideoDecoder, cancel: &CancellationToken) -> i64 {
     let session = decoder.state.as_mut().unwrap();
     for _ in 0..16 {
-        let record = session.native.record(session.packet_offset).unwrap().unwrap();
+        let record = session
+            .native
+            .record(session.packet_offset)
+            .unwrap()
+            .unwrap();
         session.packets_left = session.packets_left.checked_sub(1).unwrap();
         super::charge(&mut session.work_left, record.work).unwrap();
         session.pending_record = Some(record);
@@ -420,7 +428,10 @@ fn native_worker_pending_packet_survives_drain_and_is_discarded_by_reset_and_can
     assert_eq!(decoder.next_frame(&cancel).err(), Some(Error::Cancelled));
     assert_eq!(limits.decode.resources.active_decodes(), 0);
     assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
-    assert_eq!(decoder.next_frame(&CancellationToken::new()).err(), Some(Error::Cancelled));
+    assert_eq!(
+        decoder.next_frame(&CancellationToken::new()).err(),
+        Some(Error::Cancelled)
+    );
 }
 
 fn open_probe(
@@ -476,14 +487,21 @@ fn public_decoder_cancellation_releases_resources_while_decoder_remains_alive() 
         assert_eq!(control.join().unwrap(), (WAIT_OBJECT_0, WAIT_TIMEOUT));
         assert_eq!(result, Some(Error::Cancelled));
     });
-    assert_eq!(wait(&process, 0), WAIT_OBJECT_0, "worker not reaped before returning");
+    assert_eq!(
+        wait(&process, 0),
+        WAIT_OBJECT_0,
+        "worker not reaped before returning"
+    );
     assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
     assert_eq!(
         limits.decode.resources.active_decodes(),
         0,
         "VideoDecoder::run must drop its Session permit on cancellation while the public decoder remains alive"
     );
-    assert_eq!(decoder.next_frame(&CancellationToken::new()).err(), Some(Error::Cancelled));
+    assert_eq!(
+        decoder.next_frame(&CancellationToken::new()).err(),
+        Some(Error::Cancelled)
+    );
 }
 
 #[test]

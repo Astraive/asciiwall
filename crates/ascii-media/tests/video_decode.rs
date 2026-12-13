@@ -463,7 +463,13 @@ fn decodes_vp9_altref_superframes_through_eof_and_reset() {
     assert_eq!(stream.codec, VideoCodec::Vp9);
     assert_eq!(stream.width, 64);
     assert_eq!(stream.height, 48);
-    assert_eq!(stream.time_base, VideoTimeBase { numerator: 1, denominator: 30 });
+    assert_eq!(
+        stream.time_base,
+        VideoTimeBase {
+            numerator: 1,
+            denominator: 30
+        }
+    );
     assert_eq!(stream.packet_count, 96);
 
     let decode_to_eof = |decoder: &mut VideoDecoder| {
