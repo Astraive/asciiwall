@@ -234,7 +234,9 @@ impl Inspector {
                 let resolved = effective.get(descriptor.key())?;
                 let override_rule = resolved.constraint_reason().map(|reason| Override {
                     reason,
-                    rule: resolved.constraint_rule().map(|rule| rule.rule().to_owned()),
+                    rule: resolved
+                        .constraint_rule()
+                        .map(|rule| rule.rule().to_owned()),
                     missing_capability: resolved
                         .constraint_rule()
                         .and_then(|rule| rule.missing_capability())
@@ -292,7 +294,10 @@ impl Inspector {
 
 /// The state a descriptor's control is shown in.
 #[must_use]
-pub fn control_state(descriptor: &SettingDescriptor, capabilities: &HostCapabilities) -> ControlState {
+pub fn control_state(
+    descriptor: &SettingDescriptor,
+    capabilities: &HostCapabilities,
+) -> ControlState {
     let key = descriptor.key().as_str();
     if let Some(planning) = planning_state(key) {
         return ControlState::Planning(planning.reason);

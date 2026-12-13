@@ -256,9 +256,9 @@ impl AppRuleDescriptor {
     ) -> Option<Self> {
         let id_valid = !id.is_empty()
             && id.len() <= MAX_RULE_LABEL_BYTES
-            && id
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte));
+            && id.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte)
+            });
         let label_valid = !label.trim().is_empty()
             && label.len() <= MAX_RULE_LABEL_BYTES
             && !label.chars().any(char::is_control);

@@ -75,15 +75,25 @@ pub struct DraftEdit {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SideEffect {
     /// Ask the host to start a supported observer after an explicit grant.
-    ObserverGrant { feature: String },
+    ObserverGrant {
+        feature: String,
+    },
     /// Stop an observer and clear its transient history.
-    ObserverRevoke { feature: String },
-    Autostart { enabled: bool },
-    Network { enabled: bool },
+    ObserverRevoke {
+        feature: String,
+    },
+    Autostart {
+        enabled: bool,
+    },
+    Network {
+        enabled: bool,
+    },
     ClearCache,
     FactoryReset,
     /// Export diagnostics; `full` needs fresh consent every time.
-    ExportDiagnostics { full: bool },
+    ExportDiagnostics {
+        full: bool,
+    },
 }
 
 impl SideEffect {
@@ -267,8 +277,7 @@ impl SettingsEditor {
         let Some(previous) = self.undo.pop() else {
             return false;
         };
-        self.redo
-            .push(std::mem::replace(&mut self.draft, previous));
+        self.redo.push(std::mem::replace(&mut self.draft, previous));
         true
     }
 
@@ -335,9 +344,13 @@ impl SettingsEditor {
     }
 
     fn validate(&self) -> Result<(), EditError> {
-        resolve_settings(&self.registry, &self.draft_layers(), &Constraints::default())
-            .map(|_| ())
-            .map_err(EditError::Invalid)
+        resolve_settings(
+            &self.registry,
+            &self.draft_layers(),
+            &Constraints::default(),
+        )
+        .map(|_| ())
+        .map_err(EditError::Invalid)
     }
 
     fn push_undo(&mut self, before: BTreeMap<SettingKey, DraftEdit>) {
@@ -661,16 +674,18 @@ pub fn screen_package_suggestions<'a>(
             continue;
         }
         let mut single = SettingLayers::default();
-        single.set(SettingSource::Package, descriptor.key().clone(), value.clone());
+        single.set(
+            SettingSource::Package,
+            descriptor.key().clone(),
+            value.clone(),
+        );
         if resolve_settings(registry, &single, &Constraints::default()).is_err() {
             screening
                 .rejected
                 .push((name.to_owned(), SuggestionRejection::InvalidValue));
             continue;
         }
-        screening
-            .accepted
-            .push((descriptor.key().clone(), value));
+        screening.accepted.push((descriptor.key().clone(), value));
     }
     screening
 }
