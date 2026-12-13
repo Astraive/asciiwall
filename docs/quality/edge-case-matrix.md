@@ -343,6 +343,10 @@ Manual procedures are in [`tests/platform/displays_resources.md`](../../tests/pl
 | EC-089 | P0 | Config migration interrupted or disk full | Atomic old config and backup survive |
 | EC-090 | P0 | Factory reset/cache clear | Never delete referenced user originals |
 
+### QA-117 scenario status (EC-081 to EC-085)
+
+EC-081 through EC-085 are automated and PASS on Windows 11 x64 (headless, CPU-only) via `cargo test -p ascii-package --test settings_transactions -- --nocapture` ([`tests/quality/settings_transactions.rs`](../../tests/quality/settings_transactions.rs)). Each run prints a `QA-117 receipt` line; records are in `tests/evidence/qa-117/`. They exercise the settings controller, the package manifest validator and the runtime assignment controller; no native desktop, GPU or assistive-technology result is claimed. macOS/Linux variants are deferred by user decision.
+
 ## Catalog and distribution
 
 | ID | Priority | Condition | Required outcome |
