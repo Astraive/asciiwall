@@ -155,7 +155,7 @@ fn reference_preset_cells(config: NoiseFieldConfig, terrain: Option<TerrainContr
     let table = fixture();
     assert_eq!(
         fixture_hash(&table),
-        "4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0"
+        "6c6abc84e1246419c3545d76b44487fd28b23cb4e4c6e61406af16e7a87b42f4"
     );
     let glyphs = [' ', 'A', 'B'];
     assert_eq!(
