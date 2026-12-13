@@ -175,11 +175,13 @@ cell luminance after sampling and background compositing: the scalar target is
 bytes, individual RGB channels, retained quality-patch samples, or candidate-specific color-fit
 scores; combining a non-off mode with color fitting is rejected.
 
-`Ordered { pattern: Bayer8, seed }` adds a signed Bayer-8 threshold in coverage units with amplitude
-`1 / max(glyph_count - 1, 1)`. The seed is mixed with a fixed SplitMix64 finalizer to select one
-stable 8x8 phase; the phase depends on the seed and absolute output-cell coordinates, never frame
-number, wall clock, randomness, or thread scheduling. Quantization chooses the nearest measured
-glyph mean coverage, ties by glyph index then Unicode scalar. Thresholds are clamped to `[0,1]`.
+`Ordered { pattern: Bayer8, seed }` finds the adjacent distinct measured glyph coverages bracketing
+the target. It selects the upper level when the target's fractional position within that interval
+exceeds `(Bayer_rank + 0.5) / 64`, and otherwise selects the lower level. Targets outside the
+measured range select the nearest endpoint; equal coverage levels use glyph-index/Unicode
+tie-breaking. Duplicate glyphs do not narrow the interval, and a single-level table selects that
+level everywhere. A fixed SplitMix64 finalizer maps the seed to a stable 8x8 phase based on absolute
+cell coordinates, never frame number, wall clock, randomness, or thread scheduling.
 
 `ErrorDiffusion { kernel: FloydSteinberg }` processes cells serially in row-major, left-to-right
 order. It distributes the residual between adjusted target and chosen measured glyph coverage as
@@ -193,7 +195,8 @@ row clearing, and conversion. Nonfinite residuals, checked-size overflow, alloca
 cancellation, or budget exhaustion fail without returning a partial frame.
 
 `DitherMode::cache_identity()` exposes the SHA-256 dither identity before conversion; the detailed
-result exposes the same identity. It includes mode, selected kernel or pattern, and ordered seed.
+result exposes the same identity. It includes mode, selected kernel or pattern, ordered seed, and
+ordered algorithm revision; the coverage-bracketing revision invalidates prior ordered cache keys.
 Applications must combine it with source, glyph-table, sampling, color, and conversion settings in
 their overall cache key. Dithered density frames retain their configured explicit foreground and
 background colors and remain consumable by the existing PNG and ANSI exporters.
@@ -201,7 +204,9 @@ background colors and remain consumable by the existing PNG and ANSI exporters.
 ### Retained synthetic comparison evidence
 
 The regression test `synthetic_motion_and_scene_change_metrics_match_retained_evidence` compares
-each mode against `Off` and asserts these deterministic values. The fixture is a 32×36 image of
+each mode against `Off`. It asserts the Off and diffusion goldens below and prints the revised
+ordered metrics; the historical ordered v1 row is obsolete pending remeasurement. The fixture is
+a 32×36 image of
 8-bit gray byte samples passed through `linear_gray_raster` (linear transfer): a moving horizontal
 gradient shifted one source pixel, followed by a 4×3 per-cell checker cut. The cut uses byte samples
 96 and 160, interpreted as linear gray and normalized to `96/255` and `160/255` on `[0,1]`; output
@@ -213,21 +218,20 @@ same-scene conversions before the cut frame equals a fresh deterministic convers
 | Mode | Gradient tone MAE | Gradient shift changes / flicker | Gradient glyph delta vs Off | Scene-cut tone MAE | Gradient→cut glyph changes | Cut glyph delta vs Off | Carryover frames |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Off | 0.32316176396082397 | 3 / 12 (0.25) | 0 | 0.26862744998698074 | 3 | 0 | 0 |
-| Ordered Bayer-8, seed 23 | 0.32406045685406576 | 0 / 12 (0.0) | 1 | 0.26862744998698074 | 2 | 0 | 0 |
+| Ordered Bayer-8 v1 (obsolete), seed 23 | 0.32406045685406576 | 0 / 12 (0.0) | 1 | 0.26862744998698074 | 2 | 0 | 0 |
 | Floyd–Steinberg | 0.3249591497473075 | 1 / 12 (0.08333333333333333) | 2 | 0.26862744998698074 | 1 | 0 | 0 |
 
 Fixture SHA-256: `73c009fc5946e391fcca501e89a4cfe96aba7bb385eef19422302eb9609aca33`.
 Configuration SHA-256: `9192795ae357a250499087e804163084cc222b03e0f17ab8c99369c8159a57c0`.
-The exact hashes and metrics are also asserted and printed by the regression test. The original
+The hashes and Off/diffusion metrics are asserted and the current metrics printed by the regression
+test. The ordered row describes the old glyph-count algorithm, not the current algorithm. The original
 CNV-006 PR #353 reported verification on Windows 10.0.26300.9974 x64, rustc 1.100.0, cargo
 1.100.0, using `CARGO_HOME=D:/target/cargo-home CARGO_TARGET_DIR=D:/worktrees/.targets/cnv-006-dither cargo test --locked --package ascii-convert --test density_matcher -- --nocapture`.
 Those results are not verification of this successor integration.
 
-This single synthetic fixture shows a slight gradient-tone error increase for both dither modes
-alongside fewer changed glyphs; the scene-cut tone and mode-vs-Off glyph deltas happen to be equal
-here. Zero carryover reflects frame-independent conversion, not perceptual lag or a temporal
-quality guarantee. The small, synthetic comparison is evidence for the tested inputs only; it does
-not claim still-image gains improve video or that dithering improves arbitrary scenes.
+The historical comparison is specific to the old algorithm and synthetic inputs; it does not
+establish a quality improvement for the current ordered quantizer or for arbitrary scenes. Zero
+carryover reflects frame-independent conversion, not perceptual lag or a temporal quality guarantee.
 
 An additional sequence regression, `moving_sequence_and_cut_compare_with_independent_off_oracle`,
 generates seven cell-constant moving-gradient frames at shifts `0,1,2,3,2,1,0`, then three

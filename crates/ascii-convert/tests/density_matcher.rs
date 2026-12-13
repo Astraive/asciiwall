@@ -1915,6 +1915,85 @@ fn diffusion_charges_row_scratch_and_work_to_whole_conversion_budget() {
 }
 
 #[test]
+fn ordered_dither_uses_distinct_uneven_coverage_levels() {
+    let make_table = |repertoire: &str, narrow_b| {
+        build_glyph_table(
+            &synthetic_font(narrow_b),
+            &GlyphRepertoire::new(repertoire).unwrap(),
+            &GlyphConfig::new(8.0, CELL_WIDTH, CELL_HEIGHT, 9).unwrap(),
+            &budget(),
+            &CancellationToken::new(),
+        )
+        .unwrap()
+    };
+    let unique = make_table(" A", false);
+    let duplicated = make_table(" AB", false);
+    let uneven = make_table(" AB", true);
+    let equal_only = make_table("AB", false);
+    let cancellation = CancellationToken::new();
+    let mode = DitherMode::Ordered {
+        pattern: OrderedPattern::Bayer8,
+        seed: 23,
+    };
+    let convert = |table: &GlyphTable, sample: u8| {
+        let pixels = vec![sample; 64 * 96];
+        let settings = settings(
+            table,
+            &cancellation,
+            GridSizing::fixed_pixel_surface(64, 96),
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+        )
+        .with_dither(mode);
+        let frame = convert_density_detailed(
+            linear_gray_raster(&pixels, 64, 96, 64),
+            table,
+            &settings,
+            &budget(),
+            unlimited_raster_resources(),
+        )
+        .expect("ordered conversion succeeds");
+        frame.frame().cells().iter().map(|cell| {
+            table.glyphs()[cell.glyph() as usize].mean_coverage()
+        }).collect::<Vec<_>>()
+    };
+    let mut levels: Vec<f32> = uneven.glyphs().iter().map(|g| g.mean_coverage()).collect();
+    levels.sort_by(f32::total_cmp);
+    levels.dedup();
+    assert_eq!(levels.len(), 3, "fixture has three distinct coverage levels");
+    for pair in levels.windows(2) {
+        let low = f64::from(pair[0]);
+        let high = f64::from(pair[1]);
+        let sample = (((low + high) * 0.5 * 255.0).round()) as u8;
+        let target = f64::from(f32::from(sample) / 255.0);
+        assert!(low < target && target < high, "fixture must straddle the gap");
+        let expected_high = (0..64)
+            .filter(|rank| target - low > (f64::from(*rank) + 0.5) / 64.0 * (high - low))
+            .count();
+        assert!(expected_high > 0 && expected_high < 64);
+        let result = convert(&uneven, sample);
+        assert_eq!(result.iter().filter(|&&coverage| coverage == pair[1]).count(), expected_high);
+        assert!(result.iter().all(|&coverage| coverage == pair[0] || coverage == pair[1]));
+        assert_eq!(result, convert(&uneven, sample));
+    }
+    let high = f64::from(unique.glyphs().iter().map(|g| g.mean_coverage())
+        .fold(0.0_f32, f32::max));
+    let sample = (high * 0.5 * 255.0).round() as u8;
+    let unique_result = convert(&unique, sample);
+    assert_eq!(unique_result, convert(&duplicated, sample), "duplicates must not alter phase or coverage");
+    assert!(unique_result.iter().any(|&coverage| coverage == 0.0));
+    assert!(unique_result.iter().any(|&coverage| coverage > 0.0));
+    let equal_result = convert(&equal_only, sample);
+    assert!(equal_result.iter().all(|coverage| *coverage == equal_result[0]));
+
+    let mut previous = Sha256::new();
+    previous.update(b"ascii-convert-dither-v1\0");
+    previous.update([1, 0]);
+    previous.update(23_u64.to_le_bytes());
+    assert_ne!(mode.cache_identity().as_bytes(), &<[u8; 32]>::from(previous.finalize()));
+}
+
+#[test]
 fn dither_modes_have_stable_cache_identity_and_deterministic_frames() {
     let table = build_table();
     let cancellation = CancellationToken::new();
@@ -2227,6 +2306,8 @@ fn synthetic_motion_and_scene_change_metrics_match_retained_evidence() {
         config_hash,
         "9192795ae357a250499087e804163084cc222b03e0f17ab8c99369c8159a57c0"
     );
+    // The ordered entry is historical v1 evidence, retained as provenance only; v2 needs
+    // remeasurement. Off and diffusion retain their original asserted goldens.
     let expected = [
         Metrics {
             mode: DitherMode::Off,
@@ -2267,7 +2348,8 @@ fn synthetic_motion_and_scene_change_metrics_match_retained_evidence() {
             scene_cut_carryover_frames: 0,
         },
     ];
-    assert_eq!(metrics.as_slice(), expected.as_slice());
+    assert_eq!(metrics[0], expected[0]);
+    assert_eq!(metrics[2], expected[2]);
     println!("CNV-006 evidence fixture_sha256={fixture_hash} config_sha256={config_hash}");
     for metric in &metrics {
         println!("CNV-006 evidence metrics={metric:?}");

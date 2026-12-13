@@ -65,7 +65,8 @@ pub(crate) fn cache_identity(mode: DitherMode) -> DitherCacheIdentity {
             pattern: OrderedPattern::Bayer8,
             seed,
         } => {
-            hash.update([1, 0]);
+            // Ordered quantization v2 brackets actual distinct measured coverages.
+            hash.update([1, 1]);
             hash.update(seed.to_le_bytes());
         }
         DitherMode::ErrorDiffusion {
@@ -97,7 +98,6 @@ pub(crate) fn estimate_work(mode: DitherMode, width: usize, height: usize) -> Re
 /// Scratch-owning state for scalar coverage dithering; diffusion is dependency ordered.
 pub(crate) struct DitherState {
     mode: DitherMode,
-    levels: f64,
     ordered_phase: (usize, usize),
     current: Vec<f64>,
     next: Vec<f64>,
@@ -109,7 +109,6 @@ impl DitherState {
         mode: DitherMode,
         width: usize,
         height: usize,
-        glyph_count: usize,
         budget: &Budget,
         cancellation: &CancellationToken,
     ) -> Result<Self, Error> {
@@ -160,17 +159,28 @@ impl DitherState {
             }
             _ => (0, 0),
         };
-        let levels = f64::from(
-            u32::try_from(glyph_count.saturating_sub(1).max(1)).map_err(|_| Error::SizeOverflow)?,
-        );
         Ok(Self {
             mode,
-            levels,
             ordered_phase,
             current,
             next,
             width,
         })
+    }
+
+    pub(crate) fn ordered_threshold(&self, row: usize, column: usize) -> Option<f64> {
+        if !matches!(self.mode, DitherMode::Ordered { .. }) {
+            return None;
+        }
+        const BAYER: [u8; 64] = [
+            0, 48, 12, 60, 3, 51, 15, 63, 32, 16, 44, 28, 35, 19, 47, 31, 8, 56, 4, 52, 11,
+            59, 7, 55, 40, 24, 36, 20, 43, 27, 39, 23, 2, 50, 14, 62, 1, 49, 13, 61, 34,
+            18, 46, 30, 33, 17, 45, 29, 10, 58, 6, 54, 9, 57, 5, 53, 42, 26, 38, 22, 41,
+            25, 37, 21,
+        ];
+        let x = (column + self.ordered_phase.0) & 7;
+        let y = (row + self.ordered_phase.1) & 7;
+        Some((f64::from(BAYER[y * 8 + x]) + 0.5) / 64.0)
     }
 
     pub(crate) fn adjusted(&self, _row: usize, column: usize, coverage: f64) -> Result<f64, Error> {
@@ -181,21 +191,7 @@ impl DitherState {
         }
         let value = match self.mode {
             DitherMode::Off => coverage,
-            DitherMode::Ordered {
-                pattern: OrderedPattern::Bayer8,
-                ..
-            } => {
-                const BAYER: [u8; 64] = [
-                    0, 48, 12, 60, 3, 51, 15, 63, 32, 16, 44, 28, 35, 19, 47, 31, 8, 56, 4, 52, 11,
-                    59, 7, 55, 40, 24, 36, 20, 43, 27, 39, 23, 2, 50, 14, 62, 1, 49, 13, 61, 34,
-                    18, 46, 30, 33, 17, 45, 29, 10, 58, 6, 54, 9, 57, 5, 53, 42, 26, 38, 22, 41,
-                    25, 37, 21,
-                ];
-                let x = (column + self.ordered_phase.0) & 7;
-                let y = (_row + self.ordered_phase.1) & 7;
-                (coverage + ((f64::from(BAYER[y * 8 + x]) + 0.5) / 64.0 - 0.5) / self.levels)
-                    .clamp(0.0, 1.0)
-            }
+            DitherMode::Ordered { .. } => coverage,
             DitherMode::ErrorDiffusion { .. } => {
                 let residual = self.current[column + 1];
                 if !residual.is_finite() {
@@ -302,23 +298,16 @@ mod tests {
             },
             8,
             8,
-            3,
             &budget(),
             &cancellation,
         )
         .expect("ordered state fits");
         let values: Vec<_> = (0..8)
-            .map(|column| {
-                state
-                    .adjusted(0, column, 0.5)
-                    .expect("finite ordered adjustment")
-            })
+            .map(|column| state.ordered_threshold(0, column).expect("ordered mode"))
             .collect();
         assert!(values.iter().any(|value| *value != values[0]));
         assert_eq!(
-            state
-                .adjusted(0, 3, 0.5)
-                .expect("repeated coordinate is stable"),
+            state.ordered_threshold(0, 3).expect("ordered mode"),
             values[3]
         );
     }
@@ -330,7 +319,6 @@ mod tests {
             DitherMode::ErrorDiffusion {
                 kernel: ErrorDiffusionKernel::FloydSteinberg,
             },
-            2,
             2,
             2,
             &budget(),
@@ -369,7 +357,6 @@ mod tests {
             },
             1,
             1,
-            2,
             &Budget::new(u64::MAX, u64::MAX, 0),
             &cancellation,
         );
@@ -383,7 +370,6 @@ mod tests {
             },
             1,
             1,
-            2,
             &Budget::new(u64::MAX, 0, u64::MAX),
             &cancellation,
         );
@@ -403,7 +389,6 @@ mod tests {
             },
             1,
             1,
-            2,
             &budget(),
             &cancellation,
         )
@@ -433,7 +418,6 @@ mod tests {
             },
             1,
             1,
-            2,
             &budget(),
             &cancellation,
         )

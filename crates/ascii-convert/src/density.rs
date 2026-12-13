@@ -938,7 +938,6 @@ fn convert_density_detailed_impl(
         settings.dither,
         usize::try_from(size.columns()).map_err(|_| Error::SizeOverflow)?,
         usize::try_from(size.rows()).map_err(|_| Error::SizeOverflow)?,
-        glyph_records.len(),
         budget,
         settings.cancellation,
     )?;
@@ -1079,9 +1078,18 @@ fn convert_density_detailed_impl(
                     usize::try_from(column).map_err(|_| Error::SizeOverflow)?,
                     target_coverage,
                 )?;
-                let glyph = best_glyph(glyph_records.iter(), target_coverage, || {
-                    settings.cancellation.is_cancelled()
-                })?;
+                let glyph = if let Some(threshold) = dither.ordered_threshold(
+                    usize::try_from(row).map_err(|_| Error::SizeOverflow)?,
+                    usize::try_from(column).map_err(|_| Error::SizeOverflow)?,
+                ) {
+                    ordered_glyph(glyph_records.iter(), target_coverage, threshold, || {
+                        settings.cancellation.is_cancelled()
+                    })?
+                } else {
+                    best_glyph(glyph_records.iter(), target_coverage, || {
+                        settings.cancellation.is_cancelled()
+                    })?
+                };
                 let selected_coverage = glyph_records
                     .get(usize::try_from(glyph).map_err(|_| Error::SizeOverflow)?)
                     .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?
@@ -1196,6 +1204,54 @@ fn best_glyph<'a>(
     let (table_position, _, _, _) =
         best.ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
     u32::try_from(table_position).map_err(|_| Error::SizeOverflow)
+}
+
+fn ordered_glyph<'a>(
+    glyphs: impl Iterator<Item = &'a crate::font::GlyphRecord>,
+    target: f64,
+    threshold: f64,
+    mut is_cancelled: impl FnMut() -> bool,
+) -> Result<u32, Error> {
+    type Candidate = (usize, f64, u16, u32);
+    let mut lower: Option<Candidate> = None;
+    let mut upper: Option<Candidate> = None;
+    for (position, glyph) in glyphs.enumerate() {
+        if position.is_multiple_of(CANCELLATION_GLYPH_INTERVAL) && is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let coverage = f64::from(glyph.mean_coverage());
+        if !coverage.is_finite() || !(0.0..=1.0).contains(&coverage) {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        let key = (glyph.glyph_index(), glyph.character() as u32);
+        let candidate = (position, coverage, key.0, key.1);
+        if coverage <= target
+            && lower.is_none_or(|(_, value, glyph, scalar)| {
+                coverage > value || (coverage == value && key < (glyph, scalar))
+            })
+        {
+            lower = Some(candidate);
+        }
+        if coverage >= target
+            && upper.is_none_or(|(_, value, glyph, scalar)| {
+                coverage < value || (coverage == value && key < (glyph, scalar))
+            })
+        {
+            upper = Some(candidate);
+        }
+    }
+    let selected = match (lower, upper) {
+        (Some(low), Some(high)) => {
+            if target - low.1 > threshold * (high.1 - low.1) {
+                high
+            } else {
+                low
+            }
+        }
+        (Some(candidate), None) | (None, Some(candidate)) => candidate,
+        (None, None) => return Err(Error::Malformed(MalformedReason::InvalidConfiguration)),
+    };
+    u32::try_from(selected.0).map_err(|_| Error::SizeOverflow)
 }
 
 #[cfg(test)]
