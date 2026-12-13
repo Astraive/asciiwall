@@ -26,7 +26,7 @@ const NATIVE_QUEUE_CAPACITY: usize = 128;
 const MAX_ENUMERATED_WINDOWS: usize = 128;
 const MAX_NATIVE_OUTPUTS: usize = 8;
 const FEATURE_MAX_AGE_MS: u32 = 2_000;
-const INPUT_DESKTOP_POLL_MS: u32 = 250;
+const SESSION_CHECK_INTERVAL_MS: u32 = 250;
 const POINTER_POSITION_POLL_MS: u32 = 16;
 const OUTPUT_POLL_MS: u64 = 1_000;
 const CLICK_MAX_AGE_MS: u32 = 50;
@@ -70,6 +70,9 @@ const WTS_SESSION_LOGOFF: u32 = 0x6;
 const WTS_CONSOLE_DISCONNECT: u32 = 0x2;
 const WTS_REMOTE_DISCONNECT: u32 = 0x4;
 const NOTIFY_FOR_THIS_SESSION: u32 = 0;
+const WTS_CURRENT_SESSION: u32 = u32::MAX;
+const WTS_CONNECT_STATE: i32 = 8;
+const WTS_ACTIVE: i32 = 0;
 const WAIT_FAILED: u32 = u32::MAX;
 const QS_ALLINPUT: u32 = 0x04FF;
 const MWMO_INPUTAVAILABLE: u32 = 0x0004;
@@ -983,10 +986,6 @@ unsafe fn worker_setup_and_loop(
     let mut message = MaybeUninit::<Message>::uninit();
     // Create the thread message queue before another thread can post WM_QUIT.
     unsafe { PeekMessageW(message.as_mut_ptr(), null_mut(), 0, 0, PM_REMOVE) };
-    if suspend_if_input_desktop_unavailable(shared, input_desktop_state()) {
-        let _ = ready.send(Ok(thread_id));
-        return Err(SESSION_SUSPENDED);
-    }
     let instance = unsafe { GetModuleHandleW(null()) };
     if instance.is_null() {
         let _ = ready.send(Err(WindowsObserverError::WorkerInitializationFailed));
@@ -1035,6 +1034,24 @@ unsafe fn worker_setup_and_loop(
         }
         let _ = ready.send(Err(WindowsObserverError::WorkerInitializationFailed));
         return Err(SESSION_REVOKED);
+    }
+    let session_notifications =
+        unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) } != 0;
+    if let Err(reason) = require_observable_session(
+        shared,
+        session_notifications,
+        has_active_wts_session,
+        input_desktop_state,
+    ) {
+        if session_notifications {
+            unsafe { WTSUnRegisterSessionNotification(window) };
+        }
+        unsafe { DestroyWindow(window) };
+        if dpi_context_set {
+            unsafe { SetThreadDpiAwarenessContext(previous_dpi_context) };
+        }
+        let _ = ready.send(Ok(0));
+        return Err(reason);
     }
 
     let mut raw_input_registered = false;
@@ -1123,12 +1140,17 @@ unsafe fn worker_setup_and_loop(
         );
     }
 
-    let session_notifications =
-        unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) } != 0;
     let mut stop_reason = SESSION_ACTIVE;
-    if suspend_if_input_desktop_unavailable(shared, input_desktop_state()) {
+    if require_observable_session(
+        shared,
+        session_notifications,
+        has_active_wts_session,
+        input_desktop_state,
+    )
+    .is_err()
+    {
         stop_reason = SESSION_SUSPENDED;
-        let _ = ready.send(Ok(thread_id));
+        let _ = ready.send(Ok(0));
     } else {
         update_outputs(shared);
         if shared.consent.pointer_buttons() {
@@ -1138,18 +1160,29 @@ unsafe fn worker_setup_and_loop(
         if shared.consent.window_metadata() {
             reconcile_windows(shared);
         }
-        if suspend_if_input_desktop_unavailable(shared, input_desktop_state()) {
+        let mut last_session_check = unsafe { GetTickCount() };
+        if require_observable_session(
+            shared,
+            session_notifications,
+            has_active_wts_session,
+            input_desktop_state,
+        )
+        .is_err()
+        {
             stop_reason = SESSION_SUSPENDED;
         }
-        let _ = ready.send(Ok(thread_id));
+        let _ = ready.send(Ok(if stop_reason == SESSION_ACTIVE {
+            thread_id
+        } else {
+            0
+        }));
 
         if stop_reason == SESSION_ACTIVE {
-            let mut last_boundary = unsafe { GetTickCount() };
-            let mut last_position_poll = last_boundary;
+            let mut last_position_poll = last_session_check;
             let wait_ms = if shared.consent.pointer_buttons() {
                 POINTER_POSITION_POLL_MS
             } else {
-                INPUT_DESKTOP_POLL_MS
+                SESSION_CHECK_INTERVAL_MS
             };
             let mut last_output_poll = elapsed_ms(shared.started);
             'message_loop: loop {
@@ -1168,6 +1201,10 @@ unsafe fn worker_setup_and_loop(
                 };
                 if wait == WAIT_FAILED {
                     stop_reason = SESSION_NATIVE_FAILURE;
+                    break;
+                }
+                if let Err(reason) = refresh_session_if_due(shared, &mut last_session_check) {
+                    stop_reason = reason;
                     break;
                 }
                 let mut processed = 0;
@@ -1193,6 +1230,10 @@ unsafe fn worker_setup_and_loop(
                     }
                     processed += 1;
                 }
+                if let Err(reason) = refresh_session_if_due(shared, &mut last_session_check) {
+                    stop_reason = reason;
+                    break;
+                }
                 let input_uncertain = shared.input_overflow.swap(false, Ordering::AcqRel);
                 if let Err(reason) = process_native_queue(shared, context, input_uncertain) {
                     stop_reason = reason;
@@ -1202,14 +1243,11 @@ unsafe fn worker_setup_and_loop(
                     stop_reason = SESSION_REVOKED;
                     break;
                 }
-                let tick = unsafe { GetTickCount() };
-                if tick.wrapping_sub(last_boundary) >= INPUT_DESKTOP_POLL_MS {
-                    last_boundary = tick;
-                    if suspend_if_input_desktop_unavailable(shared, input_desktop_state()) {
-                        stop_reason = SESSION_SUSPENDED;
-                        break;
-                    }
+                if let Err(reason) = refresh_session_if_due(shared, &mut last_session_check) {
+                    stop_reason = reason;
+                    break;
                 }
+                let tick = unsafe { GetTickCount() };
                 if shared.consent.pointer_buttons()
                     && tick.wrapping_sub(last_position_poll) >= POINTER_POSITION_POLL_MS
                 {
@@ -2398,12 +2436,61 @@ enum InputDesktopState {
     Unknown,
 }
 
-fn suspend_if_input_desktop_unavailable(shared: &SharedInner, state: InputDesktopState) -> bool {
-    if state == InputDesktopState::Default {
+fn has_active_wts_session() -> bool {
+    let mut buffer: *mut u16 = null_mut();
+    let mut bytes = 0;
+    // SAFETY: null selects the local server; both output pointers are writable.
+    if unsafe {
+        WTSQuerySessionInformationW(
+            null_mut(),
+            WTS_CURRENT_SESSION,
+            WTS_CONNECT_STATE,
+            &mut buffer,
+            &mut bytes,
+        )
+    } == 0
+        || buffer.is_null()
+    {
         return false;
     }
-    mark_session_suspended(shared);
-    true
+    let active = bytes as usize == size_of::<i32>()
+        // SAFETY: a successful query returned a live buffer of the documented state size.
+        && unsafe { buffer.cast::<i32>().read_unaligned() } == WTS_ACTIVE;
+    // SAFETY: the non-null buffer was returned by WTSQuerySessionInformationW.
+    unsafe { WTSFreeMemory(buffer.cast()) };
+    active
+}
+
+fn require_observable_session(
+    shared: &SharedInner,
+    notifications_registered: bool,
+    active: impl FnOnce() -> bool,
+    input_desktop: impl FnOnce() -> InputDesktopState,
+) -> Result<(), u8> {
+    // OpenInputDesktop can report the default desktop while the session is disconnected.
+    if !notifications_registered
+        || !accepts_native_observations(shared)
+        || !active()
+        || input_desktop() != InputDesktopState::Default
+        || !accepts_native_observations(shared)
+    {
+        mark_session_suspended(shared);
+        return Err(SESSION_SUSPENDED);
+    }
+    Ok(())
+}
+
+fn refresh_session_if_due(shared: &SharedInner, last_check: &mut u32) -> Result<(), u8> {
+    if !accepts_native_observations(shared) {
+        mark_session_suspended(shared);
+        return Err(SESSION_SUSPENDED);
+    }
+    let now = unsafe { GetTickCount() };
+    if now.wrapping_sub(*last_check) >= SESSION_CHECK_INTERVAL_MS {
+        require_observable_session(shared, true, has_active_wts_session, input_desktop_state)?;
+        *last_check = now;
+    }
+    Ok(())
 }
 
 fn fullscreen_overlap(rectangle: WindowRectangle, output: NativeRect) -> bool {
@@ -3041,6 +3128,14 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn WTSRegisterSessionNotification(window: Hwnd, flags: u32) -> i32;
     fn WTSUnRegisterSessionNotification(window: Hwnd) -> i32;
+    fn WTSQuerySessionInformationW(
+        server: Hwnd,
+        session_id: u32,
+        class: i32,
+        buffer: *mut *mut u16,
+        bytes: *mut u32,
+    ) -> i32;
+    fn WTSFreeMemory(buffer: *mut c_void);
 }
 
 #[cfg(test)]
@@ -3712,6 +3807,70 @@ mod tests {
     }
 
     #[test]
+    fn failed_session_registration_suspends_and_requires_new_consent() {
+        let shared = test_shared(WindowsObserverConsent::disabled().approve_pointer_buttons());
+        assert_eq!(
+            require_observable_session(
+                &shared,
+                false,
+                || panic!("registration failure must not probe connectivity"),
+                || panic!("registration failure must not probe the desktop"),
+            ),
+            Err(SESSION_SUSPENDED)
+        );
+        assert_eq!(
+            require_observable_session(&shared, true, || true, || InputDesktopState::Default),
+            Err(SESSION_SUSPENDED)
+        );
+        let observer = WindowsObserver {
+            shared,
+            worker: None,
+            worker_thread_id: 0,
+        };
+        let snapshot = observer.reconciliation_snapshot();
+        assert!(snapshot.feeds().next().is_none());
+        assert_eq!(
+            snapshot
+                .capabilities()
+                .record(CapabilityFeature::PointerPosition, CapabilityScope::Desktop)
+                .unwrap()
+                .reason(),
+            Some(CapabilityReason::SessionUnavailable)
+        );
+    }
+
+    #[test]
+    fn disconnected_default_desktop_withdraws_published_feed() {
+        let shared = test_shared(WindowsObserverConsent::disabled().approve_pointer_buttons());
+        let mut observer = WindowsObserver {
+            shared: Arc::clone(&shared),
+            worker: None,
+            worker_thread_id: 0,
+        };
+        let buttons = PointerButtonsUpdate {
+            buttons: PointerButtons::new(PointerButtons::LEFT).unwrap(),
+            observed_at_ms: 1,
+        };
+        {
+            let mut data = lock_data(&shared);
+            data.buttons = Some(buttons);
+            publish_feed(&mut data, FeedEvent::PointerButtons(buttons));
+        }
+        assert!(observer.reconciliation_snapshot().feeds().next().is_some());
+        assert_eq!(
+            require_observable_session(&shared, true, || false, || InputDesktopState::Default),
+            Err(SESSION_SUSPENDED)
+        );
+        assert!(observer.reconciliation_snapshot().feeds().next().is_none());
+        assert!(
+            !observer
+                .poll()
+                .iter()
+                .any(|event| matches!(event, HostEvent::Feed(_)))
+        );
+    }
+
+    #[test]
     fn non_default_input_desktop_clears_observations_before_teardown() {
         let consent = WindowsObserverConsent::disabled()
             .approve_pointer_buttons()
@@ -3767,7 +3926,10 @@ mod tests {
                 publish_feed(&mut data, FeedEvent::PointerButtons(buttons));
             }
 
-            assert!(suspend_if_input_desktop_unavailable(&shared, state));
+            assert_eq!(
+                require_observable_session(&shared, true, || true, || state),
+                Err(SESSION_SUSPENDED)
+            );
             assert_eq!(
                 shared.session_state.load(Ordering::Acquire),
                 SESSION_SUSPENDED
