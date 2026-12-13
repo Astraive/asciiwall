@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - Added trust-separated CI/release workflows (native build matrix, protected integration, release preparation, restricted signing/attestation, separate library release), a workflow trust-policy lint, and a hashed release manifest generator/verifier that gates signing inputs ([REL-001](docs/delivery/ci-and-release.md#workflow-implementation-map)). Signing keys, pinned advisory/license tooling, and the sandbox fork-PR exercise remain open.
+- Added experimental desktop controls for bounded Particles, Matrix, Starfield, Wave, and Noise scene selection. A failed or unavailable switch retains the previous scene; pointer observation remains opt-in. Native visual and interaction acceptance remain open.
 - Added deterministic export for caller-supplied first-party scene generators. Matrix Rain can snapshot a live or exact offline step into the presenter's validated ASCII frame, preserving configured sRGBA8 and the immutable glyph-table binding. Portable registry, native host integration, safe-motion evidence and interaction remain open ([SCN-002](docs/engine/procedural-scenes.md#scn-002-matrix-rain-generator-partial-issue-remains-blocked)).
 
 - Bounded assignment preparation to one in-flight worker or unacknowledged completion, atomically ordering dispatch start against cancellation and returning busy requests for retry ([COR-003](docs/architecture/runtime-state-machine.md)); GPU and aggregate resource accounting remain separate.
