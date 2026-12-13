@@ -188,6 +188,8 @@ dependencies = [
  "ascii-core",
  "ascii-media",
  "ascii-runtime",
+ "crc32fast",
+ "flate2",
  "jsonschema",
  "ruzstd",
  "serde",
