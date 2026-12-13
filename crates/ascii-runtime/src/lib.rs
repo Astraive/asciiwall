@@ -43,6 +43,7 @@ pub mod clock;
 pub mod metrics;
 pub mod pause;
 pub mod power;
+pub mod privacy;
 mod queues;
 mod raster_consumer;
 pub mod scheduler;

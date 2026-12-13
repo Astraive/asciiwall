@@ -1,6 +1,7 @@
 #![deny(unsafe_code)]
 
 mod capability;
+mod consent;
 mod events;
 mod host;
 #[cfg(windows)]
@@ -28,6 +29,10 @@ pub use capability::{
     ContractVersion, DowngradeReason, EffectiveCapability, Freshness, FreshnessState, HostHealth,
     HostIdentity, HostRestrictions, MAX_CAPABILITY_RECORDS, PresentationMode, PresentationRequest,
     PresentationResolution, PresentationRoute, resolve_capability, resolve_presentation,
+};
+pub use consent::{
+    Admission, AdmissionSummary, ConsentDisabledReason, ConsentFeature, ConsentGate, ConsentState,
+    ConsentStatus, ConsentTransition, FeatureSet, MAX_TRANSIENT_WINDOWS, OsGrant, TransientHistory,
 };
 pub use events::{
     BatteryUpdate, FeedEvent, HostEvent, HostEventBatch, HostEventQueue, HostStateSnapshot,
