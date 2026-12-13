@@ -17,6 +17,7 @@ mod pipeline;
 mod sampling;
 mod structural;
 mod temporal;
+mod worker;
 
 pub use adjustments::{
     ADJUSTMENT_ALGORITHM_VERSION, AdjustmentError, AdjustmentIdentity, AdjustmentSettings,
@@ -80,4 +81,8 @@ pub use temporal::{
     MAX_TEMPORAL_CELLS, MAX_TEMPORAL_HISTORY_GAP_NS, MAX_TEMPORAL_WORK_UNITS,
     TEMPORAL_HYSTERESIS_RAMP_NS, TemporalCandidate, TemporalFrameContext, TemporalOptions,
     TemporalReset, TemporalScratch, TemporalStructuralConverter, TemporalStructuralFrame,
+};
+pub use worker::{
+    ConversionWorkerPool, GenerationController, MAX_CONVERSION_WORKERS, MAX_TILE_ROWS,
+    WorkerConversion, WorkerOptions, convert_density_workers,
 };

@@ -842,6 +842,47 @@ impl QualityPatches {
     pub(crate) fn push_descriptor(&mut self, descriptor: PatchDescriptors) {
         self.descriptors.push(descriptor);
     }
+    /// Sizes descriptor storage to `cell_count` within its preallocated capacity and returns the
+    /// patch value count per cell plus mutable luminance and descriptor slices, so disjoint row
+    /// tiles can be written concurrently in row-major order.
+    pub(crate) fn tile_storage_mut(
+        &mut self,
+        cell_count: usize,
+    ) -> Result<(usize, &mut [f32], &mut [PatchDescriptors]), Error> {
+        let patch_len =
+            usize::try_from(self.dimensions.sample_count()).map_err(|_| Error::SizeOverflow)?;
+        if self.descriptors.capacity() < cell_count
+            || self.luminance.len()
+                != cell_count
+                    .checked_mul(patch_len)
+                    .ok_or(Error::SizeOverflow)?
+        {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        self.descriptors.clear();
+        self.descriptors.resize(
+            cell_count,
+            PatchDescriptors {
+                mean_luminance: 0.0,
+                mean_absolute_dx: 0.0,
+                mean_absolute_dy: 0.0,
+            },
+        );
+        Ok((patch_len, &mut self.luminance, &mut self.descriptors))
+    }
+
+    /// Bytes owned by a patch store of `cell_count` cells with `dimensions`.
+    pub(crate) fn planned_bytes(
+        dimensions: PatchDimensions,
+        cell_count: usize,
+    ) -> Result<u64, Error> {
+        let patch_len = dimensions.sample_count();
+        let cells = u64::try_from(cell_count).map_err(|_| Error::SizeOverflow)?;
+        Self::storage_bytes(
+            cells.checked_mul(patch_len).ok_or(Error::SizeOverflow)?,
+            cells,
+        )
+    }
 }
 
 /// Internal, fully preflighted geometry and sampling identity for one conversion.
@@ -869,6 +910,10 @@ impl SamplingPlan {
 
     pub(crate) const fn preflight(&self) -> &SamplingPreflight {
         &self.preflight
+    }
+
+    pub(crate) const fn patch(self) -> Option<PatchDimensions> {
+        self.options.patch
     }
 
     pub(crate) fn allocate_patches(
