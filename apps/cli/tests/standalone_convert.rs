@@ -772,7 +772,11 @@ fn offline_help_and_argument_terminator_follow_clap_semantics() {
     ]);
     assert_eq!(status(&output), 3);
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8(output.stderr).unwrap().contains("charset"));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("charset")
+    );
 }
 
 #[cfg(windows)]
