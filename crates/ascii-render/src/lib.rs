@@ -5,16 +5,27 @@
 //! static CPU rasterizer and bounded shell bridge ([`FrameBridge`]) present the same frames.
 #![forbid(unsafe_code)]
 
+mod color;
 mod cpu_raster;
 mod export;
+mod layout;
 mod png_export;
 mod presenter;
 mod preview;
 mod renderer;
 mod surface;
 
+pub use color::{
+    COLOR_POLICY, Coverage, GPU_MAX_CHANNEL_DELTA, GPU_MEAN_CHANNEL_DELTA, Opacity,
+    PremultipliedLinear, REFERENCE_MAX_CHANNEL_DELTA, composite_cell, linear_to_srgb,
+    reference_cell_pixel, srgb_to_linear,
+};
 pub use cpu_raster::{StaticRaster, rasterize_static};
 pub use export::{AnsiColorMode, ExportError, ExportOutput, ExportTarget, export};
+pub use layout::{
+    CellGeometry, LayoutError, MAX_SCALE_PERCENT, MAX_TARGET_EXTENT, MIN_SCALE_PERCENT,
+    PlacementPolicy, ScaleFactor,
+};
 pub use png_export::PngExportError;
 pub use presenter::{
     BridgeCapabilities, BridgeEffects, BridgeError, BridgeFrame, BridgeStats, BridgeTransport,
