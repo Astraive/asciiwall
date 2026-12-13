@@ -18,7 +18,9 @@ use crate::{DecodeLimits, DecodeResources};
 use super::{
     RASTER_LIMIT, VideoDecodeLimits, VideoDecoder,
     native::encode_error,
-    process::{UNAVAILABLE, Worker, connect_to_parent, page_bytes, receive_probe, receive_snapshot},
+    process::{
+        UNAVAILABLE, Worker, connect_to_parent, page_bytes, receive_probe, receive_snapshot,
+    },
     worker::run_session,
 };
 
@@ -28,12 +30,16 @@ const TIMEOUT_MS: u32 = 10_000;
 fn fixture() -> Cursor<Vec<u8>> {
     // First keyframe of the synthetic monochrome VP8 IVF fixture in tests/video_decode.rs.
     let encoded = b"b002009d012a12000a003e6d2c9145a422a19804004006c4b480003d900000fefb9cc000";
-    let mut bytes = Vec::from(b"DKIF\0\0\x20\0VP80\x12\0\x0a\0\x30\x75\0\0\xe9\x03\0\0\x01\0\0\0\0\0\0\0".as_slice());
+    let mut bytes = Vec::from(
+        b"DKIF\0\0\x20\0VP80\x12\0\x0a\0\x30\x75\0\0\xe9\x03\0\0\x01\0\0\0\0\0\0\0".as_slice(),
+    );
     bytes.extend_from_slice(&((encoded.len() / 2) as u32).to_le_bytes());
     bytes.extend_from_slice(&3u64.to_le_bytes());
-    bytes.extend(encoded.chunks_exact(2).map(|pair| {
-        u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()
-    }));
+    bytes.extend(
+        encoded
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()),
+    );
     Cursor::new(bytes)
 }
 
@@ -42,7 +48,10 @@ fn limits() -> VideoDecodeLimits {
         decode: DecodeLimits::new(
             Budget::new(0, WORKER_BYTES * 2, 100_000),
             DecodeResources::new(1, WORKER_BYTES * 2),
-            128, 128, 10_000, WORKER_BYTES,
+            128,
+            128,
+            10_000,
+            WORKER_BYTES,
         ),
         max_packet_bytes: 1_000,
         max_packets: 20,
@@ -60,11 +69,14 @@ fn open_probe(
     assert!(!ready.is_null());
     let ready = unsafe { OwnedHandle::from_raw_handle(ready) };
     let mut process = None;
-    let decoder = VideoDecoder::open_with(&mut fixture(), limits, token, |snapshot, cap, cancel| {
-        let (worker, handle) = Worker::launch_probe(snapshot, cap, cancel, &ready, deny_commit)?;
-        process = Some(handle);
-        Ok(worker)
-    }).unwrap();
+    let decoder =
+        VideoDecoder::open_with(&mut fixture(), limits, token, |snapshot, cap, cancel| {
+            let (worker, handle) =
+                Worker::launch_probe(snapshot, cap, cancel, &ready, deny_commit)?;
+            process = Some(handle);
+            Ok(worker)
+        })
+        .unwrap();
     (decoder, ready, process.unwrap())
 }
 
@@ -74,7 +86,11 @@ fn wait(handle: &OwnedHandle, milliseconds: u32) -> u32 {
 }
 
 fn assert_reaped(process: &OwnedHandle, limits: &VideoDecodeLimits) {
-    assert_eq!(wait(process, 0), WAIT_OBJECT_0, "worker not reaped before returning");
+    assert_eq!(
+        wait(process, 0),
+        WAIT_OBJECT_0,
+        "worker not reaped before returning"
+    );
     assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
     assert_eq!(limits.decode.resources.active_decodes(), 0);
 }
@@ -97,7 +113,10 @@ fn boundary_contract_cancelled_native_codec_reaps_worker() {
         assert_eq!(result, Some(Error::Cancelled));
     });
     assert_reaped(&process, &limits);
-    assert_eq!(decoder.next_frame(&CancellationToken::new()).err(), Some(Error::Cancelled));
+    assert_eq!(
+        decoder.next_frame(&CancellationToken::new()).err(),
+        Some(Error::Cancelled)
+    );
 }
 
 #[test]
@@ -109,8 +128,11 @@ fn boundary_contract_private_job_commit_denial_reaps_worker() {
 #[test]
 #[ignore = "hard-limit completion packets are best-effort; run for positive Windows host evidence"]
 fn observe_private_job_limit_packet() {
-    assert_eq!(private_job_commit_denial(), RASTER_LIMIT,
-        "Windows did not report an observable private job limit event");
+    assert_eq!(
+        private_job_commit_denial(),
+        RASTER_LIMIT,
+        "Windows did not report an observable private job limit event"
+    );
 }
 
 fn private_job_commit_denial() -> Error {
@@ -120,10 +142,17 @@ fn private_job_commit_denial() -> Error {
     // The probe sends generic AllocationFailed, not RasterBytes. The only way for that
     // response to be promoted is a real hard-memory message on the private job port.
     let result = decoder.next_frame(&token).err();
-    assert_eq!(wait(&denied, 0), WAIT_OBJECT_0, "codec did not observe a kernel commit denial");
+    assert_eq!(
+        wait(&denied, 0),
+        WAIT_OBJECT_0,
+        "codec did not observe a kernel commit denial"
+    );
     assert_reaped(&process, &limits);
     let error = result.expect("commit denial returned a successful decode result");
-    assert!(matches!(error, Error::AllocationFailed | RASTER_LIMIT), "unexpected commit denial outcome: {error:?}");
+    assert!(
+        matches!(error, Error::AllocationFailed | RASTER_LIMIT),
+        "unexpected commit denial outcome: {error:?}"
+    );
     assert_eq!(decoder.next_frame(&token).err(), Some(error));
     let (decoder, _, process) = open_probe(&limits, &token, false);
     drop(decoder);
@@ -161,7 +190,8 @@ impl CodecProbe {
             // The child has already committed private memory. Committing the whole cap
             // must fail, while committing just one page at the same address must work.
             let denied = VirtualAlloc(base, self.cap, MEM_COMMIT, PAGE_READWRITE).is_null();
-            let can_commit = denied && !VirtualAlloc(base, page, MEM_COMMIT, PAGE_READWRITE).is_null();
+            let can_commit =
+                denied && !VirtualAlloc(base, page, MEM_COMMIT, PAGE_READWRITE).is_null();
             let released = VirtualFree(base, 0, MEM_RELEASE) != 0;
             if can_commit && released && SetEvent(self.ready.as_raw_handle()) != 0 {
                 return Err(Error::AllocationFailed);

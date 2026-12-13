@@ -25,7 +25,12 @@ pub struct DecodedFrame {
     format: PixelFormat,
     color: ColorDescription,
     pixels: Vec<u8>,
-    #[cfg(all(feature = "video-ffmpeg", target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+    #[cfg(all(
+        feature = "video-ffmpeg",
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    ))]
     video_metadata: Option<crate::video::VideoFrameMetadata>,
     // Declared after pixels so the allocation is freed before its charge is released.
     _memory_permit: MemoryPermit,
@@ -68,7 +73,12 @@ impl DecodedFrame {
             format: PixelFormat::new(channels, 8),
             color: ColorDescription::srgb(alpha),
             pixels,
-            #[cfg(all(feature = "video-ffmpeg", target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+            #[cfg(all(
+                feature = "video-ffmpeg",
+                target_arch = "x86_64",
+                target_os = "windows",
+                target_env = "msvc"
+            ))]
             video_metadata: None,
             _memory_permit: memory_permit,
         };
@@ -88,14 +98,27 @@ impl DecodedFrame {
         Ok(frame)
     }
 
-    #[cfg(all(feature = "video-ffmpeg", target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
-    pub(crate) fn with_video_metadata(mut self, metadata: crate::video::VideoFrameMetadata) -> Self {
+    #[cfg(all(
+        feature = "video-ffmpeg",
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    ))]
+    pub(crate) fn with_video_metadata(
+        mut self,
+        metadata: crate::video::VideoFrameMetadata,
+    ) -> Self {
         self.video_metadata = Some(metadata);
         self
     }
 
     /// Returns presentation timing and original source metadata for a video frame.
-    #[cfg(all(feature = "video-ffmpeg", target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+    #[cfg(all(
+        feature = "video-ffmpeg",
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    ))]
     #[must_use]
     pub const fn video_metadata(&self) -> Option<crate::video::VideoFrameMetadata> {
         self.video_metadata

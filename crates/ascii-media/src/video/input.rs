@@ -2,11 +2,11 @@ use std::io::{ErrorKind, SeekFrom};
 
 use ascii_core::{BudgetKind, CancellationToken, Error, RasterOrientation, UnsupportedReason};
 
+use super::process::{Snapshot, SnapshotBuilder, page_bytes};
 use super::{
     INVALID_DATA, RASTER_LIMIT, VideoCodec, VideoDecodeLimits, VideoStreamMetadata, VideoTimeBase,
     WORK_LIMIT, charge, check_cancel,
 };
-use super::process::{Snapshot, SnapshotBuilder, page_bytes};
 use crate::{ReadSeek, resources::MemoryPermit};
 
 pub(super) const FILE_HEADER: usize = 32;
@@ -52,7 +52,11 @@ impl IvpInput {
         let mut header = [0; FILE_HEADER];
         let read_len = len.min(FILE_HEADER);
         read_exact(source, &mut header[..read_len], cancel)?;
-        let metadata = header_metadata(&header[..read_len], limits.decode.max_width, limits.decode.max_height)?;
+        let metadata = header_metadata(
+            &header[..read_len],
+            limits.decode.max_width,
+            limits.decode.max_height,
+        )?;
         let charged = page_bytes(len as u64)?;
         local_memory(limits, charged, output_bytes(metadata)?)?;
         let permit = limits.decode.resources.try_reserve_memory(charged)?;
@@ -86,7 +90,12 @@ impl IvpInput {
     }
 
     pub(super) fn record(&self, start: usize) -> Result<Option<Record>, Error> {
-        record(self.snapshot.bytes(), self.metadata.codec, pixel_count(self.metadata), start)
+        record(
+            self.snapshot.bytes(),
+            self.metadata.codec,
+            pixel_count(self.metadata),
+            start,
+        )
     }
 }
 
@@ -99,7 +108,9 @@ pub(super) fn record(
     if start == bytes.len() {
         return Ok(None);
     }
-    let payload = start.checked_add(PACKET_HEADER).ok_or(Error::SizeOverflow)?;
+    let payload = start
+        .checked_add(PACKET_HEADER)
+        .ok_or(Error::SizeOverflow)?;
     let header = bytes.get(start..payload).ok_or(INVALID_DATA)?;
     let size = le32(header, 0) as usize;
     if size == 0 || size > i32::MAX as usize - 64 {
@@ -119,7 +130,13 @@ pub(super) fn record(
     let work = (size as u64)
         .checked_add(pixels * count)
         .ok_or(Error::SizeOverflow)?;
-    Ok(Some(Record { start, end, size, pts, work }))
+    Ok(Some(Record {
+        start,
+        end,
+        size,
+        pts,
+        work,
+    }))
 }
 
 pub(super) fn pixel_count(metadata: VideoStreamMetadata) -> u64 {
@@ -127,7 +144,9 @@ pub(super) fn pixel_count(metadata: VideoStreamMetadata) -> u64 {
 }
 
 pub(super) fn output_bytes(metadata: VideoStreamMetadata) -> Result<u64, Error> {
-    pixel_count(metadata).checked_mul(3).ok_or(Error::SizeOverflow)
+    pixel_count(metadata)
+        .checked_mul(3)
+        .ok_or(Error::SizeOverflow)
 }
 
 pub(super) fn local_memory(
@@ -147,7 +166,9 @@ pub(super) fn local_memory(
 
 pub(super) fn zeroed(size: usize) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(size).map_err(|_| Error::AllocationFailed)?;
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|_| Error::AllocationFailed)?;
     bytes.resize(size, 0);
     Ok(bytes)
 }
@@ -216,10 +237,22 @@ fn is_external_reference(mut bytes: &[u8]) -> bool {
     while bytes.first().is_some_and(u8::is_ascii_whitespace) {
         bytes = &bytes[1..];
     }
-    let prefix = |p: &[u8]| bytes.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p));
-    if [b"#EXTM3U".as_slice(), b"ffconcat", b"[playlist]", b"<MPD", b"<?xml", b"<asx", b"<smil"]
-        .into_iter()
-        .any(prefix)
+    let prefix = |p: &[u8]| {
+        bytes
+            .get(..p.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(p))
+    };
+    if [
+        b"#EXTM3U".as_slice(),
+        b"ffconcat",
+        b"[playlist]",
+        b"<MPD",
+        b"<?xml",
+        b"<asx",
+        b"<smil",
+    ]
+    .into_iter()
+    .any(prefix)
         || bytes.starts_with(b"../")
         || bytes.starts_with(b"..\\")
         || bytes.starts_with(b"//")
@@ -227,13 +260,18 @@ fn is_external_reference(mut bytes: &[u8]) -> bool {
     {
         return true;
     }
-    let first_line = bytes.split(|&b| b == b'\n' || b == b'\r').next().unwrap_or_default();
+    let first_line = bytes
+        .split(|&b| b == b'\n' || b == b'\r')
+        .next()
+        .unwrap_or_default();
     // A bare ASCII protocol alias, including file:, http:, concat: and Windows drive paths.
     let scheme_end = first_line.iter().position(|&b| b == b':');
     scheme_end.is_some_and(|end| {
         end > 0
             && first_line[0].is_ascii_alphabetic()
-            && first_line[..end].iter().all(|&b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+            && first_line[..end]
+                .iter()
+                .all(|&b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
     })
 }
 
@@ -290,7 +328,11 @@ fn io_error(err: std::io::Error) -> Error {
     }
 }
 
-fn seek(source: &mut dyn ReadSeek, from: SeekFrom, cancel: &CancellationToken) -> Result<u64, Error> {
+fn seek(
+    source: &mut dyn ReadSeek,
+    from: SeekFrom,
+    cancel: &CancellationToken,
+) -> Result<u64, Error> {
     check_cancel(cancel)?;
     let result = source.seek(from);
     check_cancel(cancel)?;
