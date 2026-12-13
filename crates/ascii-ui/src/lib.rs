@@ -22,6 +22,7 @@ pub mod compare;
 pub mod controls;
 pub mod displays;
 pub mod editor;
+pub mod library;
 pub mod preview;
 pub mod repertoire;
 pub mod settings;

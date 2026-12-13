@@ -18,6 +18,7 @@ use ascii_core::MonitorId;
 
 use crate::capability::{CapabilityFact, CapabilityState, HostCapabilities};
 use crate::displays::RuleScope;
+use crate::library::RepairCommand;
 use crate::settings::{ControlState, SettingsGroup, control_state};
 
 mod model;
@@ -193,6 +194,15 @@ pub enum UiCommand {
     /// Ask the controller for its current saved assignment of `output` (after a conflict or a
     /// stale completion).
     ReloadSaved { output: MonitorId },
+    /// Source and font repair (UIX-005): picker, single-file inspection, local reference or
+    /// variant update, font override and export font decision.
+    Repair(RepairCommand),
+}
+
+impl From<RepairCommand> for UiCommand {
+    fn from(command: RepairCommand) -> Self {
+        Self::Repair(command)
+    }
 }
 
 /// Why an edit or apply was refused.
