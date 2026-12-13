@@ -66,7 +66,12 @@ fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
         // The Windows host presents converted frames through the shared render crate.
         "ascii-platform" => &["ascii-core", "ascii-convert", "ascii-render"],
         // Scene graphs validate package scenes and resolve registered settings (FX-001).
-        "ascii-scene" => &["ascii-core", "ascii-convert", "ascii-config", "ascii-package"],
+        "ascii-scene" => &[
+            "ascii-core",
+            "ascii-convert",
+            "ascii-config",
+            "ascii-package",
+        ],
         "ascii-render" => &["ascii-core", "ascii-convert"],
         "ascii-runtime" => &["ascii-core", "ascii-convert"],
         "ascii-ipc" => &["ascii-core", "ascii-runtime"],
@@ -238,7 +243,10 @@ fn core_sources_have_no_io_ui_codec_native_or_network_reach() {
         }
     }
     let lib = fs::read_to_string(workspace_root().join("crates/ascii-core/src/lib.rs")).unwrap();
-    assert!(lib.contains("#![forbid(unsafe_code)]"), "ascii-core forbids unsafe code");
+    assert!(
+        lib.contains("#![forbid(unsafe_code)]"),
+        "ascii-core forbids unsafe code"
+    );
 }
 
 /// Engine assets hold only small licensed fixtures; large artwork lives outside the engine tree.
@@ -265,12 +273,24 @@ fn engine_asset_tree_keeps_only_small_licensed_fixtures() {
                 continue;
             }
             let size = fs::metadata(&file).map(|meta| meta.len()).unwrap_or(0);
-            let is_media = file.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-                matches!(
-                    ext.to_ascii_lowercase().as_str(),
-                    "png" | "jpg" | "jpeg" | "gif" | "webp" | "mp4" | "webm" | "mkv" | "ttf" | "otf"
-                )
-            });
+            let is_media = file
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "png"
+                            | "jpg"
+                            | "jpeg"
+                            | "gif"
+                            | "webp"
+                            | "mp4"
+                            | "webm"
+                            | "mkv"
+                            | "ttf"
+                            | "otf"
+                    )
+                });
             if is_media {
                 assert!(
                     size <= MAX_FIXTURE_BYTES,
