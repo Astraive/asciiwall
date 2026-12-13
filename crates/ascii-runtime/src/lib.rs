@@ -49,6 +49,7 @@ pub mod clock;
 pub mod invalidation;
 pub mod local_data;
 pub mod metrics;
+pub mod occlusion;
 pub mod output_modes;
 pub mod outputs;
 pub mod pause;
