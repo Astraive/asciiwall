@@ -54,6 +54,44 @@ fn frame_hash(frame: &[char]) -> u64 {
     })
 }
 
+// Independent specification: compute each step's displacement from absolute rational time,
+// not the generator's carried remainder. The shared SCN-001 PRNG is an input contract.
+fn reference_frame(
+    columns: u32,
+    rows: u32,
+    config: MatrixRainConfig,
+    steps: u64,
+) -> Vec<char> {
+    let mut seed = ascii_scene::RandomStream::for_node(0x0153, "matrix").unwrap();
+    let mut cells = vec![' '; (columns * rows) as usize];
+    for column in 0..columns {
+        let mut random = ascii_scene::RandomStream::new(seed.next_u64());
+        let active = random.below(65_536).unwrap() < config.density_q16();
+        let mut head = -i64::from(random.below(rows + 1).unwrap()) * 65_536;
+        let mut glyph_offset = random.below(3).unwrap();
+        if !active {
+            continue;
+        }
+        for step in 1..=steps {
+            let distance = |n: u64| n * u64::from(config.speed_q16()) / 60;
+            head += (distance(step) - distance(step - 1)) as i64;
+            if head > i64::from(rows + u32::from(config.trail_cells())) * 65_536 {
+                head = -i64::from(random.below(rows + 1).unwrap()) * 65_536;
+                glyph_offset = random.below(3).unwrap();
+            }
+        }
+        let head_row = head.div_euclid(65_536);
+        for row in 0..rows {
+            let relative = head_row - i64::from(row);
+            if relative >= 0 && relative < i64::from(config.trail_cells()) {
+                cells[(row * columns + column) as usize] =
+                    [' ', 'A', 'B'][((glyph_offset + row) % 3) as usize];
+            }
+        }
+    }
+    cells
+}
+
 fn percentile(samples: &mut [u128], percentile: usize) -> u128 {
     samples.sort_unstable();
     samples[(samples.len() - 1) * percentile / 100]
@@ -154,7 +192,12 @@ fn fixed_seed_and_timeline_reproduce_matrix_cells_and_stay_in_grid() {
             0x5d, 0xb6, 0x48, 0xe0,
         ]
     );
-    assert_eq!(frame_hash(first.frame()), 0x5e53_6b47_a9c9_df32);
+    assert_eq!(
+        glyphs.glyphs().iter().map(|glyph| glyph.character()).collect::<Vec<_>>(),
+        [' ', 'A', 'B']
+    );
+    assert_eq!(first.frame(), reference_frame(32, 16, config, 600));
+    assert_eq!(frame_hash(first.frame()), 0xb332_3a37_2f4a_bb0f);
     eprintln!(
         "matrix-fixture seed=0x0153 steps=600 font_fingerprint={:02x?} cell_fnv1a={:016x}",
         glyphs.fingerprint(),
@@ -235,8 +278,8 @@ fn each_preset_replays_a_bounded_600_step_timeline_without_feed() {
     let snapshots = ascii_scene::ApprovedSnapshots::empty();
 
     let expected_hashes = [
-        0x5e53_6b47_a9c9_df32,
-        0xf683_a8d8_f681_3dd6,
+        0xb332_3a37_2f4a_bb0f,
+        0x49ce_4399_aa85_be89,
         0x6d18_0171_bde3_4b25,
     ];
     for (preset, expected_hash) in MATRIX_RAIN_PRESETS.iter().zip(expected_hashes) {
@@ -257,6 +300,9 @@ fn each_preset_replays_a_bounded_600_step_timeline_without_feed() {
             assert_eq!(first.frame().len(), dimensions.cell_count());
         }
 
+        let reference = reference_frame(32, 16, preset.config, 600);
+        assert_eq!(first.frame(), reference, "preset {}", preset.name);
+        assert_eq!(frame_hash(&reference), expected_hash, "reference {}", preset.name);
         assert_eq!(
             frame_hash(first.frame()),
             expected_hash,
@@ -299,7 +345,8 @@ fn export_replays_matrix_rain_with_pinned_identity_seed_settings_and_inputs() {
     let first = make_export();
     let second = make_export();
     assert_eq!(first.cells(), second.cells());
-    assert_eq!(frame_hash(first.cells()), 0x5e53_6b47_a9c9_df32);
+    assert_eq!(first.cells(), reference_frame(32, 16, MatrixRainConfig::ambient(), 600));
+    assert_eq!(frame_hash(first.cells()), 0xb332_3a37_2f4a_bb0f);
     assert_eq!(first.parameters(), parameters);
     assert_eq!(first.seed_le_bytes(), 0x0153_u32.to_le_bytes());
     assert_eq!(first.selected_start_timestamp_unix_ms(), 1_735_689_600_000);
@@ -505,7 +552,7 @@ fn runtime_and_offline_export_deliver_exact_color_and_glyphs_to_the_frame_consum
     assert_eq!(frame.size(), dimensions.grid_size());
     assert_eq!(frame.metadata(), metadata);
     assert_eq!(scene.simulation_step_count(), 600);
-    assert_eq!(frame_hash(scene.frame()), 0x5e53_6b47_a9c9_df32);
+    assert_eq!(frame_hash(scene.frame()), 0xb332_3a37_2f4a_bb0f);
 
     let mut painted = 0;
     for (cell, &character) in frame.cells().iter().zip(scene.frame()) {
@@ -640,32 +687,33 @@ fn matrix_export_rejects_pointer_tracks_without_a_reaction_operator() {
 }
 
 #[test]
+#[ignore = "opt-in 27-case performance measurement"]
 fn benchmark_nine_dimension_rate_cases_for_each_preset() {
     let glyphs = table();
     let snapshots = ascii_scene::ApprovedSnapshots::empty();
-    // Final cell hashes from the recorded release run, in ambient/dense/static order.
+    // Expected v2 hashes derived from the independent absolute-time reference.
     let cases = [
         (
             160,
             [
-                0x43e6_b177_0955_f2ff,
-                0x2cab_d531_3f7c_bb22,
+                0x2bf5_ac7d_271f_c735,
+                0x38f3_c28a_a199_9bd8,
                 0x8e2e_4391_81b3_7b25,
             ],
         ),
         (
             240,
             [
-                0x0641_1f2c_be0d_f0b3,
-                0xa8f8_b562_2666_4859,
+                0xd0d3_9500_8526_51ca,
+                0x0065_d61b_9eb1_3bdb,
                 0x09af_572b_2457_f63a,
             ],
         ),
         (
             320,
             [
-                0x0cde_22e8_e119_1740,
-                0xac81_d8f3_da5d_6de7,
+                0x062d_11a0_4e8e_7534,
+                0xcc0f_295e_9216_4ff9,
                 0x67ed_6832_8cbb_8e3a,
             ],
         ),
@@ -709,6 +757,9 @@ fn benchmark_nine_dimension_rate_cases_for_each_preset() {
                     3_600
                 };
                 assert_eq!(sim_steps, expected_steps, "{preset_name} at {columns}/{fps}");
+                let reference = reference_frame(columns, 48, preset.config, expected_steps);
+                assert_eq!(scene.frame(), reference, "{preset_name} at {columns}/{fps}");
+                assert_eq!(frame_hash(&reference), expected_hash);
                 assert_eq!(
                     frame_hash(scene.frame()),
                     expected_hash,
