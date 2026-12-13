@@ -700,6 +700,19 @@ mod native {
         Ok(())
     }
 
+    fn validate_query_counts(
+        allocated_paths: u32,
+        allocated_modes: u32,
+        path_count: u32,
+        mode_count: u32,
+    ) -> Result<(), WindowsDisplayError> {
+        // GetDisplayConfigBufferSizes can overestimate the required capacity.
+        if path_count > allocated_paths || mode_count > allocated_modes {
+            return Err(WindowsDisplayError::TopologyChanged);
+        }
+        Ok(())
+    }
+
     fn capture(windows: &[WindowsSurfaceWindow]) -> Result<Capture, WindowsDisplayError> {
         let thread_context = unsafe { GetThreadDpiAwarenessContext() };
         if thread_context.is_null()
@@ -781,9 +794,7 @@ mod native {
         if status != 0 {
             return Err(WindowsDisplayError::Inaccessible);
         }
-        if path_count != allocated_paths || mode_count != allocated_modes {
-            return Err(WindowsDisplayError::TopologyChanged);
-        }
+        validate_query_counts(allocated_paths, allocated_modes, path_count, mode_count)?;
         if (path_count as usize) < monitors.len {
             return Err(WindowsDisplayError::CountMismatch);
         }
@@ -916,6 +927,19 @@ mod native {
     #[cfg(test)]
     mod abi_tests {
         use super::*;
+        #[test]
+        fn query_accepts_overestimated_buffer_sizes() {
+            assert_eq!(validate_query_counts(4, 8, 2, 4), Ok(()));
+            assert_eq!(validate_query_counts(2, 4, 2, 4), Ok(()));
+            assert_eq!(
+                validate_query_counts(2, 4, 3, 4),
+                Err(WindowsDisplayError::TopologyChanged)
+            );
+            assert_eq!(
+                validate_query_counts(2, 4, 2, 5),
+                Err(WindowsDisplayError::TopologyChanged)
+            );
+        }
 
         #[test]
         fn repr_c_layouts_match_windows_sdk_abi() {
