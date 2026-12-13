@@ -2,6 +2,7 @@ use ascii_core::{
     AsciiFrame, Budget, BudgetKind, CancellationToken, Error, FrameMetadata, MalformedReason,
 };
 
+use crate::clock_typography::ClockTypographyGenerator;
 use crate::cube_wireframe::CubeWireframeGenerator;
 use crate::descriptor::ResourceEstimate;
 use crate::event_horizon::EventHorizonGenerator;
@@ -191,6 +192,24 @@ impl ExportedFrame<'_, NoiseFieldGenerator<'_>> {
 
 impl ExportedFrame<'_, FireGenerator<'_>> {
     /// Snapshots the exact exported fire step without replaying or advancing it.
+    ///
+    /// Metadata must identify both the selected export font and the generator's glyph table.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, ClockTypographyGenerator<'_>> {
+    /// Snapshots the exact exported text or clock without replaying or advancing it.
     ///
     /// Metadata must identify both the selected export font and the generator's glyph table.
     pub fn render_ascii_frame(
