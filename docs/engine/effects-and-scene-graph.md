@@ -101,6 +101,18 @@ Do not claim equivalent results when the same visual label operates in different
 - Reduced motion does not affect this operator (stateless, time-independent); seed and palette are untouched.
 - Evidence: fixtures on 4x4 and 240x68 over 600 repeated applications compare exact pinned FNV-1a hashes (CPU, deterministic IEEE basic operations plus `sqrt`). No GPU parity, p95 timing or performance claims are made.
 
+### pixel-noise contract (FX-011)
+
+`pixel-noise` is an engine effect at the character-effect stage, not a draft-v1 graph node (`PIXEL_NOISE_DESCRIPTOR.is_graph_node == false`). It is implemented in `crates/ascii-scene/src/effects/pixel_noise.rs` and is a pure function of `(input frame, config, timeline time, reduced-motion flag, Budget)`, so wallpaper, preview and deterministic bake produce identical cells. It runs in the cell-color domain; no GPU pass is added and no GPU tolerance claim is made.
+
+- Config (registry keys `effects.pixel_noise.*` are consumed, not owned): `enabled` (default false), `strength` finite `0..=0.5` (default 0, stored as milli-units) and an independent `u32` seed. Malformed, nonfinite or out-of-range values are rejected before any allocation.
+- Noise: the timeline is cut into 30 steps per second (frame-rate independent). Per cell, one grain value in `-amp..=amp` (`amp = round(strength * 255)`, at most 128) comes from a stateless SplitMix64 mix of the derived noise seed, the step and the cell index. It is added to the fg RGB of non-blank cells and the bg RGB of cells with non-zero bg alpha, clamped to `0..=255`; glyphs and alpha are unchanged. Only the noise seed is used, so no scene random stream is advanced and nothing is queued or retained between frames.
+- Identity: disabled or zero strength returns the input unchanged, with no budget check, history or offscreen target. Otherwise the only logical allocation is the output frame (12 bytes per cell) checked against `Budget::max_frame_bytes` before allocation.
+- Reduced motion pins the step to 0 (a static grain); the saved seed and palette are never altered.
+- Screenshot policy: `screenshot_noise(config, requested, time_ms)` disables noise unless explicitly requested and returns a `NoiseRecord { seed, time_ms, strength_milli }` for the capture record when noise is applied. No wall-clock or random-device entropy is used.
+- Presets (`PIXEL_NOISE_PRESETS`): `off` (reset, used for deterministic screenshots), `subtle-grain` (0.05), `maximum` (0.5). Tooltips ship in the descriptors.
+- Evidence: fixtures on 4x4 and 240x68 (plus 1x1 and 7x3) grids with 600-step hash reproducibility, bound/clamp checks and budget rejection; no p95 timing claims are made.
+
 ## Ordering and state
 
 Graph order is explicit, stable, and included in cache keys. A temporal effect owns history tagged by source generation, grid size, font table, and timeline epoch. Any incompatible change resets or migrates that history deliberately. Trail buffers must decay while active and be cleared on privacy/session boundaries.
