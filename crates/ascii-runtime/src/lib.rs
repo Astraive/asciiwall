@@ -38,11 +38,13 @@
 mod assignment;
 mod buffer_pool;
 pub mod cache;
+pub mod capabilities;
 pub mod clock;
 pub mod metrics;
 pub mod pause;
 mod queues;
 mod raster_consumer;
+pub mod scheduler;
 pub mod storage;
 
 pub use assignment::{
