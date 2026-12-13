@@ -12,6 +12,7 @@ mod semantic;
 mod settings;
 mod staging;
 mod unique_json;
+mod validate_resources;
 mod validation;
 
 pub use archive::{
@@ -57,6 +58,12 @@ pub use semantic::{
 pub use settings::{RegistryComparisonError, RegistryDrift, compare_portable_settings};
 pub use staging::{
     Confinement, StagingDir, StagingError, cleanup_abandoned_staging, platform_confinement,
+};
+pub use validate_resources::{
+    ApprovedFiles, ClipReport, FontReport, InProcessDecoder, IsolationState, MediaOrigin,
+    RasterReport, Rejection, ResourceError, ResourceErrorCode, ResourceEvidence, ResourceLimits,
+    ResourceOptions, ResourceRecord, ResourceRole, ResourceWorker, ValidatedResources, VideoReport,
+    WorkerFailure, WorkerReply, WorkerRequest, validate_resources, validate_staged_resources,
 };
 pub use validation::{
     Error, ErrorKind, MAX_JSON_DEPTH, MAX_MANIFEST_BYTES, MAX_SCENE_BYTES, validate_manifest,
