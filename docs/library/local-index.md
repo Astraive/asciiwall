@@ -117,3 +117,40 @@ Ownership semantics for UI and CLI. Implemented in `crates/ascii-library/src/var
   use `set_tags`.
 - The activation owner's slot model is not implemented here; `Assignment` slots are
   opaque names. SQLite is not used; revisit only if measured scale warrants it.
+
+## Index rebuild and recovery (LIBAPP-003)
+
+Implemented in `crates/ascii-library/src/rebuild.rs`. `Library::rebuild()` (and the automatic
+rebuild on open when the index is missing or corrupt) is the deterministic recovery procedure:
+
+1. Take `.index/index.lock`. Package trees are never written, renamed or deleted.
+2. List only `<library>/packages/` without following links. Names that are not a 64-hex digest
+   and links or junctions (including digest-named ones) are ignored without being read and
+   counted as `ignored_unrelated`. `<library>/.staging` entries are only counted
+   (`ignored_staging`); incomplete staging is never indexed, completed or removed.
+3. Verify each tree against its receipt with `ascii_package::verify_installed`; the directory
+   name is not trusted. Damaged trees, bad receipts and index capacity overflow are skipped
+   (`damaged`); a second tree with the same ID and version is `conflicting`.
+4. If the set of committed trees changed while scanning (a concurrent install), the scan is
+   repeated (bounded) so the new package is not lost; anything committed later is picked up by
+   the next rebuild or open.
+5. Build the replacement index fully in memory and swap it in with the existing atomic
+   temp-file, `sync_all`, rename. A cancel, disk-full or injected fault keeps the previous
+   index byte-identical.
+
+Overrides, variants, provenance and exact assignment pins live in the separate
+`.index/overlay.json` overlay, which a rebuild never reads, rewrites or resets. Tags,
+ownership and last-use data are search metadata: kept for unchanged identities while the
+process holds them, otherwise reset to defaults after a cold rebuild. Packages that were
+indexed before but whose tree is gone are reported `missing`; nothing is downloaded to replace
+them.
+
+`RebuildReport` carries counters plus `items`: one `RebuildItem { status, path, code }` per
+location (at most 1,000 lines; counters stay exact). `status` is `Recovered`, `Skipped`,
+`Conflicted` or `Missing`; `path` is `packages/<sha256>` or `<id>@<version>`, `code` is a
+stable error code. No absolute paths, package text or HTML appear in the report.
+
+Schema migration: the index schema is `INDEX_SCHEMA_VERSION = 1`. A newer schema is refused
+and left untouched (never rebuilt over). A future schema bump adds a migration step before
+the rebuild fallback; since the index is derivable from the trees, an older index may always
+be discarded and rebuilt.

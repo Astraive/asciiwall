@@ -15,8 +15,8 @@ use std::{
 
 use ascii_library::{
     Dependency, ErrorCode, INDEX_DIR, INDEX_FILE, IndexFault, IndexHook, IndexPhase,
-    InstallOptions, Library, LibraryQuery, Ownership, RemoveOptions, RemoveOutcome, RepairAction,
-    SortKey, Validity,
+    InstallOptions, Library, LibraryQuery, Ownership, RebuildStatus, RemoveOptions, RemoveOutcome,
+    RepairAction, SortKey, Validity,
 };
 use ascii_package::{
     CompatibilitySummary, ImportReceipt, ImportTrust, LibraryRoot, PackageMetadata, RECEIPT_FILE,
@@ -1111,4 +1111,206 @@ fn lifecycle_corrupt_overlay_is_refused_not_discarded() {
     );
     assert_eq!(fs::read(&path).unwrap(), b"{ not json");
     assert!(library.get("org.demo.wall", "1.0.0").is_some());
+}
+
+// ---- LIBAPP-003: rebuild corrupt local indexes without losing packages or overrides ----
+
+fn identities(library: &Library) -> Vec<(String, String, String)> {
+    library
+        .entries()
+        .iter()
+        .map(|e| (e.id.clone(), e.version.clone(), e.archive_sha256.clone()))
+        .collect()
+}
+
+fn overlay_hash(root: &Path) -> String {
+    sha(&fs::read(root.join(INDEX_DIR).join(ascii_library::OVERLAY_FILE)).unwrap())
+}
+
+#[test]
+fn rebuild_recovers_identities_and_keeps_overrides_after_index_loss() {
+    let root = scratch("rebuild-loss");
+    let mut library = open(&root);
+    install(&mut library, &root, "org.demo.wall", "1.0.0", "a");
+    install(&mut library, &root, "org.demo.wall", "2.0.0", "b");
+    install(&mut library, &root, "org.demo.other", "1.0.0", "c");
+    library
+        .create_variant(
+            "org.demo.wall",
+            "1.0.0",
+            "my-wall",
+            "My wall",
+            overlay_of(&[("speed", "2")]),
+        )
+        .unwrap();
+    let pin = library
+        .assign("desktop:main", "org.demo.wall", "1.0.0", None)
+        .unwrap();
+    let before = identities(&library);
+    let overlay_before = overlay_hash(&root);
+    let trees = inventory(&root.join("packages"));
+    drop(library);
+
+    for damage in [None, Some(&b"{ not json"[..]), Some(&b""[..])] {
+        match damage {
+            None => fs::remove_file(index_file(&root)).unwrap(),
+            Some(bytes) => fs::write(index_file(&root), bytes).unwrap(),
+        }
+        let mut library = open(&root);
+        assert!(library.rebuilt_on_open());
+        assert_eq!(identities(&library), before);
+        assert_eq!(overlay_hash(&root), overlay_before);
+        assert_eq!(library.assignments().unwrap(), vec![pin.clone()]);
+        assert!(library.variant("my-wall").unwrap().is_some());
+        assert_eq!(inventory(&root.join("packages")), trees);
+        let report = library.rebuild().unwrap();
+        assert_eq!((report.indexed, report.damaged, report.missing), (3, 0, 0));
+        assert!(
+            report
+                .items
+                .iter()
+                .all(|i| i.status == RebuildStatus::Recovered)
+        );
+    }
+}
+
+#[test]
+fn rebuild_excludes_staging_links_and_corrupt_packages_with_report() {
+    let root = scratch("rebuild-exclude");
+    let outside = scratch("rebuild-outside");
+    fs::write(outside.join("precious.txt"), b"not ours").unwrap();
+    let mut library = open(&root);
+    install(&mut library, &root, "org.demo.good", "1.0.0", "a");
+    let bad = install(&mut library, &root, "org.demo.bad", "1.0.0", "b");
+    let gone = install(&mut library, &root, "org.demo.gone", "1.0.0", "c");
+    fs::write(root.join(&bad.location).join("manifest.json"), b"edited").unwrap();
+    fs::remove_dir_all(root.join(&gone.location)).unwrap();
+    fs::create_dir_all(root.join(".staging").join("half-imported")).unwrap();
+    fs::write(root.join("packages").join("notes.txt"), b"stray").unwrap();
+    // A link named like a package digest that points outside the managed root.
+    let link = root.join("packages").join("e".repeat(64));
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(&outside, &link);
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&outside, &link);
+    let linked = made.is_ok();
+
+    let report = library.rebuild().unwrap();
+    assert_eq!(report.indexed, 1);
+    assert_eq!(
+        (report.damaged, report.missing, report.ignored_staging),
+        (1, 1, 1)
+    );
+    assert_eq!(report.ignored_unrelated, 1 + usize::from(linked));
+    assert!(library.get("org.demo.good", "1.0.0").is_some());
+    assert!(library.get("org.demo.bad", "1.0.0").is_none());
+    let line = |status: RebuildStatus| {
+        report
+            .items
+            .iter()
+            .filter(|i| i.status == status)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(line(RebuildStatus::Recovered).len(), 1);
+    assert_eq!(line(RebuildStatus::Skipped)[0].path, bad.location);
+    assert_eq!(
+        line(RebuildStatus::Skipped)[0].code,
+        "import.installed_corrupt"
+    );
+    assert_eq!(line(RebuildStatus::Missing)[0].path, "org.demo.gone@1.0.0");
+    for item in &report.items {
+        assert!(
+            !item.path.contains(':') || item.path.contains('@'),
+            "no absolute paths"
+        );
+        assert!(!item.path.contains(root.to_str().unwrap()));
+    }
+    // Nothing outside the managed trees was read or removed; nothing was repaired.
+    assert_eq!(fs::read(outside.join("precious.txt")).unwrap(), b"not ours");
+    assert_eq!(
+        fs::read(root.join(&bad.location).join("manifest.json")).unwrap(),
+        b"edited"
+    );
+    assert!(root.join(".staging").join("half-imported").is_dir());
+}
+
+#[test]
+fn rebuild_recovery_failed_rebuild_keeps_prior_index_and_all_content() {
+    for phase in [IndexPhase::Serialized, IndexPhase::TempWritten] {
+        let root = scratch("rebuild-recovery");
+        let fail = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&fail);
+        let hook: IndexHook = Arc::new(move |p| {
+            if p == phase && flag.load(Ordering::SeqCst) {
+                IndexFault::Fail
+            } else {
+                IndexFault::Continue
+            }
+        });
+        let mut library = Library::open_with(
+            LibraryRoot::open(&root).unwrap(),
+            Some(hook),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        install(&mut library, &root, "org.demo.a", "1.0.0", "a");
+        library
+            .assign("desktop:main", "org.demo.a", "1.0.0", None)
+            .unwrap();
+        // A newly committed tree (crash before indexing) that a rebuild would add.
+        let late = receipt("org.demo.late", "1.0.0", "b", "scene", "supported");
+        commit(&root, &late);
+        let prior = fs::read(index_file(&root)).unwrap();
+        let overlay = overlay_hash(&root);
+        let trees = inventory(&root.join("packages"));
+
+        fail.store(true, Ordering::SeqCst);
+        assert_eq!(library.rebuild().unwrap_err().code, ErrorCode::IndexIo);
+        assert_eq!(fs::read(index_file(&root)).unwrap(), prior);
+        assert_eq!(library.len(), 1);
+        assert_eq!(
+            fs::read_dir(root.join(INDEX_DIR)).unwrap().count(),
+            2,
+            "index + overlay only"
+        );
+        assert_eq!(overlay_hash(&root), overlay);
+        assert_eq!(inventory(&root.join("packages")), trees);
+
+        // Retry (disk freed / not cancelled) reconciles the newly committed package.
+        fail.store(false, Ordering::SeqCst);
+        let report = library.rebuild().unwrap();
+        assert_eq!(report.indexed, 2);
+        assert_eq!(open(&root).len(), 2);
+        assert_eq!(library.assignments().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn rebuild_recovery_concurrent_installs_are_never_lost() {
+    let root = scratch("rebuild-concurrent");
+    let mut library = open(&root);
+    install(&mut library, &root, "org.demo.base", "1.0.0", "a");
+    let writer_root = root.clone();
+    let writer = thread::spawn(move || {
+        let mut other = open(&writer_root);
+        for n in 0..6 {
+            let r = receipt(
+                &format!("org.demo.n{n}"),
+                "1.0.0",
+                "b",
+                "scene",
+                "supported",
+            );
+            commit(&writer_root, &r);
+            other.install_receipt(r).unwrap();
+        }
+    });
+    for _ in 0..6 {
+        library.rebuild().unwrap();
+    }
+    writer.join().unwrap();
+    // After the race one more rebuild and a cold open agree and hold every committed package.
+    let report = library.rebuild().unwrap();
+    assert_eq!((report.indexed, report.damaged), (7, 0));
+    assert_eq!(open(&root).len(), 7);
 }
