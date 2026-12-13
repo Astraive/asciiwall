@@ -63,14 +63,15 @@ pub use effects::trails::{
     TRAIL_STEPS_PER_SECOND, TrailConfig, TrailState, TrailTag, millis_for_step, step_at,
 };
 pub use effects::{
-    GLITCH_BYTES_PER_CELL, GLITCH_DESCRIPTOR, GLITCH_GLYPHS, GLITCH_PRESETS,
-    GLYPH_COLOR_BYTES_PER_CELL, GLYPH_COLOR_DESCRIPTOR, GLYPH_COLOR_PRESETS, GlitchBurst,
+    COMPOSITE_PRESETS, COMPOSITE_RESET, CompositePresetDescriptor, GLITCH_BYTES_PER_CELL,
+    GLITCH_DESCRIPTOR, GLITCH_GLYPHS, GLITCH_PRESETS, GLYPH_COLOR_BYTES_PER_CELL,
+    GLYPH_COLOR_DESCRIPTOR, GLYPH_COLOR_PRESETS, GLYPH_COVERAGE_THRESHOLD, GlitchBurst,
     GlitchConfig, GlitchDescriptor, GlitchPresetDescriptor, GlyphColorConfig, GlyphColorDescriptor,
     GlyphColorPresetDescriptor, INTERVAL_MAX_MS, INTERVAL_MIN_MS, MAX_AFFECTED_CELLS, MAX_BURST_MS,
-    MAX_DISPLACEMENT_CELLS, SCANLINES_DESCRIPTOR, SCANLINES_MAX_DPI_SCALE_PERCENT,
+    MAX_DISPLACEMENT_CELLS, OPACITY_ONE_Q8, SCANLINES_DESCRIPTOR, SCANLINES_MAX_DPI_SCALE_PERCENT,
     SCANLINES_MAX_STRENGTH, SCANLINES_PRESETS, ScanlinesConfig, ScanlinesDescriptor,
     ScanlinesPresetDescriptor, active_burst, apply_glitch, apply_glyph_color, apply_scanlines,
-    burst_for_slot, burst_len_ms,
+    burst_for_slot, burst_len_ms, composite_cell, composite_frames, opacity_to_q8,
 };
 pub use event_horizon::{
     EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,

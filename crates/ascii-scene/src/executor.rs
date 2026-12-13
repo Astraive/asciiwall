@@ -7,9 +7,9 @@
 use ascii_core::{Budget, CancellationToken, Error, GridSize, MalformedReason};
 
 use crate::effects::trails::{TrailConfig, TrailHistory, blend};
-use crate::effects::{GlyphColorConfig, apply_glyph_color};
+use crate::effects::{GlyphColorConfig, apply_glyph_color, composite_frames};
 use crate::graph::{CacheContext, SceneProgram};
-use crate::nodes::{CharCell, CharFrame, NodeOp, composite};
+use crate::nodes::{CharCell, CharFrame, NodeOp};
 
 /// Request handed to the host-approved source provider.
 ///
@@ -183,7 +183,7 @@ impl SceneExecutor {
                     result
                 }
                 NodeOp::Composite { mode, opacity_q8 } => {
-                    composite(input(0)?, input(1)?, *mode, *opacity_q8)?
+                    composite_frames(input(0)?, input(1)?, *mode, *opacity_q8)?
                 }
             };
             frames[position] = Some(output);
