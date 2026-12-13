@@ -9,6 +9,10 @@ mod font_geometry;
 mod shutdown;
 
 #[cfg(windows)]
+#[path = "../desktop_args.rs"]
+mod desktop_args;
+
+#[cfg(windows)]
 mod desktop {
     use std::{
         error::Error,
@@ -30,9 +34,10 @@ mod desktop {
         CapabilityFeature, CapabilityReason, CapabilityScope, Confidence, FeedEvent, HostAdapter,
         HostEvent, HostEventBatch, HostHealth, HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS,
         ObservationReason, PointerInputSource, PointerInteraction, PointerLocation, ProbeStatus,
-        SurfaceLease, SurfaceLeaseError, WindowsDisplayError, WindowsHost, WindowsHostConfig,
-        WindowsHostError, WindowsObserver, WindowsObserverConsent, WindowsOutputBounds,
-        WindowsOutputDescriptor, build_windows_topology,
+        StaticWallpaperConsent, SurfaceLease, SurfaceLeaseError, WindowsDisplayError, WindowsHost,
+        WindowsHostConfig, WindowsHostError, WindowsObserver, WindowsObserverConsent,
+        WindowsOutputBounds, WindowsOutputDescriptor, build_windows_topology,
+        capture_static_wallpaper, restore_static_wallpaper,
     };
     use ascii_render::{PresentOutcome, RecoverableReason, SkippedReason};
     use ascii_runtime::cancel::{CancelLevel, CancelScope};
@@ -96,17 +101,14 @@ mod desktop {
     const MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS: u8 = 5;
 
     pub fn run() -> Result<(), Box<dyn Error>> {
-        let font_path = match std::env::args_os().nth(1) {
-            Some(path) if std::env::args_os().nth(2).is_none() => PathBuf::from(path),
-            None => default_font_path(),
-            Some(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "usage: asciiwall-desktop [licensed-font-file.ttf]",
-                )
-                .into());
-            }
-        };
+        let args = super::desktop_args::parse_desktop_args(std::env::args_os().skip(1))
+            .map_err(|usage| io::Error::new(io::ErrorKind::InvalidInput, usage))?;
+        let font_path = args.font.unwrap_or_else(default_font_path);
+        // WND-002: capture the user's static wallpaper before any surface attaches, and only
+        // when the user opted in to restoration. Without consent the setting is never read.
+        let captured_wallpaper = (args.restore == StaticWallpaperConsent::Granted)
+            .then(capture_static_wallpaper)
+            .flatten();
         let font_bytes = read_bounded_font(&font_path)?;
         let frame_budget = Budget::new(
             MAX_ASCII_FRAME_BYTES,
@@ -189,6 +191,11 @@ mod desktop {
                 pointer: &mut pointer,
             },
         );
+        // Repaint stale desktop pixels only after every owned surface detached cleanly, only
+        // with consent, and never over a selection the user changed while AsciiWall ran.
+        if shutdown_result.is_ok() {
+            let _ = restore_static_wallpaper(args.restore, captured_wallpaper.as_ref());
+        }
         run_result?;
         shutdown_result?;
         Ok(())
