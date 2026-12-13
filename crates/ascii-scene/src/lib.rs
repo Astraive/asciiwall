@@ -11,6 +11,7 @@ mod determinism;
 mod event_horizon;
 mod executor;
 mod export;
+mod fire;
 mod generator;
 mod graph;
 mod matrix_rain;
@@ -50,6 +51,11 @@ pub use executor::{
 pub use export::{
     ExportContext, ExportSignalTrack, ExportedFrame, MAX_RECORDED_EVENTS, RecordedEvent,
     RecordedEventKind,
+};
+pub use fire::{
+    FIRE_ALGORITHM, FIRE_COOLING_STEP_MAX, FIRE_DESCRIPTOR, FIRE_FUEL_ZERO_DECAY,
+    FIRE_FUEL_ZERO_QUIET_STEPS, FIRE_HEAT_MAX, FIRE_NODE_ID, FIRE_PRESETS, FIRE_STILL_SETTLE_STEPS,
+    FIRE_VISIBLE_HEAT, FireConfig, FireGenerator, FirePresetDescriptor,
 };
 pub use generator::{ParticleFieldGenerator, STARFIELD_NODE_ID, SceneGenerator, SceneRuntime};
 pub use graph::{

@@ -6,6 +6,7 @@ use crate::cube_wireframe::CubeWireframeGenerator;
 use crate::descriptor::{GENERATOR_DESCRIPTOR, GeneratorDescriptor, ResourceEstimate};
 use crate::determinism::{MAX_NODE_ID_BYTES, RandomStream};
 use crate::event_horizon::EventHorizonGenerator;
+use crate::fire::FireGenerator;
 use crate::matrix_rain::MatrixRainGenerator;
 use crate::noise_field::NoiseFieldGenerator;
 use crate::params::{
@@ -475,6 +476,33 @@ impl SceneRuntime<NoiseFieldGenerator<'_>> {
     ) -> Result<AsciiFrame, Error> {
         self.generator
             .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<FireGenerator<'_>> {
+    /// Snapshots the current heat field: heat-ramped sRGBA foreground on a transparent
+    /// background. Metadata must identify the immutable glyph table; the simulation is not
+    /// advanced and the caller's budget bounds the owned frame.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+
+    /// Current heat field, every value within `0..=FIRE_HEAT_MAX`.
+    #[must_use]
+    pub fn heat(&self) -> &[u16] {
+        self.generator.heat()
+    }
+
+    /// Actual logical bytes held by the heat and random-stream buffers.
+    #[must_use]
+    pub fn state_bytes(&self) -> u64 {
+        self.generator.state_bytes()
     }
 }
 
