@@ -10,6 +10,7 @@ mod palette;
 
 mod sampling;
 mod structural;
+mod temporal;
 
 pub use color::{
     Alpha, ColorNormalizationError, ColorNormalizationWarning, EncodedOutputColor, EncodedSrgb,
@@ -24,7 +25,7 @@ pub use color_fit::{
 };
 pub use density::{
     ConversionSettings, DensityConversion, DensityConversionError, GridSizing, convert_density,
-    convert_density_detailed, preflight_sampling,
+    convert_density_detailed, convert_structural, match_coverage, preflight_sampling,
 };
 pub use font::{
     GlyphConfig, GlyphPreview, GlyphPreviewStatus, GlyphRecord, GlyphRepertoire,
@@ -45,6 +46,12 @@ pub use sampling::{
     SamplingFilter, SamplingIdentity, SamplingOptions, SamplingPreflight, SamplingRect,
 };
 pub use structural::{
-    MAX_STRUCTURAL_CANDIDATES, ShortlistOptions, StructuralCandidate, StructuralDescriptor,
-    StructuralIdentity, StructuralScratch, StructuralShortlist, StructuralWeights,
+    MAX_STRUCTURAL_CANDIDATES, ReconstructionWeights, ShortlistOptions, StructuralCandidate,
+    StructuralDescriptor, StructuralIdentity, StructuralScratch, StructuralShortlist,
+    StructuralWeights,
+};
+pub use temporal::{
+    MAX_TEMPORAL_CELLS, MAX_TEMPORAL_HISTORY_GAP_NS, MAX_TEMPORAL_WORK_UNITS,
+    TEMPORAL_HYSTERESIS_RAMP_NS, TemporalCandidate, TemporalFrameContext, TemporalOptions,
+    TemporalReset, TemporalScratch,
 };

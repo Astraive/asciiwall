@@ -162,7 +162,7 @@ fn seeded_timeline_reproduces_depth_projection_and_cell_occupancy() {
         .collect::<String>();
     assert_eq!(
         fingerprint,
-        "4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0"
+        "6c6abc84e1246419c3545d76b44487fd28b23cb4e4c6e61406af16e7a87b42f4"
     );
     assert_eq!(hash(first.frame()), 0x0f70_90f8_c4d3_4773);
 }

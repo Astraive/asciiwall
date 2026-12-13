@@ -26,6 +26,10 @@ The recommended primary target is Windows first, with other hosts gated independ
 | Accessibility readiness | Real keyboard/screen-reader tests | H04 |
 | Sustainable gallery review ownership | Maintainer/review process and rights records | P07 |
 
+### Current resolution status (QA-008)
+
+Every question above is still **open**: no named-environment receipt exists yet. The tracked decision register in `docs/delivery/risks-and-spikes.md` maps each risk and unresolved detail to implementation tickets (for example WND-001, REL-010, SEC-002/003/004, LNX-005, SEC-008, LEG-001) that supersede the original D/E/H/P work-unit labels as owners. A question is closed only by a receipt naming the environment and observed result.
+
 ## Limits of this research
 
 API documentation can describe a capability without proving the chosen combination works inside a wallpaper host. Project issues show concrete failures but not statistical prevalence. Latest-version documentation can change after this research snapshot. Native packaging and permission behavior need testing on actual release targets.
