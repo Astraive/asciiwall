@@ -245,7 +245,12 @@ fn seeded_presets_repeat_and_parameters_stay_exact_v1() {
             preset.name
         );
         let reference = reference_preset_cells(preset.config, terrain);
-        assert_eq!(hash(&reference), expected_cells, "reference {}", preset.name);
+        assert_eq!(
+            hash(&reference),
+            expected_cells,
+            "reference {}",
+            preset.name
+        );
         assert_eq!(
             cells, reference,
             "noise preset={} differs from reference",
@@ -289,9 +294,14 @@ fn seeded_presets_repeat_and_parameters_stay_exact_v1() {
 fn export_identifies_noise_implementation_separately_from_schema_and_settings() {
     let table = fixture();
     let parameters = SceneParameters::new(1, 1.0, 0, 60, true).unwrap();
-    let context =
-        ExportContext::new(parameters, 0, [7; 32], [8; 32], ExportSignalTrack::IdleFallback)
-            .unwrap();
+    let context = ExportContext::new(
+        parameters,
+        0,
+        [7; 32],
+        [8; 32],
+        ExportSignalTrack::IdleFallback,
+    )
+    .unwrap();
     let dimensions = SceneDimensions::new(32, 16).unwrap();
     let budget = SceneResourceBudget::default();
     let noise = context
@@ -303,7 +313,10 @@ fn export_identifies_noise_implementation_separately_from_schema_and_settings() 
         )
         .unwrap();
     let descriptor = noise.generator_descriptor();
-    assert_eq!((descriptor.id, descriptor.version), ("builtin.noise-field", 3));
+    assert_eq!(
+        (descriptor.id, descriptor.version),
+        ("builtin.noise-field", 3)
+    );
     assert_eq!(descriptor.parameter_schema_version, 1);
     assert_eq!(noise.settings_fingerprint(), [7; 32]);
     assert_eq!(hash(noise.cells()), 0x477a_e982_19d0_5b11);
@@ -311,7 +324,10 @@ fn export_identifies_noise_implementation_separately_from_schema_and_settings() 
 
     let particle = context.execute_frame(dimensions, 0, &budget).unwrap();
     assert_ne!(particle.generator_descriptor().id, descriptor.id);
-    assert_eq!(particle.settings_fingerprint(), noise.settings_fingerprint());
+    assert_eq!(
+        particle.settings_fingerprint(),
+        noise.settings_fingerprint()
+    );
 }
 #[test]
 fn colored_snapshots_match_exact_export_for_static_and_animated_noise() {
@@ -334,8 +350,11 @@ fn colored_snapshots_match_exact_export_for_static_and_animated_noise() {
             .unwrap();
             let initial = live.frame().to_vec();
             for _ in 0..600 {
-                live.advance(Duration::from_nanos(16_666_667), &ApprovedSnapshots::empty())
-                    .unwrap();
+                live.advance(
+                    Duration::from_nanos(16_666_667),
+                    &ApprovedSnapshots::empty(),
+                )
+                .unwrap();
             }
             if speed == 0.0 {
                 assert_eq!(live.frame(), initial);
@@ -345,8 +364,14 @@ fn colored_snapshots_match_exact_export_for_static_and_animated_noise() {
 
             let metadata = FrameMetadata::new(table_id, 600, 42, 10_000_000, 16_667);
             let frame = live.render_ascii_frame(metadata, &budget, &token).unwrap();
-            validate_frame(&frame, table_id, glyphs.glyphs().len() as u32, &budget, &token)
-                .unwrap();
+            validate_frame(
+                &frame,
+                table_id,
+                glyphs.glyphs().len() as u32,
+                &budget,
+                &token,
+            )
+            .unwrap();
             assert_eq!(frame.size(), dimensions.grid_size());
             assert_eq!(frame.metadata(), metadata);
             assert_eq!(frame.cells().len(), live.frame().len());
@@ -378,7 +403,9 @@ fn colored_snapshots_match_exact_export_for_static_and_animated_noise() {
             .unwrap();
             assert_eq!(exported.cells(), live.frame());
             assert_eq!(
-                exported.render_ascii_frame(metadata, &budget, &token).unwrap(),
+                exported
+                    .render_ascii_frame(metadata, &budget, &token)
+                    .unwrap(),
                 frame
             );
         }
@@ -409,26 +436,52 @@ fn colored_snapshots_enforce_font_identity_budgets_and_cancellation() {
     let budget = Budget::new(bytes, 0, work);
     let token = CancellationToken::new();
     let exported = ExportContext::new(
-        parameters, 0, [0; 32], *glyphs.fingerprint(), ExportSignalTrack::IdleFallback,
+        parameters,
+        0,
+        [0; 32],
+        *glyphs.fingerprint(),
+        ExportSignalTrack::IdleFallback,
     )
     .unwrap()
     .execute_frame_with(
-        dimensions, 0, &SceneResourceBudget::default(), NoiseFieldGenerator::new(&glyphs, config),
+        dimensions,
+        0,
+        &SceneResourceBudget::default(),
+        NoiseFieldGenerator::new(&glyphs, config),
     )
     .unwrap();
     let wrong_export = ExportContext::new(
-        parameters, 0, [0; 32], *other_id.as_bytes(), ExportSignalTrack::IdleFallback,
+        parameters,
+        0,
+        [0; 32],
+        *other_id.as_bytes(),
+        ExportSignalTrack::IdleFallback,
     )
     .unwrap()
     .execute_frame_with(
-        dimensions, 0, &SceneResourceBudget::default(), NoiseFieldGenerator::new(&glyphs, config),
+        dimensions,
+        0,
+        &SceneResourceBudget::default(),
+        NoiseFieldGenerator::new(&glyphs, config),
     )
     .unwrap();
 
-    assert_eq!(live.render_ascii_frame(wrong_metadata, &budget, &token), Err(mismatch));
-    assert_eq!(exported.render_ascii_frame(wrong_metadata, &budget, &token), Err(mismatch));
-    assert_eq!(wrong_export.render_ascii_frame(metadata, &budget, &token), Err(mismatch));
-    assert_eq!(wrong_export.render_ascii_frame(wrong_metadata, &budget, &token), Err(mismatch));
+    assert_eq!(
+        live.render_ascii_frame(wrong_metadata, &budget, &token),
+        Err(mismatch)
+    );
+    assert_eq!(
+        exported.render_ascii_frame(wrong_metadata, &budget, &token),
+        Err(mismatch)
+    );
+    assert_eq!(
+        wrong_export.render_ascii_frame(metadata, &budget, &token),
+        Err(mismatch)
+    );
+    assert_eq!(
+        wrong_export.render_ascii_frame(wrong_metadata, &budget, &token),
+        Err(mismatch)
+    );
     for result in [
         live.render_ascii_frame(metadata, &Budget::new(bytes - 1, 0, 1_000_000), &token),
         exported.render_ascii_frame(metadata, &Budget::new(bytes - 1, 0, 1_000_000), &token),
@@ -442,10 +495,18 @@ fn colored_snapshots_enforce_font_identity_budgets_and_cancellation() {
         assert_eq!(result, Err(Error::BudgetExceeded(BudgetKind::WorkUnits)));
     }
     live.render_ascii_frame(metadata, &budget, &token).unwrap();
-    exported.render_ascii_frame(metadata, &budget, &token).unwrap();
+    exported
+        .render_ascii_frame(metadata, &budget, &token)
+        .unwrap();
     token.cancel();
-    assert_eq!(live.render_ascii_frame(metadata, &budget, &token), Err(Error::Cancelled));
-    assert_eq!(exported.render_ascii_frame(metadata, &budget, &token), Err(Error::Cancelled));
+    assert_eq!(
+        live.render_ascii_frame(metadata, &budget, &token),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(
+        exported.render_ascii_frame(metadata, &budget, &token),
+        Err(Error::Cancelled)
+    );
 }
 
 #[test]
@@ -520,7 +581,10 @@ fn spatial_scale_and_integer_time_offsets_change_the_field() {
     assert_ne!(initial, other_scale.frame());
     for _ in 0..60 {
         runtime
-            .advance(Duration::from_nanos(16_666_667), &ApprovedSnapshots::empty())
+            .advance(
+                Duration::from_nanos(16_666_667),
+                &ApprovedSnapshots::empty(),
+            )
             .unwrap();
     }
     assert_eq!(runtime.simulation_step_count(), 60);

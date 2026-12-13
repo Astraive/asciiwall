@@ -307,17 +307,22 @@ impl<'a> NoiseFieldGenerator<'a> {
             return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
         }
         let grid = validate_grid_budget(dimensions.grid_size(), budget, cancellation)?;
-        let glyph_count = u32::try_from(self.glyph_table.glyphs().len())
-            .map_err(|_| Error::SizeOverflow)?;
+        let glyph_count =
+            u32::try_from(self.glyph_table.glyphs().len()).map_err(|_| Error::SizeOverflow)?;
         if glyph_count == 0 {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
-        let work = grid.work_units().checked_mul(2).ok_or(Error::SizeOverflow)?;
+        let work = grid
+            .work_units()
+            .checked_mul(2)
+            .ok_or(Error::SizeOverflow)?;
         if work > budget.max_work_units() {
             return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
         }
         let mut cells = Vec::new();
-        cells.try_reserve_exact(grid.cell_count_usize()).map_err(|_| Error::AllocationFailed)?;
+        cells
+            .try_reserve_exact(grid.cell_count_usize())
+            .map_err(|_| Error::AllocationFailed)?;
         let foreground = self.config.color_rgba.to_be_bytes();
         let scale = u64::from(self.config.scale_q16);
         let spacing = self.terrain.map_or(0, |t| u64::from(t.contour_spacing_q16));
@@ -330,7 +335,14 @@ impl<'a> NoiseFieldGenerator<'a> {
                 cells.push(AsciiCell::new(glyph, foreground, [0; 4]));
             }
         }
-        AsciiFrame::try_new(dimensions.grid_size(), metadata, cells, glyph_count, budget, cancellation)
+        AsciiFrame::try_new(
+            dimensions.grid_size(),
+            metadata,
+            cells,
+            glyph_count,
+            budget,
+            cancellation,
+        )
     }
 }
 impl crate::generator::sealed::Sealed for NoiseFieldGenerator<'_> {}

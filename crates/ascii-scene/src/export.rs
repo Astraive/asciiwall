@@ -179,7 +179,8 @@ impl ExportedFrame<'_, NoiseFieldGenerator<'_>> {
         if metadata.glyph_table_id().as_bytes() != &self.font_identity {
             return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
         }
-        self.runtime.render_ascii_frame(metadata, budget, cancellation)
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
     }
 }
 
