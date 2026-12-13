@@ -73,6 +73,13 @@ pub enum ErrorCode {
     DownloadIo,
     DownloadBusy,
     ResumeInvalid,
+    OverlayCorrupt,
+    VariantInvalid,
+    VariantExists,
+    VariantNotFound,
+    AssignmentInvalid,
+    InUse,
+    UnsafeDeletion,
 }
 
 impl ErrorCode {
@@ -149,6 +156,13 @@ impl ErrorCode {
             Self::DownloadIo => "download_io",
             Self::DownloadBusy => "download_busy",
             Self::ResumeInvalid => "resume_invalid",
+            Self::OverlayCorrupt => "overlay_corrupt",
+            Self::VariantInvalid => "variant_invalid",
+            Self::VariantExists => "variant_exists",
+            Self::VariantNotFound => "variant_not_found",
+            Self::AssignmentInvalid => "assignment_invalid",
+            Self::InUse => "in_use",
+            Self::UnsafeDeletion => "unsafe_deletion",
         }
     }
 }

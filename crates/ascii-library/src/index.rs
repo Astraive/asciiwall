@@ -54,7 +54,10 @@ use ascii_package::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, ErrorCode};
+use crate::{
+    error::{Error, ErrorCode},
+    variants::{ActivationGuard, Changes, OVERLAY_FILE, Overlay, load_overlay},
+};
 
 /// Current index schema version (independent of the package format versions).
 pub const INDEX_SCHEMA_VERSION: u32 = 1;
@@ -202,7 +205,7 @@ struct IndexFileData {
     entries: Vec<LibraryEntry>,
 }
 
-type Entries = BTreeMap<(String, String), LibraryEntry>;
+pub(crate) type Entries = BTreeMap<(String, String), LibraryEntry>;
 
 enum Loaded {
     Missing,
@@ -212,8 +215,9 @@ enum Loaded {
 
 /// A local library: committed packages plus a rebuildable metadata index.
 pub struct Library {
-    root: LibraryRoot,
-    entries: Entries,
+    pub(crate) root: LibraryRoot,
+    pub(crate) entries: Entries,
+    pub(crate) guard: Option<ActivationGuard>,
     hook: Option<IndexHook>,
     rebuilt_on_open: bool,
     lock_timeout: Duration,
@@ -229,15 +233,15 @@ impl std::fmt::Debug for Library {
     }
 }
 
-fn err(code: ErrorCode, location: &str, message: &'static str) -> Error {
+pub(crate) fn err(code: ErrorCode, location: &str, message: &'static str) -> Error {
     Error::new(code, location, message)
 }
 
-fn io_err(location: &str) -> Error {
+pub(crate) fn io_err(location: &str) -> Error {
     err(ErrorCode::IndexIo, location, "index input/output failure")
 }
 
-fn is_digest(text: &str) -> bool {
+pub(crate) fn is_digest(text: &str) -> bool {
     text.len() == 64
         && text
             .bytes()
@@ -296,7 +300,14 @@ impl IndexLock {
                 .open(&path)
             {
                 Ok(_) => return Ok(Self { path }),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    // PermissionDenied: Windows reports a lock file another writer is
+                    // deleting (delete-pending) this way; retry like a held lock.
                     let stale = fs::metadata(&path)
                         .and_then(|m| m.modified())
                         .ok()
@@ -513,6 +524,7 @@ impl Library {
         let mut library = Self {
             root,
             entries: Entries::new(),
+            guard: None,
             hook,
             rebuilt_on_open: false,
             lock_timeout,
@@ -840,6 +852,24 @@ impl Library {
         Ok(out)
     }
 
+    /// Loads the freshest on-disk entries under the held lock, rebuilding from the
+    /// committed trees when the file is missing or corrupt. Returns `(entries, rebuilt)`.
+    fn load_locked(&mut self, dir: &Path) -> Result<(Entries, bool), Error> {
+        match load_index(dir)? {
+            Loaded::Found(entries) => Ok((entries, false)),
+            Loaded::Missing | Loaded::Corrupt => {
+                // Rebuildable: start from the committed trees, keeping what we know.
+                let previous = self.entries.clone();
+                if matches!(load_index(dir)?, Loaded::Corrupt) {
+                    let _ = fs::remove_file(dir.join(CORRUPT_FILE));
+                    fs::rename(dir.join(INDEX_FILE), dir.join(CORRUPT_FILE))
+                        .map_err(|_| io_err("index"))?;
+                }
+                Ok((self.scan_committed(&previous).0, true))
+            }
+        }
+    }
+
     /// Read-modify-write under the cross-process lock. The closure sees the freshest
     /// on-disk state and returns `(result, changed)`; only a change is persisted.
     fn mutate<R>(
@@ -848,27 +878,53 @@ impl Library {
     ) -> Result<R, Error> {
         let dir = index_dir(&self.root);
         let _lock = IndexLock::acquire(&dir, self.lock_timeout)?;
-        let mut rebuilt = false;
-        let mut entries = match load_index(&dir)? {
-            Loaded::Found(entries) => entries,
-            Loaded::Missing | Loaded::Corrupt => {
-                rebuilt = true;
-                // Rebuildable: start from the committed trees, keeping what we know.
-                let previous = self.entries.clone();
-                if matches!(load_index(&dir)?, Loaded::Corrupt) {
-                    let _ = fs::remove_file(dir.join(CORRUPT_FILE));
-                    fs::rename(dir.join(INDEX_FILE), dir.join(CORRUPT_FILE))
-                        .map_err(|_| io_err("index"))?;
-                }
-                self.scan_committed(&previous).0
-            }
-        };
+        let (mut entries, rebuilt) = self.load_locked(&dir)?;
         let (result, changed) = apply(&mut entries)?;
         if changed || rebuilt {
             self.write_index(&entries)?;
         }
         self.entries = entries;
         Ok(result)
+    }
+
+    /// Like [`Self::mutate`] but the closure also sees the variant/assignment overlay
+    /// (LIBAPP-002), so a dependency check and the change it guards share one lock.
+    /// The index is persisted before the overlay; `after_commit` runs under the lock
+    /// once both are durable (used to delete an owned tree only after its entry is gone).
+    pub(crate) fn mutate_overlay<R>(
+        &mut self,
+        apply: impl FnOnce(&mut Entries, &mut Overlay) -> Result<(R, Changes), Error>,
+        after_commit: impl FnOnce(&mut R),
+    ) -> Result<R, Error> {
+        let dir = index_dir(&self.root);
+        let _lock = IndexLock::acquire(&dir, self.lock_timeout)?;
+        let (mut entries, rebuilt) = self.load_locked(&dir)?;
+        let mut overlay = load_overlay(&dir)?;
+        let (mut result, changes) = apply(&mut entries, &mut overlay)?;
+        // Index first: a failure between the two writes leaves variants without their
+        // base (recoverable, the tree is kept) rather than a base that lost its variants.
+        if changes.index || rebuilt {
+            self.write_index(&entries)?;
+        }
+        self.entries = entries;
+        if changes.overlay {
+            self.write_overlay(&overlay)?;
+        }
+        after_commit(&mut result);
+        Ok(result)
+    }
+
+    /// Fresh read of the overlay under the lock (never cached across calls).
+    pub(crate) fn read_overlay(&self) -> Result<Overlay, Error> {
+        let dir = index_dir(&self.root);
+        let _lock = IndexLock::acquire(&dir, self.lock_timeout)?;
+        load_overlay(&dir)
+    }
+
+    fn write_overlay(&self, overlay: &Overlay) -> Result<(), Error> {
+        let bytes = overlay.to_bytes()?;
+        self.fault(IndexPhase::Serialized)?;
+        self.write_atomic(OVERLAY_FILE, &bytes)
     }
 
     /// Builds entries from every verified committed tree; read-only on package bytes.
@@ -940,6 +996,10 @@ impl Library {
             ));
         }
         self.fault(IndexPhase::Serialized)?;
+        self.write_atomic(INDEX_FILE, &bytes)
+    }
+
+    fn write_atomic(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
         let dir = index_dir(&self.root);
         let temp = dir.join(format!(
             "{TEMP_PREFIX}{}-{}",
@@ -947,7 +1007,7 @@ impl Library {
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         let written = fs::File::create(&temp).and_then(|mut file| {
-            file.write_all(&bytes)?;
+            file.write_all(bytes)?;
             file.sync_all()
         });
         if written.is_err() {
@@ -958,7 +1018,7 @@ impl Library {
             let _ = fs::remove_file(&temp);
             return Err(e);
         }
-        if fs::rename(&temp, dir.join(INDEX_FILE)).is_err() {
+        if fs::rename(&temp, dir.join(name)).is_err() {
             let _ = fs::remove_file(&temp);
             return Err(io_err("index"));
         }
@@ -977,7 +1037,7 @@ impl Library {
     }
 }
 
-fn not_found() -> Error {
+pub(crate) fn not_found() -> Error {
     err(ErrorCode::EntryNotFound, "$", "no such indexed package")
 }
 
