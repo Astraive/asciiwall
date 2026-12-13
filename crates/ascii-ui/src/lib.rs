@@ -26,6 +26,10 @@
 //! The accessibility policy (ACC-002) lives in [`access_policy`]: live reduced-motion, contrast,
 //! preview-motion and independent UI scale models.
 //!
+//! The export review wizard and batch receipts (UIX-007) live in [`export`]. They plan exports
+//! from the live assignment's copied settings and commit through the VID-014 transaction in
+//! `ascii-render`; nothing there uploads or changes the live assignment.
+//!
 //! Nothing here renders widgets: a native egui front end binds to these models.
 #![deny(unsafe_code)]
 
@@ -37,6 +41,7 @@ pub mod controls;
 pub mod displays;
 pub mod editor;
 pub mod errors;
+pub mod export;
 pub mod first_run;
 pub mod library;
 pub mod locale;

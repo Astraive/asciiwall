@@ -276,6 +276,8 @@ dependencies = [
  "ascii-render",
  "ascii-runtime",
  "ascii-scene",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]
