@@ -1,0 +1,63 @@
+name: Release preparation
+
+# Layer 4 (trusted protected commit): reproducible build inputs and a hashed manifest.
+# Holds no signing keys or publication credentials; it only produces an artifact channel
+# that the restricted signing workflow re-verifies before use.
+on:
+  workflow_dispatch:
+    inputs:
+      source-date-epoch:
+        description: Fixed SOURCE_DATE_EPOCH (seconds) used for timestamp normalization
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare release manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release-preparation
+    outputs:
+      manifest-sha256: ${{ steps.manifest.outputs.manifest-sha256 }}
+    steps:
+      - name: Require a protected ref
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/tags/v*) ;;
+            *) echo "release preparation runs only from main or a protected v* tag" >&2; exit 1 ;;
+          esac
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Build with the locked dependency graph and normalized paths
+        env:
+          SOURCE_DATE_EPOCH: ${{ inputs.source-date-epoch }}
+          RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/build
+        run: cargo build --locked --release --workspace --target-dir dist-target
+      - name: Write release manifest (toolchain, lockfile hash, features, targets, file hashes)
+        id: manifest
+        env:
+          SOURCE_DATE_EPOCH: ${{ inputs.source-date-epoch }}
+        run: |
+          mkdir -p dist
+          python scripts/release_manifest.py generate --out dist/release-manifest.json --features default --target x86_64-unknown-linux-gnu --root dist-target/release --glob 'libascii_*.rlib'
+          echo "manifest-sha256=$(python scripts/release_manifest.py digest dist/release-manifest.json)" >> "$GITHUB_OUTPUT"
+      - name: Upload prepared artifacts to the release channel
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-prepared-${{ github.run_id }}
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
