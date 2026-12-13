@@ -16,7 +16,7 @@ use ascii_render::{
     COLOR_POLICY, CellGeometry, Coverage, DeviceStatus, GPU_MAX_CHANNEL_DELTA,
     GPU_MEAN_CHANNEL_DELTA, Opacity, PlacementPolicy, PremultipliedLinear, PresentOutcome,
     REFERENCE_MAX_CHANNEL_DELTA, RenderTarget, Renderer, SHADER_REVISION, ScaleFactor,
-    composite_cell, reference_cell_pixel,
+    composite_cell, rasterize_static, reference_cell_pixel,
 };
 
 /// The four display scales the geometry evidence covers.
@@ -331,6 +331,39 @@ fn escape_and_control_input_is_not_a_glyph() {
     // Printable escape-sequence text is only a set of ordinary glyph entries.
     let repertoire = GlyphRepertoire::new("[2J").unwrap();
     assert_eq!(repertoire.characters(), &['2', 'J', '[']);
+}
+
+#[test]
+fn static_cpu_raster_follows_the_same_policy_exactly() {
+    let table = table(8, 12);
+    let glyph = glyph_index(&table, 'A');
+    let cells: Vec<_> = FIXTURES
+        .iter()
+        .map(|(_, fg, bg, _, _)| AsciiCell::new(glyph, *fg, *bg))
+        .collect();
+    let fixture = frame(&table, GridSize::new(cells.len() as u32, 1), cells.clone());
+    let raster = rasterize_static(&fixture, &table, &budget(), &CancellationToken::new()).unwrap();
+    let mask = table.glyphs()[glyph as usize].mask();
+    let width = raster.width() as usize;
+    let mut partial = 0;
+    for y in 0..raster.height() as usize {
+        for x in 0..width {
+            let cell = cells[x / 8];
+            let coverage = mask[y * 8 + x % 8];
+            partial += usize::from((1..255).contains(&coverage));
+            let offset = (y * width + x) * 4;
+            assert_eq!(
+                raster.pixels()[offset..offset + 4],
+                reference_cell_pixel(
+                    cell.fg_srgba8(),
+                    cell.bg_srgba8(),
+                    Coverage::from_mask(coverage)
+                ),
+                "pixel ({x}, {y})"
+            );
+        }
+    }
+    assert!(partial > 0, "fixture glyph exercises partial coverage");
 }
 
 // ---- GPU evidence -----------------------------------------------------------------------------
