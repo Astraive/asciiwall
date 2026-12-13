@@ -68,8 +68,14 @@ pub enum Command {
     /// List, search, download and remove library packages.
     #[command(subcommand)]
     Library(LibraryCommand),
-    /// Report the media decode capabilities of this exact build (no input is read).
+    /// Report observed capabilities and safe remediation; optionally write a redacted local export.
     Doctor(DoctorArgs),
+    /// Read and atomically change settings through the shared typed registry.
+    #[command(subcommand)]
+    Config(ConfigCommand),
+    /// Manage derived cache data only.
+    #[command(subcommand)]
+    Cache(CacheCommand),
 }
 
 impl Command {
@@ -84,6 +90,8 @@ impl Command {
             Self::Package(_) => "package",
             Self::Library(_) => "library",
             Self::Doctor(_) => "doctor",
+            Self::Config(_) => "config",
+            Self::Cache(_) => "cache",
         }
     }
 }
@@ -152,6 +160,9 @@ pub struct DoctorArgs {
     /// Report the safe-mode startup plan.
     #[arg(long)]
     pub safe_mode: bool,
+    /// Write a redacted, versioned diagnostic report to this new local file; never uploaded.
+    #[arg(long, value_name = "FILE")]
+    pub export: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -267,6 +278,47 @@ fn parse_refresh_scope(value: &str) -> Result<RefreshScope, String> {
     value
         .parse()
         .map_err(|error: UnknownRefreshScope| error.to_string())
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print the effective value of one setting.
+    Get {
+        /// Registry key, for example `conversion.matcher`.
+        key: String,
+    },
+    /// Persist one setting (one atomic revision).
+    Set {
+        key: String,
+        value: String,
+        /// Reject the write unless the stored revision equals this number.
+        #[arg(long, value_name = "N")]
+        expect_revision: Option<u64>,
+    },
+    /// Remove one saved override so the registry default applies.
+    Reset {
+        key: String,
+        /// Reject the write unless the stored revision equals this number.
+        #[arg(long, value_name = "N")]
+        expect_revision: Option<u64>,
+    },
+    /// Explain a setting: type, range, scope, default, saved value, effective value and source.
+    Explain { key: String },
+    /// Apply a JSON object of `key: value` (null resets) as one all-or-nothing batch.
+    Apply {
+        /// Batch file.
+        file: PathBuf,
+        /// Reject the batch unless the stored revision equals this number.
+        #[arg(long, value_name = "N")]
+        expect_revision: Option<u64>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CacheCommand {
+    /// Remove derived cache data; packages, projects and sources are never touched and leased
+    /// entries are retained.
+    Clear,
 }
 
 #[derive(Debug, Subcommand)]

@@ -3,6 +3,8 @@
 mod arguments;
 mod bake;
 mod benchmark;
+mod cache;
+mod config;
 pub mod convert;
 mod diagnostic;
 mod diagnostic_report;
@@ -29,8 +31,8 @@ use std::sync::Arc;
 use clap::{CommandFactory, FromArgMatches, error::ErrorKind, parser::ValueSource};
 
 use arguments::{
-    AnsiPalette, CatalogCommand, Cli, Color, Command, FontCommand, Format, LibraryCommand, Matcher,
-    PackageCommand,
+    AnsiPalette, CacheCommand, CatalogCommand, Cli, Color, Command, ConfigCommand, FontCommand,
+    Format, LibraryCommand, Matcher, PackageCommand,
 };
 use diagnostic::{CliError, print_error, print_help};
 use settings::{ExplicitConvertFlags, SavedSettings};
@@ -130,7 +132,11 @@ fn run_with_cancellation_to(
     let command_name = cli.command.name();
     if matches!(
         cli.command,
-        Command::Package(_) | Command::Library(_) | Command::Doctor(_)
+        Command::Package(_)
+            | Command::Library(_)
+            | Command::Doctor(_)
+            | Command::Config(_)
+            | Command::Cache(_)
     ) {
         return run_service(cli, cancellation, stdout);
     }
@@ -197,6 +203,12 @@ fn parse_error_command(args: &[OsString]) -> &'static str {
         }
         if argument == OsStr::new("doctor") {
             return "doctor";
+        }
+        if argument == OsStr::new("config") {
+            return "config";
+        }
+        if argument == OsStr::new("cache") {
+            return "cache";
         }
         // The root parser has no positional arguments besides its subcommand. A terminator,
         // unknown option, or non-command token therefore leaves the command unparsed.
@@ -380,6 +392,12 @@ fn service_error_command(command: &Command) -> &'static str {
         Command::Library(LibraryCommand::Download { .. }) => "library.download",
         Command::Library(LibraryCommand::Remove { .. }) => "library.remove",
         Command::Doctor(_) => "doctor",
+        Command::Config(ConfigCommand::Get { .. }) => "config.get",
+        Command::Config(ConfigCommand::Set { .. }) => "config.set",
+        Command::Config(ConfigCommand::Reset { .. }) => "config.reset",
+        Command::Config(ConfigCommand::Explain { .. }) => "config.explain",
+        Command::Config(ConfigCommand::Apply { .. }) => "config.apply",
+        Command::Cache(CacheCommand::Clear) => "cache.clear",
     }
 }
 
@@ -429,6 +447,7 @@ fn dispatch_service(
     let Cli {
         offline,
         data_root,
+        config,
         command,
         ..
     } = cli;
@@ -440,7 +459,9 @@ fn dispatch_service(
         | Command::Bake(_)
         | Command::Benchmark(_)
         | Command::Font(_) => Err(CliError::usage("unsupported command")),
-        Command::Doctor(request) => doctor::report(&request),
+        Command::Doctor(request) => doctor::run(&request, roots().ok().as_ref(), cancellation),
+        Command::Config(command) => config::run(&command, &roots()?, config.as_deref()),
+        Command::Cache(CacheCommand::Clear) => cache::clear(&roots()?),
         Command::Package(PackageCommand::Inspect { archive }) => {
             package::inspect(&archive, cancellation)
         }
@@ -540,7 +561,11 @@ fn execute(
             return bake::run(&request, json, offline, config.as_deref(), cancellation)
                 .map_err(Into::into);
         }
-        Command::Package(_) | Command::Library(_) | Command::Doctor(_) => {
+        Command::Package(_)
+        | Command::Library(_)
+        | Command::Doctor(_)
+        | Command::Config(_)
+        | Command::Cache(_) => {
             return Err(CliError::usage("unsupported command").into());
         }
         Command::Font(FontCommand::Inspect(request)) => {
@@ -1004,6 +1029,9 @@ fn image_open_error(error: FontLoadError) -> CliError {
         FontLoadError::Io(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             CliError::permission("cannot access image input")
         }
+        FontLoadError::Io(error) if error.kind() == io::ErrorKind::NotFound => CliError::io(
+            "image input was not found; AsciiWall does not search the filesystem. Locate it yourself and rerun with the file's current path",
+        ),
         FontLoadError::Io(_) => CliError::io("cannot read image input"),
         FontLoadError::NotRegularFile => CliError::validation("image input must be a regular file"),
         FontLoadError::TooLarge { .. } => {
