@@ -5,6 +5,7 @@ mod bake;
 mod benchmark;
 pub mod convert;
 mod diagnostic;
+mod doctor;
 pub mod font;
 pub mod library;
 pub mod output;
@@ -126,7 +127,10 @@ fn run_with_cancellation_to(
 
     let json = cli.json;
     let command_name = cli.command.name();
-    if matches!(cli.command, Command::Package(_) | Command::Library(_)) {
+    if matches!(
+        cli.command,
+        Command::Package(_) | Command::Library(_) | Command::Doctor
+    ) {
         return run_service(cli, cancellation, stdout);
     }
     let result = execute(cli, explicit, cancellation, stdout);
@@ -189,6 +193,9 @@ fn parse_error_command(args: &[OsString]) -> &'static str {
         }
         if argument == OsStr::new("library") {
             return "library";
+        }
+        if argument == OsStr::new("doctor") {
+            return "doctor";
         }
         // The root parser has no positional arguments besides its subcommand. A terminator,
         // unknown option, or non-command token therefore leaves the command unparsed.
@@ -371,6 +378,7 @@ fn service_error_command(command: &Command) -> &'static str {
         }
         Command::Library(LibraryCommand::Download { .. }) => "library.download",
         Command::Library(LibraryCommand::Remove { .. }) => "library.remove",
+        Command::Doctor => "doctor",
     }
 }
 
@@ -431,6 +439,7 @@ fn dispatch_service(
         | Command::Bake(_)
         | Command::Benchmark(_)
         | Command::Font(_) => Err(CliError::usage("unsupported command")),
+        Command::Doctor => Ok(doctor::report()),
         Command::Package(PackageCommand::Inspect { archive }) => {
             package::inspect(&archive, cancellation)
         }
@@ -530,7 +539,7 @@ fn execute(
             return bake::run(&request, json, offline, config.as_deref(), cancellation)
                 .map_err(Into::into);
         }
-        Command::Package(_) | Command::Library(_) => {
+        Command::Package(_) | Command::Library(_) | Command::Doctor => {
             return Err(CliError::usage("unsupported command").into());
         }
         Command::Font(FontCommand::Inspect(request)) => {

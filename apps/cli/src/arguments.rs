@@ -67,6 +67,8 @@ pub enum Command {
     /// List, search, download and remove library packages.
     #[command(subcommand)]
     Library(LibraryCommand),
+    /// Report the media decode capabilities of this exact build (no input is read).
+    Doctor,
 }
 
 impl Command {
@@ -80,6 +82,7 @@ impl Command {
             Self::Font(_) => "font",
             Self::Package(_) => "package",
             Self::Library(_) => "library",
+            Self::Doctor => "doctor",
         }
     }
 }
