@@ -3688,10 +3688,7 @@ mod tests {
                     .capabilities
                     .record(CapabilityFeature::PointerButtons, CapabilityScope::Desktop)
                     .unwrap();
-                assert_eq!(
-                    status.availability(),
-                    CapabilityAvailability::Unavailable
-                );
+                assert_eq!(status.availability(), CapabilityAvailability::Unavailable);
                 assert_eq!(status.reason(), Some(CapabilityReason::SessionUnavailable));
             }
         }
