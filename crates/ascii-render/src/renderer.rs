@@ -14,7 +14,9 @@ use std::{
     },
 };
 
-use crate::png_export::{ExportLayout, PngExportError};
+use crate::png_export::{
+    ExportLayout, PNG_FIDELITY_NOTE, PngColorTarget, PngExportError, PngExportReceipt,
+};
 use crate::surface::{
     PresentOutcome, RecoverableReason, RenderTarget, SkippedReason, TargetKey, TargetKind,
     cached_outcome, surface_error,
@@ -689,6 +691,51 @@ impl Renderer {
         frame: &AsciiFrame,
         output: impl std::io::Write,
     ) -> Result<(), PngExportError> {
+        self.render_png(frame, false, |layout, mapped, cancellation| {
+            layout.encode(mapped, output, cancellation)
+        })
+    }
+
+    /// Renders like [`Self::write_png`], but encodes into a bounded in-memory buffer, decodes the
+    /// finished stream and compares dimensions, format and every pixel row with the readback
+    /// before writing a single byte to `output`. Any failure (invalid size, mismatched font table,
+    /// device loss, cancellation, validation) therefore leaves `output` untouched.
+    ///
+    /// `adapter` names the backend recorded in the receipt. The frame must have been converted
+    /// with this renderer's glyph table: a different font is a typed
+    /// `GlyphTableMismatch` error, never a silent rematch or replacement. To use another font,
+    /// reconvert with that font's table and render with a renderer built from it.
+    pub fn write_png_with_receipt(
+        &mut self,
+        frame: &AsciiFrame,
+        adapter: &wgpu::AdapterInfo,
+        output: impl std::io::Write,
+    ) -> Result<PngExportReceipt, PngExportError> {
+        let encoded_bytes = self.render_png(frame, true, |layout, mapped, cancellation| {
+            layout.encode_validated(mapped, output, cancellation)
+        })?;
+        Ok(PngExportReceipt {
+            width: frame.size().columns() * self.table.cell_width(),
+            height: frame.size().rows() * self.table.cell_height(),
+            columns: frame.size().columns(),
+            rows: frame.size().rows(),
+            cell_width: self.table.cell_width(),
+            cell_height: self.table.cell_height(),
+            font_fingerprint: *self.table.fingerprint(),
+            renderer: format!("ascii-render shader {SHADER_REVISION}"),
+            backend: format!("{:?}", adapter.backend),
+            color_target: PngColorTarget::Srgb8Rgba,
+            encoded_bytes,
+            fidelity_note: PNG_FIDELITY_NOTE,
+        })
+    }
+
+    fn render_png<R>(
+        &mut self,
+        frame: &AsciiFrame,
+        validated: bool,
+        finish: impl FnOnce(&ExportLayout, &[u8], &CancellationToken) -> Result<R, PngExportError>,
+    ) -> Result<R, PngExportError> {
         if self.cancellation.is_cancelled() {
             return Err(ascii_core::Error::Cancelled.into());
         }
@@ -704,7 +751,12 @@ impl Renderer {
             .checked_mul(self.table.cell_height())
             .ok_or(ascii_core::Error::SizeOverflow)?;
         let limits = self.device.limits();
-        let layout = ExportLayout::new(
+        let build = if validated {
+            ExportLayout::new_validated
+        } else {
+            ExportLayout::new
+        };
+        let layout = build(
             width,
             height,
             frame.size().cell_count(),
@@ -782,7 +834,7 @@ impl Renderer {
             .try_recv()
             .map_err(|_| PngExportError::Readback)?
             .map_err(|_| PngExportError::Readback)?;
-        let result = layout.encode(&mapped.get_mapped_range(), output, &self.cancellation);
+        let result = finish(&layout, &mapped.get_mapped_range(), &self.cancellation);
         readback.unmap();
         result
     }
