@@ -219,6 +219,7 @@ pub struct ClockTypographyConfig {
 
 impl ClockTypographyConfig {
     /// Validates text (at most 4096 scalars, no control characters), scale, offset and timestamp.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         format: ClockFormat,
         text: &str,

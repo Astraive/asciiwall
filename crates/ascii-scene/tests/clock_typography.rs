@@ -161,7 +161,7 @@ fn descriptor_presets_and_parsers_are_documented_and_bounded() {
     assert_eq!(CLOCK_TYPOGRAPHY_DESCRIPTOR.id, "builtin.clock-typography");
     assert!(CLOCK_TYPOGRAPHY_DESCRIPTOR.supported_signals.is_empty());
     assert_eq!(CLOCK_TYPOGRAPHY_DESCRIPTOR.limits.max_particles, 0);
-    assert!(CLOCK_TYPOGRAPHY_DESCRIPTOR.deterministic_export);
+    const { assert!(CLOCK_TYPOGRAPHY_DESCRIPTOR.deterministic_export) };
     assert!(
         CLOCK_TYPOGRAPHY_DESCRIPTOR
             .parameters
