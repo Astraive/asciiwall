@@ -6,6 +6,7 @@ mod color_fit;
 mod contour;
 mod density;
 mod dither;
+mod fitted;
 mod font;
 mod font_portability;
 mod font_preflight;
@@ -17,8 +18,8 @@ mod structural;
 mod temporal;
 
 pub use adjustments::{
-    AdjustmentError, AdjustmentSettings, ArtisticAdjustments, EdgeSettings,
-    adjustment_invalidation, apply_adjustments,
+    ADJUSTMENT_ALGORITHM_VERSION, AdjustmentError, AdjustmentIdentity, AdjustmentSettings,
+    ArtisticAdjustments, EdgeSettings, adjustment_invalidation, apply_adjustments,
 };
 pub use color::{
     Alpha, ColorNormalizationError, ColorNormalizationWarning, EncodedOutputColor, EncodedSrgb,

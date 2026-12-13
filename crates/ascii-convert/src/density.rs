@@ -13,12 +13,16 @@ use ascii_core::{
     validate_grid_budget,
 };
 
+use crate::adjustments::{AdjustmentError, AdjustmentIdentity, AdjustmentSettings};
 use crate::color::{
-    ColorNormalizationError, ColorNormalizationWarning, LinearRgb, NormalizedRasterResources,
-    OutputEncoding, encode_output,
+    ColorNormalizationError, ColorNormalizationWarning, LinearRgb, NormalizedRaster,
+    NormalizedRasterResources, OutputEncoding, encode_output,
 };
 use crate::color_fit::{ColorFitError, ColorFitStrategy, estimate_color_fit_work, fit_color_patch};
 use crate::dither::{DitherCacheIdentity, DitherMode, DitherState, cache_identity, estimate_work};
+use crate::fitted::{
+    adjust_fitted, adjusted_pass_settings, adjustment_cost, fit_raster, fitted_cost, fitted_lattice,
+};
 use crate::font::GlyphTable;
 use crate::palette::{Palette, PaletteError, PaletteKind};
 #[cfg(test)]
@@ -202,6 +206,7 @@ pub struct ConversionSettings<'a> {
     sampling: SamplingOptions,
     reconstruction_weights: ReconstructionWeights,
     dither: DitherMode,
+    adjustments: Option<AdjustmentSettings>,
 }
 
 impl<'a> ConversionSettings<'a> {
@@ -233,7 +238,43 @@ impl<'a> ConversionSettings<'a> {
             sampling: SamplingOptions::default(),
             dither: DitherMode::Off,
             reconstruction_weights: ReconstructionWeights::new(0.70, 0.20, 0.05, 0.05)?,
+            adjustments: None,
         })
+    }
+
+    /// Applies validated artistic adjustments between fit/resampling and quantization.
+    ///
+    /// Settings are validated before any work. Identity settings (and a zero edge gain) are stored
+    /// as `None`, so the conversion stays bit-for-bit identical to a conversion without them.
+    /// Non-identity settings run the staged fitted-raster path documented in
+    /// `docs/engine/color-and-image-processing.md`.
+    pub fn with_adjustments(
+        mut self,
+        adjustments: AdjustmentSettings,
+    ) -> Result<Self, AdjustmentError> {
+        let adjustments = adjustments.validate()?;
+        self.adjustments = (!adjustments.is_identity()).then_some(adjustments);
+        Ok(self)
+    }
+
+    /// Returns the configured non-identity artistic adjustments, if any.
+    #[must_use]
+    pub const fn adjustments(self) -> Option<AdjustmentSettings> {
+        self.adjustments
+    }
+
+    pub(crate) const fn without_adjustments(mut self) -> Self {
+        self.adjustments = None;
+        self
+    }
+
+    pub(crate) const fn with_sizing(mut self, sizing: GridSizing) -> Self {
+        self.sizing = sizing;
+        self
+    }
+
+    pub(crate) const fn color_fit(self) -> Option<(&'a Palette, ColorFitStrategy)> {
+        self.color_fit
     }
 
     /// Enables candidate-specific reconstruction against this validated palette.
@@ -423,9 +464,16 @@ pub struct DensityConversion {
     palette_cache_identity: Option<[u8; 32]>,
     color_fit_strategy: Option<ColorFitStrategy>,
     terminal_appearance_notice: Option<&'static str>,
+    adjustment_identity: Option<AdjustmentIdentity>,
 }
 
 impl DensityConversion {
+    /// Returns the identity of the artistic adjustments applied before quantization, if any.
+    #[must_use]
+    pub const fn adjustment_identity(&self) -> Option<AdjustmentIdentity> {
+        self.adjustment_identity
+    }
+
     /// Returns the converted ASCII frame with the caller's original metadata.
     #[must_use]
     pub const fn frame(&self) -> &AsciiFrame {
@@ -567,6 +615,30 @@ pub(crate) fn convert_structural_source(
     let settings = *settings;
     if settings.dither != DitherMode::Off {
         return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+    }
+    if let Some(adjustments) = settings.adjustments {
+        let resources = NormalizedRasterResources::new(budget.max_raster_bytes());
+        let adjusted = prepare_adjusted_source(
+            input,
+            glyphs,
+            settings,
+            adjustments,
+            None,
+            true,
+            budget,
+            &resources,
+        )
+        .map_err(DensityConversionError::into_core)?;
+        let grid = adjusted.plan.preflight().grid_size();
+        let pass =
+            adjusted_pass_settings(settings, grid, glyphs.cell_width(), glyphs.cell_height())?;
+        return convert_structural_source(
+            ConversionSource::Normalized(&adjusted.raster),
+            glyphs,
+            &pass,
+            previous,
+            &adjusted.remaining,
+        );
     }
     if settings.cancellation.is_cancelled() {
         return Err(Error::Cancelled);
@@ -968,6 +1040,38 @@ fn convert_density_detailed_impl(
     if settings.color_fit.is_some() && settings.dither != DitherMode::Off {
         return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
     }
+    if let Some(adjustments) = settings.adjustments {
+        let adjusted = prepare_adjusted_source(
+            input,
+            glyphs,
+            settings,
+            adjustments,
+            settings.sampling.patch(),
+            settings.color_fit.is_some(),
+            budget,
+            resources,
+        )?;
+        let grid = adjusted.plan.preflight().grid_size();
+        let pass =
+            adjusted_pass_settings(settings, grid, glyphs.cell_width(), glyphs.cell_height())?;
+        let mut conversion = convert_density_detailed_impl(
+            ConversionSource::Normalized(&adjusted.raster),
+            glyphs,
+            &pass,
+            &adjusted.remaining,
+            resources,
+            #[cfg(test)]
+            sample_cancel_poll,
+        )?;
+        if conversion.frame.size() != grid {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
+        }
+        conversion.transform = adjusted.plan.transform();
+        conversion.sampling_identity = adjusted.plan.identity();
+        conversion.adjustment_identity = Some(adjusted.identity);
+        conversion.normalization_warning = adjusted.warning;
+        return Ok(conversion);
+    }
     let (sampling, grid_budget, glyph_count, color_samples_per_cell) =
         prepare_density_sampling(&input, glyphs, settings, budget)?;
     let size = sampling.preflight().grid_size();
@@ -1174,6 +1278,100 @@ fn convert_density_detailed_impl(
         palette_cache_identity,
         color_fit_strategy,
         terminal_appearance_notice,
+        adjustment_identity: None,
+    })
+}
+
+/// An adjusted, cell-aligned lattice plus the outer geometry it was fitted with.
+pub(crate) struct AdjustedSource {
+    pub(crate) raster: NormalizedRaster,
+    pub(crate) plan: SamplingPlan,
+    pub(crate) identity: AdjustmentIdentity,
+    pub(crate) warning: Option<ColorNormalizationWarning>,
+    pub(crate) remaining: Budget,
+}
+
+/// Normalizes, fits, and adjusts `input` for a matcher that reads `patch` and, when `cell_color`
+/// is set, cell-sized color patches. The returned budget is what remains for matching.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_adjusted_source(
+    input: ConversionSource<'_>,
+    glyphs: &GlyphTable,
+    settings: ConversionSettings<'_>,
+    adjustments: AdjustmentSettings,
+    patch: Option<PatchDimensions>,
+    cell_color: bool,
+    budget: &Budget,
+    resources: &NormalizedRasterResources,
+) -> Result<AdjustedSource, DensityConversionError> {
+    let identity = adjustments
+        .identity()
+        .map_err(crate::fitted::adjustment_core_error)?;
+    let geometry = settings.without_adjustments();
+    let (plan, _, _, _) = prepare_density_sampling(&input, glyphs, geometry, budget)?;
+    let grid = plan.preflight().grid_size();
+    let lattice = fitted_lattice(glyphs.cell_width(), glyphs.cell_height(), patch, cell_color)?;
+    let (resident, normalization_work) = input.resident_cost()?;
+    let normalized = input.normalize(budget, settings.cancellation, resources)?;
+    let warning = normalized.warning();
+    let fit_budget = Budget::new(
+        budget.max_frame_bytes(),
+        budget.max_raster_bytes().saturating_sub(resident),
+        budget.max_work_units().saturating_sub(normalization_work),
+    );
+    let fitted = fit_raster(
+        &normalized,
+        plan,
+        grid,
+        glyphs.cell_width(),
+        glyphs.cell_height(),
+        lattice,
+        settings.background,
+        &fit_budget,
+        settings.cancellation,
+    )?;
+    drop(normalized);
+    let (_, _, fitted_bytes, fit_work) = fitted_cost(
+        plan,
+        grid,
+        glyphs.cell_width(),
+        glyphs.cell_height(),
+        lattice,
+    )?;
+    let used_work = normalization_work
+        .checked_add(fit_work)
+        .ok_or(Error::SizeOverflow)?;
+    let adjust_budget = Budget::new(
+        budget.max_frame_bytes(),
+        budget.max_raster_bytes().saturating_sub(fitted_bytes),
+        budget.max_work_units().saturating_sub(used_work),
+    );
+    let raster = adjust_fitted(
+        &fitted,
+        adjustments,
+        &adjust_budget,
+        settings.cancellation,
+        resources,
+    )?;
+    let (_, adjust_work) = adjustment_cost(&fitted, adjustments)?;
+    drop(fitted);
+    let used_work = used_work
+        .checked_add(adjust_work)
+        .ok_or(Error::SizeOverflow)?;
+    let remaining = Budget::new(
+        budget.max_frame_bytes(),
+        budget.max_raster_bytes(),
+        budget
+            .max_work_units()
+            .checked_sub(used_work)
+            .ok_or(Error::BudgetExceeded(BudgetKind::WorkUnits))?,
+    );
+    Ok(AdjustedSource {
+        raster,
+        plan,
+        identity,
+        warning,
+        remaining,
     })
 }
 

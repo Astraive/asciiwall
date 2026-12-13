@@ -108,11 +108,11 @@ impl SamplingRect {
         width_error <= width_tolerance && height_error <= height_tolerance
     }
 
-    fn right(self) -> f64 {
+    pub(crate) fn right(self) -> f64 {
         self.x + self.width
     }
 
-    fn bottom(self) -> f64 {
+    pub(crate) fn bottom(self) -> f64 {
         self.y + self.height
     }
 }
@@ -788,6 +788,86 @@ impl SamplingPlan {
             }
         }
         Ok(())
+    }
+
+    /// Samples a `samples_x` by `samples_y` lattice of composited linear RGB over one cell and
+    /// passes each sample to `write` with its lattice coordinates.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sample_color_lattice(
+        self,
+        raster: &NormalizedRaster,
+        column: u32,
+        row: u32,
+        cell_width: u32,
+        cell_height: u32,
+        samples_x: u32,
+        samples_y: u32,
+        background: LinearRgb,
+        cancellation: &CancellationToken,
+        work: &mut u64,
+        mut write: impl FnMut(u32, u32, LinearRgb),
+    ) -> Result<(), Error> {
+        if cell_width == 0 || cell_height == 0 || samples_x == 0 || samples_y == 0 {
+            return Err(Error::Malformed(MalformedReason::EmptyDimensions));
+        }
+        let display_x = f64::from(column) * f64::from(cell_width);
+        let display_y = f64::from(row) * f64::from(cell_height);
+        let width = f64::from(cell_width);
+        let height = f64::from(cell_height);
+        for lattice_y in 0..samples_y {
+            if cancellation.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let y0 = display_y + height * f64::from(lattice_y) / f64::from(samples_y);
+            let y1 = display_y + height * f64::from(lattice_y + 1) / f64::from(samples_y);
+            for lattice_x in 0..samples_x {
+                let x0 = display_x + width * f64::from(lattice_x) / f64::from(samples_x);
+                let x1 = display_x + width * f64::from(lattice_x + 1) / f64::from(samples_x);
+                let mut color = background;
+                self.sample_rect(
+                    raster,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    background,
+                    cancellation,
+                    work,
+                    Some(&mut color),
+                )?;
+                write(lattice_x, lattice_y, color);
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns a conservative per-sample tap bound for one lattice sample of a cell.
+    pub(crate) fn lattice_taps(
+        self,
+        cell_width: u32,
+        cell_height: u32,
+        samples_x: u32,
+        samples_y: u32,
+    ) -> Result<u64, Error> {
+        match self.options.filter {
+            SamplingFilter::Nearest => Ok(1),
+            SamplingFilter::Box => {
+                let source_rect = self.transform.source_rect;
+                let display_rect = self.transform.display_rect;
+                let span_x = source_rect.width * f64::from(cell_width)
+                    / display_rect.width
+                    / f64::from(samples_x);
+                let span_y = source_rect.height * f64::from(cell_height)
+                    / display_rect.height
+                    / f64::from(samples_y);
+                conservative_taps(span_x, f64::from(self.transform.source_width))?
+                    .checked_mul(conservative_taps(
+                        span_y,
+                        f64::from(self.transform.source_height),
+                    )?)
+                    .ok_or(Error::SizeOverflow)
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1485,6 +1565,39 @@ impl<'a> ConversionSource<'a> {
         match self {
             Self::View(view) => view.height(),
             Self::Normalized(raster) => raster.height(),
+        }
+    }
+
+    /// Returns `(resident raster bytes, normalization work)` this source contributes before any
+    /// stage-specific storage: the borrowed encoded extent plus its owned normalized output, or
+    /// the resident bytes of an already normalized raster (with no normalization work).
+    pub(crate) fn resident_cost(&self) -> Result<(u64, u64), Error> {
+        let pixels = u64::from(self.width())
+            .checked_mul(u64::from(self.height()))
+            .ok_or(Error::SizeOverflow)?;
+        let normalized = pixels
+            .checked_mul(
+                u64::try_from(size_of::<LinearPremultipliedRgba>())
+                    .map_err(|_| Error::SizeOverflow)?,
+            )
+            .ok_or(Error::SizeOverflow)?;
+        match self {
+            Self::View(view) => {
+                let passes = if view.color().alpha_mode() == ascii_core::AlphaMode::Premultiplied {
+                    2
+                } else {
+                    1
+                };
+                let borrowed =
+                    u64::try_from(view.pixels().len()).map_err(|_| Error::SizeOverflow)?;
+                Ok((
+                    normalized
+                        .checked_add(borrowed)
+                        .ok_or(Error::SizeOverflow)?,
+                    pixels.checked_mul(passes).ok_or(Error::SizeOverflow)?,
+                ))
+            }
+            Self::Normalized(_) => Ok((normalized, 0)),
         }
     }
 

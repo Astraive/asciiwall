@@ -176,6 +176,46 @@ pub(crate) fn convert_contour_source(
     if cancellation.is_cancelled() {
         return Err(Error::Cancelled);
     }
+    if let Some(adjustments) = settings.adjustments() {
+        if settings.color_fit_enabled() {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        let resources = NormalizedRasterResources::new(budget.max_raster_bytes());
+        let adjusted = crate::density::prepare_adjusted_source(
+            input,
+            glyphs,
+            settings,
+            adjustments,
+            None,
+            true,
+            budget,
+            &resources,
+        )
+        .map_err(DensityConversionError::into_core)?;
+        let grid = adjusted.plan.preflight().grid_size();
+        let pass = crate::fitted::adjusted_pass_settings(
+            settings,
+            grid,
+            glyphs.cell_width(),
+            glyphs.cell_height(),
+        )?;
+        let inner = convert_contour_source(
+            ConversionSource::Normalized(&adjusted.raster),
+            glyphs,
+            &pass,
+            options,
+            &adjusted.remaining,
+        )?;
+        let mut digest = Sha256::new();
+        digest.update(b"asciiwall-contour-adjusted-identity");
+        digest.update(inner.identity.0);
+        digest.update(adjusted.plan.identity().as_bytes());
+        digest.update(adjusted.identity.as_bytes());
+        return Ok(ContourConversion {
+            identity: ContourIdentity(digest.finalize().into()),
+            ..inner
+        });
+    }
     if settings.metadata().glyph_table_id() != ascii_core::GlyphTableId::new(*glyphs.fingerprint())
     {
         return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
