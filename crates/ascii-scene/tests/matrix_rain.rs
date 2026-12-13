@@ -214,7 +214,10 @@ fn trail_endpoints_clip_each_column_without_reordering_glyphs() {
                     length += 1;
                 }
                 if let (Some(previous), Some(current)) = (*last_offset, offset) {
-                    assert_eq!(previous, current, "column {column} changed before recycling");
+                    assert_eq!(
+                        previous, current,
+                        "column {column} changed before recycling"
+                    );
                 }
                 *last_offset = offset;
                 reached[column] |= offset.is_some();
@@ -579,7 +582,9 @@ fn static_and_reduced_motion_keep_the_colored_output_frozen() {
         .execute_frame_with(dimensions, 600, &resources, generator())
         .unwrap();
         assert_eq!(
-            offline.render_ascii_frame(metadata, &budget, &token).unwrap(),
+            offline
+                .render_ascii_frame(metadata, &budget, &token)
+                .unwrap(),
             initial
         );
     }
@@ -654,7 +659,10 @@ fn benchmark_nine_dimension_rate_cases_for_each_preset() {
                 } else {
                     3_600
                 };
-                assert_eq!(sim_steps, expected_steps, "{preset_name} at {columns}/{fps}");
+                assert_eq!(
+                    sim_steps, expected_steps,
+                    "{preset_name} at {columns}/{fps}"
+                );
                 assert_eq!(
                     frame_hash(scene.frame()),
                     expected_hash,

@@ -271,7 +271,8 @@ impl<'a> ExportContext<'a> {
         let step_work = simulation_steps
             .checked_mul(particle_count.max(1))
             .ok_or(Error::SizeOverflow)?;
-        let generator_work = generator.additional_export_work_units(dimensions, simulation_steps)?;
+        let generator_work =
+            generator.additional_export_work_units(dimensions, simulation_steps)?;
         let event_work = u64::try_from(event_count)
             .map_err(|_| Error::SizeOverflow)?
             .checked_mul(2)
