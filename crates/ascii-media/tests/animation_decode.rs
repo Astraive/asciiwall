@@ -94,12 +94,7 @@ fn gif_background_policy_handles_distinct_indices_and_local_palettes() {
         let mut encoded = Vec::new();
         {
             let mut encoder = gif::Encoder::new(&mut encoded, 2, 1, &palette).unwrap();
-            let mut first = gif::Frame::from_indexed_pixels(
-                1,
-                1,
-                vec![1],
-                transparent,
-            );
+            let mut first = gif::Frame::from_indexed_pixels(1, 1, vec![1], transparent);
             if local_palette {
                 first.palette = Some(vec![99, 88, 77, 0, 0, 255, 255, 255, 0, 0, 255, 0]);
             }
@@ -117,7 +112,11 @@ fn gif_background_policy_handles_distinct_indices_and_local_palettes() {
         )
         .unwrap();
         let background = [20, 30, 40, 255];
-        let foreground = if local_palette { [0, 0, 255, 255] } else { [255, 0, 0, 255] };
+        let foreground = if local_palette {
+            [0, 0, 255, 255]
+        } else {
+            [255, 0, 0, 255]
+        };
         assert_eq!(&animation.frames()[0].image().pixels()[..4], &background);
         assert_eq!(&animation.frames()[0].image().pixels()[4..], &foreground);
         assert_eq!(&animation.frames()[1].image().pixels()[..4], &background);
@@ -210,7 +209,11 @@ fn gif_rejects_icc_extensions_anywhere_and_large_xmp_before_decoder_allocation()
     for (extension, position, expected) in [
         (&icc, palette_end, UnsupportedReason::ColorDescription),
         (&icc, second_control, UnsupportedReason::ColorDescription),
-        (&icc, original.len() - 1, UnsupportedReason::ColorDescription),
+        (
+            &icc,
+            original.len() - 1,
+            UnsupportedReason::ColorDescription,
+        ),
         (&xmp, palette_end, UnsupportedReason::UnsupportedFormat),
     ] {
         let mut encoded = original.clone();
@@ -264,18 +267,30 @@ const GRAY_ALPHA16_APNG: &str = concat!(
 );
 
 fn fixture_hex(hex: &str, sha256: &str) -> Vec<u8> {
-    let bytes: Vec<u8> = hex.as_bytes().chunks_exact(2).map(|pair| {
-        u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()
-    }).collect();
+    let bytes: Vec<u8> = hex
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
     assert_sha256(&bytes, sha256);
     bytes
 }
 
 #[test]
 fn apng_16bit_composes_before_rounding_and_preserves_disposal_history() {
-    let encoded = fixture_hex(RGBA16_APNG, "93ed1a60f5cf71acbb75e89ad75c9326d2b11973b8194702b6d4294f88845665");
+    let encoded = fixture_hex(
+        RGBA16_APNG,
+        "93ed1a60f5cf71acbb75e89ad75c9326d2b11973b8194702b6d4294f88845665",
+    );
     let resources = DecodeResources::new(1, 1 << 20);
-    let animation = decode_animation(&mut Cursor::new(&encoded), &limits(resources.clone()), &CancellationToken::new()).unwrap();
+    let animation = decode_animation(
+        &mut Cursor::new(&encoded),
+        &limits(resources.clone()),
+        &CancellationToken::new(),
+    )
+    .unwrap();
     assert_eq!(animation.loops(), AnimationLoops::Finite(2));
     let expected: [[u8; 8]; 4] = [
         [18, 171, 1, 255, 0, 3, 5, 255],
@@ -294,10 +309,24 @@ fn apng_16bit_composes_before_rounding_and_preserves_disposal_history() {
 
     let mut constrained = limits(resources.clone());
     constrained.max_decoder_bytes = 1;
-    assert!(matches!(decode_animation(&mut Cursor::new(&encoded), &constrained, &CancellationToken::new()), Err(Error::BudgetExceeded(_))));
+    assert!(matches!(
+        decode_animation(
+            &mut Cursor::new(&encoded),
+            &constrained,
+            &CancellationToken::new()
+        ),
+        Err(Error::BudgetExceeded(_))
+    ));
     let cancelled = CancellationToken::new();
     cancelled.cancel();
-    assert!(matches!(decode_animation(&mut Cursor::new(&encoded), &limits(resources.clone()), &cancelled), Err(Error::Cancelled)));
+    assert!(matches!(
+        decode_animation(
+            &mut Cursor::new(&encoded),
+            &limits(resources.clone()),
+            &cancelled
+        ),
+        Err(Error::Cancelled)
+    ));
     assert_eq!(resources.cpu_bytes_in_use(), 0);
     assert_eq!(resources.active_decodes(), 0);
 }
@@ -305,14 +334,31 @@ fn apng_16bit_composes_before_rounding_and_preserves_disposal_history() {
 #[test]
 fn apng_16bit_grayscale_and_transparency_are_expanded_before_composition() {
     for (hex, hash, expected) in [
-        (GRAY16_APNG, "f0937c535bb507cd3b4c66e5fbd52943cd35f8971de8f40c8a779ff6eca972db",
-         [[18, 18, 18, 0, 19, 19, 19, 255], [0, 0, 0, 0, 19, 19, 19, 255]]),
-        (GRAY_ALPHA16_APNG, "975b8054dd912e44850f7290309cae7ff7103e3ec06f39c1b00a7a7115cf2a14",
-         [[18, 18, 18, 128, 171, 171, 171, 255], [18, 18, 18, 128, 17, 17, 17, 0]]),
+        (
+            GRAY16_APNG,
+            "f0937c535bb507cd3b4c66e5fbd52943cd35f8971de8f40c8a779ff6eca972db",
+            [
+                [18, 18, 18, 0, 19, 19, 19, 255],
+                [0, 0, 0, 0, 19, 19, 19, 255],
+            ],
+        ),
+        (
+            GRAY_ALPHA16_APNG,
+            "975b8054dd912e44850f7290309cae7ff7103e3ec06f39c1b00a7a7115cf2a14",
+            [
+                [18, 18, 18, 128, 171, 171, 171, 255],
+                [18, 18, 18, 128, 17, 17, 17, 0],
+            ],
+        ),
     ] {
         let encoded = fixture_hex(hex, hash);
         let resources = DecodeResources::new(1, 1 << 20);
-        let animation = decode_animation(&mut Cursor::new(encoded), &limits(resources.clone()), &CancellationToken::new()).unwrap();
+        let animation = decode_animation(
+            &mut Cursor::new(encoded),
+            &limits(resources.clone()),
+            &CancellationToken::new(),
+        )
+        .unwrap();
         assert_eq!(animation.frames().len(), expected.len());
         for (frame, pixels) in animation.frames().iter().zip(expected) {
             assert_eq!(frame.image().pixels(), &pixels);
@@ -329,11 +375,18 @@ fn apng_over_uses_linear_light_for_translucent_layers_at_both_depths() {
     // decode sRGB, compose straight colors with linear alpha, encode sRGB, round.
     // Frame 1 uses PREVIOUS; transparent frame 2 exposes the restored frame 0.
     for (depth, first, second, transparent) in [
-        (png::BitDepth::Eight,
-         vec![63, 127, 191, 85], vec![191, 31, 127, 170], vec![0, 0, 0, 0]),
-        (png::BitDepth::Sixteen,
-         vec![0x3f, 0xff, 0x7f, 0xff, 0xbf, 0xff, 0x55, 0x55],
-         vec![0xbf, 0xff, 0x1f, 0xff, 0x7f, 0xff, 0xaa, 0xaa], vec![0; 8]),
+        (
+            png::BitDepth::Eight,
+            vec![63, 127, 191, 85],
+            vec![191, 31, 127, 170],
+            vec![0, 0, 0, 0],
+        ),
+        (
+            png::BitDepth::Sixteen,
+            vec![0x3f, 0xff, 0x7f, 0xff, 0xbf, 0xff, 0x55, 0x55],
+            vec![0xbf, 0xff, 0x1f, 0xff, 0x7f, 0xff, 0xaa, 0xaa],
+            vec![0; 8],
+        ),
     ] {
         let mut encoded = Vec::new();
         {
@@ -353,8 +406,17 @@ fn apng_over_uses_linear_light_for_translucent_layers_at_both_depths() {
             writer.finish().unwrap();
         }
         let resources = DecodeResources::new(1, 1 << 20);
-        let animation = decode_animation(&mut Cursor::new(encoded), &limits(resources.clone()), &CancellationToken::new()).unwrap();
-        let original = if depth == png::BitDepth::Eight { [63, 127, 191, 85] } else { [64, 127, 191, 85] };
+        let animation = decode_animation(
+            &mut Cursor::new(encoded),
+            &limits(resources.clone()),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let original = if depth == png::BitDepth::Eight {
+            [63, 127, 191, 85]
+        } else {
+            [64, 127, 191, 85]
+        };
         assert_eq!(animation.frames()[0].image().pixels(), &original);
         assert_eq!(animation.frames()[1].image().pixels(), &[180, 58, 139, 198]);
         assert_eq!(animation.frames()[2].image().pixels(), &original);
@@ -368,25 +430,37 @@ fn apng_over_uses_linear_light_for_translucent_layers_at_both_depths() {
 fn adam7_16bit_apng_expands_partial_subframe_rows() {
     // Original synthetic 3x3 RGBA16, Python zlib level 9, Adam7 pass order.
     // First frame opaque gradient, second frame opaque 2x2 SOURCE at (1,1).
-    let encoded = fixture_hex(concat!(
-        "89504e470d0a1a0a0000000d494844520000000300000003100600000171bf596a000000086163544c0000000200000001848aa3e6",
-        "0000001a6663544c0000000000000003000000030000000000000000000100640000c404619a",
-        "000000464944415478da63607ec17e817bc7ffff0cdc3bf8178019411cec17843bfeff8fbcc1bf00443380148065423f70ef008b68fd60bfc0bfe0ff7fbd07205dffff1b9de05f00a201b92f2770ca4389a9",
-        "0000001a6663544c00000001000000020000000200000001000000010001006401004f8c35cb",
-        "0000002b666441540000000278da63381cc0fc42b8e3ff7f06f182390ed2114086bc83b2c6e180ff60c0c0f0ff3f001d861221ccadb94b0000000049454e44ae426082"
-    ), "1e3b598849b77fa6505f9bfcb40f48f3bba4a763278958bbe22a6dbecccb2436");
+    let encoded = fixture_hex(
+        concat!(
+            "89504e470d0a1a0a0000000d494844520000000300000003100600000171bf596a000000086163544c0000000200000001848aa3e6",
+            "0000001a6663544c0000000000000003000000030000000000000000000100640000c404619a",
+            "000000464944415478da63607ec17e817bc7ffff0cdc3bf8178019411cec17843bfeff8fbcc1bf00443380148065423f70ef008b68fd60bfc0bfe0ff7fbd07205dffff1b9de05f00a201b92f2770ca4389a9",
+            "0000001a6663544c00000001000000020000000200000001000000010001006401004f8c35cb",
+            "0000002b666441540000000278da63381cc0fc42b8e3ff7f06f182390ed2114086bc83b2c6e180ff60c0c0f0ff3f001d861221ccadb94b0000000049454e44ae426082"
+        ),
+        "1e3b598849b77fa6505f9bfcb40f48f3bba4a763278958bbe22a6dbecccb2436",
+    );
     let resources = DecodeResources::new(1, 1 << 20);
-    let animation = decode_animation(&mut Cursor::new(encoded), &limits(resources.clone()), &CancellationToken::new()).unwrap();
-    assert_eq!(animation.frames()[0].image().pixels(), &[
-        4,8,12,255, 8,12,12,255, 12,16,12,255,
-        43,8,16,255, 47,12,16,255, 51,16,16,255,
-        82,8,19,255, 86,12,19,255, 89,16,19,255,
-    ]);
-    assert_eq!(animation.frames()[1].image().pixels(), &[
-        4,8,12,255, 8,12,12,255, 12,16,12,255,
-        43,8,16,255, 195,4,19,255, 23,156,27,255,
-        82,8,19,255, 31,35,195,255, 255,255,0,255,
-    ]);
+    let animation = decode_animation(
+        &mut Cursor::new(encoded),
+        &limits(resources.clone()),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        animation.frames()[0].image().pixels(),
+        &[
+            4, 8, 12, 255, 8, 12, 12, 255, 12, 16, 12, 255, 43, 8, 16, 255, 47, 12, 16, 255, 51,
+            16, 16, 255, 82, 8, 19, 255, 86, 12, 19, 255, 89, 16, 19, 255,
+        ]
+    );
+    assert_eq!(
+        animation.frames()[1].image().pixels(),
+        &[
+            4, 8, 12, 255, 8, 12, 12, 255, 12, 16, 12, 255, 43, 8, 16, 255, 195, 4, 19, 255, 23,
+            156, 27, 255, 82, 8, 19, 255, 31, 35, 195, 255, 255, 255, 0, 255,
+        ]
+    );
     drop(animation);
     assert_eq!(resources.cpu_bytes_in_use(), 0);
     assert_eq!(resources.active_decodes(), 0);
@@ -397,16 +471,30 @@ fn separate_default_rgb16_trns_compares_all_sample_bits() {
     // Original synthetic 2x1 RGB16, zlib level 9. Separate default is opaque
     // red; animation starts transparent. tRNS is (1234,5678,9abc); 12ff is
     // intentionally non-matching although it shares the first byte.
-    let encoded = fixture_hex(concat!(
-        "89504e470d0a1a0a0000000d49484452000000020000000110020000002bd0349e000000086163544c0000000200000001848aa3e60000000674524e53123456789abc89e44ee6",
-        "0000000f4944415478da63f8ff9f010820240021eb03fd9851e8e1",
-        "0000001a6663544c0000000000000001000000010000000100000000000100640000d9b8093a00000013666441540000000178da63103209ab98b507000627026b51fe8293",
-        "0000001a6663544c0000000200000001000000010000000000000000000100640000f5a0051300000013666441540000000378da6310fa1f56316b0f000a1e03364f3dc4da0000000049454e44ae426082"
-    ), "6ea50bf55a8fde0d63dd0283b5270dc191a0be7efc20afc9ed7c27ba243bea7b");
+    let encoded = fixture_hex(
+        concat!(
+            "89504e470d0a1a0a0000000d49484452000000020000000110020000002bd0349e000000086163544c0000000200000001848aa3e60000000674524e53123456789abc89e44ee6",
+            "0000000f4944415478da63f8ff9f010820240021eb03fd9851e8e1",
+            "0000001a6663544c0000000000000001000000010000000100000000000100640000d9b8093a00000013666441540000000178da63103209ab98b507000627026b51fe8293",
+            "0000001a6663544c0000000200000001000000010000000000000000000100640000f5a0051300000013666441540000000378da6310fa1f56316b0f000a1e03364f3dc4da0000000049454e44ae426082"
+        ),
+        "6ea50bf55a8fde0d63dd0283b5270dc191a0be7efc20afc9ed7c27ba243bea7b",
+    );
     let resources = DecodeResources::new(1, 1 << 20);
-    let animation = decode_animation(&mut Cursor::new(encoded), &limits(resources.clone()), &CancellationToken::new()).unwrap();
-    assert_eq!(animation.frames()[0].image().pixels(), &[0,0,0,0, 18,86,154,0]);
-    assert_eq!(animation.frames()[1].image().pixels(), &[19,86,154,255, 18,86,154,0]);
+    let animation = decode_animation(
+        &mut Cursor::new(encoded),
+        &limits(resources.clone()),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        animation.frames()[0].image().pixels(),
+        &[0, 0, 0, 0, 18, 86, 154, 0]
+    );
+    assert_eq!(
+        animation.frames()[1].image().pixels(),
+        &[19, 86, 154, 255, 18, 86, 154, 0]
+    );
     drop(animation);
     assert_eq!(resources.cpu_bytes_in_use(), 0);
     assert_eq!(resources.active_decodes(), 0);
@@ -722,11 +810,7 @@ fn separate_default_adam7_apng() -> Vec<u8> {
     fixture_png_chunk(&mut encoded, b"IHDR", &ihdr);
     fixture_png_chunk(&mut encoded, b"acTL", &[0, 0, 0, 2, 0, 0, 0, 1]);
     let default = [[90, 80, 70, 255]; 6];
-    fixture_png_chunk(
-        &mut encoded,
-        b"IDAT",
-        &fixture_adam7_zlib(3, 2, &default),
-    );
+    fixture_png_chunk(&mut encoded, b"IDAT", &fixture_adam7_zlib(3, 2, &default));
     for (sequence, x, dispose, pixels) in [
         (0_u32, 1_u32, 2_u8, [[255, 0, 0, 255], [0, 0, 255, 255]]),
         (2_u32, 2_u32, 0_u8, [[0, 255, 0, 255], [255, 255, 0, 255]]),
@@ -769,15 +853,13 @@ fn separate_default_adam7_partial_rows_compose_with_canvas_stride() {
     assert_eq!(
         animation.frames()[0].image().pixels(),
         &[
-            0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0,
+            0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0,
         ]
     );
     assert_eq!(
         animation.frames()[1].image().pixels(),
         &[
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 255,
-            0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 255,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 255,
         ]
     );
     assert_eq!(resources.cpu_bytes_in_use(), 48);
@@ -869,7 +951,9 @@ fn separate_default_noninterlaced_subframes_address_rows_and_restore_history() {
     );
     assert_eq!(
         animation.frames()[1].image().pixels(),
-        &[255, 0, 0, 255, 0, 0, 0, 0, 0, 255, 0, 255, 255, 255, 255, 255]
+        &[
+            255, 0, 0, 255, 0, 0, 0, 0, 0, 255, 0, 255, 255, 255, 255, 255
+        ]
     );
     assert_eq!(
         animation.frames()[2].image().pixels(),
@@ -1088,8 +1172,7 @@ fn gif_exact_budget_does_not_double_charge_the_encoded_snapshot() {
 fn gif_initial_canvas_work_is_checked_before_allocation_without_double_charge() {
     let mut encoded = Vec::new();
     {
-        let mut encoder =
-            gif::Encoder::new(&mut encoded, 256, 256, &[0, 0, 0, 255, 0, 0]).unwrap();
+        let mut encoder = gif::Encoder::new(&mut encoded, 256, 256, &[0, 0, 0, 255, 0, 0]).unwrap();
         let frame = gif::Frame::from_indexed_pixels(1, 1, vec![1], None);
         encoder.write_frame(&frame).unwrap();
     }
@@ -1146,7 +1229,11 @@ fn gif_initial_canvas_work_is_checked_before_allocation_without_double_charge() 
         16 << 20,
     );
     assert!(matches!(
-        decode_animation(&mut Cursor::new(&encoded), &limits, &CancellationToken::new()),
+        decode_animation(
+            &mut Cursor::new(&encoded),
+            &limits,
+            &CancellationToken::new()
+        ),
         Err(Error::BudgetExceeded(ascii_core::BudgetKind::WorkUnits))
     ));
     assert_eq!(resources.cpu_bytes_in_use(), 0);

@@ -29,3 +29,11 @@ Signal levels are normalized, smoothed, and clamped. Missing samples decay to ne
 Package rules are visual suggestions operating only inside the scene. Machine-specific schedules/app matches belong to user settings and are excluded from portable exports. App matching uses locally selected identifiers, not titles or typed content.
 
 A rule inspector shows last evaluation, active conditions, chosen action, and the constraint that overrode it. This makes full customization explainable instead of a collection of switches with hidden precedence.
+
+## Current implementation status
+
+`ascii-config::interaction_descriptors` exposes the 15 v1 portable reaction requests and their exact defaults, types, bounds, capability labels, and invalidation classes. The resolver can retain a package request while reporting an unavailable-capability fallback. These descriptors do not authorize or start input/window observation.
+
+This is settings metadata and resolver behavior only. There is no settings editor binding or runtime pointer/click/window reaction consumer in the current implementation, and no native observer is installed by these portable settings. Consent remains separately owned by local application policy. Window-rectangle reactions require geometry; a window list alone is insufficient. Native feed availability, click cooldown/capacity behavior, reduced-motion enforcement, stale-rectangle decay, and clear-on-lock behavior remain unimplemented/unverified integrations.
+
+Focused unit coverage lives in `crates/ascii-config/src/interaction.rs` and exercises exact descriptor values plus package request resolution with capability denial. It is not evidence of native feed, UI, or reaction behavior.

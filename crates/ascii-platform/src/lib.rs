@@ -1,0 +1,58 @@
+#![deny(unsafe_code)]
+
+mod capability;
+mod events;
+mod host;
+#[cfg(windows)]
+mod observer;
+#[cfg(windows)]
+mod probe;
+#[cfg(windows)]
+mod windows_display;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows_host;
+
+#[cfg(windows)]
+pub use windows_display::{
+    MAX_WINDOWS_OUTPUTS, WindowsDisplayError, WindowsOutputBounds, WindowsOutputDescriptor,
+    WindowsSurfaceWindow, build_windows_topology, ensure_windows_generation,
+    enumerate_active_windows_topology,
+};
+
+pub use capability::{
+    AdapterVersion, CAPABILITY_CONTRACT_VERSION, CapabilityAvailability, CapabilityChange,
+    CapabilityChangeSet, CapabilityError, CapabilityFeature, CapabilityReason, CapabilityRecord,
+    CapabilityResolution, CapabilityScope, CapabilitySet, CapabilitySnapshot, Confidence,
+    ContractVersion, DowngradeReason, EffectiveCapability, Freshness, FreshnessState, HostHealth,
+    HostIdentity, HostRestrictions, MAX_CAPABILITY_RECORDS, PresentationMode, PresentationRequest,
+    PresentationResolution, PresentationRoute, resolve_capability, resolve_presentation,
+};
+pub use events::{
+    BatteryUpdate, FeedEvent, HostEvent, HostEventBatch, HostEventQueue, HostStateSnapshot,
+    HostStateSnapshotError, MAX_HOST_EVENTS, MAX_RECONCILIATION_FEEDS, MAX_RECONCILIATION_LEASES,
+    PointerButtons, PointerButtonsUpdate, PointerPosition, SessionLockState, StaticWallpaperUpdate,
+    WindowIdentity, WindowRectangle, WindowState,
+};
+pub use host::{
+    HostAdapter, ReconciliationError, SurfaceLease, SurfaceLeaseError, SurfaceLeaseRegistry,
+    SurfaceLeaseRetirementBatch, SurfaceRetirementReason,
+};
+#[cfg(windows)]
+pub use observer::{
+    DesktopClickBatch, DesktopClickObservation, DesktopHitClassification, FullscreenCandidate,
+    MAX_DESKTOP_CLICK_OBSERVATIONS, MAX_FULLSCREEN_OBSERVATIONS, MAX_WINDOWS_OBSERVED,
+    ObservedWindowBounds, WindowBoundsSource, WindowsObserver, WindowsObserverConsent,
+    WindowsObserverError, WindowsObserverSnapshot,
+};
+#[cfg(windows)]
+pub use probe::{
+    Architecture, EnvironmentTuple, GateObservations, GpuBackend, HierarchyObservation,
+    HierarchySummary, HostProbeReport, Observation, ObservationReason, ProbeStatus, SessionKind,
+    WindowClass, WindowsVersion, probe_host,
+};
+#[cfg(windows)]
+pub use windows_host::{
+    DisplayInfo, DisplaySnapshot, MAX_WINDOWS_HOST_DISPLAYS, WindowsHost, WindowsHostConfig,
+    WindowsHostError,
+};

@@ -284,9 +284,8 @@ fn duplicate_exif_color_space_is_rejected_for_png_and_jpeg() {
     // TIFF little-endian IFD0 points to an Exif IFD containing two ColorSpace tags.
     let tiff = |first: u16, second: u16| {
         let mut bytes = vec![
-            b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0,
-            0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0,
-            2, 0,
+            b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0,
+            0, 0, 2, 0,
         ];
         for value in [first, second] {
             bytes.extend_from_slice(&[1, 0xa0, 3, 0, 1, 0, 0, 0]);
