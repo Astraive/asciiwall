@@ -3932,7 +3932,7 @@ mod tests {
             assert!(events.iter().any(|event| matches!(
                 event,
                 HostEvent::CapabilityChanged(change)
-                    if change.current().feature() == CapabilityFeature::PointerPosition
+                    if change.feature() == CapabilityFeature::PointerPosition
                         && change.current().reason() == Some(CapabilityReason::SessionUnavailable)
             )));
         }
