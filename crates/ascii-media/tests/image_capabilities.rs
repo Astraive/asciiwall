@@ -248,11 +248,7 @@ fn still_webp_variants_report_disabled_instead_of_publishing_pixels() {
 #[test]
 fn animated_webp_cannot_include_a_top_level_still_image() {
     let vp8x = *b"\x02\0\0\0\0\0\0\0\0\0";
-    assert_malformed_webp_chunks(&[
-        (b"VP8X", &vp8x),
-        (b"ANIM", &[0; 6]),
-        (b"VP8 ", &[0]),
-    ]);
+    assert_malformed_webp_chunks(&[(b"VP8X", &vp8x), (b"ANIM", &[0; 6]), (b"VP8 ", &[0])]);
 }
 
 #[test]
@@ -376,10 +372,10 @@ fn animated_webp_frame_geometry_must_fit_canvas_and_match_bitstream() {
     // ANMF starts after the RIFF, VP8X, and ANIM headers and payloads.
     let frame = 12 + 18 + 14 + 8;
     for (offset, value) in [
-        (0, 1), // x = 2; frame extends beyond the 3-pixel canvas.
-        (3, 1), // y = 2; frame extends beyond the 2-pixel canvas.
-        (6, 1), // Advertise width 2 while the VP8 header says 3.
-        (9, 0), // Advertise height 1 while the VP8 header says 2.
+        (0, 1),    // x = 2; frame extends beyond the 3-pixel canvas.
+        (3, 1),    // y = 2; frame extends beyond the 2-pixel canvas.
+        (6, 1),    // Advertise width 2 while the VP8 header says 3.
+        (9, 0),    // Advertise height 1 while the VP8 header says 2.
         (2, 0xff), // Large x coordinate must not wrap into the canvas.
         (8, 0xff), // Large frame width must not wrap.
     ] {
@@ -409,7 +405,10 @@ fn extended_webp_reserved_header_bits_are_ignored() {
         let mut invalid = canvas;
         invalid[offset] |= value;
         assert!(matches!(
-            decode(&webp_with_chunks(&[(b"VP8X", &invalid), (b"VP8 ", &lossy[20..])])),
+            decode(&webp_with_chunks(&[
+                (b"VP8X", &invalid),
+                (b"VP8 ", &lossy[20..])
+            ])),
             Err(Error::Unsupported(UnsupportedReason::StillWebp))
         ));
     }
@@ -427,9 +426,15 @@ fn animated_webp_canvas_pixel_product_is_bounded_by_format() {
         input[27..30].copy_from_slice(&(height - 1).to_le_bytes()[..3]);
         let result = decode(&input);
         if valid {
-            assert!(matches!(result, Err(Error::Unsupported(UnsupportedReason::AnimatedImage))));
+            assert!(matches!(
+                result,
+                Err(Error::Unsupported(UnsupportedReason::AnimatedImage))
+            ));
         } else {
-            assert!(matches!(result, Err(Error::Malformed(MalformedReason::InvalidEncodedData))));
+            assert!(matches!(
+                result,
+                Err(Error::Malformed(MalformedReason::InvalidEncodedData))
+            ));
         }
     }
 }

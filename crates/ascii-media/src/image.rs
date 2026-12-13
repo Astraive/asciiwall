@@ -2180,10 +2180,10 @@ fn inspect_webp_container_with_poller(
                 {
                     return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
                 }
-                if let Some(canvas) = canvas {
-                    if webp_image_dimensions(fourcc, data) != canvas {
-                        return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
-                    }
+                if let Some(canvas) = canvas
+                    && webp_image_dimensions(fourcc, data) != canvas
+                {
+                    return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
                 }
                 saw_still_image = true;
             }
@@ -2242,7 +2242,8 @@ fn valid_webp_frame_data(
         let Some(chunk_data) = chunks.get(header_end..data_end) else {
             return Ok(false);
         };
-        if padded_end > chunks.len() || (chunk_size & 1 != 0 && chunks[data_end] != 0) || saw_image {
+        if padded_end > chunks.len() || (chunk_size & 1 != 0 && chunks[data_end] != 0) || saw_image
+        {
             return Ok(false);
         }
         match &header[..4] {
