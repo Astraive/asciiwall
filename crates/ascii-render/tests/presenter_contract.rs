@@ -1,6 +1,7 @@
 //! Portable RND-005 presenter-contract evidence: shared wallpaper/preview semantics, disclosed
 //! reduced preview, refresh-independent pacing and the bounded shell bridge. These tests run on
 //! the CPU only; they are not evidence for any native QML/GJS host, which remains unverified.
+#[allow(dead_code)] // Shared fixture builders are used by different integration-test executables.
 #[path = "../../ascii-convert/tests/support/synthetic_font.rs"]
 mod synthetic_font;
 
