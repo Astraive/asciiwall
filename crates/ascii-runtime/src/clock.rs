@@ -488,7 +488,7 @@ impl OutputRateLimiter {
         }
         let numerator = 1_000_000_000_u128 * u128::from(max_fps.denominator);
         let period = numerator / u128::from(max_fps.numerator)
-            + u128::from(numerator % u128::from(max_fps.numerator) != 0);
+            + u128::from(!numerator.is_multiple_of(u128::from(max_fps.numerator)));
         let period_ns = u64::try_from(period).map_err(|_| ClockError::Overflow)?;
         Ok(Self {
             period_ns,
