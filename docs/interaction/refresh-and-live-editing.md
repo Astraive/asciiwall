@@ -30,6 +30,8 @@ Maintain a draft separate from the active assignment. Undo/redo changes the draf
 
 Offer reset-current-control, reset-section, reset-preset-overrides, and factory-reset as distinct actions. Factory reset requires confirmation and does not delete user source media or exported artwork. Cache clear removes derived data only.
 
+Status (UIX-002): the portable `EditorModel` implements the draft, undo, revert, cancel and reset behavior above and is tested against the WPH-002 transaction; see [editor implementation status](../ui/editor-and-preview.md#implementation-status-uix-002). Auto-preview pacing and crash recovery of an in-progress slider drag are not verified natively.
+
 ## Stress conditions
 
 Test source replaced during decode, file removed then restored, network-mounted local path unavailable, font deleted, settings changed during seek, refresh during GPU loss, repeated shell restart, and multiple editors targeting the same assignment. Use revision checks so a stale settings window cannot silently overwrite a newer CLI change.
