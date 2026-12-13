@@ -252,7 +252,7 @@ impl PolicyCapabilities {
 #[must_use]
 pub fn policy_constraints(capabilities: PolicyCapabilities) -> Constraints {
     let mut constraints = Constraints::default();
-    let groups: [(bool, &str, &[(&str, SettingValue)]); 4] = [
+    let groups: [CapabilityGroup<'_>; 4] = [
         (
             capabilities.battery_state,
             "battery-state",
@@ -307,6 +307,8 @@ pub fn policy_constraints(capabilities: PolicyCapabilities) -> Constraints {
     }
     constraints
 }
+
+type CapabilityGroup<'a> = (bool, &'a str, &'a [(&'a str, SettingValue)]);
 
 fn static_key(name: &str) -> SettingKey {
     SettingKey::new(name).expect("static setting key")
