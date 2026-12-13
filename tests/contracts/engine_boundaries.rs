@@ -70,6 +70,7 @@ fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
         "ascii-runtime" => &["ascii-core", "ascii-convert"],
         "ascii-ipc" => &["ascii-core", "ascii-runtime"],
         "ascii-package" => &["ascii-config", "ascii-core"],
+        "ascii-library" => &["ascii-package"],
         _ => return None,
     })
 }

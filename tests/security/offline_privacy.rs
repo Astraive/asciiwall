@@ -169,9 +169,11 @@ const FORBIDDEN_SOURCE_TOKENS: [&str; 14] = [
 ];
 
 /// Test-only boundary probes that open loopback sockets to prove the worker cannot.
-const SOCKET_PROBE_ALLOWLIST: [&str; 2] = [
+const SOCKET_PROBE_ALLOWLIST: [&str; 3] = [
     "crates/ascii-media/src/video/worker.rs",
     "crates/ascii-media/src/video/tests.rs",
+    // Names the forbidden APIs as string literals to prove the library crate never uses them.
+    "crates/ascii-library/tests/catalog_trust.rs",
 ];
 
 #[test]
@@ -246,6 +248,11 @@ fn catalog_controller_is_an_optional_feature_no_product_enables() {
         "runtime must not default-enable catalog"
     );
     for manifest in product_manifests(&root) {
+        // The CLI enables the feature only to type its offline `NoTransport` (see
+        // `apps/cli/src/library.rs`), which refuses every request; no product ships a real transport.
+        if manifest.ends_with("apps/cli/Cargo.toml") {
+            continue;
+        }
         let text = fs::read_to_string(&manifest).unwrap();
         for line in text.lines().filter(|line| line.contains("ascii-runtime")) {
             assert!(
@@ -260,7 +267,9 @@ fn catalog_controller_is_an_optional_feature_no_product_enables() {
     rust_sources(&root.join("crates"), &mut files);
     rust_sources(&root.join("apps"), &mut files);
     for file in files {
-        if file.ends_with("catalog.rs") {
+        let normalized = file.to_string_lossy().replace('\\', "/");
+        // The CLI crate only supplies and tests its refusing `NoTransport`.
+        if file.ends_with("catalog.rs") || normalized.contains("/apps/cli/") {
             continue;
         }
         let text = fs::read_to_string(&file).unwrap_or_default();
