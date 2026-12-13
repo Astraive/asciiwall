@@ -267,7 +267,9 @@ fn short_stream_failures_preserve_live_outputs_and_recover_across_codecs() {
         };
         assert!(matches!(
             decode_short(kind, &mut truncated, &decode_limits),
-            Err(Error::Malformed(ascii_core::MalformedReason::InvalidEncodedData))
+            Err(Error::Malformed(
+                ascii_core::MalformedReason::InvalidEncodedData
+            ))
         ));
         assert!(truncated.largest_request <= 128);
         assert_eq!(resources.active_decodes(), 0);
@@ -824,7 +826,10 @@ fn run_cross_format_admission_scenario() {
         (retained - still_pixels.len() as u64, 0)
     );
     drop(animation);
-    assert_eq!((resources.cpu_bytes_in_use(), resources.active_decodes()), baseline);
+    assert_eq!(
+        (resources.cpu_bytes_in_use(), resources.active_decodes()),
+        baseline
+    );
 }
 
 #[test]
