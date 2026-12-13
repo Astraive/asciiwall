@@ -1,6 +1,6 @@
 # Development workflow and local tooling
 
-> **Current repository state:** The Rust workspace contains `ascii-core`, `ascii-convert`, `ascii-media`, `ascii-runtime`, `ascii-render`, `ascii-platform`, `ascii-scene`, and the Windows-only `apps/asciiwall` package. It provides the one-shot console image caller and a separate animated desktop GUI using the bounded scene runtime and experimental Windows host. Native/manual acceptance remains **NOT RUN**; no user desktop launch was performed. The desktop GUI's passive pointer/button observer is explicitly opt-in and disabled by default; see [Windows pointer feeds](platform/windows.md#pointer-and-window-feeds). Native transport/device-completion ownership, video/catalog/profiling interfaces and exercised subsets, and an installer/distributable release remain outstanding for #23.
+> **Current repository state:** The Rust workspace contains `ascii-core`, `ascii-convert`, `ascii-media`, `ascii-runtime`, `ascii-render`, `ascii-platform`, `ascii-scene`, and the Windows-only `apps/asciiwall` package. It provides the one-shot console image caller and a separate animated desktop GUI using the bounded scene runtime and experimental Windows host. Native/manual acceptance remains **NOT RUN**; no user desktop launch was performed. The desktop GUI's passive pointer/button observer is explicitly opt-in and disabled by default; see [Windows pointer feeds](platform/windows.md#pointer-and-window-feeds). The core-only, image, video, native-host, catalog and profiling interfaces are exercised through [named feature subsets](#named-feature-subsets). Native desktop acceptance and installers are tracked by their own platform and release tickets; macOS/Linux compilation evidence is deferred by user decision.
 
 The image caller runs with `cargo run --package asciiwall-windows --bin asciiwall-image -- <image-file> <licensed-font-file> [columns]` (the `asciiwall` binary name belongs to the headless CLI in `apps/cli`). It polls host lifecycle events, reconciles lease state from authoritative snapshots after event loss, presents replacement leases, and detaches only the current leases on exit using the desktop runner's host lifecycle contract. The separate persistent GUI runs with `cargo run --package asciiwall-windows --bin asciiwall-desktop -- [licensed-font-file]`, defaults to `%WINDIR%\\Fonts\\consola.ttf`, and offers native Pause/Resume/Stop controls. When a new display's attachment awaits Explorer, existing healthy leases continue animating while attachment retries remain bounded. Stop detaches its owned surface leases before exit. Both require Windows; do not infer native/manual acceptance from a successful compile.
 
@@ -48,6 +48,29 @@ Repository hooks live under `.githooks/` and are opt-in. The maintainer identity
 ## Rust workspace workflows and feature boundaries
 
 The workspace uses the toolchain pinned in `rust-toolchain.toml`. Run scoped checks for touched packages and targets; native desktop acceptance additionally requires manual verification on Windows. The desktop host remains experimental and its native/manual acceptance is **NOT RUN**. Keep an emergency Stop path reachable without a system tray.
+
+## Named feature subsets
+
+`scripts/feature-subsets.py` declares the workspace's additive feature subsets. Each subset names the packages and features that exercise one interface family, the tests that prove it, and the crate families that must never appear in its normal dependency tree. No subset needs `--all-features`, and the portable union builds in one command, so the subsets are never mutually exclusive.
+
+| Subset | Packages and features | Never in the dependency tree |
+|---|---|---|
+| `core-only` | `ascii-core --no-default-features` | any crate outside the workspace |
+| `image` | `ascii-media`, `ascii-convert` | GPU, FFmpeg, networking, windowing, OS API bindings |
+| `video` | `ascii-media --features clip-zstd` | GPU, FFmpeg, networking, windowing, OS API bindings |
+| `native-host` | `ascii-platform` (Windows only) | FFmpeg, networking |
+| `catalog` | `ascii-runtime --features catalog`, `ascii-library` | GPU, FFmpeg, networking, windowing |
+| `profiling` | `ascii-runtime` metrics and benchmark reports | GPU, FFmpeg, networking, windowing, OS API bindings |
+
+```bash
+python scripts/feature-subsets.py list            # matrix and test commands
+python scripts/feature-subsets.py audit           # cargo tree boundary audit, no compilation
+python scripts/feature-subsets.py run             # audit, every subset's tests, then the combined build
+python scripts/feature-subsets.py run image video # selected subsets only
+python scripts/test_feature_subsets.py            # unit tests for the matrix and audit rules
+```
+
+CPU contract tests therefore need neither GPU drivers nor FFmpeg. The native video decoder is the additive `video-ffmpeg` feature of `ascii-media`, which links only the repository's restricted worker package. Portable subsets are audited for every target (`cargo tree --target all`); the Windows-only `native-host` subset is audited for the host target. macOS/Linux hosts are deferred by user decision.
 
 ## Contributor safety and workflow rules
 
