@@ -1,0 +1,586 @@
+{
+  "documentation_example": {
+    "license_sha256": "6e208bde6c3e22e5a8c82e8336cf6a1ceec4aa081d673180db38e309efd0104b",
+    "license_size": 106,
+    "scene_sha256": "b4a12184e6f52544f13d48abe6cce3347b35f027375fa24a6856e0c0196937d3",
+    "scene_size": 653
+  },
+  "environment": {
+    "arch": "x86_64",
+    "decoder_features": "ascii-media clip-zstd (dev-dependency); image png+jpeg; no native video decoder",
+    "os": "windows",
+    "os_version": "Microsoft Windows [Version 10.0.26300.10248]",
+    "package": "ascii-package",
+    "package_version": "0.1.0",
+    "packer_version": "ascii-package/0.1.0",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "source_revision": "ad49901282ad5b49e90eee07ca89acd9d5fe1025",
+    "toolchain_profile": "ascii-package-zip-v1; deflate-6 flate2-1.1.11 miniz_oxide"
+  },
+  "native_cases_executed": 0,
+  "negative": [
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.archive",
+        "location": "archive.invalid_path",
+        "result": "rejected",
+        "stage": "preflight"
+      },
+      "archive_sha256": "8008ebc8a81b135b8462bc5ac7916c1748a356bb2cb06c1745f6029abed6e158",
+      "archive_size": 2218,
+      "id": "traversal",
+      "mutation": "extra entry `../outside.txt`",
+      "row": "Traversal",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.archive",
+        "location": "archive.invalid_path",
+        "result": "rejected",
+        "stage": "preflight"
+      },
+      "archive_sha256": "cc78b4d6674ab06287878d74e1a407edf8af19e8caf42f428affa10e5949fcf8",
+      "archive_size": 2210,
+      "id": "absolute",
+      "mutation": "extra entry `/tmp/owned`",
+      "row": "Absolute path",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.archive",
+        "location": "archive.invalid_path",
+        "result": "rejected",
+        "stage": "preflight"
+      },
+      "archive_sha256": "999eab03ea43a041e9b6288f785bfc9ebe2ccf08fc01919658122149182928aa",
+      "archive_size": 2216,
+      "id": "windows-drive",
+      "mutation": "extra entry `c:/users/file`",
+      "row": "Windows path",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.archive",
+        "location": "archive.invalid_path",
+        "result": "rejected",
+        "stage": "preflight"
+      },
+      "archive_sha256": "6dfead13a8ed423613e3677565eb519945cecd532bf47925e8e5c5408da76d24",
+      "archive_size": 2214,
+      "id": "windows-backslash",
+      "mutation": "extra entry `assets\\x.png`",
+      "row": "Windows path",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.archive",
+        "location": "archive.invalid_path",
+        "result": "rejected",
+        "stage": "preflight"
+      },
+      "archive_sha256": "0752031d75880d8f8ce0fd9ef36864143c7a1baf8691ff99603ba84932a999f7",
+      "archive_size": 2218,
+      "id": "reserved-name",
+      "mutation": "extra entry `assets/con.png`",
+      "row": "Reserved name",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.archive",
+        "location": "archive.invalid_path",
+        "result": "rejected",
+        "stage": "preflight"
+      },
+      "archive_sha256": "922a8241aad7b5ba7a9610be9862d6d10455d4fe6cb194dedd050dcf3382f07a",
+      "archive_size": 2234,
+      "id": "stream-name",
+      "mutation": "extra entry `assets/art.png:payload`",
+      "row": "Stream name",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.archive",
+        "location": "archive.duplicate_entry",
+        "result": "rejected",
+        "stage": "preflight"
+      },
+      "archive_sha256": "a09f051354f4e57d29a009b662a8771fc2625b2fade49415108b03dc2617bced",
+      "archive_size": 2315,
+      "id": "collision-duplicate",
+      "mutation": "two entries `assets/a.png`",
+      "row": "Name collision",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.archive",
+        "location": "archive.case_collision",
+        "result": "rejected",
+        "stage": "preflight"
+      },
+      "archive_sha256": "3e4fc505b9597d42d84947232a87e628a74fe748fcf75d229f9d04e8e11e0998",
+      "archive_size": 2315,
+      "id": "collision-case",
+      "mutation": "`assets/a.png` and `assets/A.png`",
+      "row": "Name collision",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.archive",
+        "location": "archive.link",
+        "result": "rejected",
+        "stage": "preflight"
+      },
+      "archive_sha256": "6c427ddd142ab814d279529b6aa6a461640d470b1b2b6caeaa2cbc6b39eaed19",
+      "archive_size": 2217,
+      "id": "symlink",
+      "mutation": "entry with symlink mode",
+      "row": "Link",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.archive",
+        "location": "archive.executable_entry",
+        "result": "rejected",
+        "stage": "preflight"
+      },
+      "archive_sha256": "b129b1e76a00b3f3f10e39ff929f577d47ca7bc3a8eed0185c51afdca48dee9b",
+      "archive_size": 2223,
+      "id": "undeclared-executable",
+      "mutation": "extra `assets/tool.exe` not in the inventory",
+      "row": "Undeclared entry",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.manifest",
+        "location": "$.assets",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "81a21503b7c7037c7f8e7647454391771b11e1b8aa941641b8fd9423c54f6901",
+      "archive_size": 2218,
+      "id": "undeclared-hidden",
+      "mutation": "extra hidden `assets/.hidden` not in the inventory",
+      "row": "Undeclared entry",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.archive",
+        "location": "archive.duplicate_entry",
+        "result": "rejected",
+        "stage": "preflight"
+      },
+      "archive_sha256": "89ccc372ffe70daa401b6878d8ec8eece0a66102c939cea7a8057557665210ce",
+      "archive_size": 2217,
+      "id": "two-manifests",
+      "mutation": "two `manifest.json` entries",
+      "row": "Manifest ambiguity",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.manifest",
+        "location": "$ (line 7, column 47)",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "c055555d2d2c18bb8c7c84572f2822cdc5b68a0f70b25a1ff4e45dfe47679e8e",
+      "archive_size": 2432,
+      "id": "duplicate-json-key",
+      "mutation": "duplicate `name` key in manifest.json",
+      "row": "Manifest ambiguity",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.manifest",
+        "location": "$.assets[0]",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "1f96d6d4351f2732a8c6da41165ccf4abd5fb533805d8c30019af9e96a2647e8",
+      "archive_size": 2415,
+      "id": "hash-mismatch",
+      "mutation": "one byte of scene.json changed after hashing",
+      "row": "Hash mismatch",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.archive",
+        "location": "extract.size_mismatch",
+        "result": "rejected",
+        "stage": "preflight"
+      },
+      "archive_sha256": "64a5cff9a38a35bf62208081ca35429ca037a10761b9e1bc8f82e6350a94f8da",
+      "archive_size": 6297,
+      "id": "size-lie",
+      "mutation": "header declares 1000 bytes, stream inflates to 4 MiB",
+      "row": "Size lie",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.archive",
+        "location": "extract.expanded_too_large",
+        "result": "rejected",
+        "stage": "preflight"
+      },
+      "archive_sha256": "10a27999cc762c68b968ed2272bc63f30db35cc6939655be9ac977f78f1bff16",
+      "archive_size": 2377,
+      "id": "bomb-total-budget",
+      "mutation": "honest 16 KiB entries cross a lowered 20 KiB total budget",
+      "row": "Bomb",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.manifest",
+        "location": "/source",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "760febc5c991e4758629ab0ad1f9f551d5bc7cbacdcb51f21c63f28e8d769fc1",
+      "archive_size": 2114,
+      "id": "unknown-source",
+      "mutation": "source.kind = script",
+      "row": "Unknown source",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.manifest",
+        "location": "/settings",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "e9e6fdc934ff6af62e2c873cc9209f7cff78724ff9eaf269c868c7d297ec090c",
+      "archive_size": 2144,
+      "id": "permission-injection",
+      "mutation": "settings.privacy.network-enabled = true",
+      "row": "Permission injection",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.manifest",
+        "location": "/settings/grid.columns",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "b13ee2d4ef7c8158e73ae957470580739b4755a370c742e31c33ca8a0ad4ed15",
+      "archive_size": 2112,
+      "id": "negative-columns",
+      "mutation": "settings grid.columns = -1",
+      "row": "Invalid numeric",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.scene",
+        "location": "$ (line 9, column 24)",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "324b434bdd7e0133dedcd4b7d2951c9a882eabd2403c87eabfd26d9b8f49154b",
+      "archive_size": 2115,
+      "id": "nonfinite-number",
+      "mutation": "scene param 1e999 (non-finite)",
+      "row": "Invalid numeric",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.scene",
+        "location": "$.nodes",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "5eb3145c90eb59b7719c0bb1b18a6e6ce10c2813ae358659d56b0fa09a20d110",
+      "archive_size": 2111,
+      "id": "graph-missing-node",
+      "mutation": "edge targets node `ghost`",
+      "row": "Broken graph",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.scene",
+        "location": "/nodes/0",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "e3f932a0d311381c1c1726d1a031e08ef4ae742ddd7dd394f6120c8732734b8a",
+      "archive_size": 1954,
+      "id": "graph-cycle",
+      "mutation": "glyph-color and trails feed each other",
+      "row": "Broken graph",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.scene",
+        "location": "$.nodes",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "7c6f5f6f61b3ad5291b4b9359cf95ee8affc464f4fc9b4bcfa90a29e37d0e219",
+      "archive_size": 2377,
+      "id": "graph-duplicate-slot",
+      "mutation": "two edges into click-ripple slot 0",
+      "row": "Broken graph",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.scene",
+        "location": "$.nodes",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "16f8b04c287c9fd5a943cec2d27696aa3e901abc77fcd560f32c00c9f66f51a9",
+      "archive_size": 2375,
+      "id": "arity-generator-input",
+      "mutation": "matrix-rain generator receives an incoming edge",
+      "row": "Wrong port arity",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "blocked",
+        "code": "",
+        "location": "",
+        "result": "installed",
+        "stage": "index-handoff"
+      },
+      "archive_sha256": "99e458976705a9b4fcb28589541064f3e9302ff592aa2602ac332fb39d4e7a30",
+      "archive_size": 2132,
+      "id": "unsupported-feature",
+      "mutation": "engine.features_required adds an unknown feature; host lacks it",
+      "row": "Unsupported feature",
+      "side_effects": "stored import-only inside packages/; no activation"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.manifest",
+        "location": "$.font.path",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "4803348025cec07cd5ac016597c9a311d66b32cdf51d8b1bab53fb60486e9e9b",
+      "archive_size": 2148,
+      "id": "missing-font",
+      "mutation": "manifest.font references a path absent from the inventory",
+      "row": "Missing font",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.resources",
+        "location": "$.assets[0]",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "50e0d0c76b498f183424ae639cc3874143f2d385f9193fd1192ecdf16828ea5f",
+      "archive_size": 1349,
+      "id": "wrong-media-type-text",
+      "mutation": "plain text bytes labelled image/png",
+      "row": "Wrong media type",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.archive",
+        "location": "archive.executable_entry",
+        "result": "rejected",
+        "stage": "preflight"
+      },
+      "archive_sha256": "2b7aed61084756fadebf7203016e28f387318363c775cc314f3d3ee389749a17",
+      "archive_size": 1333,
+      "id": "wrong-media-type",
+      "mutation": "PE executable bytes labelled image/png",
+      "row": "Wrong media type",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.resources",
+        "location": "$.assets[0]",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "1c3bfa60678176626c4abe1e6114e3506a73a6e10b3ed84c19ac60ce6ce0e7e6",
+      "archive_size": 1401,
+      "id": "huge-raster",
+      "mutation": "tiny PNG whose IHDR declares 60000 x 60000",
+      "row": "Huge raster",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.resources",
+        "location": "$.assets[0]",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "c5061f2de1174d41a8089173752be8662f115227d2d9f08a318bf89e481cf92f",
+      "archive_size": 1339,
+      "id": "nested-io",
+      "mutation": "video demuxer reports a playlist/URL reference",
+      "row": "Nested I/O",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.manifest",
+        "location": "$.format_version",
+        "result": "rejected",
+        "stage": "stage"
+      },
+      "archive_sha256": "db1e76932121f5641756122b286957825008ce16ed4c2d309ef5baf3243160b5",
+      "archive_size": 2114,
+      "id": "newer-format",
+      "mutation": "format_version = 99.0",
+      "row": "Newer format",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "activation": "",
+        "code": "import.identity_conflict",
+        "location": "$.version",
+        "result": "rejected",
+        "stage": "before-commit"
+      },
+      "archive_sha256": "768e2685e3477792be3d330047fc78d4e969de036775e791df431faef828bcef",
+      "archive_size": 2068,
+      "id": "id-collision",
+      "mutation": "same id+version, different archive hash",
+      "row": "ID collision",
+      "side_effects": "none"
+    },
+    {
+      "actual": {
+        "import_result": "installed",
+        "semantic_error": "InvalidCapability(PointerButtons)",
+        "stage": "semantic-validation"
+      },
+      "archive_sha256": "867236dee5cba7b92ada373b9627e63f6e89607e9a25bcf783a0f8c936560b9d",
+      "archive_size": 2114,
+      "id": "undeclared-observer",
+      "mutation": "click-ripple scene declaring pointer-position but not pointer-buttons",
+      "row": "Undeclared observer",
+      "side_effects": "none (semantic validation reads parsed data only)"
+    }
+  ],
+  "positive": [
+    {
+      "archive_sha256": "b0b9b757544613b45632046fa134a2819f43e50247e05e04ddecc8413e9946ab",
+      "archive_size": 2113,
+      "file_sha256": {
+        "licenses/example.txt": "6e208bde6c3e22e5a8c82e8336cf6a1ceec4aa081d673180db38e309efd0104b",
+        "scene.json": "b4a12184e6f52544f13d48abe6cce3347b35f027375fa24a6856e0c0196937d3"
+      },
+      "outcome": "installed",
+      "reimport": "deduplicated",
+      "reverify": "ok",
+      "source_kind": "scene",
+      "worker": "in-process bounded decoder"
+    },
+    {
+      "archive_sha256": "6dd5e609ced553bbf557380b132eff9b03c31b52272ac8e89f4386f5008495a8",
+      "archive_size": 1401,
+      "file_sha256": {
+        "assets/source.png": "2ce6893a75339bff958a04353cdddb7d19adb592dea4f6bc02f1335db043308b",
+        "licenses/example.txt": "6e208bde6c3e22e5a8c82e8336cf6a1ceec4aa081d673180db38e309efd0104b"
+      },
+      "outcome": "installed",
+      "reimport": "deduplicated",
+      "reverify": "ok",
+      "source_kind": "image",
+      "worker": "in-process bounded decoder"
+    },
+    {
+      "archive_sha256": "c5061f2de1174d41a8089173752be8662f115227d2d9f08a318bf89e481cf92f",
+      "archive_size": 1339,
+      "file_sha256": {
+        "assets/source.webm": "210ccd3f5121d27b6650b88b9ffea9b814fe2313a952e2b0fb3528539881e049",
+        "licenses/example.txt": "6e208bde6c3e22e5a8c82e8336cf6a1ceec4aa081d673180db38e309efd0104b"
+      },
+      "outcome": "installed",
+      "reimport": "deduplicated",
+      "reverify": "ok",
+      "source_kind": "video",
+      "worker": "scripted stand-in (no native decoder)"
+    },
+    {
+      "archive_sha256": "d5f9b234f766090097fea49cd11a816606dc567f376ca4278d0a53a1afb3cba3",
+      "archive_size": 1531,
+      "file_sha256": {
+        "assets/source.ascii-clip": "af696330d76bbc8f5025b786b396ae7a85f2eb6f2fdf2f86865d66e59d0ff2a5",
+        "licenses/example.txt": "6e208bde6c3e22e5a8c82e8336cf6a1ceec4aa081d673180db38e309efd0104b"
+      },
+      "outcome": "installed",
+      "reimport": "deduplicated",
+      "reverify": "ok",
+      "source_kind": "ascii-clip",
+      "worker": "in-process bounded decoder"
+    },
+    {
+      "archive_sha256": "fdf131f574db6acad64c95fb02dafe3fe785e366534d8624418daca93ada229a",
+      "archive_size": 1402,
+      "file_sha256": {
+        "assets/source-rendered.webm": "210ccd3f5121d27b6650b88b9ffea9b814fe2313a952e2b0fb3528539881e049",
+        "licenses/example.txt": "6e208bde6c3e22e5a8c82e8336cf6a1ceec4aa081d673180db38e309efd0104b"
+      },
+      "outcome": "installed",
+      "reimport": "deduplicated",
+      "reverify": "ok",
+      "source_kind": "rendered-video",
+      "worker": "scripted stand-in (no native decoder)"
+    }
+  ],
+  "schema": "asciiwall.package-conformance-evidence/1",
+  "scope": "portable in-process importer and packer on the executing OS only; no native decoder, no restricted worker process, no other operating system",
+  "ticket": "PKG-012"
+}
