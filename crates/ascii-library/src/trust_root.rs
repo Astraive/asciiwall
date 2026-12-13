@@ -694,7 +694,7 @@ fn check_remote(
 
 /// `https://authority` in lowercase, when `url` is an https URL without
 /// userinfo. Ports are kept: they are part of the origin.
-fn origin_of(url: &str) -> Option<String> {
+pub(crate) fn origin_of(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
     let host = catalog::host_of(url)?;

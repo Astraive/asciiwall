@@ -787,3 +787,27 @@ fn catalog_cannot_carry_developer_mode_or_executable_extension_fields() {
 
 #[path = "catalog_trust_state/mod.rs"]
 mod trust_state;
+
+/// LIBAPP-005: with the network denied (here: no transport exists in this
+/// default build), a previously verified catalog stays browsable after it
+/// expires, but never authorizes a new remote install.
+#[test]
+fn offline_cached_catalog_remains_browsable_but_blocks_remote_install() {
+    let key = signing_key(7);
+    let bytes = catalog_with(
+        &[entry("org.asciiwall.offline", "1.0.0")],
+        "2026-11-11T00:00:00Z",
+        "2026-12-11T00:00:00Z",
+        1,
+    );
+    let envelope = sign(&key, bytes.as_bytes());
+    let trusted = verify_catalog(bytes.as_bytes(), &envelope, &store(&key)).unwrap();
+    assert_eq!(trusted.freshness(EXPIRES + 1), Freshness::Expired);
+    assert!(!trusted.allows_remote_install(EXPIRES + 1));
+    assert_eq!(trusted.catalog().entries.len(), 1);
+    assert_eq!(
+        trusted.catalog().entries[0].name,
+        "Matrix Rain - Documentation Fixture"
+    );
+    assert!(trusted.catalog().installable_entries().count() <= 1);
+}
