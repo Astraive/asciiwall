@@ -55,8 +55,7 @@ pub fn render_calibration(
         let pointer_x = ((u64::from(pointer.x_q16()) * columns as u64 / u64::from(u16::MAX))
             as usize)
             .min(columns - 1);
-        let pointer_y = ((u64::from(pointer.y_q16()) * rows as u64 / u64::from(u16::MAX))
-            as usize)
+        let pointer_y = ((u64::from(pointer.y_q16()) * rows as u64 / u64::from(u16::MAX)) as usize)
             .min(rows - 1);
         output[pointer_y * columns + pointer_x] = '+';
     }

@@ -773,21 +773,20 @@ mod native {
         let mut paths = [empty_path; MAX_WINDOWS_OUTPUTS];
         let mut modes = [empty_mode; MAX_MODES];
         // QDC_ONLY_ACTIVE_PATHS requires a null currentTopologyId.
-        let (path_count, _mode_count) =
-            query_bounded_counts(|path_count, mode_count| {
-                // SAFETY: the counts match the initialized arrays' capacities, and the
-                // topology ID is deliberately null per the API contract.
-                unsafe {
-                    QueryDisplayConfig(
-                        QDC_ONLY_ACTIVE_PATHS,
-                        path_count,
-                        paths.as_mut_ptr(),
-                        mode_count,
-                        modes.as_mut_ptr(),
-                        core::ptr::null_mut(),
-                    )
-                }
-            })?;
+        let (path_count, _mode_count) = query_bounded_counts(|path_count, mode_count| {
+            // SAFETY: the counts match the initialized arrays' capacities, and the
+            // topology ID is deliberately null per the API contract.
+            unsafe {
+                QueryDisplayConfig(
+                    QDC_ONLY_ACTIVE_PATHS,
+                    path_count,
+                    paths.as_mut_ptr(),
+                    mode_count,
+                    modes.as_mut_ptr(),
+                    core::ptr::null_mut(),
+                )
+            }
+        })?;
         if (path_count as usize) < monitors.len {
             return Err(WindowsDisplayError::CountMismatch);
         }
