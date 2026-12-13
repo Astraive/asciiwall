@@ -69,8 +69,9 @@ pub use assignment::{
     SwitchTransition,
 };
 pub use pause::{
-    PauseAction, PausePolicyError, PlaybackPositionPolicy, ResumeClock, ResumePlan,
-    SurfaceDisposition, SuspendPolicy, SuspendResourcePolicy, TransitionPolicy, pause_action,
+    PauseAction, PauseCoordinator, PausePolicyError, PauseTransition, PlaybackPositionPolicy,
+    ResumeClock, ResumePlan, SurfaceDisposition, SuspendPolicy, SuspendResourcePolicy,
+    TransitionPolicy, pause_action,
 };
 pub use power::{
     ArbiterError, EffectiveMode, ObserverDirective, PauseArbiter, PauseDecision, PauseReason,

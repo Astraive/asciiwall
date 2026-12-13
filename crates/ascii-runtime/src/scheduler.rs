@@ -21,6 +21,10 @@
 //! * One decoder group is shared only by streams with an identical source, timeline, seek epoch,
 //!   rate, and content class. Pause/resume is a content-class change: the caller supplies the
 //!   position in `start_us`, and the stream's generation does not advance.
+//! * Seek advances generations, cancels pending work, and emits `ResetHistory`. Looping (see
+//!   [`LoopPolicy`]) waits for the decoder's `DecodeEof`, drains the delayed tail, then rewinds
+//!   the clock to the group's start with fresh history; at most one restart per tick.
+//!   [`Scheduler::request_loop_crossfade`] reserves two prepared segments all-or-nothing.
 //! * Elapsed time is clamped to `max_catch_up_ns`; an excess gap (suspend) freezes media clocks at
 //!   their last-tick position, and simulation streams run at most `max_simulation_steps` steps.
 //!   Paused and static streams decode and convert at most once per generation, then stay idle.
@@ -30,7 +34,7 @@ use crate::pause::ResumeClock;
 use crate::{ConcurrencyPermit, MemoryPermit, MemoryUsage, ResourceBudget, RuntimeError};
 use ascii_core::Generation;
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 
 /// Hard ceiling on decoded frames retained or in flight per decoder group.
 pub const MAX_QUEUE_DEPTH: usize = 3;
@@ -119,6 +123,14 @@ pub enum RuntimeEvent {
         /// Ticket from [`RuntimeAction::Decode`].
         ticket: WorkId,
     },
+    /// The decode reached end of stream; the decoder has drained and `end_us` is the end of the
+    /// final frame (its PTS plus a positive normalized duration, see [`frame_end_us`]).
+    DecodeEof {
+        /// Ticket from [`RuntimeAction::Decode`].
+        ticket: WorkId,
+        /// End of the last frame of one play, in microseconds.
+        end_us: i64,
+    },
     /// A conversion finished.
     ConvertComplete {
         /// Ticket from [`RuntimeAction::Convert`].
@@ -187,6 +199,19 @@ pub enum RuntimeAction {
     Cancel {
         /// Ticket being cancelled.
         ticket: WorkId,
+    },
+    /// Clear temporal conversion/stabilization history for a stream before its next publication
+    /// (seek, source/settings/topology change, or loop restart).
+    ResetHistory {
+        /// Consumer.
+        stream: StreamId,
+        /// Stream generation that owns the fresh history.
+        generation: Generation,
+    },
+    /// A non-looping or finite-loop stream played its final frame; nothing more will be decoded.
+    PlaybackEnded {
+        /// Consumer.
+        stream: StreamId,
     },
     /// The stream failed and holds nothing; it stays idle until its inputs change.
     StreamFailed {
@@ -263,6 +288,79 @@ pub struct SchedulerSnapshot {
     pub cancelled_awaiting_ack: usize,
     /// Completions dropped because their work was cancelled, obsolete, or unknown.
     pub stale_dropped: u64,
+    /// Prepared loop-crossfade segments currently charged to the budget.
+    pub crossfade_segments: usize,
+}
+
+/// How many times a looping stream plays before it ends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LoopPolicy {
+    /// Play once and end.
+    Once,
+    /// Play exactly this many times in total (matches `AnimationLoops::Finite`).
+    Finite(NonZeroU32),
+    /// Repeat forever.
+    Infinite,
+}
+
+impl LoopPolicy {
+    fn repeats_after(self, plays_done: u32) -> bool {
+        match self {
+            Self::Once => false,
+            Self::Finite(plays) => plays_done < plays.get(),
+            Self::Infinite => true,
+        }
+    }
+}
+
+/// Why a loop crossfade could not be prepared.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CrossfadeError {
+    /// The stream is not registered.
+    UnknownStream,
+    /// The stream's loop policy is [`LoopPolicy::Once`]; there is no loop to blend.
+    NotLooping,
+    /// Segments are already prepared for this stream.
+    AlreadyPrepared,
+    /// The two segments do not fit the aggregate memory budget; nothing remains reserved.
+    OverBudget,
+}
+
+/// Returns the end of a frame, or `None` unless the duration is positive and the sum fits.
+///
+/// Loop ends must come from positive normalized durations: a zero-length loop would restart
+/// without ever presenting time.
+#[must_use]
+pub fn frame_end_us(pts_us: i64, duration_us: i64) -> Option<i64> {
+    if duration_us <= 0 {
+        return None;
+    }
+    pts_us.checked_add(duration_us)
+}
+
+/// Where a seek must start decoding, and the position it must decode up to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SeekPlan {
+    /// Random-access (keyframe) position the decoder restarts from after a flush.
+    pub decode_from_us: i64,
+    /// Requested presentation position; frames before it are preroll, never delivered.
+    pub target_us: i64,
+}
+
+/// Selects the latest keyframe at or before `target_us`; when the target precedes every
+/// keyframe the earliest keyframe is used. Returns `None` for an empty keyframe list.
+#[must_use]
+pub fn plan_seek(keyframes_us: &[i64], target_us: i64) -> Option<SeekPlan> {
+    let decode_from_us = keyframes_us
+        .iter()
+        .copied()
+        .filter(|keyframe| *keyframe <= target_us)
+        .max()
+        .or_else(|| keyframes_us.iter().copied().min())?;
+    Some(SeekPlan {
+        decode_from_us,
+        target_us,
+    })
 }
 
 /// Permits retained for cancelled work until the worker acknowledges it.
@@ -296,6 +394,13 @@ struct Queued {
     _memory: MemoryPermit,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Decoded {
+    Frame(i64),
+    Eof(i64),
+    Failed,
+}
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct GroupKey {
     source: u64,
@@ -317,6 +422,10 @@ struct Group {
     decode: Option<DecodeFlight>,
     first_decode_sent: bool,
     satisfied: bool,
+    /// End of the final frame once the decoder reported end of stream.
+    eof: Option<i64>,
+    plays_done: u32,
+    ended: bool,
 }
 
 #[derive(Debug)]
@@ -329,6 +438,8 @@ struct Stream {
     presented: Option<(i64, MemoryPermit)>,
     transition: Option<MemoryPermit>,
     sim_acc_ns: u64,
+    loop_policy: LoopPolicy,
+    crossfade: Option<[MemoryPermit; 2]>,
 }
 
 /// Composes the shared resource budget, media clocks, and generations into per-tick actions.
@@ -396,6 +507,68 @@ impl Scheduler {
                 .count(),
             cancelled_awaiting_ack: self.cancelled.len(),
             stale_dropped: self.stale_dropped,
+            crossfade_segments: self
+                .streams
+                .values()
+                .filter(|stream| stream.crossfade.is_some())
+                .count()
+                * 2,
+        }
+    }
+
+    /// Sets how many times a stream loops; takes effect when its decoder reports end of stream.
+    /// Returns whether the stream is registered.
+    pub fn set_loop_policy(&mut self, stream: StreamId, policy: LoopPolicy) -> bool {
+        self.streams
+            .get_mut(&stream)
+            .map(|s| s.loop_policy = policy)
+            .is_some()
+    }
+
+    /// Returns how many full plays the stream's decoder group has completed.
+    #[must_use]
+    pub fn plays_completed(&self, stream: StreamId) -> Option<u32> {
+        let key = self.streams.get(&stream)?.key?;
+        self.groups.get(&key).map(|group| group.plays_done)
+    }
+
+    /// Prepares the two segments of an explicit seamless-loop crossfade.
+    ///
+    /// Both segments are charged to the shared memory budget or neither is: an over-budget
+    /// request is denied and leaves nothing reserved. This only reserves memory for the caller's
+    /// blend; it does not make a discontinuous source seamless.
+    pub fn request_loop_crossfade(
+        &mut self,
+        stream: StreamId,
+        segment_cost: MemoryUsage,
+    ) -> Result<(), CrossfadeError> {
+        let state = self
+            .streams
+            .get_mut(&stream)
+            .ok_or(CrossfadeError::UnknownStream)?;
+        if state.loop_policy == LoopPolicy::Once {
+            return Err(CrossfadeError::NotLooping);
+        }
+        if state.crossfade.is_some() {
+            return Err(CrossfadeError::AlreadyPrepared);
+        }
+        let first = self
+            .budget
+            .try_reserve_memory(segment_cost)
+            .map_err(|_| CrossfadeError::OverBudget)?;
+        // A failed second reservation drops `first`, releasing it.
+        let second = self
+            .budget
+            .try_reserve_memory(segment_cost)
+            .map_err(|_| CrossfadeError::OverBudget)?;
+        state.crossfade = Some([first, second]);
+        Ok(())
+    }
+
+    /// Releases a stream's prepared crossfade segments.
+    pub fn release_loop_crossfade(&mut self, stream: StreamId) {
+        if let Some(state) = self.streams.get_mut(&stream) {
+            state.crossfade = None;
         }
     }
 
@@ -496,10 +669,15 @@ impl Scheduler {
         stream.presented = None;
         stream.key = None;
         stream.sim_acc_ns = 0;
+        stream.crossfade = None;
         match generation {
             Some(generation) => {
                 stream.generation = generation;
                 stream.failed = false;
+                out.actions.push(RuntimeAction::ResetHistory {
+                    stream: id,
+                    generation,
+                });
             }
             None => stream.failed = true,
         }
@@ -551,6 +729,7 @@ impl Scheduler {
         if let Some(stream) = self.streams.get_mut(&id) {
             stream.presented = None;
             stream.transition = None;
+            stream.crossfade = None;
             stream.failed = true;
             out.actions.push(RuntimeAction::StreamFailed { stream: id });
         }
@@ -599,6 +778,8 @@ impl Scheduler {
                         presented: None,
                         transition: None,
                         sim_acc_ns: 0,
+                        loop_policy: LoopPolicy::Once,
+                        crossfade: None,
                     },
                 );
             }
@@ -684,6 +865,9 @@ impl Scheduler {
                 decode: None,
                 first_decode_sent: false,
                 satisfied: false,
+                eof: None,
+                plays_done: 0,
+                ended: false,
             },
         );
         Some(())
@@ -692,15 +876,20 @@ impl Scheduler {
     fn apply_event(&mut self, event: RuntimeEvent, out: &mut RuntimeActions) {
         match event {
             RuntimeEvent::DecodeComplete { ticket, pts_us } => {
-                self.finish_decode(ticket, Some(pts_us), out);
+                self.finish_decode(ticket, Decoded::Frame(pts_us), out);
             }
-            RuntimeEvent::DecodeFailed { ticket } => self.finish_decode(ticket, None, out),
+            RuntimeEvent::DecodeEof { ticket, end_us } => {
+                self.finish_decode(ticket, Decoded::Eof(end_us), out);
+            }
+            RuntimeEvent::DecodeFailed { ticket } => {
+                self.finish_decode(ticket, Decoded::Failed, out);
+            }
             RuntimeEvent::ConvertComplete { ticket } => self.finish_convert(ticket, true, out),
             RuntimeEvent::ConvertFailed { ticket } => self.finish_convert(ticket, false, out),
         }
     }
 
-    fn finish_decode(&mut self, ticket: WorkId, pts_us: Option<i64>, out: &mut RuntimeActions) {
+    fn finish_decode(&mut self, ticket: WorkId, result: Decoded, out: &mut RuntimeActions) {
         let owner = self
             .groups
             .iter()
@@ -724,8 +913,8 @@ impl Scheduler {
         }
         let DecodeFlight { frame, decode, .. } = flight;
         drop(decode);
-        match pts_us {
-            Some(pts_us) => {
+        match result {
+            Decoded::Frame(pts_us) => {
                 let at = group
                     .queue
                     .partition_point(|queued| queued.pts_us <= pts_us);
@@ -738,7 +927,21 @@ impl Scheduler {
                 );
                 group.satisfied = true;
             }
-            None => {
+            Decoded::Eof(end_us) => {
+                drop(frame);
+                let last = group.queue.last().map_or(group.start_us, |q| q.pts_us);
+                if end_us <= last {
+                    // A nonpositive final duration would loop without presenting any time.
+                    let members: Vec<StreamId> = group.members.iter().copied().collect();
+                    for member in members {
+                        self.fail_stream(member, out);
+                    }
+                } else {
+                    group.eof = Some(end_us);
+                    group.satisfied = true;
+                }
+            }
+            Decoded::Failed => {
                 drop(frame);
                 let members: Vec<StreamId> = group.members.iter().copied().collect();
                 for member in members {
@@ -851,7 +1054,7 @@ impl Scheduler {
                 result.and_then(|()| clock.media_time_at(now)).ok()
             }
         };
-        let Some(media_time) = media_time else {
+        let Some(mut media_time) = media_time else {
             let members: Vec<StreamId> = group.members.iter().copied().collect();
             for member in members {
                 self.fail_stream(member, out);
@@ -864,8 +1067,79 @@ impl Scheduler {
             group.queue.drain(..newest);
         }
 
+        if let Some(end_us) = group.eof
+            && !group.ended
+            && media_time >= end_us
+            && group.clock.is_some_and(|clock| !clock.is_paused())
+        {
+            let last = group.queue.last().map(|q| q.pts_us);
+            // Delayed tail frames must be converted and presented before the loop turns over.
+            let drained = group.members.iter().all(|member| {
+                self.streams.get(member).is_some_and(|stream| {
+                    stream.convert.is_none()
+                        && match (last, stream.presented.as_ref()) {
+                            (None, _) => true,
+                            (Some(last), Some((shown, _))) => *shown >= last,
+                            (Some(_), None) => false,
+                        }
+                })
+            });
+            if drained {
+                group.plays_done = group.plays_done.saturating_add(1);
+                let policy = group
+                    .members
+                    .iter()
+                    .next()
+                    .and_then(|member| self.streams.get(member))
+                    .map_or(LoopPolicy::Once, |stream| stream.loop_policy);
+                let restart = if policy.repeats_after(group.plays_done) {
+                    group
+                        .clock
+                        .as_mut()
+                        .map(|clock| clock.seek(group.start_us, now))
+                } else {
+                    None
+                };
+                match restart {
+                    Some(Ok(())) => {
+                        // Return to the selected start with a fresh decode point and no history.
+                        group.queue.clear();
+                        group.eof = None;
+                        group.first_decode_sent = false;
+                        group.satisfied = false;
+                        media_time = group.start_us;
+                        for member in &group.members {
+                            if let Some(stream) = self.streams.get_mut(member) {
+                                stream.presented = None;
+                                out.actions.push(RuntimeAction::ResetHistory {
+                                    stream: *member,
+                                    generation: stream.generation,
+                                });
+                            }
+                        }
+                    }
+                    Some(Err(_)) => {
+                        let members: Vec<StreamId> = group.members.iter().copied().collect();
+                        for member in members {
+                            self.fail_stream(member, out);
+                        }
+                        return;
+                    }
+                    None => {
+                        group.ended = true;
+                        for member in &group.members {
+                            out.actions
+                                .push(RuntimeAction::PlaybackEnded { stream: *member });
+                        }
+                    }
+                }
+            }
+        }
+
         let in_flight = usize::from(group.decode.is_some());
-        let wants_decode = if key.class == PLAYING_CLASS {
+        let wants_decode = if group.eof.is_some() {
+            false
+        } else if key.class == PLAYING_CLASS {
             group.queue.len() + in_flight < depth
         } else {
             !group.satisfied && group.queue.is_empty() && in_flight == 0
