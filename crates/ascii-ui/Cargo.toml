@@ -15,3 +15,8 @@ ascii-convert = { path = "../ascii-convert" }
 ascii-core = { path = "../ascii-core" }
 ascii-render = { path = "../ascii-render" }
 ascii-scene = { path = "../ascii-scene" }
+
+# Test-only: the UIX-002 editor contract drives the real WPH-002 `ApplyTransaction` as its
+# controller. Dev-dependencies are outside the enforced crate graph (`engine_boundaries`).
+[dev-dependencies]
+ascii-runtime = { path = "../ascii-runtime" }

@@ -1,4 +1,5 @@
 //! UIX-006 evidence: policy, permission, display and effective-setting inspectors.
+//! UIX-002 evidence: revisioned drafts and output-targeted Apply (`draft_apply`).
 //!
 //! Run with `cargo test -p ascii-ui --test editor_model -- --nocapture`.
 
@@ -1694,3 +1695,8 @@ mod preview_contract {
         ));
     }
 }
+
+/// UIX-002 contract: revisioned per-output drafts, undo/reset layer semantics and
+/// output-targeted transactional Apply against the WPH-002 controller.
+#[path = "editor_model/draft_apply.rs"]
+mod draft_apply;

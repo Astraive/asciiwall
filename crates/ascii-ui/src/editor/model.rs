@@ -210,6 +210,25 @@ pub enum EditorAction {
     CapabilitiesChanged(HostCapabilities),
 }
 
+impl EditorAction {
+    /// Keyboard chords for the parameterless D12 actions. Import, edits and prompt answers come
+    /// from focused dialogs and controls, which are keyboard reachable on their own.
+    #[must_use]
+    pub fn for_shortcut(chord: &str) -> Option<Self> {
+        Some(match chord {
+            "Ctrl+Z" => Self::Undo,
+            "Ctrl+Y" | "Ctrl+Shift+Z" => Self::Redo,
+            "Ctrl+P" => Self::Preview,
+            "Ctrl+Enter" => Self::Apply,
+            "Ctrl+Shift+R" => Self::Revert,
+            "Escape" => Self::Cancel,
+            "Ctrl+Shift+Period" => Self::Stop,
+            "Ctrl+E" => Self::Export,
+            _ => return None,
+        })
+    }
+}
+
 /// Why an action was refused. Refusals emit no command and change nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EditorError {
@@ -1224,12 +1243,34 @@ impl EditorModel {
             }
             ApplyReply::Failed { failure, .. } => {
                 self.notice(Notice::ApplyFailed { output, failure });
+                self.raise_conflict_if_behind(is_draft_output, output);
             }
             ApplyReply::Discarded { .. } => {
                 self.notice(Notice::ApplyDiscarded { output });
+                self.raise_conflict_if_behind(is_draft_output, output);
             }
         }
         commands
+    }
+
+    /// After an uncommitted reply, a draft whose base fell behind (another writer committed
+    /// while it was in flight) gets the conflict prompt instead of a silent retry.
+    fn raise_conflict_if_behind(&mut self, is_draft_output: bool, output: MonitorId) {
+        let (Some(draft), Some(saved)) = (self.draft.as_ref(), self.outputs.get(&output)) else {
+            return;
+        };
+        if is_draft_output
+            && draft.output == output
+            && draft.is_dirty()
+            && draft.base_revision != saved.revision
+            && self.prompt.is_none()
+        {
+            self.prompt = Some(EditorPrompt::Conflict {
+                output,
+                base_revision: draft.base_revision,
+                current_revision: saved.revision,
+            });
+        }
     }
 
     fn resolve_conflict(&mut self, choice: ConflictChoice) -> Result<Vec<UiCommand>, EditorError> {
