@@ -1,5 +1,6 @@
 //! First-party bounded character-frame effect operators.
 
+mod cell_displacement;
 pub(crate) mod composite;
 mod glitch;
 mod glyph_color;
@@ -8,6 +9,11 @@ mod scanlines;
 pub mod trails;
 mod vignette;
 
+pub use cell_displacement::{
+    CELL_DISPLACEMENT_BYTES_PER_CELL, CELL_DISPLACEMENT_DESCRIPTOR, CELL_DISPLACEMENT_MAX_OFFSET,
+    CELL_DISPLACEMENT_PRESETS, CellDisplacementConfig, CellDisplacementDescriptor,
+    CellDisplacementPresetDescriptor, apply_cell_displacement, displacement_at,
+};
 pub use composite::{
     COMPOSITE_PRESETS, COMPOSITE_RESET, CompositePresetDescriptor, GLYPH_COVERAGE_THRESHOLD,
     OPACITY_ONE_Q8, composite_cell, composite_frames, opacity_to_q8,

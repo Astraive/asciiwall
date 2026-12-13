@@ -43,6 +43,18 @@ Do not claim equivalent results when the same visual label operates in different
 - Presets (`GLITCH_PRESETS`): `off`, `safe-default` (registry defaults, off until enabled), `restrained` (enabled, 0.05 every 5000 ms), `reduced-motion` (no glitch). Tooltips ship in the descriptors.
 - Evidence: fixtures on 4x4 and 240x68 grids (plus 1-column grids) with exact cell hashes over a 600-step run; no p95 timing or GPU-tolerance claims are made.
 
+### cell-displacement contract (FX-017)
+
+`cell-displacement` is a first-party bounded character-space operator at the `character-effect` stage (not a draft-v1 graph node, `CELL_DISPLACEMENT_DESCRIPTOR.is_graph_node == false`), implemented in `crates/ascii-scene/src/effects/cell_displacement.rs`. It is a pure function of `(input frame, config, timeline time, reduced-motion flag, Budget)`, so wallpaper, preview and deterministic bake produce identical cells. It moves whole cells and is not a pixel-space warp of a baked image.
+
+- Config (registry keys are consumed, not owned): integer `max_offset_cells` in `0..=32` (default 0) and an independent `u32` seed. Anything else is rejected before any allocation. There is no external field socket or expression in v1; the field is an internal integer triangle-wave function of cell, time and seed (see the module docs), with `|dx|, |dy| <= max_offset_cells`.
+- Gather rule: output cell `(x, y)` takes the input cell at `(x + dx, y + dy)` from an immutable input snapshot into a separate output buffer written once per cell, so there are no mid-pass mutations or torn writes. Glyph, colors and the grid/font contract are preserved.
+- Clipping/fill policy: a source outside the grid yields the blank cell; nothing outside the grid is read. Offset 0 is the exact identity.
+- Identity and resources: offset 0 or reduced motion returns the input unchanged. No history and no offscreen target; the only logical allocation is the output frame (12 bytes per cell, 0 when identity), checked against `Budget::max_frame_bytes` before allocation.
+- Reduced motion selects identity; it is read each call and never alters the saved seed or palette.
+- Presets (`CELL_DISPLACEMENT_PRESETS`): `identity` (0, reset value) and `gentle` (max 1 cell), with tooltips.
+- Evidence: exact fixtures on 4x4, 240x68 and 1-column grids with cell hashes over 600 steps; no p95 timing or GPU-tolerance claims are made.
+
 ### scanlines contract (FX-009)
 
 `scanlines` is an optional pixel-space operator implemented in `crates/ascii-scene/src/effects/scanlines.rs` (stage `pixel-effect`, after rasterization). It never reads or writes character cells, so cell identity, glyph references and alpha are unaffected; wallpaper, preview and deterministic bake share the same pure function. It is not a glyph-space effect and adds no portable schema node.
