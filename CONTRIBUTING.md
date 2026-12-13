@@ -52,6 +52,10 @@ pwsh -NoProfile -File scripts/check-powershell.ps1
 
 Wait for actual Rust/cargo tooling to exist in later milestones before running `cargo` workflows; do not invent passing Rust or native test claims before those prerequisites exist ([docs/quality-gates.md](docs/quality-gates.md)).
 
+## Native Developer Setup and Safety
+
+Platform-specific setup (MSVC/Windows SDK/FFmpeg/D3D12, Xcode/AppKit, X11/Vulkan, Wayland, Plasma/GNOME shell versions) is listed with its proof status in [build environment and toolchain](docs/tech-stack/build-environment-and-toolchain.md); there is no universal Linux package command. Use disposable malformed fixtures, never run package scripts, and keep signing secrets out of local and pull-request environments. Debug wallpaper hosts must keep Stop reachable without the tray (CLI `asciiwall wallpaper stop`, launcher); keep GPU validation, profiling, and verbose traces separate from redacted support bundles.
+
 ## Opt-In Local Git Hooks
 
 To catch broken links, PowerShell syntax issues, or non-compliant commit messages locally before pushing, install the opt-in repository hooks ([.githooks/README.md](.githooks/README.md)):
