@@ -27,7 +27,7 @@ Report vulnerabilities privately through:
 - Expected vs. observed security boundary behavior and potential impact
 - Environment tuple (OS build, session/compositor, GPU/driver, or Python/PowerShell tool versions) when applicable
 
-**Privacy guardrail:** Never attach personal videos/images, proprietary fonts, tokens, or unredacted local filesystem paths to a report.
+**Privacy guardrail:** Reports go only through the private routes above; contribution routing for non-security changes is in [CONTRIBUTING.md](CONTRIBUTING.md#ownership-and-community-scope-boundaries). Never attach personal videos/images, proprietary fonts, tokens, or unredacted local filesystem paths to a report.
 
 ## Response, Triage, and Remediation Policy
 
