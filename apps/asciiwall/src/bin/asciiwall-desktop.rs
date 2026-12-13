@@ -5,6 +5,10 @@
 mod font_geometry;
 
 #[cfg(windows)]
+#[path = "../shutdown.rs"]
+mod shutdown;
+
+#[cfg(windows)]
 mod desktop {
     use std::{
         error::Error,
@@ -31,6 +35,7 @@ mod desktop {
         WindowsOutputDescriptor, build_windows_topology,
     };
     use ascii_render::{PresentOutcome, RecoverableReason, SkippedReason};
+    use ascii_runtime::cancel::{CancelLevel, CancelScope};
     use ascii_scene::{
         ApprovedSnapshots, ParticleFieldGenerator, SceneDimensions, SceneParameters,
         SceneResourceBudget, SceneRuntime,
@@ -132,7 +137,11 @@ mod desktop {
             scene_dimensions,
             &scene_budget,
         )?;
-        let cancellation = Arc::new(CancellationToken::new());
+        // Application -> assignment cancellation hierarchy (COR-006). The renderer and the native
+        // host share the assignment token, so shutdown cancels both before detaching surfaces.
+        let root_scope = CancelScope::application();
+        let assignment_scope = root_scope.child(CancelLevel::Assignment)?;
+        let cancellation = Arc::clone(assignment_scope.token());
         let frame_context = FrameContext {
             glyphs: scene_glyphs,
             glyph_table: &glyph_table,
@@ -169,10 +178,51 @@ mod desktop {
             &scene_budget,
             &mut pointer,
         );
-        let detach_result = detach_current_leases(&mut host, &mut frames.leases);
+        let mode = super::shutdown::desktop_shutdown_mode(controls.is_session_ending());
+        let shutdown_result = super::shutdown::run_desktop_shutdown(
+            mode,
+            &root_scope,
+            &mut DesktopTeardownState {
+                host: &mut host,
+                controls: &mut controls,
+                leases: &mut frames.leases,
+                pointer: &mut pointer,
+            },
+        );
         run_result?;
-        detach_result?;
+        shutdown_result?;
         Ok(())
+    }
+
+    /// UI-thread resources released by the COR-006 shutdown sequence.
+    struct DesktopTeardownState<'a> {
+        host: &'a mut WindowsHost,
+        controls: &'a mut ControlWindow,
+        leases: &'a mut Vec<SurfaceLease>,
+        pointer: &'a mut PointerRuntime,
+    }
+
+    impl super::shutdown::DesktopTeardown for DesktopTeardownState<'_> {
+        fn stop_controls(&mut self) {
+            self.controls.request_stop();
+        }
+
+        fn revoke_observers(&mut self) -> Result<(), Box<dyn Error>> {
+            if let Some(mut active) = self.pointer.observer.take() {
+                self.pointer
+                    .interaction
+                    .set_global_enabled(false, active.now_ms());
+                active.revoke().map_err(observer_error_to_io)?;
+            }
+            Ok(())
+        }
+
+        fn detach_surfaces(&mut self) -> Result<usize, Box<dyn Error>> {
+            detach_current_leases(self.host, self.leases)?;
+            let snapshot = self.host.reconciliation_snapshot();
+            replace_leases_from_snapshot(self.leases, &snapshot, snapshot.revision())?;
+            Ok(self.leases.len())
+        }
     }
 
     fn build_pointer_topology(
@@ -1037,18 +1087,8 @@ mod desktop {
         scene_budget: &SceneResourceBudget,
         pointer: &mut PointerRuntime,
     ) -> Result<(), Box<dyn Error>> {
-        let result = animate_loop(host, controls, scene, frames, scene_budget, pointer);
-        let revoke_result = if let Some(mut active) = pointer.observer.take() {
-            pointer
-                .interaction
-                .set_global_enabled(false, active.now_ms());
-            active.revoke().map_err(observer_error_to_io)
-        } else {
-            Ok(())
-        };
-        result?;
-        revoke_result?;
-        Ok(())
+        // Observer revocation and surface detach run in the shutdown sequence after this returns.
+        animate_loop(host, controls, scene, frames, scene_budget, pointer)
     }
 
     fn animate_loop<'a>(
@@ -1364,6 +1404,7 @@ mod desktop {
     struct PlaybackState {
         paused: bool,
         stopped: bool,
+        session_ending: bool,
         pointer_observation_enabled: bool,
         recovery_requested: bool,
         scene_request: Option<SceneChoice>,
@@ -1906,6 +1947,14 @@ mod desktop {
 
         fn is_stopped(&self) -> bool {
             self.state.playback.stopped
+        }
+
+        fn is_session_ending(&self) -> bool {
+            self.state.playback.session_ending
+        }
+
+        fn request_stop(&mut self) {
+            self.state.playback.request_stop();
         }
 
         fn take_recovery_request(&mut self) -> bool {
@@ -2453,6 +2502,7 @@ mod desktop {
             }
             WM_QUERYENDSESSION => 1,
             WM_ENDSESSION if wparam != 0 => {
+                unsafe { (*state_pointer).playback.session_ending = true };
                 unsafe { (*state_pointer).playback.request_stop() };
                 unsafe { DestroyWindow(hwnd) };
                 0
