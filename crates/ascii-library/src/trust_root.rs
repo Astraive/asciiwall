@@ -478,6 +478,23 @@ impl CatalogTrustState {
     pub fn accepted_sequence(&self, catalog_id: &str) -> Option<u64> {
         self.accepted.get(catalog_id).map(|(sequence, _)| *sequence)
     }
+
+    /// SHA-256 of the exact bytes accepted at the highest sequence.
+    pub fn accepted_digest(&self, catalog_id: &str) -> Option<[u8; 32]> {
+        self.accepted.get(catalog_id).map(|(_, digest)| *digest)
+    }
+
+    /// `(catalog_id, sequence, digest)` for every accepted catalog.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, u64, [u8; 32])> {
+        self.accepted
+            .iter()
+            .map(|(id, (sequence, digest))| (id.as_str(), *sequence, *digest))
+    }
+
+    /// Restores one persisted entry (persistence layer only).
+    pub(crate) fn restore(&mut self, catalog_id: String, sequence: u64, digest: [u8; 32]) {
+        self.accepted.insert(catalog_id, (sequence, digest));
+    }
 }
 
 /// A catalog verified against a [`TrustRoot`]: trusted bytes plus origin,
