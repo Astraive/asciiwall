@@ -24,6 +24,7 @@ mod privacy;
 mod registry;
 mod resolve;
 mod startup;
+mod startup_settings;
 mod store;
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -66,4 +67,5 @@ pub use resolve::{
     MAX_RULE_ID_BYTES, ResolveError, ResolvedValue, SettingLayers, SettingSource, resolve_settings,
 };
 pub use startup::{RestoreFailureState, RestoreGateError, RestorePolicy, RestorePolicyError};
+pub use startup_settings::{restore_policy, startup_recovery_diagnostics_descriptors};
 pub use store::{PersistStage, StoreError, StoreOperation};
