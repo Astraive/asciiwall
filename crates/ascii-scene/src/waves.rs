@@ -426,7 +426,7 @@ impl SceneGenerator for WaveFieldGenerator<'_> {
 }
 
 /// Integer Bhaskara sine approximation, returning signed Q1.15 in [-32767, 32767].
-fn sine_q15(phase: u16) -> i32 {
+pub(crate) fn sine_q15(phase: u16) -> i32 {
     let phase = u32::from(phase);
     let negative = phase >= 32_768;
     let half = if negative { phase - 32_768 } else { phase };
