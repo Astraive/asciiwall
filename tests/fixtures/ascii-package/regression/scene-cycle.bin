@@ -1,0 +1,1 @@
+{"scene_version":"1.0","seed":1,"nodes":[{"id":"a","kind":"trails","params":{"decay":0.5}},{"id":"b","kind":"trails","params":{"decay":0.5}}],"edges":[{"from":"a","to":"b","slot":0},{"from":"b","to":"a","slot":0}],"output":"b","controls":[]}
