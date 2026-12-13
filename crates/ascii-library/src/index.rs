@@ -300,7 +300,14 @@ impl IndexLock {
                 .open(&path)
             {
                 Ok(_) => return Ok(Self { path }),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    // PermissionDenied: Windows reports a lock file another writer is
+                    // deleting (delete-pending) this way; retry like a held lock.
                     let stale = fs::metadata(&path)
                         .and_then(|m| m.modified())
                         .ok()
