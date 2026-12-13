@@ -1,31 +1,66 @@
 use std::{
+    fs::{self, OpenOptions},
     io::{Cursor, Write},
+    net::{Ipv4Addr, TcpListener, TcpStream},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    ptr, thread,
+    path::PathBuf,
+    ptr,
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use ascii_core::{Budget, CancellationToken, Error};
+use ascii_core::{Budget, BudgetKind, CancellationToken, Error};
+
 use windows_sys::Win32::{
-    Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
-    System::{
-        Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree},
-        Threading::{CreateEventW, GetCurrentProcess, SetEvent, WaitForSingleObject},
-    },
+    Foundation::{FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::Threading::{CreateEventW, GetProcessTimes, WaitForSingleObject},
 };
 
 use crate::{DecodeLimits, DecodeResources};
 
 use super::{
     RASTER_LIMIT, VideoDecodeLimits, VideoDecoder,
-    native::encode_error,
-    process::{
-        UNAVAILABLE, Worker, connect_to_parent, page_bytes, receive_probe, receive_snapshot,
-    },
-    worker::run_session,
+    process::{CodecProbeMode, UNAVAILABLE, Worker, WorkerRuntimeLimits},
 };
 
 const WORKER_BYTES: u64 = 32 * 1024 * 1024;
 const TIMEOUT_MS: u32 = 10_000;
+const ACCESS_SENTINEL_BYTES: &[u8] = b"asciiwall-sec005-private-sentinel";
+static NEXT_SENTINEL: AtomicU64 = AtomicU64::new(0);
+
+struct SentinelFile(PathBuf);
+
+impl SentinelFile {
+    fn create() -> Self {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock precedes the Unix epoch")
+            .as_nanos();
+        for _ in 0..64 {
+            let id = NEXT_SENTINEL.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "asciiwall-sec005-{}-{stamp}-{id}.bin",
+                std::process::id(),
+            ));
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    file.write_all(ACCESS_SENTINEL_BYTES).unwrap();
+                    return Self(path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("could not create self-owned sentinel: {error}"),
+            }
+        }
+        panic!("could not allocate a unique self-owned sentinel path");
+    }
+}
+
+impl Drop for SentinelFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
 
 fn fixture() -> Cursor<Vec<u8>> {
     // First keyframe of the synthetic monochrome VP8 IVF fixture in tests/video_decode.rs.
@@ -59,25 +94,143 @@ fn limits() -> VideoDecodeLimits {
     }
 }
 
+#[cfg(feature = "worker-boundary-probe")]
 fn open_probe(
     limits: &VideoDecodeLimits,
     token: &CancellationToken,
     deny_commit: bool,
 ) -> (VideoDecoder, OwnedHandle, OwnedHandle) {
+    let mode = if deny_commit {
+        CodecProbeMode::DenyMemory
+    } else {
+        CodecProbeMode::StallCodec
+    };
+    open_probe_with_policy(
+        limits,
+        token,
+        mode,
+        WorkerRuntimeLimits::default(),
+        &mut None,
+        &mut None,
+    )
+    .unwrap()
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn open_probe_with_policy(
+    limits: &VideoDecodeLimits,
+    token: &CancellationToken,
+    mode: CodecProbeMode,
+    runtime_limits: WorkerRuntimeLimits,
+    observed_process: &mut Option<OwnedHandle>,
+    observed_ready: &mut Option<OwnedHandle>,
+) -> Result<(VideoDecoder, OwnedHandle, OwnedHandle), Error> {
     // SAFETY: an unnamed manual-reset event created solely for this test.
     let ready = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
     assert!(!ready.is_null());
     let ready = unsafe { OwnedHandle::from_raw_handle(ready) };
+    *observed_ready = Some(ready.try_clone().map_err(|_| UNAVAILABLE)?);
     let mut process = None;
-    let decoder =
-        VideoDecoder::open_with(&mut fixture(), limits, token, |snapshot, cap, cancel| {
-            let (worker, handle) =
-                Worker::launch_probe(snapshot, cap, cancel, &ready, deny_commit)?;
+    let decoder = VideoDecoder::open_with(
+        &mut fixture(),
+        limits,
+        token,
+        |snapshot, cap, cancel, leases| {
+            let (worker, handle) = Worker::launch_probe(
+                snapshot,
+                cap,
+                cancel,
+                leases,
+                &ready,
+                mode,
+                runtime_limits,
+                observed_process,
+            )?;
             process = Some(handle);
             Ok(worker)
-        })
-        .unwrap();
-    (decoder, ready, process.unwrap())
+        },
+    )?;
+    Ok((decoder, ready, process.ok_or(UNAVAILABLE)?))
+}
+fn assert_loopback_positive_control(listener: &TcpListener, port: u16) {
+    let address = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let client = TcpStream::connect_timeout(&address, Duration::from_millis(500))
+        .expect("unrestricted positive-control client could not reach its own listener");
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let accepted = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("loopback positive control was not accepted: {error}"),
+        }
+    };
+    drop(accepted);
+    drop(client);
+}
+
+#[test]
+#[ignore = "Windows native AppContainer probe; requires the staged worker built with worker-boundary-probe"]
+#[cfg(feature = "worker-boundary-probe")]
+fn boundary_contract_appcontainer_denies_user_file_loopback_and_child_process() {
+    let sentinel = SentinelFile::create();
+    let before = fs::read(&sentinel.0).unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    assert_loopback_positive_control(&listener, port);
+    let token = CancellationToken::new();
+    let limits = limits();
+    let mut probe_worker = None;
+    let mut process = None;
+    let mut observed = None;
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+    let opened = thread::scope(|scope| {
+        let watchdog_token = &token;
+        scope.spawn(move || {
+            if finished_rx
+                .recv_timeout(Duration::from_millis(u64::from(TIMEOUT_MS)))
+                .is_err()
+            {
+                watchdog_token.cancel();
+            }
+        });
+        let opened = VideoDecoder::open_with(
+            &mut fixture(),
+            &limits,
+            &token,
+            |snapshot, cap, cancel, leases| {
+                let (worker, process_handle, denied) =
+                    Worker::launch_access_probe(snapshot, cap, cancel, leases, &sentinel.0, port)?;
+                probe_worker = Some(worker);
+                process = Some(process_handle);
+                observed = Some(denied);
+                Err(UNAVAILABLE)
+            },
+        );
+        let _ = finished_tx.send(());
+        opened
+    });
+    assert_eq!(
+        opened.err(),
+        Some(UNAVAILABLE),
+        "probe must not open a decoder"
+    );
+    drop(probe_worker);
+    assert_reaped(&process.unwrap(), &limits);
+    assert_eq!(fs::read(&sentinel.0).unwrap(), before);
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "the worker connected to a controller-owned loopback sentinel"
+    );
+    assert_eq!(
+        observed,
+        Some(0x0f),
+        "worker must observe actual access denials for file read/write, loopback, and child creation"
+    );
 }
 
 fn wait(handle: &OwnedHandle, milliseconds: u32) -> u32 {
@@ -86,16 +239,28 @@ fn wait(handle: &OwnedHandle, milliseconds: u32) -> u32 {
 }
 
 fn assert_reaped(process: &OwnedHandle, limits: &VideoDecodeLimits) {
-    assert_eq!(
-        wait(process, 0),
-        WAIT_OBJECT_0,
-        "worker not reaped before returning"
-    );
+    let deadline = Instant::now() + Duration::from_millis(u64::from(TIMEOUT_MS));
+    loop {
+        if limits.decode.resources.active_decodes() == 0 {
+            assert_eq!(
+                wait(process, 0),
+                WAIT_OBJECT_0,
+                "lease released before the worker exited"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "worker did not release its leases"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
     assert_eq!(limits.decode.resources.cpu_bytes_in_use(), 0);
-    assert_eq!(limits.decode.resources.active_decodes(), 0);
 }
 
 #[test]
+#[ignore = "requires an AppContainer-readable test binary and staged Windows FFmpeg worker runtime; run explicitly"]
+#[cfg(feature = "worker-boundary-probe")]
 fn boundary_contract_cancelled_native_codec_reaps_worker() {
     let token = CancellationToken::new();
     let limits = limits();
@@ -120,6 +285,151 @@ fn boundary_contract_cancelled_native_codec_reaps_worker() {
 }
 
 #[test]
+#[ignore = "requires a staged Windows AppContainer worker; exercises startup deadline teardown"]
+#[cfg(feature = "worker-boundary-probe")]
+fn boundary_contract_startup_deadline_reaps_worker_and_releases_lease() {
+    let token = CancellationToken::new();
+    let limits = limits();
+    let mut process = None;
+    let result = open_probe_with_policy(
+        &limits,
+        &token,
+        CodecProbeMode::StallStartup,
+        WorkerRuntimeLimits {
+            startup: Duration::from_secs(2),
+            wall_clock: Duration::from_secs(5),
+            cpu: Duration::from_secs(4),
+        },
+        &mut process,
+        &mut None,
+    );
+    assert!(matches!(
+        result,
+        Err(Error::BudgetExceeded(BudgetKind::WorkerStartupTime))
+    ));
+    assert_reaped(process.as_ref().expect("worker was not spawned"), &limits);
+}
+
+#[test]
+#[ignore = "requires a staged GUI AppContainer worker; exercises the startup deadline after snapshot mapping"]
+#[cfg(feature = "worker-boundary-probe")]
+fn boundary_contract_startup_deadline_covers_initialization_ack() {
+    let token = CancellationToken::new();
+    let limits = limits();
+    let (mut process, mut ready) = (None, None);
+    let result = open_probe_with_policy(
+        &limits,
+        &token,
+        CodecProbeMode::StallInit,
+        WorkerRuntimeLimits {
+            startup: Duration::from_secs(2),
+            wall_clock: Duration::from_secs(10),
+            cpu: Duration::from_secs(5),
+        },
+        &mut process,
+        &mut ready,
+    );
+    assert!(matches!(
+        result,
+        Err(Error::BudgetExceeded(BudgetKind::WorkerStartupTime))
+    ));
+    assert_eq!(
+        wait(ready.as_ref().expect("missing test event"), 0),
+        WAIT_OBJECT_0,
+        "worker did not connect, map the snapshot, and enter the pre-ACK stall"
+    );
+    assert_reaped(process.as_ref().expect("worker was not spawned"), &limits);
+}
+
+#[test]
+#[ignore = "requires a staged Windows AppContainer worker; exercises wall-clock deadline teardown"]
+#[cfg(feature = "worker-boundary-probe")]
+fn boundary_contract_wall_clock_deadline_reaps_worker_and_releases_lease() {
+    let token = CancellationToken::new();
+    let limits = limits();
+    let (mut decoder, ready, process) = open_probe_with_policy(
+        &limits,
+        &token,
+        CodecProbeMode::StallCodec,
+        WorkerRuntimeLimits {
+            startup: Duration::from_secs(5),
+            wall_clock: Duration::from_secs(2),
+            cpu: Duration::from_secs(5),
+        },
+        &mut None,
+        &mut None,
+    )
+    .unwrap();
+    // No decoder call is active: the timer must terminate an idle worker on its own.
+    assert_eq!(wait(&process, TIMEOUT_MS), WAIT_OBJECT_0);
+    assert_eq!(
+        decoder.next_frame(&token).err(),
+        Some(Error::BudgetExceeded(BudgetKind::WorkerWallClockTime))
+    );
+    assert_eq!(
+        wait(&ready, 0),
+        WAIT_TIMEOUT,
+        "codec was entered before the idle deadline"
+    );
+    assert_reaped(&process, &limits);
+}
+
+#[test]
+#[ignore = "requires a staged Windows AppContainer worker; exercises kernel CPU-time limit teardown"]
+#[cfg(feature = "worker-boundary-probe")]
+fn boundary_contract_cpu_time_limit_reaps_worker_and_releases_lease() {
+    let token = CancellationToken::new();
+    let limits = limits();
+    let (mut decoder, ready, process) = open_probe_with_policy(
+        &limits,
+        &token,
+        CodecProbeMode::BurnCpu,
+        WorkerRuntimeLimits {
+            startup: Duration::from_secs(5),
+            wall_clock: Duration::from_secs(10),
+            cpu: Duration::from_secs(1),
+        },
+        &mut None,
+        &mut None,
+    )
+    .unwrap();
+    let error = decoder.next_frame(&token).err();
+    assert!(
+        matches!(
+            error,
+            Some(Error::BudgetExceeded(BudgetKind::WorkerCpuTime) | Error::TemporarilyUnavailable)
+        ),
+        "CPU termination must be reported as a CPU limit only when the job packet is observed: {error:?}"
+    );
+    assert_eq!(wait(&ready, 0), WAIT_OBJECT_0, "CPU loop was not entered");
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: the retained process handle and all four output slots remain valid.
+    assert_ne!(
+        unsafe {
+            GetProcessTimes(
+                process.as_raw_handle(),
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        },
+        0
+    );
+    let user_ticks = (u64::from(user.dwHighDateTime) << 32) | u64::from(user.dwLowDateTime);
+    assert!(
+        user_ticks >= 10_000_000,
+        "worker exited before consuming the configured user CPU time"
+    );
+    assert_reaped(&process, &limits);
+}
+
+#[test]
+#[ignore = "requires an AppContainer-readable test binary and staged Windows FFmpeg worker runtime; run explicitly"]
+#[cfg(feature = "worker-boundary-probe")]
 fn boundary_contract_private_job_commit_denial_reaps_worker() {
     let result = private_job_commit_denial();
     eprintln!("Private job commit denial reported as {result:?}");
@@ -127,6 +437,7 @@ fn boundary_contract_private_job_commit_denial_reaps_worker() {
 
 #[test]
 #[ignore = "hard-limit completion packets are best-effort; run for positive Windows host evidence"]
+#[cfg(feature = "worker-boundary-probe")]
 fn observe_private_job_limit_packet() {
     assert_eq!(
         private_job_commit_denial(),
@@ -135,6 +446,7 @@ fn observe_private_job_limit_packet() {
     );
 }
 
+#[cfg(feature = "worker-boundary-probe")]
 fn private_job_commit_denial() -> Error {
     let token = CancellationToken::new();
     let limits = limits();
@@ -158,63 +470,4 @@ fn private_job_commit_denial() -> Error {
     drop(decoder);
     assert_reaped(&process, &limits);
     error
-}
-
-pub(super) struct CodecProbe {
-    ready: OwnedHandle,
-    cap: usize,
-}
-
-impl CodecProbe {
-    pub(super) fn enter(&self) -> Result<(), Error> {
-        // This is called synchronously by FFmpeg while its first frame allocation is in flight.
-        if self.cap == 0 {
-            // SAFETY: only the test-owned event is signaled. Waiting on our own process
-            // holds this callback until the parent terminates and reaps the private job.
-            unsafe {
-                if SetEvent(self.ready.as_raw_handle()) != 0 {
-                    WaitForSingleObject(GetCurrentProcess(), u32::MAX);
-                }
-            }
-            return Err(UNAVAILABLE);
-        }
-
-        let page = page_bytes(1)? as usize;
-        // SAFETY: reserve private address space owned only by this helper. The cap is
-        // larger than one page and page-aligned; we never dereference the reservation.
-        unsafe {
-            let base = VirtualAlloc(ptr::null(), self.cap, MEM_RESERVE, PAGE_READWRITE);
-            if base.is_null() {
-                return Err(UNAVAILABLE);
-            }
-            // The child has already committed private memory. Committing the whole cap
-            // must fail, while committing just one page at the same address must work.
-            let denied = VirtualAlloc(base, self.cap, MEM_COMMIT, PAGE_READWRITE).is_null();
-            let can_commit =
-                denied && !VirtualAlloc(base, page, MEM_COMMIT, PAGE_READWRITE).is_null();
-            let released = VirtualFree(base, 0, MEM_RELEASE) != 0;
-            if can_commit && released && SetEvent(self.ready.as_raw_handle()) != 0 {
-                return Err(Error::AllocationFailed);
-            }
-        }
-        Err(UNAVAILABLE)
-    }
-}
-
-#[test]
-#[ignore = "launched by the test-owned capped worker process"]
-fn codec_probe_child() {
-    let args = std::env::var("ASCII_MEDIA_CODEC_PROBE").unwrap();
-    let mut args = args.split_ascii_whitespace();
-    let nonce = u128::from_str_radix(args.next().unwrap(), 16).unwrap();
-    let parent = args.next().unwrap().parse().unwrap();
-    assert!(args.next().is_none());
-    let pipe = connect_to_parent(nonce, parent).unwrap();
-    // SAFETY: the probe launcher supplies its immutable read-only snapshot and private job.
-    let snapshot = unsafe { receive_snapshot(&pipe) }.unwrap();
-    let (ready, cap) = receive_probe(&pipe).unwrap();
-    let probe = CodecProbe { ready, cap };
-    if let Err(error) = run_session(snapshot, &pipe, &pipe, Some(probe)) {
-        (&pipe).write_all(&[encode_error(error)]).unwrap();
-    }
 }

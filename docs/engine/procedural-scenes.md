@@ -19,7 +19,7 @@ Generator descriptors declare a local parameter schema/version, limits, supporte
 | Particle garden | particles/cells | emission, lifetime, drag | pointer attraction/repulsion |
 | Clock typography | character layout | format, alignment, locale | none required |
 
-These are first-party generators, not third-party downloadable code. The bounded particle field and the incomplete SCN-002 Matrix Rain generator are implemented in `ascii-scene`; the other families remain proposals. Matrix Rain can snapshot its current state or an exact offline step into the existing `ascii_core::AsciiFrame` consumed by `ascii_render::Renderer::present`. A community package must select a reviewed generator through a separately owned package contract and cannot provide executable code.
+These are first-party generators, not third-party downloadable code. The bounded particle field, the incomplete SCN-002 Matrix Rain generator, and the SCN-003 depth-projected starfield generator are implemented in `ascii-scene`; the other families remain proposals. Matrix Rain can snapshot its current state or an exact offline step into the existing `ascii_core::AsciiFrame` consumed by `ascii_render::Renderer::present`. A community package must select a reviewed generator through a separately owned package contract and cannot provide executable code.
 
 ### SCN-002 matrix-rain generator (partial; issue remains blocked)
 
@@ -65,6 +65,59 @@ The table gives the range of each case's percentile across the nine grid-width/f
 
 Measured peak live heap payload requested by the runtime on the scene thread was 34,560 / 51,840 / 69,120 bytes at 160 / 240 / 320 columns respectively, identical across presets and frame rates. These independently measured peaks matched the separately reported logical reservations in every case; the measurement excludes glyph assets, the caller's budget object, stack, allocator overhead, and process RSS. No allocations occurred during the advance loop. This CPU-only run did not measure colored snapshots, native or GPU presentation, or native safe-motion/flash behavior.
 
+### SCN-003 depth-projected starfield generator (partial; issue remains blocked)
+
+`ascii_scene::StarfieldGenerator` implements deterministic Q16 depth projection through the SCN-001 `SceneRuntime`, borrowing the existing immutable `ascii_convert::GlyphTable`. It keeps one independent SplitMix64 stream per effective particle, recycles particles at the near plane or when their projection leaves the grid, and maps depth brightness to the measured table's immutable coverage order. Configuration validates requested count (1–20,000), speed (0–10), depth (0.1–100), and exact `#RRGGBBAA` spelling before runtime activation. `SceneRuntime::requested_count` reports the saved value and `effective_count` reports the prepared particle count capped by `scene.max-particles`; checked scratch sizing and SCN-001 resource reservation happen before particle storage is allocated.
+
+Ambient uses count 500, speed 0.5, depth 20 and `#d8e8ffff`; Warp uses 2,000, 3, 50 and `#ffffffff`; Still uses Ambient's count, depth and color with speed zero. Still and the scene's reduced-motion setting freeze the initialized field independently. Local parameter descriptors expose groups, bounds, defaults and descriptions; they do not wire creator reset actions or tooltips into an application.
+
+Approved pointer-button tracks are admitted only up to `MAX_APPROVED_BUTTON_EVENTS` (256). The host filter rejects an oversized track in full (`pointer_buttons() == None`) before the approved snapshot retains its slice; it does not silently keep an arbitrary-length input or scan a prefix. Starfield's checked per-advance work estimate charges the full 256-event maximum times the configured catch-up step count (1,024 units at the default four-step limit), covering the worst-case button scan on every fixed step.
+
+Live `SceneRuntime::render_ascii_frame` and exact-step `ExportedFrame::render_ascii_frame` produce the renderer's owned `ascii_core::AsciiFrame` contract. They preserve the projected glyph indices and configured sRGBA8 foreground, including alpha, with transparent background and unoccupied cells. Both use the same depth-to-glyph projection as the reusable character grid, including last-particle-wins when stars share a cell. The snapshot checks the immutable glyph-table fingerprint, caller's byte/work budget and cancellation; offline snapshots additionally check the selected export font identity. `ExportContext::execute_frame_with` replays approved pointer-position and button signals without native capture. Neither snapshot advances simulation or writes a media file.
+
+Shared draft-v1 package validation remains open: the local descriptor is generator introspection and does not reject missing/unknown document parameters or incoming edges through an executable registry. The fixture does not establish accepted FNT mapping, and no application integration, native wallpaper/surface, native motion safety, or CFG persistence is claimed.
+
+The dedicated integration test exercises deterministic 600-step timelines, near-plane recycling and a 27-case simulation benchmark (Ambient/Warp/Still × 160/240/320 columns × 20/30/60 FPS). The historical results below were measured on Windows 11 x64 build 26300 (`x86_64-pc-windows-msvc`), Rust `1.100.0` (`0ef1bc386`, LLVM `23.1.5`), debug test profile. The historical benchmark used truncated frame intervals, so the 30/60 FPS cases stopped just short of 60 seconds. p50/p95/p99 are `Instant` durations around `SceneRuntime::advance`, in nanoseconds. State bytes are the SCN-001 logical frame-plus-particle estimate, excluding allocator overhead and RSS, not independently measured heap peaks. The revised benchmark compensates frame intervals to reach exactly 60 seconds, checks the step count and logical bounds, and needs fresh recorded results; it does not measure colored snapshots or native presentation.
+
+| Preset | Columns | FPS | p50 ns | p95 ns | p99 ns | Logical state bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ambient | 160 | 20 | 96,000 | 99,700 | 123,800 | 88,808 |
+| ambient | 160 | 30 | 81,300 | 83,400 | 84,900 | 88,808 |
+| ambient | 160 | 60 | 66,600 | 67,000 | 70,300 | 88,808 |
+| ambient | 240 | 20 | 111,300 | 114,500 | 172,500 | 127,208 |
+| ambient | 240 | 30 | 96,700 | 99,500 | 110,800 | 127,208 |
+| ambient | 240 | 60 | 82,000 | 84,100 | 86,900 | 127,208 |
+| ambient | 320 | 20 | 126,500 | 130,200 | 160,400 | 165,608 |
+| ambient | 320 | 30 | 111,800 | 115,000 | 150,500 | 165,608 |
+| ambient | 320 | 60 | 97,500 | 100,300 | 167,100 | 165,608 |
+| warp | 160 | 20 | 294,500 | 300,200 | 393,900 | 124,808 |
+| warp | 160 | 30 | 236,000 | 242,900 | 248,700 | 124,808 |
+| warp | 160 | 60 | 183,500 | 481,100 | 944,800 | 124,808 |
+| warp | 240 | 20 | 705,800 | 984,300 | 1,313,300 | 163,208 |
+| warp | 240 | 30 | 567,500 | 778,400 | 1,224,800 | 163,208 |
+| warp | 240 | 60 | 442,900 | 742,700 | 2,174,100 | 163,208 |
+| warp | 320 | 20 | 739,600 | 1,261,700 | 2,756,400 | 201,608 |
+| warp | 320 | 30 | 606,800 | 1,118,200 | 2,616,700 | 201,608 |
+| warp | 320 | 60 | 466,900 | 1,217,600 | 2,421,600 | 201,608 |
+| still | 160 | 20 | 100 | 100 | 100 | 88,808 |
+| still | 160 | 30 | 100 | 100 | 100 | 88,808 |
+| still | 160 | 60 | 100 | 200 | 200 | 88,808 |
+| still | 240 | 20 | 100 | 200 | 200 | 127,208 |
+| still | 240 | 30 | 100 | 200 | 200 | 127,208 |
+| still | 240 | 60 | 100 | 200 | 200 | 127,208 |
+| still | 320 | 20 | 100 | 200 | 200 | 165,608 |
+| still | 320 | 30 | 100 | 200 | 200 | 165,608 |
+| still | 320 | 60 | 100 | 200 | 200 | 165,608 |
+
+The SCN-003 synthetic fixture uses `synthetic_font(false)`, repertoire `BA `, `GlyphConfig(8.0, 8, 12, 9)`, node `starfield`, seed `0x0154`, ambient config, an `80 × 40` grid, and 600 fixed steps at 60 Hz. Its immutable glyph-table fingerprint is `4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0`; the row-major scalar-wise FNV-1a-64 cell hash is `0f7090f8c4d34773`. The same cell hash is asserted for offline export with `scene.max-particles = 500` (the ambient requested count), selected start timestamp `1735689600000`, settings fingerprint `a5` repeated 32 times, the fixture font fingerprint, and `IdleFallback`; its preflight is 461,500 work units, within the 1,000,000-unit bound. Export identity and step index are asserted by `crates/ascii-scene/tests/starfield.rs`. Recorded normalized pointer/button export replay is also tested there. This hash pins this synthetic-table implementation output, not an accepted FNT portable mapping.
+
+The colored-frame regression uses the same ambient motion with foreground `#12a4e3b7`; it checks every exported glyph and color against the live snapshot and verifies transparent cells, glyph binding, budget failures, and cancellation at the frame boundary.
+
+For longer starfield exports, call `ExportContext::execute_frame_with` at step zero or an initial step that fits the per-call budget, then call `ExportedFrame::advance_to_step` with increasing absolute steps. For example, the full 2,000-particle Warp preset on the `80 × 40` fixture uses 1,366,000 logical work units for a single idle export to step 600, including 1,200,000 particle updates alone. The unchanged 1,000,000-unit cap rejects that call. Starting at zero, then advancing to 440 and 600 uses 997,840 and 366,160 units respectively. Each advance charges a single grid and particle refresh, new particle steps, the per-step button-scan ceiling, and a conservative bound for unconsumed recorded events. It reuses the same reserved runtime, fixed-step state and event cursor; it does not reduce the particle count, skip steps, or replay from zero. Those counts describe preflight work, not measured timing.
+
+The integration regressions compare full Warp cells and sRGBA8 against the live runtime, compare split and one-call recorded pointer/button replays where the one-call replay fits, and exercise rejected advances and static output. These are synchronous CPU snapshots, not a media writer or a host export job. Callers choose the checkpoints and must yield between calls if responsiveness is required; there is no cancellation within a replay chunk. Still and reduced-motion exports keep the initial frame when their requested step advances.
+
+
 ## Simulation
 
 `ascii-scene` uses an integer Q16.16 fixed-step clock and a default catch-up maximum of four steps (configurable from one through eight). The finite time-scale parameter is rounded to Q16.16 during validation. Each advance clamps elapsed simulation time to that step budget; a 60-second resume gap therefore cannot cause more than the configured number of updates. A zero time scale or disabled background motion skips simulation and frame regeneration, with zero estimated per-advance work units.
@@ -85,7 +138,7 @@ Unit and integration regressions in `crates/ascii-scene/src/generator.rs` and `c
 
 Version 1 pins SplitMix64 for random streams. Node seeds use FNV-1a-64 over the versioned node domain, little-endian `u32` scene seed, and length-prefixed UTF-8 node ID; effect seeds use a separate versioned domain and include both node and effect IDs. IDs are bounded to 128 bytes; adding a node or effect does not consume an existing stream. Particle state and fixed-step accumulation use integer Q16.16 arithmetic. Under identical parameters, dimensions, and step track, the implementation produces exact same-version character cells; no cross-version serialized-state guarantee is implied.
 
-`ExportContext` requires a selected start timestamp, validated scene parameters/seed, settings fingerprint, font identity, and a recorded normalized event track or explicit idle fallback. Recorded tracks are nondecreasing by step and capped at 65,536 events. Only the descriptor-supported pointer-position event is replayed; unsupported kinds fail before runtime reservation. Events at a step are processed in input order, so the last pointer position at duplicate steps wins. Step-zero input applies before the first update; a future event beyond the requested output step is retained in the returned track but does not affect that frame. A single forward cursor makes replay O(events + steps); checked preflight charges both full-track scan bounds (supported-signal validation and replay) against the work-unit cap before runtime reservation, with no per-step allocation. Empty recorded tracks and explicit idle fallback perform no synthetic interaction.
+`ExportContext` requires a selected start timestamp, validated scene parameters/seed, settings fingerprint, font identity, and a recorded normalized event track or explicit idle fallback. Recorded tracks are nondecreasing by step and capped at 65,536 events. Only signals declared by the selected generator are replayed; unsupported kinds fail before runtime reservation. Pointer position persists from its event step onward, while button events are supplied only to their indexed step. Events at a step are processed in input order, so the last pointer position at duplicate steps wins and button order is preserved; no more than 256 button events are approved for one step, and an oversized per-step button batch is rejected in full by the snapshot filter. Step-zero input applies before the first update; a future event beyond the requested output step is retained in the returned track but does not affect that frame. A single forward cursor makes replay O(events + steps); checked preflight charges both full-track scan bounds (supported-signal validation and replay) against the work-unit cap before runtime reservation, with no per-step allocation. Empty recorded tracks and explicit idle fallback perform no synthetic interaction. No event is acquired from the OS, and no native capture is part of export.
 
 ## Creator affordances
 

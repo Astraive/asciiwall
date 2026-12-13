@@ -38,6 +38,8 @@
 mod assignment;
 mod buffer_pool;
 pub mod cache;
+pub mod clock;
+pub mod pause;
 mod queues;
 mod raster_consumer;
 pub mod storage;
@@ -47,6 +49,10 @@ pub use assignment::{
     Blockers, CompletionOutcome, PreparationCompletion, PreparationDispatchError, PreparationJob,
     ReasonCode, ReconciliationOutcome, StopKind, StopToken, SwitchFailure, SwitchResolution,
     SwitchTransition,
+};
+pub use pause::{
+    PauseAction, PausePolicyError, PlaybackPositionPolicy, ResumeClock, ResumePlan,
+    SurfaceDisposition, SuspendPolicy, SuspendResourcePolicy, TransitionPolicy, pause_action,
 };
 
 pub use buffer_pool::{

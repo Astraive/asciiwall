@@ -369,6 +369,11 @@ impl crate::generator::sealed::Sealed for MatrixRainGenerator<'_> {
             .and_then(|work| work.checked_add(setup_and_render))
             .ok_or(Error::SizeOverflow)
     }
+
+    fn exact_export_step_work(&self, dimensions: SceneDimensions) -> Result<Option<u64>, Error> {
+        // Exact replay scans every column once per step; setup and rendering are fixed work.
+        Ok(Some(u64::from(dimensions.columns())))
+    }
 }
 
 impl SceneGenerator for MatrixRainGenerator<'_> {

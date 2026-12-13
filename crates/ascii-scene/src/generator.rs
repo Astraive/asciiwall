@@ -11,7 +11,8 @@ use crate::params::{
 };
 use crate::resource::{GeneratorPreparationPermit, ResourceReservation, SceneResourceBudget};
 use crate::simulation::{AdvanceReport, FixedStepContext, FixedStepSimulation, SimulationLimits};
-use crate::snapshots::ApprovedSnapshots;
+use crate::snapshots::{ApprovedSnapshots, MAX_APPROVED_BUTTON_EVENTS, NormalizedButtonEvent};
+use crate::starfield::StarfieldGenerator;
 
 const Q16_ONE: i32 = 1 << 16;
 const INITIAL_MAX_SPEED_Q16: i32 = 4 * Q16_ONE;
@@ -31,6 +32,14 @@ pub(crate) mod sealed {
             _simulation_steps: u64,
         ) -> Result<u64, Error> {
             Ok(0)
+        }
+
+        /// Exact per-step work when it is tighter than the interactive per-advance bound.
+        fn exact_export_step_work(
+            &self,
+            _dimensions: SceneDimensions,
+        ) -> Result<Option<u64>, Error> {
+            Ok(None)
         }
     }
 }
@@ -365,24 +374,29 @@ impl<G: SceneGenerator> SceneRuntime<G> {
         Ok(report.with_output_refreshed(output_refreshed))
     }
 
-    pub(crate) fn advance_exact_steps_with<'snapshot, F>(
+    pub(crate) fn advance_exact_steps_with<F>(
         &mut self,
         requested_steps: u64,
         mut snapshots_for_step: F,
     ) -> Result<(), Error>
     where
-        F: FnMut(u64) -> ApprovedSnapshots<'snapshot>,
+        F: for<'snapshot> FnMut(
+            u64,
+            &'snapshot mut [NormalizedButtonEvent],
+        ) -> ApprovedSnapshots<'snapshot>,
     {
         let simulation_steps = if self.parameters.is_static() || self.generator.is_static() {
             0
         } else {
             requested_steps
         };
+        let mut button_events =
+            [NormalizedButtonEvent::new(0, false); MAX_APPROVED_BUTTON_EVENTS + 1];
         for context in self
             .simulation
             .advance_exact_steps(simulation_steps, self.parameters.simulation_hz())?
         {
-            let snapshots = snapshots_for_step(context.step_index());
+            let snapshots = snapshots_for_step(context.step_index(), &mut button_events);
             self.generator
                 .step(context, self.dimensions, &self.parameters, &snapshots);
         }
@@ -440,6 +454,35 @@ impl SceneRuntime<MatrixRainGenerator<'_>> {
     /// must match the generator's immutable table. The output uses configured sRGBA8 foreground
     /// on trail cells and a transparent background. The caller's `budget` bounds this owned
     /// snapshot independently of the reusable character frame; the simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<StarfieldGenerator<'_>> {
+    /// Returns the artist's requested star count before applying the scene cap.
+    #[must_use]
+    pub const fn requested_count(&self) -> u32 {
+        self.generator.requested_count()
+    }
+
+    /// Returns the prepared particle count after applying the scene cap.
+    #[must_use]
+    pub const fn effective_count(&self) -> u32 {
+        self.generator.effective_count()
+    }
+
+    /// Snapshots the current starfield as a renderer-ready frame without advancing simulation.
+    ///
+    /// The metadata's glyph-table identity must match the immutable table. Projected stars use
+    /// the configured sRGBA8 foreground, with transparent background and unoccupied cells.
+    /// The caller's `budget` bounds the owned frame independently of the reusable character grid.
     pub fn render_ascii_frame(
         &self,
         metadata: FrameMetadata,

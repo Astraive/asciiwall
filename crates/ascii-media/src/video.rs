@@ -16,24 +16,35 @@
 //! decoder uses its internal dependencies. `ffmpeg-sys-next =9.1.1` binds against the staged
 //! headers/import libraries. Other FFmpeg builds are not supported.
 //!
-//! Windows atomically places the worker under a private-commit cap before it runs. This
-//! does not establish SEC-005 filesystem/network confinement, bound physical memory
-//! residency of DLL code, or imply that pagefile-backed bytes never reach disk. Caller
-//! `ReadSeek` operations are synchronous and cannot be preempted; they are size-bounded
-//! and polled for cancellation before and after each call. During native decode, the
-//! parent can cancel and reap the entire worker. Work units meter admitted bytes, packets
-//! and coded pixels, not CPU instructions or elapsed time.
+//! Windows requests a no-capabilities AppContainer and assigns the worker to a private-commit,
+//! one-process Job Object before it runs. The input is supplied through an immutable snapshot
+//! handle; no media path or URL is passed to the worker. This is an unverified OS restriction,
+//! not a sandbox proof, installer policy, or platform support claim. The job does not bound
+//! physical memory residency of DLL code, and pagefile-backed bytes may reach disk. A Windows
+//! job enforces a 20-second per-process user CPU limit; one-shot timer callbacks request
+//! job termination after 10 seconds of startup through the initialization acknowledgement, or
+//! 60 seconds of worker lifetime. Timer callbacks
+//! are subject to scheduling delays and exclude system sleep; they are not hard kernel wall-clock
+//! guarantees. Synchronous process creation and caller `ReadSeek` operations cannot be preempted;
+//! snapshot reads are size-bounded and polled for cancellation before and after each call.
+//! On failure or drop, deferred cleanup retains resource leases until the worker has exited.
+//! Work units meter admitted bytes, packets, and coded pixels, not CPU instructions.
 //! Only unspecified, BT.601-family, and BT.709 matrix descriptions are admitted; source
 //! range is preserved as metadata and normalized to full-range RGB. Untagged primaries
 //! and transfer are assumed sRGB, unspecified matrix/range assume limited-range BT.601;
 //! other tagged primaries/transfer are rejected, not tone-mapped.
 
+mod channel;
 mod input;
+mod lifecycle;
 mod native;
+#[cfg(feature = "worker-boundary-probe")]
+mod network_probe;
 mod process;
+mod windows_sandbox;
 mod worker;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "worker-boundary-probe"))]
 mod tests;
 
 #[doc(hidden)]
@@ -41,7 +52,7 @@ pub use worker::run_worker as __run_worker;
 
 use ascii_core::{BudgetKind, CancellationToken, Error, MalformedReason, RasterOrientation};
 
-use crate::{DecodeLimits, DecodedFrame, ReadSeek, resources::DecodePermit};
+use crate::{DecodeLimits, DecodedFrame, ReadSeek};
 use input::IvpInput;
 use native::{Native, ReadResult};
 
@@ -135,6 +146,7 @@ pub struct VideoDecodeLimits {
 /// No path or URL is ever accepted or opened. The caller is responsible for selecting an
 /// approved, readable, seekable source, such as an already opened local file or a bounded
 /// package asset reader. This decoder never takes an OS desktop or GPU handle.
+/// The decoder can move to another thread; decoding still requires exclusive access.
 ///
 /// A runtime error or cancellation makes the decoder terminal and releases its active job
 /// and temporary storage. Previously returned frames remain valid. A normal EOF is stable
@@ -153,7 +165,6 @@ struct Session {
     packet_offset: usize,
     phase: Phase,
     seek_target: Option<i64>,
-    _permit: DecodePermit,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -182,6 +193,7 @@ impl VideoDecoder {
             &process::Snapshot,
             usize,
             &CancellationToken,
+            lifecycle::Leases,
         ) -> Result<process::Worker, Error>,
     ) -> Result<Self, Error> {
         check_cancel(cancel)?;
@@ -200,7 +212,7 @@ impl VideoDecoder {
         let mut work_left = decode.budget.max_work_units();
         let inspected = IvpInput::snapshot(input, limits, &mut work_left, cancel)?;
         let metadata = inspected.metadata;
-        let native = Native::open(inspected, limits, cancel, launch)?;
+        let native = Native::open(inspected, limits, cancel, permit, launch)?;
         cancel.commit_if_not_cancelled(|| Self {
             metadata,
             state: Ok(Session {
@@ -212,7 +224,6 @@ impl VideoDecoder {
                 packet_offset: input::FILE_HEADER,
                 phase: Phase::Reading,
                 seek_target: None,
-                _permit: permit,
             }),
         })
     }
