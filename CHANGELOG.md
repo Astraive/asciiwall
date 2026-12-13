@@ -44,10 +44,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Bounded `ascii-convert` glyph tables with measured cell-clipped masks, descriptors, deterministic fingerprints, and typed font-validation failures ([FNT-001](docs/engine/glyph-matching-and-fonts.md)).
 - Restricted FNT-001 glyph-table construction to the privately stored `GlyphRepertoire` validated against printable ASCII, block elements, and Braille, with regression coverage for unsupported Unicode scalars.
 - Added `ascii-media` PNG/JPEG decoding with content sniffing, strict PNG/JPEG validation, normalized owned RGB/RGBA frames, EXIF orientation, explicit color-capability errors, cancellation, and operation/shared-resource preflight budgets (`[IMG-001]`).
-- Added a build-accurate `ascii-media::image_capabilities()` report for PNG/JPEG; APNG and all WebP pixel-decoding variants are disabled (`[IMG-002]`).
+- Added a build-accurate `ascii-media::image_capabilities()` report; all WebP pixel-decoding variants remain disabled (`[IMG-002]`).
 - Added bounded WebP RIFF chunk/padding validation and animated-input classification without decoding pixels; disabled the previous WebP codec because its lossless allocation path exceeded the proven scratch envelope (`[IMG-002]`).
 - Documented the IMG-002 still-WebP blocker: no authenticated, confined media-worker boundary exists in this branch, and the prior `image-webp` 0.2.4 VP8L Huffman-group allocation is not bounded by canvas size; WebP pixel-decode flags remain disabled pending full worker and codec proofs.
 - Consolidated APNG support into the single `png.animated` capability flag to prevent contradictory reports (`[IMG-002]`).
+- Added 8- and 16-bit APNG composition, including separate-default-image variants, linear-light OVER blending, and 16-bit blend/disposal history before 8-bit output rounding (`[IMG-003]`).
+- Added bounded APNG and GIF timeline composition with full-canvas frames, source-over/transparency, background/previous/preserve disposal, a 10 ms duration floor, 24-hour loop and 256-frame ceilings, finite/infinite play semantics, cancellation, and shared preview/export frame selection (`[IMG-003]`). WebP pixels/animation remain disabled; application/CLI preview/export is not present.
 - Added allocation-free source-profile/range provenance to `ColorDescription`/`DecodedFrame`; unsupported profiles and ranges remain typed capability errors without ICC/HDR conversion (`[IMG-002]`).
 - Kept generic `ColorDescription::srgb()` provenance unspecified and made malformed EXIF Orientation/ExifIFD metadata fail with typed encoded-data errors instead of silent fallback (`[IMG-002]`).
 - Reject duplicate EXIF ColorSpace tags in PNG and JPEG rather than ignoring later conflicting values (`[IMG-002]`).
@@ -138,6 +140,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Clamp exposure before contrast as documented and treat zero edge gain as the exact no-edge baseline, with public-API order and halo regressions (`[CNV-004]`).
 
+- Corrected APNG canvas row addressing and the source stride for Adam7 subframes, including separate-default animations (`[IMG-003]`).
 - Validate automated evidence references relative to an explicit artifact root, with no-follow regular-file checks for QA-101 package locators ([QA-004]).
 - Anchor Windows archive creation to pinned, no-reparse NTFS directory handles rather than following pathname ancestors; retain exclusive creation and add junction and parent-replacement regressions ([QA-004]).
 - Documented the `validate --evidence-root` quiescent-tree precondition and its limits: portable POSIX path resolution cannot prevent an ancestor rename from moving a checked directory outside the supplied root ([QA-004]).
