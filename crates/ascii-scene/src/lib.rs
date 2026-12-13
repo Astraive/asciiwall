@@ -94,6 +94,13 @@ pub use effects::{
     SUBSTITUTION_STEPS_PER_SECOND, ScreenshotNoise, apply_density_modulation,
     apply_glyph_substitution, apply_pixel_noise, noise_step, screenshot_noise, substitution_step,
 };
+pub use effects::{
+    MAX_DRIFT_CELLS_PER_SECOND, MAX_EMISSION_PER_SECOND, MAX_LIFETIME_MS, MAX_PARTICLE_GLYPHS,
+    MIN_LIFETIME_MS, OverlayParticle, PARTICLE_OVERLAY_BYTES_PER_CELL,
+    PARTICLE_OVERLAY_BYTES_PER_PARTICLE, PARTICLE_OVERLAY_DESCRIPTOR, PARTICLE_OVERLAY_PRESETS,
+    ParticleOverlayConfig, ParticleOverlayDescriptor, ParticleOverlayLookup,
+    ParticleOverlayPresetDescriptor, apply_particle_overlay, live_particles,
+};
 pub use event_horizon::{
     EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,
     EVENT_HORIZON_PRESETS, EventHorizonConfig, EventHorizonGenerator, EventHorizonPresetDescriptor,

@@ -7,6 +7,7 @@ mod density_modulation;
 mod glitch;
 mod glyph_color;
 mod glyph_substitution;
+mod particle_overlay;
 mod pixel_noise;
 mod scanlines;
 pub mod trails;
@@ -47,6 +48,13 @@ pub use glyph_substitution::{
     GlyphSubstitutionConfig, GlyphSubstitutionDescriptor, GlyphSubstitutionLookup,
     GlyphSubstitutionPresetDescriptor, MAX_REPLACEMENT_GLYPHS, SUBSTITUTION_STEPS_PER_SECOND,
     apply_glyph_substitution, substitution_step,
+};
+pub use particle_overlay::{
+    MAX_DRIFT_CELLS_PER_SECOND, MAX_EMISSION_PER_SECOND, MAX_LIFETIME_MS, MAX_PARTICLE_GLYPHS,
+    MIN_LIFETIME_MS, OverlayParticle, PARTICLE_OVERLAY_BYTES_PER_CELL,
+    PARTICLE_OVERLAY_BYTES_PER_PARTICLE, PARTICLE_OVERLAY_DESCRIPTOR, PARTICLE_OVERLAY_PRESETS,
+    ParticleOverlayConfig, ParticleOverlayDescriptor, ParticleOverlayLookup,
+    ParticleOverlayPresetDescriptor, apply_particle_overlay, live_particles,
 };
 pub use pixel_noise::{
     NOISE_STEPS_PER_SECOND, NoiseRecord, PIXEL_NOISE_BYTES_PER_CELL, PIXEL_NOISE_DESCRIPTOR,

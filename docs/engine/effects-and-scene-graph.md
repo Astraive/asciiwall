@@ -55,6 +55,19 @@ Do not claim equivalent results when the same visual label operates in different
 - Presets (`CELL_DISPLACEMENT_PRESETS`): `identity` (0, reset value) and `gentle` (max 1 cell), with tooltips.
 - Evidence: exact fixtures on 4x4, 240x68 and 1-column grids with cell hashes over 600 steps; no p95 timing or GPU-tolerance claims are made.
 
+### particle-overlay contract (FX-019)
+
+`particle-overlay` is an engine effect/preset at the `character-effect` stage, not a draft-v1 graph node (`PARTICLE_OVERLAY_DESCRIPTOR.is_graph_node == false`); v1 graph authors keep using existing nodes or baked output until an extension is approved. It is implemented in `crates/ascii-scene/src/effects/particle_overlay.rs` and is a pure function of `(input frame, bound config, font table, timeline time, global cap, reduced-motion flag, Budget)`, so wallpaper, preview and deterministic bake produce identical cells at any frame rate.
+
+- Config (registry keys are consumed, not owned): `enabled` (default false), emission `0..=1000` per second, lifetime `0.05..=30` s, alpha `0..=1`, artist `cap <= 20000` and an independent `u32` seed. NaN/infinite/out-of-range values are rejected before any allocation.
+- Effective cap: `min(artist cap, global cap, 20000, ceil(emission x lifetime) + 1)`. The global cap is the scene particle cap or the remaining global budget shared by all overlapping particle effects, so overlapping effects share one cap rather than separate unchecked caps.
+- Pool model: emission is a fixed-rate schedule (particle `k` is born at `k / rate`), so the live set is the newest window of indices; only the newest `effective cap` are visited and older ones are dropped, never queued. Every particle expires by construction after its lifetime; no history, queue or offscreen target exists.
+- Particle content: start cell, drift velocity (at most 4 cells/s per axis) and glyph come from a SplitMix64 stream keyed by seed and particle index; off-grid particles are skipped, so no out-of-bounds cell is written. Fade is linear in age scaled by alpha. The particle cell (white fg, transparent bg) is blended through `composite_cell` in `over` mode (declared glyph/color blend, no arbitrary shader).
+- Font binding: glyphs (1..=16 visible characters) are validated against the active `GlyphTable` in `ParticleOverlayLookup::bind`; applying with another table is rejected (`GlyphTableMismatch`), so a font change requires re-binding and no stale glyph reference is drawn.
+- Identity: disabled, zero emission, zero alpha, zero cap, global cap 0 and reduced motion return the input unchanged and account 0 bytes. Otherwise bytes are `cells x 12 + effective cap x 32`, checked against `Budget::max_frame_bytes` before allocation. Reduced motion never alters the saved seed or palette.
+- Presets (`PARTICLE_OVERLAY_PRESETS`, tooltips included): `off` (reset value), `sparse` (10/s, 2 s lifetime, alpha 0.25, cap 64) and `reduced-motion` (no particles).
+- Evidence: fixtures on 1x1, 4x4 and 240x68 grids over 600 steps check cap, expiry, bounds, font rebinding and reproducibility. No p95 timing, performance or GPU-tolerance claims are made.
+
 ### scanlines contract (FX-009)
 
 `scanlines` is an optional pixel-space operator implemented in `crates/ascii-scene/src/effects/scanlines.rs` (stage `pixel-effect`, after rasterization). It never reads or writes character cells, so cell identity, glyph references and alpha are unaffected; wallpaper, preview and deterministic bake share the same pure function. It is not a glyph-space effect and adds no portable schema node.
