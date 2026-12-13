@@ -108,13 +108,6 @@ pub use effects::{
     apply_glyph_substitution, apply_pixel_noise, noise_step, screenshot_noise, substitution_step,
 };
 pub use effects::{
-    MAX_DRIFT_CELLS_PER_SECOND, MAX_EMISSION_PER_SECOND, MAX_LIFETIME_MS, MAX_PARTICLE_GLYPHS,
-    MIN_LIFETIME_MS, OverlayParticle, PARTICLE_OVERLAY_BYTES_PER_CELL,
-    PARTICLE_OVERLAY_BYTES_PER_PARTICLE, PARTICLE_OVERLAY_DESCRIPTOR, PARTICLE_OVERLAY_PRESETS,
-    ParticleOverlayConfig, ParticleOverlayDescriptor, ParticleOverlayLookup,
-    ParticleOverlayPresetDescriptor, apply_particle_overlay, live_particles,
-};
-pub use effects::{
     LifecycleKind, WINDOW_REACTIONS_DESCRIPTOR, WINDOW_REACTIONS_FORCE_CLAMP,
     WINDOW_REACTIONS_MAX_BYTES_PER_CELL, WINDOW_REACTIONS_MAX_COORDINATE,
     WINDOW_REACTIONS_MAX_DECAY_MS, WINDOW_REACTIONS_MAX_EVENTS_PER_STEP,
@@ -132,6 +125,13 @@ pub use effects::{
     POINTER_REACTIONS_REVEAL_MASK_BYTES_PER_CELL, PointerReactionMode, PointerReactionState,
     PointerReactionsConfig, PointerReactionsDescriptor, PointerReactionsParams,
     PointerReactionsPresetDescriptor, PointerReactionsStats, ReactionSample,
+};
+pub use effects::{
+    MAX_DRIFT_CELLS_PER_SECOND, MAX_EMISSION_PER_SECOND, MAX_LIFETIME_MS, MAX_PARTICLE_GLYPHS,
+    MIN_LIFETIME_MS, OverlayParticle, PARTICLE_OVERLAY_BYTES_PER_CELL,
+    PARTICLE_OVERLAY_BYTES_PER_PARTICLE, PARTICLE_OVERLAY_DESCRIPTOR, PARTICLE_OVERLAY_PRESETS,
+    ParticleOverlayConfig, ParticleOverlayDescriptor, ParticleOverlayLookup,
+    ParticleOverlayPresetDescriptor, apply_particle_overlay, live_particles,
 };
 pub use event_horizon::{
     EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,
