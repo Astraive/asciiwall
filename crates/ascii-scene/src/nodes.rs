@@ -6,6 +6,8 @@
 use ascii_core::{Error, GridSize, MalformedReason, is_supported_single_cell_scalar};
 use ascii_package::{CompositeMode, Scene, SceneNode};
 
+use crate::effects::trails::TrailConfig;
+
 /// One validated character cell with sRGBA8 colors.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CharCell {
@@ -31,7 +33,7 @@ impl CharCell {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CharFrame {
     grid: GridSize,
-    cells: Vec<CharCell>,
+    pub(crate) cells: Vec<CharCell>,
 }
 
 impl CharFrame {
@@ -141,7 +143,8 @@ pub enum NodeOp {
         kind: &'static str,
     },
     Trails {
-        decay_q8: u16,
+        /// Per-step decay as Q16 fixed point, within `0..=0.99`.
+        decay_q16: u32,
     },
     Composite {
         mode: CompositeMode,
@@ -205,7 +208,7 @@ pub(crate) fn op_for(node: &SceneNode) -> Result<NodeOp, Error> {
             kind: node.kind_name(),
         },
         SceneNode::Trails { params, .. } => NodeOp::Trails {
-            decay_q8: q8(params.decay)?,
+            decay_q16: TrailConfig::new(true, params.decay)?.decay_q16(),
         },
         SceneNode::Composite { params, .. } => NodeOp::Composite {
             mode: params.mode,
@@ -254,29 +257,6 @@ fn lerp_color(from: [u8; 4], to: [u8; 4], weight_q8: u16) -> [u8; 4] {
         lerp(from[2], to[2], weight_q8),
         lerp(from[3], to[3], weight_q8),
     ]
-}
-
-/// Blends `input` over the decayed `history`; the result becomes the next history.
-pub(crate) fn trails(input: &CharFrame, history: Option<&CharFrame>, decay_q8: u16) -> CharFrame {
-    let mut out = input.clone();
-    let Some(history) = history.filter(|history| history.grid == input.grid) else {
-        return out;
-    };
-    for (cell, previous) in out.cells.iter_mut().zip(&history.cells) {
-        if cell.is_blank() && !previous.is_blank() {
-            let alpha = (u32::from(previous.fg[3]) * u32::from(decay_q8) + 128) >> 8;
-            if alpha > 0 {
-                #[allow(clippy::cast_possible_truncation)]
-                let alpha = alpha.min(255) as u8;
-                *cell = CharCell {
-                    ch: previous.ch,
-                    fg: [previous.fg[0], previous.fg[1], previous.fg[2], alpha],
-                    bg: previous.bg,
-                };
-            }
-        }
-    }
-    out
 }
 
 /// `base` is slot 0 and `overlay` is slot 1; the order is never swapped.

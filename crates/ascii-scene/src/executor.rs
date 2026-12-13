@@ -6,9 +6,10 @@
 
 use ascii_core::{Budget, CancellationToken, Error, GridSize, MalformedReason};
 
+use crate::effects::trails::{TrailConfig, TrailHistory, blend};
 use crate::effects::{GlyphColorConfig, apply_glyph_color};
 use crate::graph::{CacheContext, SceneProgram};
-use crate::nodes::{CharCell, CharFrame, NodeOp, composite, trails};
+use crate::nodes::{CharCell, CharFrame, NodeOp, composite};
 
 /// Request handed to the host-approved source provider.
 ///
@@ -57,7 +58,7 @@ pub struct ExecutionContext<'a> {
 /// Executes one compiled program, keeping only bounded per-node history between frames.
 pub struct SceneExecutor {
     program: SceneProgram,
-    history: Vec<Option<CharFrame>>,
+    history: Vec<Option<TrailHistory>>,
     identity: Option<u64>,
 }
 
@@ -81,6 +82,17 @@ impl SceneExecutor {
     #[must_use]
     pub fn retained_frames(&self) -> usize {
         self.history.iter().flatten().count()
+    }
+
+    /// Bytes retained by trail history.
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        self.history.iter().flatten().map(TrailHistory::bytes).sum()
+    }
+
+    /// Clears all history at a privacy/session lock boundary; execution resumes cold.
+    pub fn lock(&mut self) {
+        self.invalidate();
     }
 
     /// Drops all retained state.
@@ -113,7 +125,7 @@ impl SceneExecutor {
         let last_use = self.program.last_use();
         let count = self.program.nodes().len();
         let mut frames: Vec<Option<CharFrame>> = vec![None; count];
-        let mut staged_history: Vec<(usize, CharFrame)> = Vec::new();
+        let mut staged_history: Vec<(usize, Option<TrailHistory>)> = Vec::new();
         for position in 0..count {
             if context.cancellation.is_cancelled() {
                 return Err(Error::Cancelled);
@@ -158,9 +170,16 @@ impl SceneExecutor {
                 ),
                 // Missing feed: the reaction node is a pure pass-through.
                 NodeOp::Reaction { .. } => input(0)?.clone(),
-                NodeOp::Trails { decay_q8 } => {
-                    let result = trails(input(0)?, self.history[position].as_ref(), *decay_q8);
-                    staged_history.push((position, result.clone()));
+                NodeOp::Trails { decay_q16 } => {
+                    // Decay 0 is the identity: no history is created or retained.
+                    let config = TrailConfig::from_q16(*decay_q16);
+                    let (result, retained) = blend(
+                        input(0)?,
+                        self.history[position].as_ref(),
+                        config,
+                        context.time_millis,
+                    );
+                    staged_history.push((position, retained));
                     result
                 }
                 NodeOp::Composite { mode, opacity_q8 } => {
@@ -183,7 +202,7 @@ impl SceneExecutor {
             return Err(Error::Cancelled);
         }
         for (position, frame) in staged_history {
-            self.history[position] = Some(frame);
+            self.history[position] = frame;
         }
         Ok(validated)
     }

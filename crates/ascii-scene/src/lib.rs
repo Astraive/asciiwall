@@ -56,6 +56,11 @@ pub use determinism::{
     MAX_NODE_ID_BYTES, PRNG_ALGORITHM, RandomStream, SEED_DERIVATION, derive_effect_seed,
     derive_node_seed,
 };
+pub use effects::trails::{
+    DEFAULT_TRAIL_DECAY, MAX_DECAY_STEPS, MAX_POINTER_TRAIL_CAPACITY, MAX_POINTER_TRAIL_CELLS,
+    MAX_POINTER_TRAIL_LIFETIME_MS, MAX_TRAIL_DECAY, PointerTrail, PointerTrailConfig,
+    TRAIL_STEPS_PER_SECOND, TrailConfig, TrailState, TrailTag, millis_for_step, step_at,
+};
 pub use effects::{
     GLYPH_COLOR_BYTES_PER_CELL, GLYPH_COLOR_DESCRIPTOR, GLYPH_COLOR_PRESETS, GlyphColorConfig,
     GlyphColorDescriptor, GlyphColorPresetDescriptor, apply_glyph_color,
