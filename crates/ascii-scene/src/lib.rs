@@ -4,6 +4,7 @@
 //! system queries. Host adapters provide already-normalized snapshots after capability filtering.
 #![forbid(unsafe_code)]
 
+mod calibration;
 mod descriptor;
 mod determinism;
 mod export;
@@ -15,6 +16,8 @@ mod simulation;
 mod snapshots;
 mod starfield;
 mod waves;
+
+pub use calibration::{CalibrationDiagnostics, render_calibration};
 
 pub use descriptor::{
     GENERATOR_DESCRIPTOR, GeneratorDescriptor, GeneratorLimits, MotionPolicy, ParameterDefault,
