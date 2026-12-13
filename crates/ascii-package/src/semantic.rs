@@ -234,7 +234,7 @@ pub fn validate_scene_capabilities(
         validate_feed_status(*capability, &status)?;
         feed_decisions.insert(
             *capability,
-            feed_decision(status, policy.observation_disabled),
+            feed_decision(*capability, status, policy.observation_disabled),
         );
     }
 
@@ -630,12 +630,19 @@ fn feed_available(status: &SceneFeedStatus) -> bool {
     status.state == SceneFeedState::Supported && status.usable
 }
 
-fn feed_decision(status: SceneFeedStatus, observation_disabled: bool) -> SceneFeedDecision {
+fn feed_decision(
+    capability: Capability,
+    status: SceneFeedStatus,
+    observation_disabled: bool,
+) -> SceneFeedDecision {
     let available_before_policy = feed_available(&status);
+    let blocked_by_policy = available_before_policy
+        && observation_disabled
+        && !matches!(capability, Capability::LocalClock);
     SceneFeedDecision {
         status,
-        effective_available: available_before_policy && !observation_disabled,
-        blocked_by_policy: available_before_policy && observation_disabled,
+        effective_available: available_before_policy && !blocked_by_policy,
+        blocked_by_policy,
     }
 }
 
