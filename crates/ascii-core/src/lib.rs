@@ -17,9 +17,9 @@ mod ids;
 pub use budget::{Budget, CancellationToken, GridBudget, validate_grid_budget};
 pub use error::{BudgetKind, Error, GlyphFailureReason, MalformedReason, UnsupportedReason};
 pub use frame::{
-    AlphaMode, AsciiCell, AsciiFrame, ColorDescription, ColorPrimaries, FrameMetadata,
-    GlyphTableId, PixelChannels, PixelFormat, RasterFrameView, RasterOrientation, TransferFunction,
-    ValidatedRasterFrameView, validate_frame, validate_raster_frame,
+    AlphaMode, AsciiCell, AsciiFrame, ColorDescription, ColorPrimaries, ColorRange, FrameMetadata,
+    GlyphTableId, PixelChannels, PixelFormat, RasterFrameView, RasterOrientation, SourceProfile,
+    TransferFunction, ValidatedRasterFrameView, validate_frame, validate_raster_frame,
 };
 pub use generation::Generation;
 pub use ids::{

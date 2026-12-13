@@ -8,15 +8,17 @@ The core-only check/test subset is implemented and runs without GPU drivers or F
 
 ## Development environments
 
-| Target | Required development concerns |
-| --- | --- |
-| Windows | Rust MSVC target, Windows SDK, compatible FFmpeg import libraries/DLLs, D3D12-capable test machine |
-| macOS | Xcode command-line tools/SDK, architecture-matched native libraries, AppKit main-thread integration, signing tests |
-| Linux X11 | X11 development/runtime libraries for chosen features, Vulkan driver, desktop-manager test sessions |
-| Linux Wayland | Wayland client development/runtime dependencies, selected compositor, protocol bindings, Vulkan driver |
-| Plasma/GNOME | Separate supported shell-version environment and integration build/test tooling |
+Target-specific setup is published only after a CI or native build has demonstrated it. Until then each row below lists requirements to meet, not a proven recipe. The only environments proven so far are the three hosted runners recorded under [Verified workspace baseline](#verified-workspace-baseline), and only for the core subset.
 
-Exact package-install commands belong in platform-specific contributor setup once CI proves them. Do not claim one `apt install` command covers every distribution, or that cross-compilation replaces native desktop testing.
+| Target | Required development concerns | Setup record status |
+| --- | --- | --- |
+| Windows | Rust MSVC target (`x86_64-pc-windows-msvc`), MSVC build tools and a Windows SDK, compatible FFmpeg import libraries/DLLs, D3D12-capable test machine | Core subset proven on Windows Server 2025 x64; SDK/FFmpeg/D3D12 setup not yet proven |
+| macOS | Xcode command-line tools/SDK, architecture-matched (arm64 vs x86_64) native libraries, AppKit main-thread integration, signing tests | Core subset proven on macOS 26.7.2 ARM64; Xcode/AppKit setup not yet proven |
+| Linux X11 | X11 development/runtime libraries for chosen features, Vulkan driver, desktop-manager test sessions | Core subset proven on Ubuntu 26.04.1 x64; X11/Vulkan setup not yet proven |
+| Linux Wayland | Wayland client development/runtime dependencies, selected compositor, protocol bindings, Vulkan driver | Not yet proven |
+| Plasma/GNOME | Separate supported shell-version environment and integration build/test tooling; record the exact shell version tested | Not yet proven |
+
+Exact package-install commands belong in platform-specific contributor setup once CI proves them. Do not claim one `apt install` command covers every distribution, or that cross-compilation replaces native desktop testing. A setup record, once published, states the OS build, session type or compositor, GPU/driver, and the clean-machine log it was derived from; prerequisites must match an environment that actually built.
 
 ## Verified workspace baseline
 
@@ -34,21 +36,41 @@ cargo tree --locked --package ascii-core --edges all
 
 ## Proposed verification commands
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo test -p ascii-package
-cargo test -p ascii-convert
-cargo bench -p ascii-convert
-cargo run -p xtask -- verify-docs
-cargo run -p xtask -- package --target <target-triple>
-```
+Status of each command (unavailable means the tool or crate it needs does not exist yet; do not report it as run):
 
-These commands describe intended repository tooling; `xtask` and all application crates still need implementation. Run platform-specific feature subsets rather than an impossible cross-platform `--all-features` combination when features are mutually exclusive.
+| Command | Status |
+| --- | --- |
+| `cargo fmt --all -- --check` | Available |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Available |
+| `cargo test --workspace` | Available |
+| `cargo test -p ascii-package` | Available when the crate is present |
+| `cargo test -p ascii-convert` | Available when the crate is present |
+| `cargo bench -p ascii-convert` | Unavailable until benchmarks are implemented |
+| `cargo run -p xtask -- verify-docs` | Unavailable until `xtask` exists; use `python scripts/check-repository.py` meanwhile |
+| `cargo run -p xtask -- package --target <target-triple>` | Unavailable until `xtask` and packaging are implemented |
+
+These unavailable commands describe intended repository tooling only. Run platform-specific feature subsets (for example `cargo check --package ascii-core --no-default-features`) rather than an impossible cross-platform `--all-features` combination when features are mutually exclusive; add a subset only alongside the interface it exercises.
 
 ## Development safety
 
-Use disposable local test fixtures for malformed media. Never run an untrusted package's scripts; packages contain no scripts. Keep signing credentials outside local default environments and inaccessible to pull-request validation. A wallpaper host in debug mode needs an emergency Stop command reachable without its tray.
+### Fixtures, packages, and secrets
 
-GPU validation layers and verbose logging are development features. Release builds retain structured failures without logging sensitive input or full media paths. Separate profiling traces from ordinary support bundles.
+- Use disposable local test fixtures for malformed media; generate them under a temporary directory and delete them afterwards. Never commit personal media or proprietary fonts.
+- Never run an untrusted package's scripts; packages contain no scripts and nothing in the build or test flow may execute package content.
+- Signing credentials stay outside local default environments and are not exposed to pull-request validation or fork builds. Only a protected release environment may hold them, and unsigned local builds are the default.
+
+### Emergency Stop
+
+A wallpaper host in debug mode must expose an emergency Stop that works independently of its tray. The tray is optional: the Linux tray can need a particular backend and may be absent, so the launcher and the CLI remain control entrypoints for Open Settings and Stop when no tray backend exists.
+
+Documented ways to stop, none of which may depend on the tray:
+
+1. CLI: `asciiwall wallpaper stop --display <id>` detaches the owned wallpaper and reveals the existing background (see [command reference](../cli/command-reference.md)).
+2. Launcher: the application launcher entry exposes Stop and Open Settings.
+3. Debug host: the debug build provides its own Stop control (for example a console command or hotkey) that does not route through the tray or the possibly hung native host. Until the debug host exists this is a requirement, not a shipped feature.
+
+When verifying, disable the tray, hang the native host, and confirm Stop still restores the original background; record the environment with the result.
+
+### Diagnostics separation
+
+GPU validation layers, profiling, and verbose tracing are developer-only features, enabled explicitly in local development and off by default. Release builds retain structured failures without logging sensitive input or full media paths. Keep profiling and verbose traces in a separate developer location from ordinary support bundles. The default support bundle (`asciiwall doctor --export`) is redacted and must contain no signing secret, private trace, full media path, or hardware serial; users review it before sharing and it is never uploaded automatically.

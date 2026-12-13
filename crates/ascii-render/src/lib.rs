@@ -10,5 +10,7 @@ mod surface;
 
 pub use export::{AnsiColorMode, ExportError, ExportOutput, ExportTarget, export};
 pub use png_export::PngExportError;
-pub use renderer::{DeviceStatus, Error, PresenterStats, Renderer, SHADER_REVISION};
+pub use renderer::{
+    AtlasCache, AtlasSamplingMode, DeviceStatus, Error, PresenterStats, Renderer, SHADER_REVISION,
+};
 pub use surface::{PresentOutcome, RecoverableReason, RenderTarget, SkippedReason};

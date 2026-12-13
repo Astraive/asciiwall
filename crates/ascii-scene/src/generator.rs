@@ -5,6 +5,7 @@ use ascii_core::{AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, Ma
 use crate::descriptor::{GENERATOR_DESCRIPTOR, GeneratorDescriptor, ResourceEstimate};
 use crate::determinism::{MAX_NODE_ID_BYTES, RandomStream};
 use crate::matrix_rain::MatrixRainGenerator;
+use crate::noise_field::NoiseFieldGenerator;
 use crate::params::{
     MAX_ACCELERATION_Q16, MAX_PARTICLE_LIFETIME_TICKS as MAX_LIFETIME_TICKS, MAX_PARTICLES,
     MAX_VELOCITY_Q16, SceneDimensions, SceneParameters,
@@ -13,6 +14,7 @@ use crate::resource::{GeneratorPreparationPermit, ResourceReservation, SceneReso
 use crate::simulation::{AdvanceReport, FixedStepContext, FixedStepSimulation, SimulationLimits};
 use crate::snapshots::{ApprovedSnapshots, MAX_APPROVED_BUTTON_EVENTS, NormalizedButtonEvent};
 use crate::starfield::StarfieldGenerator;
+use crate::waves::WaveFieldGenerator;
 
 const Q16_ONE: i32 = 1 << 16;
 const INITIAL_MAX_SPEED_Q16: i32 = 4 * Q16_ONE;
@@ -446,6 +448,38 @@ impl SceneRuntime<MatrixRainGenerator<'_>> {
     /// must match the generator's immutable table. The output uses configured sRGBA8 foreground
     /// on trail cells and a transparent background. The caller's `budget` bounds this owned
     /// snapshot independently of the reusable character frame; the simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<NoiseFieldGenerator<'_>> {
+    /// Snapshots the current field with its configured sRGBA foreground and transparent background.
+    ///
+    /// The metadata must name the immutable glyph table. The caller's budget bounds the owned
+    /// snapshot independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<WaveFieldGenerator<'_>> {
+    /// Snapshots the current measured-coverage field with its configured sRGBA foreground.
+    ///
+    /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
+    /// frame independently of the reusable character grid; simulation is not advanced.
     pub fn render_ascii_frame(
         &self,
         metadata: FrameMetadata,

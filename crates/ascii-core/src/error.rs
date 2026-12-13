@@ -36,6 +36,10 @@ pub enum UnsupportedReason {
     AlphaMode,
     /// The input requires a format or feature this API does not support.
     UnsupportedFormat,
+    /// A still WebP image is recognized but this build has no WebP pixel decoder.
+    StillWebp,
+    /// An animated image must be handled by an animation decoder, not the still-image API.
+    AnimatedImage,
 }
 /// A glyph-specific single-cell validation failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -121,6 +125,12 @@ impl core::fmt::Display for Error {
                 write!(formatter, "glyph U+{:04X} {reason}", *character as u32)
             }
             Self::Malformed(_) => formatter.write_str("malformed input"),
+            Self::Unsupported(UnsupportedReason::StillWebp) => formatter.write_str(
+                "still WebP decoding is disabled in this build; provide PNG or JPEG input",
+            ),
+            Self::Unsupported(UnsupportedReason::AnimatedImage) => {
+                formatter.write_str("animated input requires an animation decoder")
+            }
             Self::Unsupported(UnsupportedReason::ColorDescription) => formatter.write_str(
                 "unsupported color profile: provide SDR sRGB input; HDR tone mapping and wide-gamut conversion are not supported",
             ),
