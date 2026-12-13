@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Added deterministic export for caller-supplied first-party scene generators. Matrix Rain can snapshot a live or exact offline step into the presenter's validated ASCII frame, preserving configured sRGBA8 and the immutable glyph-table binding. Portable registry, native host integration, safe-motion evidence and interaction remain open ([SCN-002](docs/engine/procedural-scenes.md#scn-002-matrix-rain-generator-partial-issue-remains-blocked)).
 
+- Bounded assignment preparation to one in-flight worker or unacknowledged completion, atomically ordering dispatch start against cancellation and returning busy requests for retry ([COR-003](docs/architecture/runtime-state-machine.md)); GPU and aggregate resource accounting remain separate.
+- Distinguished preserved, invalidated, and indeterminate assignment-switch outcomes, with bounded host reconciliation and explicit active-resource retirement ([COR-003](docs/architecture/runtime-state-machine.md)); native replacement is not implemented.
 - Added a bounded, read-only Windows desktop hierarchy probe in `ascii-platform`. The feasibility report records the failed clear-color attempt without promoting Windows support ([WND-001](tests/platform/host-probe.md)).
 - Defined the portable WPH-001 v1.2 capability, event, fallback and surface-lease contract with bounded reconciliation, canonical host health and generation-checked retirement. No production host or platform support claim is added.
 - Added generation-checked coordinate transforms, bounded event ordering, clock mapping, and stale-input policies to `ascii-core` ([COR-007](docs/architecture/event-model-and-coordinate-spaces.md)).
@@ -61,6 +63,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Apply time scale once to Matrix Rain and budget exact exports by column updates and actual render passes rather than charging a full live refresh for every offline step ([SCN-002]).
 
+- [COR-003] Preserve a security or forced assignment stop and its detach acknowledgement when later stop requests arrive.
+- [COR-003] Cancel pending assignment preparation on session lock, display power-off, or host loss before hidden attachment, and retain blockers across stop and restart.
 - [COR-009] Continue cache eviction past lock-blocked entries sharing an LRU tick; test identity
   changes for every GPU uniform independently.
 - [COR-009] Reject symlink output destinations and retain dangling recovery paths; roll back
