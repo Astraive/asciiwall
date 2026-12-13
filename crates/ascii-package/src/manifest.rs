@@ -207,6 +207,12 @@ pub enum SceneNode {
     Trails { id: String, params: TrailsParams },
     #[serde(rename = "composite")]
     Composite { id: String, params: CompositeParams },
+    /// Scene 1.1 extension node; requires the `scene-event-horizon-v1` engine feature.
+    #[serde(rename = "event-horizon")]
+    EventHorizon {
+        id: String,
+        params: EventHorizonParams,
+    },
 }
 
 macro_rules! params {
@@ -233,6 +239,18 @@ params! {
     WindowAvoidParams { margin_cells: f64, strength: f64 },
     TrailsParams { decay: f64 },
     CompositeParams { mode: CompositeMode, opacity: f64 },
+    EventHorizonParams {
+        speed: f64,
+        inclination: f64,
+        roll: f64,
+        horizon: f64,
+        disk_extent: f64,
+        brightness: f64,
+        stars: f64,
+        twinkle: f64,
+        core_color: String,
+        rim_color: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

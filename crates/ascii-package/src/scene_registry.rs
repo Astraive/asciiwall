@@ -1,7 +1,13 @@
-use crate::{Capability, SceneNode};
+use std::collections::BTreeSet;
+
+use crate::{Capability, Scene, SceneNode};
 
 /// Version of the closed built-in scene descriptor set.
 pub const SCENE_REGISTRY_VERSION: &str = "1.0";
+/// Scene document version that adds the reviewed extension nodes to the closed 1.0 set.
+pub const SCENE_EXTENSION_VERSION: &str = "1.1";
+/// Engine feature implied by, and required for, the `event-horizon` extension node.
+pub const EVENT_HORIZON_FEATURE: &str = "scene-event-horizon-v1";
 
 /// Character-frame port contract used by every v1 built-in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,6 +35,10 @@ pub struct SceneNodeDescriptor {
     pub additional_capabilities: &'static [Capability],
     /// Image/video conversion is part of the source node, never an implicit port cast.
     pub embeds_conversion: bool,
+    /// First scene document version whose closed schema accepts this kind.
+    pub scene_version: &'static str,
+    /// Engine feature a host must support and a manifest must declare to use this kind.
+    pub required_feature: Option<&'static str>,
 }
 
 const NO_ADDITIONAL_CAPABILITIES: &[Capability] = &[];
@@ -41,6 +51,8 @@ const SOURCE: SceneNodeDescriptor = SceneNodeDescriptor {
     capability: None,
     additional_capabilities: NO_ADDITIONAL_CAPABILITIES,
     embeds_conversion: false,
+    scene_version: SCENE_REGISTRY_VERSION,
+    required_feature: None,
 };
 const UNARY: SceneNodeDescriptor = SceneNodeDescriptor {
     kind: "",
@@ -50,6 +62,8 @@ const UNARY: SceneNodeDescriptor = SceneNodeDescriptor {
     capability: None,
     additional_capabilities: NO_ADDITIONAL_CAPABILITIES,
     embeds_conversion: false,
+    scene_version: SCENE_REGISTRY_VERSION,
+    required_feature: None,
 };
 
 /// Exact v1 built-in kind order, shared by schema and semantic validation.
@@ -120,8 +134,20 @@ pub const SCENE_NODE_DESCRIPTORS: [SceneNodeDescriptor; 14] = [
         capability: None,
         additional_capabilities: NO_ADDITIONAL_CAPABILITIES,
         embeds_conversion: false,
+        scene_version: SCENE_REGISTRY_VERSION,
+        required_feature: None,
     },
 ];
+
+/// Reviewed extension kinds, accepted only by scene 1.1 documents and feature-gated.
+///
+/// Scene 1.0 documents keep rejecting these kinds, so v1 readers fail closed.
+pub const SCENE_EXTENSION_DESCRIPTORS: [SceneNodeDescriptor; 1] = [SceneNodeDescriptor {
+    kind: "event-horizon",
+    scene_version: SCENE_EXTENSION_VERSION,
+    required_feature: Some(EVENT_HORIZON_FEATURE),
+    ..SOURCE
+}];
 
 /// Returns the closed descriptor for a deserialized v1 node.
 #[must_use]
@@ -129,8 +155,19 @@ pub fn descriptor_for_node(node: &SceneNode) -> &'static SceneNodeDescriptor {
     let kind = node.kind_name();
     SCENE_NODE_DESCRIPTORS
         .iter()
+        .chain(SCENE_EXTENSION_DESCRIPTORS.iter())
         .find(|descriptor| descriptor.kind == kind)
-        .expect("SceneNode is the closed v1 built-in union")
+        .expect("SceneNode is the closed v1 union plus reviewed extensions")
+}
+
+/// Engine features implied by the scene's extension nodes, in stable order.
+#[must_use]
+pub fn required_scene_features(scene: &Scene) -> BTreeSet<&'static str> {
+    scene
+        .nodes
+        .iter()
+        .filter_map(|node| descriptor_for_node(node).required_feature)
+        .collect()
 }
 
 /// Returns the JSON Schema parameter object for a registry kind.
@@ -142,7 +179,18 @@ pub fn parameter_schema(kind: &str) -> Option<&'static serde_json::Value> {
         std::sync::LazyLock::new(|| {
             serde_json::from_str(include_str!("../schemas/scene-1.0.json")).ok()
         });
-    let schema = SCHEMA.as_ref()?;
+    static EXTENSION_SCHEMA: std::sync::LazyLock<Option<serde_json::Value>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../schemas/scene-1.1.json")).ok()
+        });
+    let schema = if SCENE_EXTENSION_DESCRIPTORS
+        .iter()
+        .any(|descriptor| descriptor.kind == kind)
+    {
+        EXTENSION_SCHEMA.as_ref()?
+    } else {
+        SCHEMA.as_ref()?
+    };
     let branches = schema
         .pointer("/properties/nodes/items/oneOf")?
         .as_array()?;
@@ -154,7 +202,7 @@ pub fn parameter_schema(kind: &str) -> Option<&'static serde_json::Value> {
 }
 
 impl SceneNode {
-    /// Kind string fixed by the closed, deserializable v1 union.
+    /// Kind string fixed by the closed, deserializable v1 union and its reviewed extensions.
     #[must_use]
     pub fn kind_name(&self) -> &'static str {
         match self {
@@ -172,6 +220,7 @@ impl SceneNode {
             Self::WindowAvoid { .. } => "window-avoid",
             Self::Trails { .. } => "trails",
             Self::Composite { .. } => "composite",
+            Self::EventHorizon { .. } => "event-horizon",
         }
     }
 }

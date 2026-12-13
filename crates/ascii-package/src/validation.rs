@@ -36,18 +36,22 @@ pub fn validate_scene(bytes: &[u8]) -> Result<Scene, Error> {
         location: json_location(&error),
         message: "scene document is not valid unique-key JSON".into(),
     })?;
-    if document
+    // Scene 1.1 is scene 1.0 plus reviewed extension nodes; a 1.0 document still rejects them.
+    let validator = match document
         .get("scene_version")
         .and_then(serde_json::Value::as_str)
-        .is_some_and(|version| version != "1.0")
     {
-        return Err(Error {
-            kind: ErrorKind::UnsupportedSceneVersion,
-            location: "$.scene_version".into(),
-            message: "only scene version 1.0 is supported".into(),
-        });
-    }
-    validate_schema(scene_validator()?, &document, "scene")?;
+        Some("1.1") => scene_extension_validator()?,
+        None | Some("1.0") => scene_validator()?,
+        Some(_) => {
+            return Err(Error {
+                kind: ErrorKind::UnsupportedSceneVersion,
+                location: "$.scene_version".into(),
+                message: "only scene versions 1.0 and 1.1 are supported".into(),
+            });
+        }
+    };
+    validate_schema(validator, &document, "scene")?;
     let scene: Scene = serde_json::from_value(document)
         .map_err(|_| structural("$", "scene type conversion failed"))?;
     Ok(scene)
@@ -194,6 +198,8 @@ static MANIFEST_VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> =
     LazyLock::new(|| compile_schema(include_str!("../schemas/manifest-1.0.json")));
 static SCENE_VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> =
     LazyLock::new(|| compile_schema(include_str!("../schemas/scene-1.0.json")));
+static SCENE_EXTENSION_VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> =
+    LazyLock::new(|| compile_schema(include_str!("../schemas/scene-1.1.json")));
 
 fn compile_schema(source: &str) -> Result<jsonschema::Validator, String> {
     let schema: serde_json::Value =
@@ -207,6 +213,10 @@ fn manifest_validator() -> Result<&'static jsonschema::Validator, Error> {
 
 fn scene_validator() -> Result<&'static jsonschema::Validator, Error> {
     get_validator(&SCENE_VALIDATOR)
+}
+
+fn scene_extension_validator() -> Result<&'static jsonschema::Validator, Error> {
+    get_validator(&SCENE_EXTENSION_VALIDATOR)
 }
 
 fn get_validator(

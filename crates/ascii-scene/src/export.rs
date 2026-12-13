@@ -3,6 +3,7 @@ use ascii_core::{
 };
 
 use crate::descriptor::ResourceEstimate;
+use crate::event_horizon::EventHorizonGenerator;
 use crate::generator::{ParticleFieldGenerator, SceneGenerator, SceneRuntime};
 use crate::matrix_rain::MatrixRainGenerator;
 use crate::noise_field::NoiseFieldGenerator;
@@ -187,6 +188,24 @@ impl ExportedFrame<'_, NoiseFieldGenerator<'_>> {
 
 impl ExportedFrame<'_, WaveFieldGenerator<'_>> {
     /// Snapshots the exact exported wave without replaying or advancing it.
+    ///
+    /// Metadata must identify both the selected export font and the generator's glyph table.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, EventHorizonGenerator<'_>> {
+    /// Snapshots the exact exported Event Horizon step without replaying or advancing it.
     ///
     /// Metadata must identify both the selected export font and the generator's glyph table.
     pub fn render_ascii_frame(
