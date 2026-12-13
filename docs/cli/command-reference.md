@@ -55,6 +55,16 @@ asciiwall bake scene.json --format video --fps 30 --duration 10s --seed 42 --out
 
 `--all-displays` is an explicit alternative to `--display`, not an implicit default for destructive replacement. Without a controller, mutation commands either start it through a documented `--start` option or return an unavailable-controller error. They must not silently create multiple daemon instances.
 
+### Current desktop-control behavior (CLI-003)
+
+- Every desktop command is a client of the same-user controller over the authenticated local IPC protocol (`ascii-ipc`); the CLI never listens, never opens a TCP port and never kills a PID. The protocol version is negotiated in the handshake before any request carries data. Independently started CLI discovery is not implemented: a controller endpoint must be supplied by a trusted launcher, so the shipped `asciiwall` binary reports exit 9 (`control.controller-unavailable`) until a launcher integration exists. A pinned endpoint whose controller process has exited is a separate exit-9 code (`control.stale-endpoint`); an unauthenticated peer is `control.unauthorized-peer`; a version mismatch is `control.protocol-mismatch`.
+- `--start` is accepted on mutation commands and is documented as unavailable in this build (exit 4): no controller is ever spawned implicitly.
+- `wallpaper apply|pause|resume|stop` require exactly one of `--display <id>` or `--all-displays` (usage error 2 otherwise). `apply` takes an installed package ID. `resume` clears only the user pause reason; lock and power reasons survive and are listed by `wallpaper status` (`pause_reasons`, `effective_state`, plus the controller's `capabilities`). `stop` detaches the assignment. `wallpaper status --job <request-id>` reads a job's durable state.
+- `refresh --scope <redraw|reload-source|restart-scene|reattach-desktop|rescan-library>` is delivered to the controller as `desktop.refresh`; it does not change the revision, and `--expected-revision` makes a stale editor conflict. `quit` sends `controller.quit`.
+- Mutations are sent with the revision they were decided against (`--expected-revision`, else the revision just read from the controller). A concurrent change is exit 12 (`control.revision-conflict`) with `result.current_revision`; nothing is overwritten.
+- Every commit has its own request ID. To repeat a request on purpose, pass the same `--request-id` and `--expected-revision`: the controller replays the recorded outcome and does not commit twice. A dropped connection or timeout during a mutation is exit 9 with `result.outcome: "unknown"` and the request ID; the CLI never resends it by itself. `control.indeterminate` means read `wallpaper status` before deciding.
+- Ctrl+C sends one authenticated `job.cancel` on the original connection and waits a bounded time for the original job's final outcome; a cancelled job exits 10 with nothing committed.
+
 ## Packages and library
 
 | Command | Purpose |

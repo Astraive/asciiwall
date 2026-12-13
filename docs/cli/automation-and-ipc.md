@@ -36,6 +36,8 @@ In the Windows draft-4 adapter, the request ID is also the job ID. The initiatin
 
 The Windows crate's consumer API is `Client::execute_cancellable`: it is still synchronous, but a local watcher thread can signal its borrowed `CancellationToken` while the call waits. The client sends the fresh-ID control over the original authenticated connection. The controller owns one operation worker and no pending job queue; handlers must poll `JobContext::checkpoint` or its core cancellation token between bounded work units. This does not interrupt an uncooperative blocking call and does not claim production CLI Ctrl+C or desktop wiring.
 
+The desktop-control client (`apps/cli/src/control.rs`) wires `wallpaper apply|pause|resume|stop|status`, `displays list`, `refresh` (`desktop.refresh`) and `quit` (`controller.quit`) to this protocol, and `Client::execute_cancellable` to the process Ctrl+C token. It needs an endpoint from a trusted launcher; the shipped CLI has none yet and exits 9. Test: `cargo test -p asciiwall-cli --test control_client`.
+
 Headless Windows regressions for blocked-operation cancellation, authorization denial, duplicate control IDs, and commit/cancel terminal races: `cargo test --locked --offline --target x86_64-pc-windows-msvc -p ascii-ipc --test ipc_contract -- --nocapture`.
 
 `succeeded_without_result` retains the committed revision without returning an oversized result. `indeterminate` means publication may have taken effect; read authoritative state before deciding what to do, and do not blindly retry under a different request ID.

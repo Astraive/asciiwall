@@ -99,6 +99,9 @@ mod windows {
 
     use super::{ControlError, ControlSession, ControllerLocator};
 
+    const ERROR_PIPE_BUSY: i32 = 231;
+    const CONNECT_BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
     /// A locator over a process-pinned rendezvous from a trusted launcher.
     pub struct RendezvousLocator<'a>(pub &'a ControllerRendezvous);
 
@@ -119,8 +122,21 @@ mod windows {
 
     impl ControllerLocator for RendezvousLocator<'_> {
         fn connect(&self) -> Result<Box<dyn ControlSession + '_>, ControlError> {
-            let client = Client::connect(self.0).map_err(|error| map(&error, true))?;
-            Ok(Box::new(ClientSession(client)))
+            // A busy pipe means the controller owner has not yet re-armed its single listening
+            // instance. Nothing has been sent at that point, so waiting briefly is safe.
+            let deadline = std::time::Instant::now() + CONNECT_BUSY_WAIT;
+            loop {
+                match Client::connect(self.0) {
+                    Ok(client) => return Ok(Box::new(ClientSession(client))),
+                    Err(Error::Io(error))
+                        if error.raw_os_error() == Some(ERROR_PIPE_BUSY)
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(error) => return Err(map(&error, true)),
+                }
+            }
         }
     }
 
