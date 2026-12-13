@@ -13,6 +13,10 @@ use ascii_render::{
     DeviceStatus, Error, PresentOutcome, RecoverableReason, RenderTarget, Renderer,
     SHADER_REVISION, SkippedReason,
 };
+use ascii_scene::{
+    ExportContext, ExportSignalTrack, MatrixRainConfig, MatrixRainGenerator, SceneDimensions,
+    SceneParameters, SceneResourceBudget,
+};
 use sha2::{Digest, Sha256};
 
 fn native_device() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
@@ -310,6 +314,54 @@ fn pinned_golden_and_static_invalidation() {
     let stats = renderer.stats();
     assert_eq!(stats.atlas_textures, 1);
     println!("presenter_stats={stats:?}; presenter-owned full-resolution/effect targets=0");
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter for offscreen Matrix Rain color readback"]
+fn matrix_rain_export_presents_configured_color() {
+    let (device, queue) = native_device();
+    let (table, budget, token) = fixtures();
+    let dimensions = SceneDimensions::new(32, 16).unwrap();
+    let parameters = SceneParameters::new(0x0153, 1.0, 0, 60, true).unwrap();
+    let config = MatrixRainConfig::from_hex_rgba(0.2, 0.5, 20, "#129a3580").unwrap();
+    let exported = ExportContext::new(
+        parameters,
+        0,
+        [0; 32],
+        *table.fingerprint(),
+        ExportSignalTrack::IdleFallback,
+    )
+    .unwrap()
+    .execute_frame_with(
+        dimensions,
+        600,
+        &SceneResourceBudget::default(),
+        MatrixRainGenerator::new("matrix", config, &table),
+    )
+    .unwrap();
+    let metadata = FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 600, 1, 0, 16_667);
+    let frame = exported
+        .render_ascii_frame(metadata, &budget, &token)
+        .unwrap();
+    let output = texture(&device, frame.size());
+    let target = RenderTarget::texture(&output, 1, 1);
+    let mut renderer = Renderer::new(
+        device.clone(),
+        queue.clone(),
+        table.clone(),
+        budget,
+        token,
+        DeviceStatus::new(),
+    );
+    assert_eq!(
+        renderer.present(&frame, &target).unwrap(),
+        PresentOutcome::Presented { suboptimal: false }
+    );
+    let (pixels, stride) = read_pixels(&device, &queue, &output);
+    compare_golden(&frame, &table, &pixels, stride);
+    assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| {
+        (1..=128).contains(&pixel[3]) && pixel[1] > pixel[0] && pixel[1] > pixel[2]
+    }));
 }
 
 #[test]

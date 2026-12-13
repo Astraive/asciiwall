@@ -10,7 +10,7 @@ Generator descriptors declare a local parameter schema/version, limits, supporte
 
 | Family | Output | Core controls | Interaction hook |
 | --- | --- | --- | --- |
-| Digital rain | character streams | speed, density, trail, glyph set | pointer deflection, click burst |
+| Digital rain | character streams | density, speed, trail length, color | pointer deflection, click burst (separate operators) |
 | Starfield | particles/cells | depth, velocity, brightness | attraction, warp impulse |
 | Wave field | scalar field | wavelength, phase, amplitude | ripple impulses |
 | Fire | scalar/color field | cooling, turbulence, fuel | optional gust signal |
@@ -19,7 +19,51 @@ Generator descriptors declare a local parameter schema/version, limits, supporte
 | Particle garden | particles/cells | emission, lifetime, drag | pointer attraction/repulsion |
 | Clock typography | character layout | format, alignment, locale | none required |
 
-These are first-party generator proposals, not third-party downloadable code. Only the bounded particle field below is implemented in `ascii-scene`; the other families remain proposals. A community package must select a reviewed generator through a separately owned package contract and cannot provide executable code.
+These are first-party generators, not third-party downloadable code. The bounded particle field and the incomplete SCN-002 Matrix Rain generator are implemented in `ascii-scene`; the other families remain proposals. Matrix Rain can snapshot its current state or an exact offline step into the existing `ascii_core::AsciiFrame` consumed by `ascii_render::Renderer::present`. A community package must select a reviewed generator through a separately owned package contract and cannot provide executable code.
+
+### SCN-002 matrix-rain generator (partial; issue remains blocked)
+
+`ascii_scene::MatrixRainGenerator` keeps one bounded stream record per grid column at nonzero density, derives a separate deterministic random stream for each column from the node stream, advances heads in the SCN-001 fixed-step runtime, and clips each trail to the grid. It borrows the existing immutable `ascii_convert::GlyphTable` and selects glyphs by its table order; it does not copy or regenerate font records. Density, speed, trail length, and `#RRGGBBAA` configuration are validated before the runtime allocates its frame and stream buffers. Zero density allocates no column streams; zero density and zero speed skip both simulation and refresh.
+
+The local descriptor groups density (0–1) under Streams, speed (0–10 cells per simulated second) under Motion, and trail length (integer 1–200) and `#RRGGBBAA` color under Appearance. Each group exposes the field descriptions and ambient defaults for editor tooltips and reset. These are the complete draft-v1 parameter names and bounds; the immutable glyph table is a runtime input, not a portable parameter.
+
+| Preset | `density` | `speed` | `trail_cells` | `color` |
+| --- | ---: | ---: | ---: | --- |
+| Ambient | 0.2 | 0.5 | 20 | `#00ff66ff` |
+| Dense | 0.8 | 2 | 60 | `#00ff66ff` |
+| Static | 0.2 | 0 | 20 | `#00ff66ff` |
+
+Static freezes the seeded initial colored grid. The runtime's reduced-motion policy (`background_motion = false`) also freezes animated presets without changing their saved values. Neither path schedules simulation steps or refreshes the character output, so Matrix Rain itself cannot generate temporal flashes in these modes. On-display behavior, including host transitions and compositing, remains unverified.
+
+The shared clock applies time scale to the number of simulated steps, not to each stream's fixed-step displacement. At a given seed, configuration, glyph table and simulation step, scaled live playback and exact offline replay produce the same cells. Export preflight counts bounded column preparation, per-step column updates, and the initial and (when needed) final render before reserving runtime state; it does not charge for redraws that offline replay skips.
+
+The character-only `SceneRuntime::frame` and `ExportedFrame::cells` APIs are unchanged. Matrix Rain's `render_ascii_frame` methods use the same trail placement and glyph-table indices, giving each trail cell the configured encoded sRGBA8 foreground unchanged, including alpha. Backgrounds and unoccupied cells are transparent. The caller provides the core byte/work budget for the owned output, cancellation, and timing/generation metadata bound to the immutable glyph table; the exported frame also checks the selected export font identity. Taking a colored snapshot does not advance or re-run the simulation.
+
+This is not yet a portable node or native wallpaper feature. Package schema and registry validation belong to PKG-001 ([#405](https://github.com/Astraive/asciiwall/pull/405)) and PKG-003 ([#406](https://github.com/Astraive/asciiwall/pull/406)). The activation boundary must use the shared validator to reject missing or unknown parameters and the registry's zero-input rule before passing a validated `SceneNode::MatrixRain` and its node ID into the local generator. This is not a second schema. Editor reset actions remain CFG/UI-owned. Matrix Rain declares no signals and rejects nonempty recorded tracks; pointer deflection and click bursts belong to separately composed reaction operators using approved feeds, not to direct observation by the generator. FNT-002/FNT-003 remain open; an immutable borrowed table alone does not establish portable font provenance or acceptance. The offscreen render is not native wallpaper/preview or on-display flash evidence.
+
+#### Deterministic fixture
+
+The focused fixture is generated from `crates/ascii-convert/tests/support/synthetic_font.rs::synthetic_font(false)` (rights-cleared, source-generated SFNT), repertoire `BA `, and `GlyphConfig(8.0, 8, 12, 9)`. With node `matrix`, seed `0x0153`, ambient configuration, a `32 × 16` grid, empty approved snapshots, and 600 steps at 60 Hz, the immutable glyph-table fingerprint is `4ddc3a1585b233278e7050a05eb95b777916375d3e619efb8c76cbd85db648e0`; row-major scalar-wise FNV-1a-64 cell hash is `5e536b47a9c9df32`. Both are pinned in `crates/ascii-scene/tests/matrix_rain.rs`. This pins the SCN-002 generator output against this synthetic table; it is not a claim that FNT-002's portable font mapping is accepted. The same test suite replays each shipped preset for 600 fixed steps in paired runtimes with empty snapshots, asserting exact per-step cell equality and declared resource/work ceilings; the maximum-density, maximum-speed, 200-cell-trail case is also replayed in paired `1 × 1` runtimes for 600 steps to exercise clipping at every boundary.
+
+For the same `32 × 16` fixture and 600 submitted ticks, the preset regression also pins dense to `f683a8d8f6813dd6` and static to `6d180171bde34b25` (zero simulated ticks).
+
+The focused tests also exercise both trail endpoints at full density by checking each column's occupied span and glyph order before recycling. They compare 600-step live and offline snapshots for all three presets at `320 × 48`, including non-unit time scale, and compare the frozen colored output for both static and reduced motion. The in-tree 60-second simulation loop pins the final cell hashes from the recorded run for each width and preset; its resource size output is a declared estimate, not allocator instrumentation.
+
+The focused CPU color tests compare current-state and exact-export frames and check explicit RGBA channel order, table identity, transparent cells, and budget/cancellation failures. The GPU integration test passes an exported Matrix Rain frame to the actual presenter and checks texture readback without a window: `cargo test --locked -p ascii-render --test glyph_render matrix_rain_export_presents_configured_color -- --ignored --nocapture`. It requires a wgpu adapter; an unavailable adapter is not a pass.
+
+#### Host-side simulation benchmark
+
+The [27-case release-profile run, raw CSV, and harness hashes](https://github.com/Astraive/asciiwall/pull/397#issuecomment-7619679100) record commit `0b8d806`, Windows 11 build `26300` (`x86_64-pc-windows-msvc`), a Core i7-13650HX, and Rust `1.100.0`. Each preset ran with the synthetic fixture, seed `0x0153`, and no input at 160/240/320 columns × 48 rows and 20/30/60 FPS. Each case submitted exactly 60 seconds of simulated time without wall-clock pacing. No advance was clamped: ambient and dense each took 3,600 fixed steps at 60 Hz, static took none, and each preset and grid width produced the same final cell hash across the three frame rates.
+
+The table gives the range of each case's percentile across the nine grid-width/frame-rate combinations per preset. Timings cover `SceneRuntime::advance`, including character-grid refresh when needed. A recorded zero does not mean the call is cost-free.
+
+| Preset | p50 (ns) | p95 (ns) | p99 (ns) |
+| --- | ---: | ---: | ---: |
+| Ambient | 500–1,700 | 1,000–2,300 | 1,100–2,500 |
+| Dense | 4,800–9,800 | 7,600–15,600 | 7,700–16,800 |
+| Static | 0 | 100 | 100 |
+
+Measured peak live heap payload requested by the runtime on the scene thread was 34,560 / 51,840 / 69,120 bytes at 160 / 240 / 320 columns respectively, identical across presets and frame rates. These independently measured peaks matched the separately reported logical reservations in every case; the measurement excludes glyph assets, the caller's budget object, stack, allocator overhead, and process RSS. No allocations occurred during the advance loop. This CPU-only run did not measure colored snapshots, native or GPU presentation, or native safe-motion/flash behavior.
 
 ## Simulation
 
@@ -45,7 +89,7 @@ Version 1 pins SplitMix64 for random streams. Node seeds use FNV-1a-64 over the 
 
 ## Creator affordances
 
-Descriptor metadata groups the five bounded parameters and supplies descriptions suitable for control labels/tooltips, along with baseline and static preset values. A local runtime can use empty snapshots or host-approved normalized pointer snapshots without global observation permission. The built-in field supports deterministic pointer attraction only; no application controls, preview UI, live input adapter, or native consumer are implemented here. Preset cost is explicitly an estimate; no performance benchmark or native visual measurement is claimed.
+Descriptor metadata groups the five bounded particle-field parameters and supplies descriptions suitable for control labels/tooltips, along with baseline and static preset values. A local runtime can use empty snapshots or host-approved normalized pointer snapshots without global observation permission. The built-in particle field supports deterministic pointer attraction only; no application controls, preview UI, live input adapter, or native consumer are implemented here. Particle-field preset cost is explicitly an estimate; no particle-field benchmark or native visual measurement is claimed. The separate SCN-002 matrix-rain simulation measurements above are not native-renderer performance results.
 
 ## SCN-011 design proposal: finite mathematical fields
 
