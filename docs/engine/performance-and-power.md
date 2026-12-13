@@ -28,6 +28,22 @@ Record CPU time per frame, p50/p95/p99 latency, dropped/late frames, wakeups, re
 
 Reduce only marked adaptive controls: presentation FPS, analysis resolution, quality candidate count, optional postprocessing, and monitoring frequency. Apply hysteresis to avoid oscillation. Show effective settings separately from requested settings. Never silently alter the source palette, semantic scene parameters, or saved preset.
 
+### Implemented policy (`ascii_runtime::quality`, PERF-005)
+
+`QualityPolicy::update(&RuntimeMetrics) -> QualityDecision` (and `update_with` for per-output, static-source and power-ceiling context) implements the adaptation rules above. Tuning windows are proposed implementation values in `QualityConfig`, to be evidence-tuned; they are not source policy and no benchmark has validated them.
+
+- One `update` call is one evaluation window. Cost is the largest of the `cpu_time_per_frame` p95 and the sum of per-category p95 values (so decode and monitoring cost cannot hide behind a small glyph count), raised further by the summed cost of outputs that do work.
+- Overload (cost above the declared deadline, or >= 200 per mille late/dropped frames) for 3 consecutive windows degrades one control by one step (`max(1, v/4)`). Order: postprocessing, monitoring frequency, candidate count, analysis columns, presentation FPS. At most one step per 3 windows.
+- Recovery (cost <= 80% of the deadline and <= 50 per mille late/dropped) for 10 consecutive windows restores one control one step toward its requested value, in reverse order, never above the requested value or an external ceiling.
+- Between 80% and 100% of the deadline the policy holds and resets both streaks, so alternating near-threshold metrics cannot oscillate. Every change resets both streaks.
+- Missing metrics hold the current values (no degradation, no recovery) with reason `MissingMetrics`; unavailable is never treated as zero.
+- Only controls marked in `AdaptiveControls` change. Palette, seed and semantic parameters travel as `PinnedSettings` and are echoed unchanged; requested values are exposed beside effective values and a per-decision reason.
+- Trustworthy occlusion removes an output from the global cost; unknown or transparent visibility counts as visible. Non-live modes (paused, static, suspended) and static sources yield zero scheduled FPS and no continuous work; quality recovery never changes pause state, which stays with the power arbiter.
+- Decisions are kept in a bounded 128-entry numeric trace (`QualityPolicy::trace`) with no content capture.
+- `QualityProfile::caps()` carries the profile FPS and column numbers above plus proposed, unmeasured cell, texture, particle and decoder ceilings; `rows_for` derives rows from content/cell aspect.
+
+Limits: windows and ceilings are unmeasured defaults; no native or battery benchmark evidence exists yet. macOS/Linux are deferred by user decision.
+
 Pause/throttle policies operate per display when reliable visibility exists. Fully covered opaque windows can justify reduced work; transparent/unknown windows cannot prove total occlusion. Retain conservative behavior rather than pausing incorrectly.
 
 ## Resource ceilings
