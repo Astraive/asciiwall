@@ -10,11 +10,19 @@ mod pointer;
 #[cfg(windows)]
 mod probe;
 mod reaction_scope;
+mod static_wallpaper;
 #[cfg(windows)]
 mod windows_display;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows_host;
+
+pub use static_wallpaper::{
+    MAX_STATIC_WALLPAPER_UNITS, RestoreOutcome, RestoreSkip, StaticWallpaperConsent,
+    StaticWallpaperSelection, plan_restore, restore_static_wallpaper_with,
+};
+#[cfg(windows)]
+pub use static_wallpaper::{capture_static_wallpaper, restore_static_wallpaper};
 
 #[cfg(windows)]
 pub use windows_display::{
@@ -53,8 +61,9 @@ pub use observer::{
     WindowsObserverError, WindowsObserverSnapshot,
 };
 pub use pointer::{
-    MAX_POINTER_TRANSITIONS, PointerButton, PointerEvent, PointerEventKind, PointerInputSource,
-    PointerInteraction, PointerLocation, PointerStep,
+    HostPointerEvent, HostPointerKind, HostPointerPosition, MAX_POINTER_TRANSITIONS, PointerButton,
+    PointerEvent, PointerEventKind, PointerInputSource, PointerInteraction, PointerLocation,
+    PointerStep, normalize_pointer,
 };
 #[cfg(windows)]
 pub use probe::{

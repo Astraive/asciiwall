@@ -34,9 +34,10 @@ mod desktop {
         CapabilityFeature, CapabilityReason, CapabilityScope, Confidence, FeedEvent, HostAdapter,
         HostEvent, HostEventBatch, HostHealth, HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS,
         ObservationReason, PointerInputSource, PointerInteraction, PointerLocation, ProbeStatus,
-        SurfaceLease, SurfaceLeaseError, WindowsDisplayError, WindowsHost, WindowsHostConfig,
-        WindowsHostError, WindowsObserver, WindowsObserverConsent, WindowsOutputBounds,
-        WindowsOutputDescriptor, build_windows_topology,
+        StaticWallpaperConsent, SurfaceLease, SurfaceLeaseError, WindowsDisplayError, WindowsHost,
+        WindowsHostConfig, WindowsHostError, WindowsObserver, WindowsObserverConsent,
+        WindowsOutputBounds, WindowsOutputDescriptor, build_windows_topology,
+        capture_static_wallpaper, restore_static_wallpaper,
     };
     use ascii_render::{PresentOutcome, RecoverableReason, SkippedReason};
     use ascii_runtime::{
@@ -163,7 +164,12 @@ mod desktop {
         save_guard(guard_file.as_ref(), &guard);
         let font_path = options.font.unwrap_or_else(default_font_path);
         let mut attached = false;
-        let result = run_wallpaper(&font_path, &mut || {
+        let restore = if options.restore_static_wallpaper {
+            StaticWallpaperConsent::Granted
+        } else {
+            StaticWallpaperConsent::Denied
+        };
+        let result = run_wallpaper(&font_path, restore, &mut || {
             attached = true;
             guard.record_success();
             save_guard(guard_file.as_ref(), &guard);
@@ -228,8 +234,14 @@ mod desktop {
 
     fn run_wallpaper(
         font_path: &Path,
+        restore: StaticWallpaperConsent,
         on_attached: &mut dyn FnMut(),
     ) -> Result<(), Box<dyn Error>> {
+        // WND-002: capture the user's static wallpaper before any surface attaches, and only
+        // when the user opted in to restoration. Without consent the setting is never read.
+        let captured_wallpaper = (restore == StaticWallpaperConsent::Granted)
+            .then(capture_static_wallpaper)
+            .flatten();
         let font_bytes = read_bounded_font(font_path)?;
         let frame_budget = Budget::new(
             MAX_ASCII_FRAME_BYTES,
@@ -314,6 +326,11 @@ mod desktop {
                 pointer: &mut pointer,
             },
         );
+        // Repaint stale desktop pixels only after every owned surface detached cleanly, only
+        // with consent, and never over a selection the user changed while AsciiWall ran.
+        if shutdown_result.is_ok() {
+            let _ = restore_static_wallpaper(restore, captured_wallpaper.as_ref());
+        }
         run_result?;
         shutdown_result?;
         Ok(())
@@ -1240,6 +1257,8 @@ mod desktop {
         let mut last_topology_check = None;
         let mut attach_retry = NewOutputAttachRetry::default();
         let mut pointer_revision = None;
+        // True once the pointer topology came from the native MON-001 capture.
+        let mut topology_is_native = false;
         let mut last_pointer_topology_check = None;
         let mut last_paused = controls.is_paused();
         let mut overlay: Option<(OutputHalo, Arc<AsciiFrame>)> = None;
@@ -1309,14 +1328,33 @@ mod desktop {
             {
                 let displays = host.display_snapshot();
                 last_pointer_topology_check = Some(now);
-                topology_changed = pointer_revision.is_none_or(|generation| {
+                let revision_changed = pointer_revision.is_none_or(|generation| {
                     topology_revision_changed(generation, displays.revision())
                 });
+                // Prefer the native MON-001 capture (rotation, mirror groups and DPI evidence
+                // from the leased HWNDs) once every display is leased; keep the host's physical
+                // bounds while coverage is incomplete or the native capture is unavailable. A
+                // failed native retry never resets pointer state on its own.
+                let native = ((revision_changed || !topology_is_native)
+                    && coverage == Coverage::Complete
+                    && displays.iter().next().is_some())
+                .then(|| {
+                    host.output_topology(DisplayRoutingMode::PerDisplay, SCENE_COLUMNS, SCENE_ROWS)
+                        .ok()
+                })
+                .flatten()
+                .filter(|native| {
+                    native.generation() == Generation::from_value(displays.revision())
+                });
+                topology_changed = revision_changed || native.is_some();
                 if topology_changed {
-                    *topology = if displays.iter().next().is_some() {
-                        Some(build_pointer_topology(&displays)?)
-                    } else {
-                        None
+                    topology_is_native = native.is_some();
+                    *topology = match native {
+                        Some(native) => Some(native),
+                        None if displays.iter().next().is_some() => {
+                            Some(build_pointer_topology(&displays)?)
+                        }
+                        None => None,
                     };
                     pointer_revision = Some(Generation::from_value(displays.revision()));
                 }

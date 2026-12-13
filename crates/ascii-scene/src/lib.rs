@@ -22,6 +22,7 @@ mod nodes;
 mod noise_field;
 mod params;
 mod particle_garden;
+mod pointer;
 mod resource;
 mod simulation;
 mod snapshots;
@@ -108,6 +109,10 @@ pub use particle_garden::{
     PARTICLE_GARDEN_DESCRIPTOR, PARTICLE_GARDEN_NODE_ID, PARTICLE_GARDEN_PRESETS,
     ParticleGardenConfig, ParticleGardenControls, ParticleGardenGenerator,
     ParticleGardenPresetDescriptor, ParticleView,
+};
+pub use pointer::{
+    MAX_STEP_BUTTON_EVENTS, MAX_TRAIL_POINTS, PointerFeed, PointerInput, PointerReactionConfig,
+    PointerReactionError, PointerReactionStats, PointerReactionStep, PointerReactions, TrailReset,
 };
 pub use resource::{GeneratorPreparationPermit, SceneResourceBudget};
 pub use simulation::{AdvanceReport, FixedStepContext, SimulationLimits};

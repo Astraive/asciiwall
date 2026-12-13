@@ -1440,6 +1440,145 @@ mod windows {
         assert!(!child.wait(Duration::from_secs(15)).unwrap());
     }
 
+    const SURFACE_TOKEN_VARIABLE: &str = "ASCII_IPC_SURFACE_OWNER_TOKEN";
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn surface_names(token: &str) -> (Vec<u16>, Vec<u16>) {
+        (
+            wide(&format!("AsciiWall.IpcSurfaceOwner.{token}")),
+            wide(&format!("AsciiWall owned surface {token}")),
+        )
+    }
+
+    fn find_surface(token: &str) -> Option<(usize, u32)> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+        let (class, title) = surface_names(token);
+        // SAFETY: both strings are NUL-terminated and outlive the call; FindWindowW only reads.
+        let window = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
+        if window.is_null() {
+            return None;
+        }
+        let mut owner = 0u32;
+        // SAFETY: `owner` is a valid out pointer; a stale handle only yields zero.
+        unsafe { GetWindowThreadProcessId(window, &raw mut owner) };
+        Some((window as usize, owner))
+    }
+
+    /// SEC-001 "owner death removes surfaces": the host child owns a native top-level surface
+    /// window (created hidden and never shown, so the test cannot disturb the desktop). Killing
+    /// the controller closes the last kill-on-close job handle, Windows terminates the host, and
+    /// the surface window disappears with its owner thread.
+    #[test]
+    fn forced_controller_death_removes_host_owned_surface_windows() {
+        let token = format!("{}-{}", std::process::id(), line!());
+        let mut controller = helper("windows::surface_controller_fixture")
+            .env(SURFACE_TOKEN_VARIABLE, &token)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = controller.stdout.take().unwrap();
+        let (report, receive) = mpsc::sync_channel(1);
+        let reader = thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if let Some(id) = line.strip_prefix("IPC_HOST_PID=") {
+                    report.send(id.parse::<u32>().unwrap()).unwrap();
+                    break;
+                }
+            }
+        });
+        let host_id = receive.recv_timeout(Duration::from_secs(10));
+        let host = host_id.as_ref().ok().map(|id| process(*id));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut surface = None;
+        while let Ok(id) = host_id.as_ref() {
+            surface = find_surface(&token).filter(|(_, owner)| owner == id);
+            if surface.is_some() || Instant::now() > deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        controller.kill().unwrap();
+        controller.wait().unwrap();
+        reader.join().unwrap();
+        let host = host.expect("fixture must report the live job child");
+        let (window, owner) = surface.expect("host must own a live surface before owner death");
+        // SAFETY: The owned handle pins the original native child; this is a finite wait.
+        assert_eq!(
+            unsafe { WaitForSingleObject(host.as_raw_handle(), 5_000) },
+            WAIT_OBJECT_0
+        );
+        // SAFETY: IsWindow only validates the handle value; it never dereferences it.
+        let still_valid =
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(window as _) } != 0;
+        let reused_by_owner = still_valid
+            && find_surface(&token)
+                .is_some_and(|(found, found_owner)| found == window && found_owner == owner);
+        assert!(!reused_by_owner, "owner death must remove the host surface");
+        assert_eq!(find_surface(&token), None, "no surface survives its owner");
+    }
+
+    #[test]
+    #[ignore = "private process fixture invoked by forced_controller_death_removes_host_owned_surface_windows"]
+    fn surface_controller_fixture() {
+        let args = ["--ignored", "--exact", "windows::surface_owner_fixture"].map(OsString::from);
+        let child = OwnedHost::spawn(
+            AssignmentId::new([2; 16]).unwrap(),
+            &std::env::current_exe().unwrap(),
+            &args,
+        )
+        .unwrap();
+        println!("IPC_HOST_PID={}", child.process_id());
+        stdout().flush().unwrap();
+        assert!(!child.wait(Duration::from_secs(15)).unwrap());
+    }
+
+    #[test]
+    #[ignore = "private headless surface-owning subprocess fixture"]
+    fn surface_owner_fixture() {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, RegisterClassW, WNDCLASSW, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+        let token = std::env::var(SURFACE_TOKEN_VARIABLE).expect("token is inherited");
+        let (class, title) = surface_names(&token);
+        // SAFETY: a null module name returns this executable's module handle without ownership.
+        let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+        let class_info = WNDCLASSW {
+            lpfnWndProc: Some(DefWindowProcW),
+            hInstance: instance,
+            lpszClassName: class.as_ptr(),
+            ..unsafe { std::mem::zeroed() }
+        };
+        // SAFETY: the class descriptor and its name outlive registration.
+        assert_ne!(unsafe { RegisterClassW(&raw const class_info) }, 0);
+        // SAFETY: the class is registered and both strings outlive the call. WS_VISIBLE is not
+        // set and ShowWindow is never called, so the window is never displayed.
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            )
+        };
+        assert!(!window.is_null(), "{}", std::io::Error::last_os_error());
+        // Never destroyed here: only owner death may remove it.
+        thread::sleep(Duration::from_secs(20));
+    }
+
     #[test]
     #[ignore = "private headless subprocess fixture"]
     fn child_wait_fixture() {

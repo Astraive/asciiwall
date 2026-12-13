@@ -47,7 +47,9 @@ pub(crate) const SAFE_MODE_FLAG: &str = "--safe-mode";
 const ENABLE_FLAG: &str = "--enable-autostart";
 const DISABLE_FLAG: &str = "--disable-autostart";
 const REMOVE_FLAG: &str = "--remove-autostart";
-const USAGE: &str = "usage: asciiwall-desktop [--safe-mode] [--autostart] [licensed-font-file.ttf]\n       asciiwall-desktop --enable-autostart | --disable-autostart | --remove-autostart";
+/// Opt-in consent to re-apply the captured static wallpaper after detach (WND-002).
+const RESTORE_STATIC_WALLPAPER_FLAG: &str = "--restore-static-wallpaper";
+const USAGE: &str = "usage: asciiwall-desktop [--safe-mode] [--autostart] [--restore-static-wallpaper] [licensed-font-file.ttf]\n       asciiwall-desktop --enable-autostart | --disable-autostart | --remove-autostart";
 const MAX_COMMAND_UNITS: usize = ascii_runtime::startup::MAX_AUTOSTART_COMMAND_BYTES;
 
 /// This app has one shared scene and no persisted per-monitor assignment, so the "last wallpaper"
@@ -69,6 +71,8 @@ pub(crate) struct LaunchOptions {
     pub(crate) command: Option<StartupCommand>,
     pub(crate) autostart: bool,
     pub(crate) safe_mode: bool,
+    /// Consent for re-applying the captured static wallpaper; denied unless the flag is given.
+    pub(crate) restore_static_wallpaper: bool,
     pub(crate) font: Option<PathBuf>,
 }
 
@@ -89,6 +93,10 @@ impl LaunchOptions {
                     options.safe_mode = true;
                     None
                 }
+                Some(RESTORE_STATIC_WALLPAPER_FLAG) if !options.restore_static_wallpaper => {
+                    options.restore_static_wallpaper = true;
+                    None
+                }
                 Some(flag) if flag.starts_with("--") => return Err(usage()),
                 _ if options.font.is_none() => {
                     options.font = Some(PathBuf::from(arg));
@@ -103,7 +111,10 @@ impl LaunchOptions {
             }
         }
         if options.command.is_some()
-            && (options.autostart || options.safe_mode || options.font.is_some())
+            && (options.autostart
+                || options.safe_mode
+                || options.restore_static_wallpaper
+                || options.font.is_some())
         {
             return Err(usage());
         }
@@ -434,6 +445,30 @@ mod startup_tests {
         );
         assert!(LaunchOptions::parse(args(&["--bogus"])).is_err());
         assert!(LaunchOptions::parse(args(&["a.ttf", "b.ttf"])).is_err());
+    }
+
+    #[test]
+    fn static_wallpaper_restoration_is_an_explicit_opt_in() {
+        assert!(
+            !LaunchOptions::parse(args(&["font.ttf"]))
+                .unwrap()
+                .restore_static_wallpaper
+        );
+        let options =
+            LaunchOptions::parse(args(&["--restore-static-wallpaper", "font.ttf"])).unwrap();
+        assert!(options.restore_static_wallpaper);
+        assert_eq!(options.font, Some(PathBuf::from("font.ttf")));
+        assert!(
+            LaunchOptions::parse(args(&[
+                "--restore-static-wallpaper",
+                "--restore-static-wallpaper"
+            ]))
+            .is_err()
+        );
+        assert!(
+            LaunchOptions::parse(args(&["--remove-autostart", "--restore-static-wallpaper"]))
+                .is_err()
+        );
     }
 
     #[test]
