@@ -2,6 +2,7 @@
 //! separate from archive, graph, compatibility, and capability semantics.
 mod archive;
 mod compatibility;
+mod content_role;
 mod export;
 mod extract;
 mod manifest;
@@ -24,6 +25,9 @@ pub use compatibility::{
     FallbackConsent, FallbackDecision, FallbackLabel, FormatSupport, FormatVersion, HostProfile,
     IncompatibilityReason, PACKAGE_FONT_FACE, PackageFacts, PackagePin, PreReleaseId, SemVer,
     SourceKind, StoredValidity, Trust, VersionError, decide_fallback, evaluate_compatibility,
+};
+pub use content_role::{
+    ActivationReadyManifest, ContentKind, RoleEvidence, sniff_content, verify_content_roles,
 };
 pub use export::{
     BakedAlternative, BakedKind, BlockCode, EditabilityLoss, ExportBlock, ExportPlan,
