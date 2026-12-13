@@ -14,6 +14,7 @@ use crate::resource::{GeneratorPreparationPermit, ResourceReservation, SceneReso
 use crate::simulation::{AdvanceReport, FixedStepContext, FixedStepSimulation, SimulationLimits};
 use crate::snapshots::{ApprovedSnapshots, MAX_APPROVED_BUTTON_EVENTS, NormalizedButtonEvent};
 use crate::starfield::StarfieldGenerator;
+use crate::waves::WaveFieldGenerator;
 
 const Q16_ONE: i32 = 1 << 16;
 const INITIAL_MAX_SPEED_Q16: i32 = 4 * Q16_ONE;
@@ -463,6 +464,22 @@ impl SceneRuntime<NoiseFieldGenerator<'_>> {
     ///
     /// The metadata must name the immutable glyph table. The caller's budget bounds the owned
     /// snapshot independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<WaveFieldGenerator<'_>> {
+    /// Snapshots the current measured-coverage field with its configured sRGBA foreground.
+    ///
+    /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
+    /// frame independently of the reusable character grid; simulation is not advanced.
     pub fn render_ascii_frame(
         &self,
         metadata: FrameMetadata,
