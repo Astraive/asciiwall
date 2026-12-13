@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod calibration;
+mod clock_typography;
 mod cube_wireframe;
 mod descriptor;
 mod determinism;
@@ -26,6 +27,13 @@ mod starfield;
 mod waves;
 
 pub use calibration::{CalibrationDiagnostics, render_calibration};
+
+pub use clock_typography::{
+    CLOCK_TYPOGRAPHY_DESCRIPTOR, CLOCK_TYPOGRAPHY_MAX_SCALE, CLOCK_TYPOGRAPHY_MAX_TEXT_SCALARS,
+    CLOCK_TYPOGRAPHY_MAX_TIMESTAMP_MS, CLOCK_TYPOGRAPHY_NODE_ID, CLOCK_TYPOGRAPHY_PRESETS,
+    CLOCK_TYPOGRAPHY_UTC_OFFSET_MINUTES, ClockAlignment, ClockFormat, ClockLocale,
+    ClockTypographyConfig, ClockTypographyGenerator, ClockTypographyPresetDescriptor,
+};
 
 pub use cube_wireframe::{
     CUBE_WIREFRAME_DESCRIPTOR, CUBE_WIREFRAME_NODE_ID, CUBE_WIREFRAME_PRESETS, CubeWireframeConfig,

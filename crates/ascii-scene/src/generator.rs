@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use ascii_core::{AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, MalformedReason};
 
+use crate::clock_typography::ClockTypographyGenerator;
 use crate::cube_wireframe::CubeWireframeGenerator;
 use crate::descriptor::{GENERATOR_DESCRIPTOR, GeneratorDescriptor, ResourceEstimate};
 use crate::determinism::{MAX_NODE_ID_BYTES, RandomStream};
@@ -81,6 +82,11 @@ pub trait SceneGenerator: sealed::Sealed {
         parameters: &SceneParameters,
         snapshots: &ApprovedSnapshots<'_>,
     );
+    /// Reports and clears whether `step` changed what `render` would draw. Generators that cannot
+    /// tell conservatively report true, which refreshes the output after every simulation step.
+    fn take_output_dirty(&mut self) -> bool {
+        true
+    }
     /// Returns true when this generator has no evolving state at its current configuration.
     fn is_static(&self) -> bool {
         false
@@ -365,7 +371,9 @@ impl<G: SceneGenerator> SceneRuntime<G> {
                     .step(context, self.dimensions, &self.parameters, snapshots);
             }
         }
-        let output_refreshed = report.simulation_steps() > 0 && !self.generator.is_static();
+        let output_refreshed = report.simulation_steps() > 0
+            && !self.generator.is_static()
+            && self.generator.take_output_dirty();
         if output_refreshed {
             self.generator.render(self.dimensions, &mut self.frame);
         }
@@ -503,6 +511,21 @@ impl SceneRuntime<FireGenerator<'_>> {
     #[must_use]
     pub fn state_bytes(&self) -> u64 {
         self.generator.state_bytes()
+    }
+}
+
+impl SceneRuntime<ClockTypographyGenerator<'_>> {
+    /// Snapshots the current text or clock with its configured sRGBA foreground and a
+    /// transparent background. Metadata must name the immutable glyph table; the simulation is
+    /// not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
     }
 }
 
