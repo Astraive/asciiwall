@@ -7,9 +7,10 @@
 mod support;
 
 use ascii_convert::{
-    ColorFitStrategy, ConversionSettings, EncodedSrgb, GlyphConfig, GlyphRepertoire, GlyphTable,
-    GridSizing, LinearRgb, NormalizedRasterResources, OutputEncoding, Palette, PaletteDefinition,
-    PaletteDistanceSpace, build_glyph_table, convert_density_detailed, decode_srgb, encode_output,
+    ColorFitStrategy, ConversionSettings, DitherMode, EncodedSrgb, ErrorDiffusionKernel,
+    GlyphConfig, GlyphRepertoire, GlyphTable, GridSizing, LinearRgb, NormalizedRasterResources,
+    OrderedPattern, OutputEncoding, Palette, PaletteDefinition, PaletteDistanceSpace,
+    build_glyph_table, convert_density_detailed, decode_srgb, encode_output,
     is_supported_single_cell_scalar,
 };
 use ascii_core::{
@@ -116,6 +117,70 @@ fn fitted_color_conversion_exports_its_resolved_colors_to_ansi() {
         output.bytes(),
         "\x1b[0m\x1b[38;2;218;177;84;48;2;25;64;146m█\x1b[0m\n".as_bytes()
     );
+}
+
+#[test]
+fn dithered_density_exports_selected_glyphs_and_colors_to_ansi() {
+    let table = build_table(" █");
+    let cancellation = CancellationToken::new();
+    let pixels = [128; 16 * 12 * 3];
+    let settings = ConversionSettings::new(
+        GridSizing::fixed_pixel_surface(16, 12),
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+        &cancellation,
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .unwrap();
+    for mode in [
+        DitherMode::Ordered {
+            pattern: OrderedPattern::Bayer8,
+            seed: 23,
+        },
+        DitherMode::ErrorDiffusion {
+            kernel: ErrorDiffusionKernel::FloydSteinberg,
+        },
+    ] {
+        let converted = convert_density_detailed(
+            RasterFrameView::new(
+                16,
+                12,
+                16 * 3,
+                PixelFormat::rgb8(),
+                ColorDescription::srgb(AlphaMode::Opaque),
+                RasterOrientation::TopDown,
+                &pixels,
+            ),
+            &table,
+            &settings.with_dither(mode),
+            &FONT_BUDGET,
+            &NormalizedRasterResources::new(FONT_BUDGET.max_raster_bytes()),
+        )
+        .expect("dithered density conversion succeeds");
+        let frame = converted.frame();
+        let glyphs: String = frame
+            .cells()
+            .iter()
+            .map(|cell| {
+                assert_eq!(cell.fg_srgba8(), [255, 255, 255, 255]);
+                assert_eq!(cell.bg_srgba8(), [0, 0, 0, 255]);
+                table.glyphs()[cell.glyph() as usize].character()
+            })
+            .collect();
+        let output = export(
+            frame,
+            &table,
+            ExportTarget::Ansi(AnsiColorMode::TrueColor),
+            &FONT_BUDGET,
+            &cancellation,
+        )
+        .expect("dithered frame exports to ANSI");
+        assert_eq!(
+            output.bytes(),
+            format!("\x1b[0m\x1b[38;2;255;255;255;48;2;0;0;0m{glyphs}\x1b[0m\n")
+                .as_bytes()
+        );
+    }
 }
 
 const FONT_BUDGET: Budget = Budget::new(1_000_000, 1_000_000, 1_000_000);

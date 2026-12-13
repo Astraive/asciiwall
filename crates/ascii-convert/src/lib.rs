@@ -5,6 +5,7 @@ mod color;
 mod color_fit;
 mod contour;
 mod density;
+mod dither;
 mod font;
 mod font_preflight;
 mod glyphs;
@@ -33,6 +34,9 @@ pub use contour::{ContourConversion, ContourIdentity, ContourOptions, convert_co
 pub use density::{
     ConversionSettings, DensityConversion, DensityConversionError, GridSizing, convert_density,
     convert_density_detailed, convert_structural, match_coverage, preflight_sampling,
+};
+pub use dither::{
+    DitherCacheIdentity, DitherMode, ErrorDiffusionKernel, MAX_DITHER_WORK_UNITS, OrderedPattern,
 };
 pub use font::{
     GlyphConfig, GlyphPreview, GlyphPreviewStatus, GlyphRecord, GlyphRepertoire,

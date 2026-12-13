@@ -166,6 +166,86 @@ SHA-256 of the verified sources: `color_fit.rs`
 `70b2fad5dae968b81655d5f1b0de75c2c88cf19e06faa02c60dcfdd1fd120b92`, `png_export.rs`
 `7075e27a7c35cc5d205d9018f57fa806e2ac107b4e11f1134ff53387b0954bb0`.
 
+## Dithering
+
+Density dithering is optional and defaults to `DitherMode::Off`, which preserves the existing
+nearest-mean-coverage choice. Ordered and diffusion modes operate only on normalized linear-light
+cell luminance after sampling and background compositing: the scalar target is
+`clamp((Y - Y_background) / (Y_foreground - Y_background), 0, 1)`. It is not applied to encoded
+bytes, individual RGB channels, retained quality-patch samples, or candidate-specific color-fit
+scores; combining a non-off mode with color fitting is rejected.
+
+`Ordered { pattern: Bayer8, seed }` adds a signed Bayer-8 threshold in coverage units with amplitude
+`1 / max(glyph_count - 1, 1)`. The seed is mixed with a fixed SplitMix64 finalizer to select one
+stable 8x8 phase; the phase depends on the seed and absolute output-cell coordinates, never frame
+number, wall clock, randomness, or thread scheduling. Quantization chooses the nearest measured
+glyph mean coverage, ties by glyph index then Unicode scalar. Thresholds are clamped to `[0,1]`.
+
+`ErrorDiffusion { kernel: FloydSteinberg }` processes cells serially in row-major, left-to-right
+order. It distributes the residual between adjusted target and chosen measured glyph coverage as
+7/16 to the next cell, 3/16 to next-row left, 5/16 to next-row same-column, and 1/16 to next-row
+right. Out-of-grid neighbors are discarded; adjusted values clamp to `[0,1]`; ties use the same
+glyph rule. This dependency chain is deliberately not parallelized. Two `f64` row buffers are the
+only diffusion scratch; their checked bytes join the conversion raster budget. The additional
+dither operations, including row-buffer initialization and clearing, are charged to the operation
+work budget and capped at 16,000,000 units. Cancellation is polled during scratch initialization,
+row clearing, and conversion. Nonfinite residuals, checked-size overflow, allocation failure,
+cancellation, or budget exhaustion fail without returning a partial frame.
+
+`DitherMode::cache_identity()` exposes the SHA-256 dither identity before conversion; the detailed
+result exposes the same identity. It includes mode, selected kernel or pattern, and ordered seed.
+Applications must combine it with source, glyph-table, sampling, color, and conversion settings in
+their overall cache key. Dithered density frames retain their configured explicit foreground and
+background colors and remain consumable by the existing PNG and ANSI exporters.
+
+### Retained synthetic comparison evidence
+
+The regression test `synthetic_motion_and_scene_change_metrics_match_retained_evidence` compares
+each mode against `Off` and asserts these deterministic values. The fixture is a 32×36 image of
+8-bit gray byte samples passed through `linear_gray_raster` (linear transfer): a moving horizontal
+gradient shifted one source pixel, followed by a 4×3 per-cell checker cut. The cut uses byte samples
+96 and 160, interpreted as linear gray and normalized to `96/255` and `160/255` on `[0,1]`; output
+cells are 8×12 pixels. Tone MAE is the mean absolute difference between each input cell's linear-gray mean and the selected glyph's measured mean
+coverage. Flicker is changed output glyphs between the two gradient frames divided by 12. Glyph
+deltas count cell positions different from `Off`; scene-cut carryover is the number of additional
+same-scene conversions before the cut frame equals a fresh deterministic conversion (zero here).
+
+| Mode | Gradient tone MAE | Gradient shift changes / flicker | Gradient glyph delta vs Off | Scene-cut tone MAE | Gradient→cut glyph changes | Cut glyph delta vs Off | Carryover frames |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Off | 0.32316176396082397 | 3 / 12 (0.25) | 0 | 0.26862744998698074 | 3 | 0 | 0 |
+| Ordered Bayer-8, seed 23 | 0.32406045685406576 | 0 / 12 (0.0) | 1 | 0.26862744998698074 | 2 | 0 | 0 |
+| Floyd–Steinberg | 0.3249591497473075 | 1 / 12 (0.08333333333333333) | 2 | 0.26862744998698074 | 1 | 0 | 0 |
+
+Fixture SHA-256: `73c009fc5946e391fcca501e89a4cfe96aba7bb385eef19422302eb9609aca33`.
+Configuration SHA-256: `9192795ae357a250499087e804163084cc222b03e0f17ab8c99369c8159a57c0`.
+The exact hashes and metrics are also asserted and printed by the regression test. The original
+CNV-006 PR #353 reported verification on Windows 10.0.26300.9974 x64, rustc 1.100.0, cargo
+1.100.0, using `CARGO_HOME=D:/target/cargo-home CARGO_TARGET_DIR=D:/worktrees/.targets/cnv-006-dither cargo test --locked --package ascii-convert --test density_matcher -- --nocapture`.
+Those results are not verification of this successor integration.
+
+This single synthetic fixture shows a slight gradient-tone error increase for both dither modes
+alongside fewer changed glyphs; the scene-cut tone and mode-vs-Off glyph deltas happen to be equal
+here. Zero carryover reflects frame-independent conversion, not perceptual lag or a temporal
+quality guarantee. The small, synthetic comparison is evidence for the tested inputs only; it does
+not claim still-image gains improve video or that dithering improves arbitrary scenes.
+
+An additional sequence regression, `moving_sequence_and_cut_compare_with_independent_off_oracle`,
+generates seven cell-constant moving-gradient frames at shifts `0,1,2,3,2,1,0`, then three
+identical checker-cut frames. It independently computes the undithered nearest-coverage baseline
+from the source cell values and measured glyph coverages, and compares that oracle to actual
+undithered output. For each mode it reports mean tone error, motion changes over 72 cell
+transitions, three-frame glyph reversals over 60 opportunities, differences from the undithered
+baseline, cut-transition changes, and cut-frame mismatches against an isolated conversion.
+Revisited frames and all three cut frames are checked for deterministic output. These activity and
+frame-independence proxies are not perceptual flicker or playback latency measurements.
+
+The generated fixture SHA-256 is
+`00a2ab47285238b7bf5ed77cf89389a44ff41972716bcc5dad03ad99417f1ba3` and settings SHA-256 is
+`196620745f151380e8f6c451bbc40f62354b060918d5871d0619f66ad8af1e8c`; the test also prints a hash
+of the glyph-table fingerprint. Run `cargo test --locked -p ascii-convert --test density_matcher
+moving_sequence_and_cut_compare_with_independent_off_oracle -- --nocapture` to collect metrics;
+this new sequence has not yet been verified in the target environment.
+
 ## Filtering and edges
 
 Area/box sampling is the explainable baseline and integrates normalized pixel-square overlap weights over the actual destination-cell footprint in linear light. CNV-003 proposes no alternate reconstruction filter. Any future alternate must be compared using deterministic rights-cleared synthetic thin-line, checkerboard, text, and photo fixtures with grid, font, and crop fixed; publish fixture/configuration hashes and retain the box outputs as the reference. Edge enhancement should be bounded and operate before quantization; strong enhancement can introduce halos. Dithering is optional and can increase flicker in video unless its pattern is temporally stable.
