@@ -10,6 +10,10 @@ publish = false
 name = "catalog_rotation"
 path = "../../tests/security/catalog_rotation.rs"
 
+[[test]]
+name = "catalog_distribution"
+path = "../../tests/quality/catalog_distribution.rs"
+
 [dependencies]
 ascii-package = { path = "../ascii-package" }
 base64 = "=0.22.1"
