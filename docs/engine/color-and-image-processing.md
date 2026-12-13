@@ -172,46 +172,137 @@ Area/box sampling is the explainable baseline and integrates normalized pixel-sq
 
 ## Input coverage
 
-Start with PNG/JPEG and add WebP, GIF, APNG, and other formats only when the actual codec feature set and animation semantics are tested. Extensions are not codec guarantees. Check dimensions and allocation limits before large buffers; the image crate's limits are one layer of defense, not a substitute for process budgets. [S27](../research/source-register.md#s27) [S28](../research/source-register.md#s28)
+This build decodes PNG/JPEG. WebP is recognized only for bounded RIFF and image-header
+classification; pixel decoding remains disabled until a codec can meet the decoder budgets.
+Extensions are not codec guarantees. Check dimensions and allocation limits before large buffers;
+codec limits are one layer of defense, not a substitute for process budgets.
 
 ### Image decoder implementation status (IMG-001)
 
-`ascii-media::decode_image` sniffs PNG/JPEG bytes from the caller's current stream position; it
-does not open paths or URLs. The stream is copied into a size-bounded, budgeted snapshot before
-codec parsing so all validation and decode passes observe identical bytes. PNG handling uses
-`png` 0.18.0 and validates every chunk CRC through an exact terminal IEND. JPEG handling uses
-the strict, safe-mode pure-Rust `zune-jpeg` 0.5.5 decoder; it does not cross a native decoder
-callback boundary. The `image` 0.25.10 dependency is used for orientation metadata and test
-helpers, not as the PNG/JPEG decode backend.
+`ascii-media::decode_image` sniffs PNG/JPEG/WebP bytes from the caller's current stream position;
+it does not open paths or URLs. The stream is copied into a size-bounded, budgeted snapshot
+before codec parsing so all validation and decode passes observe identical bytes. PNG handling
+uses `png` 0.18.0 and validates every chunk CRC through an exact terminal IEND. JPEG handling
+uses the strict, safe-mode pure-Rust `zune-jpeg` 0.5.5 decoder; it does not cross a native
+decoder callback boundary. This build has no linked WebP pixel decoder.
 
-Published rasters are top-down and tightly packed as 8-bit RGB or straight-alpha RGBA. Gray
-samples expand to RGB; indexed PNG transparency expands to RGBA; 16-bit PNG samples are rounded
-to 8 bits. PNG Adam7 and JPEG baseline/progressive inputs are supported. JPEG EXIF orientation
-is applied before enforcing output dimensions. Untagged content is assumed sRGB; embedded ICC
-profiles, APNG, unsupported JPEG color models/depths, and non-sRGB PNG `gAMA`/`cHRM` color
-descriptions are rejected as explicit capability errors rather than silently mislabeled.
+Published PNG/JPEG rasters are top-down and tightly packed as 8-bit RGB or straight-alpha RGBA.
+Gray samples expand to RGB; indexed PNG transparency expands to RGBA; 16-bit PNG samples are
+rounded to 8 bits. PNG Adam7 and JPEG baseline/progressive are supported. JPEG EXIF display
+orientation is applied before enforcing output dimensions. Each `DecodedFrame` carries a
+copyable, allocation-free `ColorDescription`: accepted sRGB primaries/transfer interpretation,
+actual alpha semantics, compact source-profile provenance, and source range metadata.
 
 `DecodeLimits` carries the core per-operation `Budget`, decoder-local encoded/scratch limits,
 dimensions, and a shared `DecodeResources` ledger for concurrent decode slots and retained
 memory. The owned input snapshot, codec scratch and temporary rasters are preflighted and
 charged before output allocation. PNG scratch includes row/inflater and reader buffers plus the
 largest non-IDAT chunk buffer; large IDAT payloads are streamed and are not counted again as
-codec scratch. Progressive JPEG scan-block work is budgeted separately from pixel work. Retained
-output remains charged until its `DecodedFrame` is dropped; its `RasterFrameView` borrows from
-that owner. Snapshot acquisition requests at most 128 bytes per caller `Read` and checks the
-token between completed calls; cancellation cannot interrupt an underlying `Read` while it is
-blocked. Codec compressed-input reads use a 128-byte buffer, and JPEG marker/entropy FF-fill
-loops poll at 8 KiB offsets. Pixel normalization polls at each row boundary and after each
-128 pixels within a row. These checks bound work intervals but are not CPU or I/O preemption:
-codec work may continue until its next poll, and a caller's in-progress `Read` cannot be
-interrupted until that call returns. Deterministic tests cover regular/Adam7 PNG, progressive JPEG
-refills, cancellation inside both JPEG FF-fill loops, and cancellation partway through a one-row
-grayscale PNG normalization pass.
-Malformed input, cancellation, and failed budget checks release reservations without publishing
-partial frames. Codec-provided allocation limits remain defense in depth; application
-accounting is not an allocator-enforced process memory limit.
+codec scratch. JPEG scan-block work is budgeted with encoded-input work. WebP is only a linear,
+allocation-free RIFF chunk scan and is charged as header work; no WebP pixel codec or decoder
+scratch is enabled. Retained output remains charged until its `DecodedFrame` is dropped; its
+`RasterFrameView` borrows from that owner. Snapshot acquisition requests at most 128 bytes per
+caller `Read` and checks cancellation between completed calls; a blocked underlying `Read` cannot
+be interrupted. Codec compressed-input reads use a 128-byte buffer; JPEG marker/entropy FF-fill
+loops poll at 8 KiB offsets. WebP container scans poll between chunk headers. Pixel normalization
+polls at each row boundary and after each 128 pixels within a row.
+WebP classification ignores reserved VP8X and ANMF bits, and rejects canvases exceeding the
+format's pixel-count limit, animation frames outside the canvas, and frame dimensions
+inconsistent with their nested image headers. These checks do not validate compressed pixels
+or establish a safe WebP decoder.
+These checks bound work intervals but
+are not CPU or I/O preemption: codec work may continue until its next poll, and a caller's
+in-progress `Read` cannot be interrupted until that call returns. Malformed input, cancellation,
+and failed budget checks release reservations without publishing partial frames.
+Codec-provided allocation limits remain defense in depth; application accounting is not an
+allocator-enforced process memory limit.
 
-Rights-cleared generated fixtures exercise PNG color/depth/interlace variants, JPEG baseline
-and progressive scans, malformed/truncated inputs, metadata policy, and budget/cancellation
-paths. Their generated configuration and SHA-256 values are printed/asserted by the focused
-tests. These fixture checks do not imply native-codec, performance, or platform-support claims.
+Rights-cleared generated fixtures exercise PNG color/depth/interlace variants and JPEG baseline
+and progressive scans. The 3x2 WebP fixtures use Pillow 12.2.0/libwebp 1.6.0, lossy quality 75
+method 6 and lossless quality 100 method 6, with exact alpha for lossy RGBA. Their generation
+settings (SHA-256 `5a96886b8f939d20359a0cf06da1b79385170b048c1274427839ff029d4c9999`) and
+per-fixture hashes are recorded in `image_capabilities.rs`. They cover rejection of still lossy
+RGB/RGBA and lossless RGB/RGBA, and classification of two-frame WebP (`100ms`, loop count 0).
+The generated APNG and malformed WebP cases must not publish a still frame. The cancellation
+case releases the WebP snapshot and slot, then reuses the same ledger to decode a still PNG.
+None of these fixtures is evidence of WebP pixel decoding or animation composition.
+
+These fixture checks do not imply native-codec, performance, or platform-support claims.
+### Image capability contract (IMG-002)
+
+`ascii-media::image_capabilities()` reports still PNG and baseline/progressive JPEG as enabled.
+APNG and all WebP pixel-decoding variants are disabled. For recognized still WebP, the decoder
+reports `Unsupported(StillWebp)` and recommends PNG or JPEG instead of treating it as an unknown
+format. APNG and animated WebP are not decoded as static images; their animation markers can
+produce `Unsupported(AnimatedImage)`. WebP classification checks RIFF extents, chunk bounds and
+padding, alpha placement, and fixed VP8/VP8L headers. Extended still images must have matching
+VP8X canvas and image-header dimensions; this does not validate compressed pixels.
+
+There is no media-worker executable, authenticated job protocol, process supervisor, or Windows
+confinement setup in this branch. `ascii-media` is a library decoder: its shared
+`DecodeResources` ledger bounds active decode slots and accounted input/scratch/output bytes only
+among callers that share that in-process ledger. It cannot bound allocations made by a hostile
+codec outside the ledger, reclaim a decoder stuck in native/codec work, or enforce an aggregate
+per-process limit across independent callers. A Windows Job Object would add process and resource
+limits, but alone would not restrict inherited handles, filesystem access, or network access.
+
+The concrete blocker to still-WebP support is that the available `image-webp` 0.2.4 lossless
+decoder has an upstream VP8L Huffman-group allocation path whose size is not proven by the
+declared canvas dimensions. That violates the byte-accounting contract; placing it in a worker
+with a Job Object could contain total memory but does not establish the required authenticated
+input-only/no-secondary-I/O boundary or an acceptable decoder scratch envelope. The crate also
+does not provide the missing still-codec worker, process lifecycle, IPC authentication, or safe
+Windows launch/confinement implementation. Therefore all still WebP flags remain false; this
+branch does not claim that a worker sandbox or complete still VP8/VP8L/alpha support exists.
+
+To unblock enablement, an implementation must add and test the worker/supervisor boundary:
+one-use authenticated jobs carrying bounded encoded snapshots rather than paths/URLs; explicit
+handle inheritance and denial of unrelated filesystem/network access; aggregate memory and CPU
+limits; cancellation that terminates and reaps the child; and bounded, auditable decoder
+allocations for VP8, VP8L, and alpha. It must also prove malformed-input failure releases the job
+and returns no partial frame, and verify color/orientation semantics. Until then the existing
+`image_capabilities.rs` lossy RGB/RGBA, lossless RGB/RGBA, animated, and malformed WebP fixtures
+are rejection/classification tests only—not decode-support evidence.
+
+`Cargo.lock` has no WebP pixel codec. The previously pinned `image-webp` 0.2.4 derives the VP8L
+Huffman group count from the maximum untrusted 16-bit meta-code rather than the number of
+canvas tiles: one tile can select a count of 65,536 groups. Compressed lossy alpha also invokes
+that VP8L decoder. The VP8 path allocates declared token partition sizes before confirming that
+the bytes exist within the chunk. `set_memory_limit` does not constrain those allocations, and
+the library has no operation work counter or cancellation hook inside buffered decoding. This
+build does not rely on its memory limit or a canvas-only estimate to enable any WebP variant.
+
+The current build matrix is: PNG still and JPEG baseline/progressive decode; APNG is unsupported
+animation; WebP lossy, lossless, lossy-alpha and lossless-alpha stills are classified but not
+decoded; WebP animation is classified but neither routed nor composed. No WebP capability flag
+is enabled. The separate VID-001 video branch uses a Windows-only isolated FFmpeg worker for
+VP8/VP9 in IVF, not a WebP decoder in this build. Its process memory cap alone would not establish
+WebP work limits, pixel/color semantics, animation rejection, or the worker's attack surface.
+Reusing it requires a reviewed WebP-specific worker protocol, codec build and configuration,
+bounded work/cancellation, shared-ledger accounting, and exact-build pixel fixtures before any
+variant can be enabled.
+
+JPEG display orientation is applied once while producing the normalized top-down raster. The
+returned `RasterFrameView` carries `RasterOrientation::TopDown`; consumers must use that pixel
+orientation and must not apply source EXIF orientation again. When Orientation is absent, identity
+is used; malformed Orientation tags and malformed ExifIFD pointers return
+`Malformed(InvalidEncodedData)` rather than being silently ignored or treated as absent. The eight
+generated asymmetric orientation fixtures and expected output hashes are maintained in
+`image_decode_jpeg_controls.rs`.
+
+The repository currently has no CLI doctor or import-error surface to consume the capability
+report. Those user-facing diagnostics remain blocked until those product surfaces exist; callers
+can query the media-library API in the meantime.
+
+For accepted PNG and JPEG, `ColorDescription::source_profile()` distinguishes observed sRGB
+metadata from untagged data handled under the documented sRGB assumption. PNG sample range is
+full; JPEG source range is unspecified because the decoder has no authoritative range tag.
+Untagged values are not claimed to have undergone profile conversion. Embedded ICC,
+uncalibrated/unknown EXIF color space, non-sRGB PNG `gAMA`/`cHRM`, and unsupported transfer/HDR
+metadata fail with typed color-description errors; no ICC or HDR conversion accuracy is claimed.
+Duplicate EXIF ColorSpace tags are malformed, even when their values agree, so conflicting
+descriptions cannot be silently labeled sRGB.
+
+Animated WebP routing remains blocked because the current repository has no WebP animation
+handler. An IMG-003 integration must handle that typed signal and route frames through
+timeline/composition, disposal/blend, cancellation, and bounded-history semantics.

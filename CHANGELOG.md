@@ -42,6 +42,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Bounded `ascii-convert` glyph tables with measured cell-clipped masks, descriptors, deterministic fingerprints, and typed font-validation failures ([FNT-001](docs/engine/glyph-matching-and-fonts.md)).
 - Restricted FNT-001 glyph-table construction to the privately stored `GlyphRepertoire` validated against printable ASCII, block elements, and Braille, with regression coverage for unsupported Unicode scalars.
 - Added `ascii-media` PNG/JPEG decoding with content sniffing, strict PNG/JPEG validation, normalized owned RGB/RGBA frames, EXIF orientation, explicit color-capability errors, cancellation, and operation/shared-resource preflight budgets (`[IMG-001]`).
+- Added a build-accurate `ascii-media::image_capabilities()` report for PNG/JPEG; APNG and all WebP pixel-decoding variants are disabled (`[IMG-002]`).
+- Added bounded WebP RIFF chunk/padding validation and animated-input classification without decoding pixels; disabled the previous WebP codec because its lossless allocation path exceeded the proven scratch envelope (`[IMG-002]`).
+- Documented the IMG-002 still-WebP blocker: no authenticated, confined media-worker boundary exists in this branch, and the prior `image-webp` 0.2.4 VP8L Huffman-group allocation is not bounded by canvas size; WebP pixel-decode flags remain disabled pending full worker and codec proofs.
+- Consolidated APNG support into the single `png.animated` capability flag to prevent contradictory reports (`[IMG-002]`).
+- Added allocation-free source-profile/range provenance to `ColorDescription`/`DecodedFrame`; unsupported profiles and ranges remain typed capability errors without ICC/HDR conversion (`[IMG-002]`).
+- Kept generic `ColorDescription::srgb()` provenance unspecified and made malformed EXIF Orientation/ExifIFD metadata fail with typed encoded-data errors instead of silent fallback (`[IMG-002]`).
+- Reject duplicate EXIF ColorSpace tags in PNG and JPEG rather than ignoring later conflicting values (`[IMG-002]`).
 - Added a fail-closed Windows AppContainer launch for the VID-001 media worker, with no capabilities, child-process denial, private handle-only IPC, bounded job resources, deferred resource release after worker exit, and opt-in native probes and diagnostics. Native confinement is not yet proven, and installer support remains out of scope ([SEC-005](tests/platform/windows-worker-confinement.md)).
 - Added Windows worker startup and lifetime termination timers and a Job Object user-CPU limit; startup remains timed through the initialization acknowledgement. Ignored native lifecycle probes use the feature-gated GUI worker. Timer callbacks are scheduling-dependent, caller I/O is not preempted, and native evidence and SEC-005 acceptance remain outstanding.
 - Serialized Windows restricted worker profile setup and process creation within one controller using a bounded, fail-closed launch gate; cross-process coordination and native regression evidence remain outstanding.
@@ -129,6 +136,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Preserve existing Windows destination DACLs with ACL-preserving replacement; first creation is no-clobber so a concurrent destination is never replaced with the temporary file's inherited ACL ([COR-008]).
 - Project-field schema preflight preserves singleton GraphQL argument collections instead of mistaking a valid input object for multiple arguments.
 - Preserve ISO-looking JSON text and exact protected ledger timestamp strings through repeated reads and atomic writes; the real filesystem regression now exercises lossless reloads.
+- Reject size-consistent empty WebP RIFF containers as malformed encoded data (`[IMG-002]`).
+- Distinguish disabled still WebP and animated input from unknown image formats; reject truncated WebP image headers and invalid alpha placement before reporting a capability error (`[IMG-002]`).
+- Reject extended still WebP containers whose canvas dimensions disagree with their VP8/VP8L headers before reporting disabled decoding (`[IMG-002]`).
+- Ignore reserved WebP header bits as required of readers, while rejecting oversized canvases and animation frames with out-of-canvas or inconsistent image dimensions; WebP decoding remains disabled (`[IMG-002]`).
+
 - Hardened FNT-001 cancellation through parser preflight, glyph description, rasterization, and final sorting; prevented implicit deep clones of budgeted tables, validated legacy cmap format 2 beside Unicode maps, fixed one-pixel edge descriptors, expanded fingerprint invalidation coverage, and documented the checked parser-allocation envelope.
 - Bounded in-flight PNG/JPEG cancellation to each 128-byte compressed-input refill, preserving codec errors and releasing reservations without publishing partial frames. Work on the currently buffered compressed input is not preempted (`[IMG-001]`).
 - Bound IMG-001 snapshot source reads to 128-byte requests, polling cancellation between completed calls without claiming to interrupt a blocked caller `Read` (`[IMG-001]`).
