@@ -198,6 +198,9 @@ pub struct RedrawScheduler {
     period_ns: u64,
     animating: bool,
     invalidated: bool,
+    /// Unaligned deadline grid, advanced by exactly one period per deadline redraw.
+    ideal_deadline: Option<MonotonicInstant>,
+    /// When the host must wake: the ideal deadline rounded up to the refresh phase, if known.
     next_deadline: Option<MonotonicInstant>,
     last_now: Option<MonotonicInstant>,
     refresh_phase: Option<(MonotonicInstant, u64)>,
@@ -214,6 +217,7 @@ impl RedrawScheduler {
             period_ns: rate.period_ns(),
             animating: animating && route.supports_animation(),
             invalidated: true,
+            ideal_deadline: None,
             next_deadline: None,
             last_now: None,
             refresh_phase: None,
@@ -246,12 +250,15 @@ impl RedrawScheduler {
     pub fn set_animating(&mut self, animating: bool, route: PresenterRoute) {
         self.animating = animating && route.supports_animation();
         if !self.animating {
+            self.ideal_deadline = None;
             self.next_deadline = None;
         }
     }
 
-    /// Records present feedback where the host supports it. Deadlines are then rounded up to the
-    /// reported refresh phase, which can lengthen but never shorten the frame period.
+    /// Records present feedback where the host supports it. Wake-ups are then rounded up to the
+    /// reported refresh phase. The unaligned deadline grid still advances by exactly one period
+    /// per redraw, so alignment never raises the redraw rate above the cap and never accumulates
+    /// drift that would lower it (20 FPS on a 144 Hz display stays 20 FPS, not 18).
     pub fn on_present_feedback(&mut self, feedback: PresentFeedback) {
         self.refresh_phase = feedback
             .refresh_interval_ns
@@ -294,7 +301,9 @@ impl RedrawScheduler {
             self.invalidated = false;
             self.stats.invalidation_redraws += 1;
             if self.animating {
-                self.next_deadline = Some(self.align(now.saturating_add(self.period_ns)));
+                let ideal = now.saturating_add(self.period_ns);
+                self.ideal_deadline = Some(ideal);
+                self.next_deadline = Some(self.align(ideal));
             }
             return Ok(RedrawDecision::Redraw(RedrawReason::Invalidated));
         }
@@ -305,12 +314,14 @@ impl RedrawScheduler {
         if now < deadline {
             return Ok(RedrawDecision::WaitUntil(deadline));
         }
-        let mut next = deadline.saturating_add(self.period_ns);
+        let ideal = self.ideal_deadline.unwrap_or(deadline);
+        let mut next = ideal.saturating_add(self.period_ns);
         if next <= now {
-            let late = now.0 - deadline.0;
+            let late = now.0 - ideal.0;
             self.stats.skipped_deadlines += late / self.period_ns;
             next = now.saturating_add(self.period_ns);
         }
+        self.ideal_deadline = Some(next);
         self.next_deadline = Some(self.align(next));
         self.stats.deadline_redraws += 1;
         Ok(RedrawDecision::Redraw(RedrawReason::Deadline))
