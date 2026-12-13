@@ -16,6 +16,7 @@ mod error;
 mod export;
 mod grid_font;
 pub mod interaction;
+mod later_controls;
 mod migrate;
 mod model;
 pub mod playback_scene;
@@ -53,6 +54,9 @@ pub use grid_font::{
     ResolvedGrid, grid_font_descriptors, normalize_custom_glyphs, resolve_grid, validate_font_face,
 };
 pub use interaction::descriptors as interaction_descriptors;
+pub use later_controls::{
+    NextEntry, PlanningState, later_control_descriptors, next_playlist_entry, planning_state,
+};
 pub use model::{
     DescriptorError, InvalidationClass, KeyError, Rgba8, RgbaError, SemanticValidator,
     SettingDescriptor, SettingFallback, SettingKey, SettingPhase, SettingScope, SettingType,
