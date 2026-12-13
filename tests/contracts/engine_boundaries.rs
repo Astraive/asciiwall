@@ -61,12 +61,15 @@ fn crate_names() -> Vec<String> {
 fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
     Some(match crate_name {
         "ascii-core" | "ascii-config" => &[],
-        "ascii-convert" | "ascii-media" | "ascii-platform" => &["ascii-core"],
+        "ascii-convert" => &["ascii-core"],
+        "ascii-media" => &["ascii-core", "ascii-convert"],
+        // The Windows host presents converted frames through the shared render crate.
+        "ascii-platform" => &["ascii-core", "ascii-convert", "ascii-render"],
         "ascii-scene" => &["ascii-core", "ascii-convert"],
         "ascii-render" => &["ascii-core", "ascii-convert"],
         "ascii-runtime" => &["ascii-core", "ascii-convert"],
         "ascii-ipc" => &["ascii-core", "ascii-runtime"],
-        "ascii-package" => &["ascii-config"],
+        "ascii-package" => &["ascii-config", "ascii-core"],
         _ => return None,
     })
 }
