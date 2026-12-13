@@ -51,8 +51,8 @@ pub use model::{
 pub use privacy::privacy_descriptors;
 pub use registry::{Registry, RegistryError};
 pub use resolve::{
-    ConstraintReason, Constraints, EffectiveConstraint, EffectiveSettings, ResolveError,
-    ResolvedValue, SettingLayers, SettingSource, resolve_settings,
+    ConstraintReason, ConstraintRule, Constraints, EffectiveConstraint, EffectiveSettings,
+    MAX_RULE_ID_BYTES, ResolveError, ResolvedValue, SettingLayers, SettingSource, resolve_settings,
 };
 pub use startup::{RestoreFailureState, RestoreGateError, RestorePolicy, RestorePolicyError};
 pub use store::{PersistStage, StoreError, StoreOperation};
