@@ -1172,6 +1172,22 @@ fn shared_decoder_density_and_text_ansi_export_are_wired_end_to_end() {
     );
     assert!(json.get("terminal_appearance_notice").is_none());
     assert_eq!(fs::read(&json_path).unwrap(), text.as_bytes());
+    let receipt = &json["receipt"];
+    assert_eq!(receipt["outcome"], "committed");
+    assert_eq!(receipt["target"], "txt");
+    assert_eq!(receipt["output_bytes"], text.len());
+    assert_eq!(receipt["validation"]["passed"], true);
+    assert_eq!(receipt["validation"]["reader"], "utf-8 grid reader");
+    assert_eq!(receipt["replaced_existing"], false);
+    assert_eq!(receipt["grid"]["columns"], 12);
+    assert_eq!(receipt["source_digest_sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(receipt["output_digest_sha256"].as_str().unwrap().len(), 64);
+    assert!(
+        receipt["limitations"]
+            .as_array()
+            .is_some_and(|l| !l.is_empty())
+    );
+    assert!(!receipt["backend"].as_str().unwrap().is_empty());
 
     let ansi_json_path = dir.path().join("machine-readable output.ans");
     let ansi_json_output = run([
