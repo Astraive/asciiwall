@@ -88,7 +88,10 @@ pub fn descriptors() -> Vec<SettingDescriptor> {
         (
             "scene.max-particles",
             SettingValue::Integer(2_000),
-            Integer { min: 0, max: 20_000 },
+            Integer {
+                min: 0,
+                max: 20_000,
+            },
             Scene,
         ),
         (
@@ -142,11 +145,7 @@ mod tests {
         value: SettingValue,
     ) -> Result<crate::EffectiveSettings, ResolveError> {
         let mut layers = SettingLayers::default();
-        layers.set(
-            SettingSource::Package,
-            SettingKey::new(key).unwrap(),
-            value,
-        );
+        layers.set(SettingSource::Package, SettingKey::new(key).unwrap(), value);
         crate::resolve_settings(registry, &layers, &Constraints::default())
     }
 
@@ -290,8 +289,8 @@ mod tests {
         let registry = registry();
         for key in ["playback.loop", "scene.background-motion"] {
             for requested in [SettingValue::Boolean(false), SettingValue::Boolean(true)] {
-                let resolved = resolve(&registry, key, requested.clone())
-                    .expect("boolean setting resolves");
+                let resolved =
+                    resolve(&registry, key, requested.clone()).expect("boolean setting resolves");
                 let resolved = resolved.get_str(key).unwrap();
                 assert_eq!(resolved.requested(), &requested);
                 assert_eq!(resolved.source(), Some(SettingSource::Package));

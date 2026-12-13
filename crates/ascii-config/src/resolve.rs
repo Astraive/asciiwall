@@ -443,6 +443,7 @@ fn validate_semantics(
                         SettingValue::Number(left),
                         SettingValue::Number(right),
                     ) => *left > 0.0 || *right > 0.0,
+                    (
                         SemanticValidator::GreaterThanOrZero(_),
                         SettingValue::Number(left),
                         SettingValue::Number(right),
