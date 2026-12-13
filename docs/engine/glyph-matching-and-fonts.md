@@ -123,6 +123,12 @@ Use `cargo test --locked -p ascii-convert --test structural_matcher` for the int
 The `shortlist` and `descriptor_limits` test filters select the orientation and limit regressions.
 The library unit suite also exercises deterministic mid-operation cancellation and scratch recovery.
 
+Main-integration verification: `cargo test --locked -p ascii-convert --test structural_matcher`
+passed 15 tests, with the full `ascii-convert` suites (unit, color fit, density, glyph table,
+repertoire, sampling) also passing, on Windows 11 build 10.0.26300.10248 x86_64,
+`rustc 1.100.0 (0ef1bc386 2026-11-09)`, host `x86_64-pc-windows-msvc`. The fixture hashes above
+are asserted by the tests themselves.
+
 ## Temporal stabilization
 
 A prior glyph can be retained when the new candidate's improvement is smaller than a hysteresis threshold. Make the threshold sensitive to time and local motion so noise is reduced without freezing legitimate changes. Clear history on scene cuts, seek, source change, font/grid change, and decode discontinuity. A global high penalty may look stable while destroying moving detail; measure both stability and reconstruction quality.
