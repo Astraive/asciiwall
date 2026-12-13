@@ -89,6 +89,38 @@ The generated fixture inputs and generator settings are pinned by SHA-256 assert
   `6ea50bf55a8fde0d63dd0283b5270dc191a0be7efc20afc9ed7c27ba243bea7b`.
   Both are original synthetic chunks generated with Python zlib level 9.
 
+### Reported capabilities (VID-006)
+
+`ascii_media::video_capabilities()` returns the decode combinations, encoders, hardware backend
+status, audio modes and build identity of the exact `ascii-media` build; `doctor_lines()` renders
+them for doctor/CLI/UI use and `check_video_stream()` returns a typed, actionable
+`VideoCapabilityError` for a described stream. A container never implies a codec: the only listed
+combinations are IVF with VP8 (profiles 0-3) or VP9 (profile 0), 8-bit planar 4:2:0, SDR, and only
+when the `video-ffmpeg` worker is built on x86-64 Windows MSVC. A build without it reports no
+decoder (`DecoderNotBuilt`). MP4/MOV/MKV/WebM/AVI, H.264/HEVC/AV1, other pixel formats/profiles
+and HDR are refused explicitly (HDR is never tone-mapped). There is no video encoder.
+
+The build identity carries the crate version, the pinned `ffmpeg-sys-next =9.1.1` binding, FFmpeg
+release 9.1 and the documented configure recipe. These are the supported-package recipe, not
+values queried from a loaded library, and they are not a licensing conclusion (REL-002 owns that).
+
+Decoding is CPU-only. D3D11VA, DXVA2 and CUDA/NVDEC are listed as not implemented with no readback
+evidence; none may be reported enabled until backend-specific decode-plus-readback timings and
+output comparison against the CPU reference exist. No performance gain is claimed. FFmpeg/wgpu
+zero-copy interop is a future optimization, not version-one behavior.
+
+Audio playback, audio analysis and microphone/system capture are three separate, unimplemented
+modes, none enabled by default, each needing its own explicit permission. Export omits audio with
+a notice.
+
+Evidence: `cargo test -p ascii-media --test codec_capabilities -- --nocapture` (Windows 11 x64,
+default features) checks that the report matches `check_video_stream` for every container/codec
+pair, the error variants, and the unavailable-hardware/audio claims. The `actual_open` module
+(feature `video-ffmpeg`) compares header-level `VideoDecoder::open` refusals of AV1/H.264/HEVC
+IVF and MP4/MKV/AVI inputs with the report; it requires the staged FFmpeg package and was not run
+on the machine that wrote this section. Not yet done: a CLI/doctor command that prints the report
+(no CLI doctor surface exists), hardware backend measurements, and macOS/Linux (out of scope).
+
 ## Hardware decoding
 
 Begin with a well-tested CPU decode path and downsample to the needed analysis resolution. Evaluate hardware decode separately on each backend. Hardware-to-CPU readback can erase a speed gain when conversion remains CPU-based. Zero-copy interop across FFmpeg and wgpu is a future platform-specific optimization, not a version-one guarantee.
