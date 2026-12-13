@@ -107,6 +107,16 @@ pub use effects::{
     ParticleOverlayConfig, ParticleOverlayDescriptor, ParticleOverlayLookup,
     ParticleOverlayPresetDescriptor, apply_particle_overlay, live_particles,
 };
+pub use effects::{
+    LifecycleKind, WINDOW_REACTIONS_DESCRIPTOR, WINDOW_REACTIONS_FORCE_CLAMP,
+    WINDOW_REACTIONS_MAX_BYTES_PER_CELL, WINDOW_REACTIONS_MAX_COORDINATE,
+    WINDOW_REACTIONS_MAX_DECAY_MS, WINDOW_REACTIONS_MAX_EVENTS_PER_STEP,
+    WINDOW_REACTIONS_MAX_MARGIN_CELLS, WINDOW_REACTIONS_MAX_RIPPLES,
+    WINDOW_REACTIONS_MAX_STRENGTH_MILLI, WINDOW_REACTIONS_MAX_WINDOWS, WINDOW_REACTIONS_PRESETS,
+    WindowFeed, WindowLifecycleEvent, WindowMode, WindowObstacle, WindowReactions,
+    WindowReactionsConfig, WindowReactionsDescriptor, WindowReactionsPresetDescriptor,
+    WindowReactionsStats, WindowRect, WindowStepInput,
+};
 pub use event_horizon::{
     EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,
     EVENT_HORIZON_PRESETS, EventHorizonConfig, EventHorizonGenerator, EventHorizonPresetDescriptor,
