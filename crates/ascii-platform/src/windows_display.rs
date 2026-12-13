@@ -713,6 +713,30 @@ mod native {
         Ok(())
     }
 
+    fn query_bounded_counts(
+        estimated_paths: u32,
+        estimated_modes: u32,
+        query: impl FnOnce(&mut u32, &mut u32) -> i32,
+    ) -> Result<(u32, u32), WindowsDisplayError> {
+        let mut path_count = estimated_paths.min(MAX_WINDOWS_OUTPUTS as u32);
+        let mut mode_count = estimated_modes.min(MAX_MODES as u32);
+        let allocated_paths = path_count;
+        let allocated_modes = mode_count;
+        let status = query(&mut path_count, &mut mode_count);
+        if status == ERROR_INSUFFICIENT_BUFFER {
+            return Err(if estimated_paths > allocated_paths || estimated_modes > allocated_modes {
+                WindowsDisplayError::ResourceLimit
+            } else {
+                WindowsDisplayError::TopologyChanged
+            });
+        }
+        if status != 0 {
+            return Err(WindowsDisplayError::Inaccessible);
+        }
+        validate_query_counts(allocated_paths, allocated_modes, path_count, mode_count)?;
+        Ok((path_count, mode_count))
+    }
+
     fn capture(windows: &[WindowsSurfaceWindow]) -> Result<Capture, WindowsDisplayError> {
         let thread_context = unsafe { GetThreadDpiAwarenessContext() };
         if thread_context.is_null()
@@ -736,9 +760,6 @@ mod native {
         }
         if path_count == 0 {
             return Err(WindowsDisplayError::Unknown);
-        }
-        if path_count as usize > MAX_WINDOWS_OUTPUTS || mode_count as usize > MAX_MODES {
-            return Err(WindowsDisplayError::ResourceLimit);
         }
         let zero_luid = Luid { low: 0, high: 0 };
         let zero_rational = Rational {
@@ -774,27 +795,22 @@ mod native {
         };
         let mut paths = [empty_path; MAX_WINDOWS_OUTPUTS];
         let mut modes = [empty_mode; MAX_MODES];
-        let allocated_paths = path_count;
-        let allocated_modes = mode_count;
         // QDC_ONLY_ACTIVE_PATHS requires a null currentTopologyId.
-        // SAFETY: buffers are fixed-size and initialized; topology ID is deliberately null per API contract.
-        let status = unsafe {
-            QueryDisplayConfig(
-                QDC_ONLY_ACTIVE_PATHS,
-                &mut path_count,
-                paths.as_mut_ptr(),
-                &mut mode_count,
-                modes.as_mut_ptr(),
-                core::ptr::null_mut(),
-            )
-        };
-        if status == ERROR_INSUFFICIENT_BUFFER {
-            return Err(WindowsDisplayError::TopologyChanged);
-        }
-        if status != 0 {
-            return Err(WindowsDisplayError::Inaccessible);
-        }
-        validate_query_counts(allocated_paths, allocated_modes, path_count, mode_count)?;
+        let (path_count, _mode_count) =
+            query_bounded_counts(path_count, mode_count, |path_count, mode_count| {
+                // SAFETY: the counts are clamped to the initialized arrays' capacities, and the
+                // topology ID is deliberately null per the API contract.
+                unsafe {
+                    QueryDisplayConfig(
+                        QDC_ONLY_ACTIVE_PATHS,
+                        path_count,
+                        paths.as_mut_ptr(),
+                        mode_count,
+                        modes.as_mut_ptr(),
+                        core::ptr::null_mut(),
+                    )
+                }
+            })?;
         if (path_count as usize) < monitors.len {
             return Err(WindowsDisplayError::CountMismatch);
         }
@@ -937,6 +953,39 @@ mod native {
             );
             assert_eq!(
                 validate_query_counts(2, 4, 2, 5),
+                Err(WindowsDisplayError::TopologyChanged)
+            );
+        }
+
+        #[test]
+        fn bounded_query_accepts_overestimated_capacities_and_rejects_true_overflow() {
+            let estimate_paths = MAX_WINDOWS_OUTPUTS as u32 + 1;
+            let estimate_modes = MAX_MODES as u32 + 1;
+            let result = query_bounded_counts(estimate_paths, estimate_modes, |paths, modes| {
+                assert_eq!(
+                    (*paths, *modes),
+                    (MAX_WINDOWS_OUTPUTS as u32, MAX_MODES as u32)
+                );
+                *paths = MAX_WINDOWS_OUTPUTS as u32;
+                *modes = MAX_MODES as u32;
+                0
+            });
+            assert_eq!(
+                result,
+                Ok((MAX_WINDOWS_OUTPUTS as u32, MAX_MODES as u32))
+            );
+            assert_eq!(
+                query_bounded_counts(estimate_paths, estimate_modes, |paths, modes| {
+                    assert_eq!(
+                        (*paths, *modes),
+                        (MAX_WINDOWS_OUTPUTS as u32, MAX_MODES as u32)
+                    );
+                    ERROR_INSUFFICIENT_BUFFER
+                }),
+                Err(WindowsDisplayError::ResourceLimit)
+            );
+            assert_eq!(
+                query_bounded_counts(1, 2, |_, _| ERROR_INSUFFICIENT_BUFFER),
                 Err(WindowsDisplayError::TopologyChanged)
             );
         }
