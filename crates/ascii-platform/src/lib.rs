@@ -5,6 +5,7 @@ mod events;
 mod host;
 #[cfg(windows)]
 mod observer;
+mod pointer;
 #[cfg(windows)]
 mod probe;
 #[cfg(windows)]
@@ -44,6 +45,10 @@ pub use observer::{
     MAX_DESKTOP_CLICK_OBSERVATIONS, MAX_FULLSCREEN_OBSERVATIONS, MAX_WINDOWS_OBSERVED,
     ObservedWindowBounds, WindowBoundsSource, WindowsObserver, WindowsObserverConsent,
     WindowsObserverError, WindowsObserverSnapshot,
+};
+pub use pointer::{
+    MAX_POINTER_TRANSITIONS, PointerButton, PointerEvent, PointerEventKind, PointerInputSource,
+    PointerInteraction, PointerLocation, PointerStep,
 };
 #[cfg(windows)]
 pub use probe::{
