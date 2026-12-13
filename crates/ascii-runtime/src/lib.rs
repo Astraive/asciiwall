@@ -76,9 +76,13 @@ pub use pause::{
     TransitionPolicy, pause_action,
 };
 pub use power::{
-    ArbiterError, EffectiveMode, ObserverDirective, PauseArbiter, PauseDecision, PauseReason,
-    PolicyResponse, PowerResponses, PriorityTier, ReasonDetail, ReasonOrigin, ReasonScope,
-    ReasonSet, SignalOutcome,
+    ArbiterError, BatteryPolicyConfig, BatteryReading, BatterySignal, DecoderDirective,
+    EffectiveBudget, EffectiveMode, FrameRetention, LoopDirective, ObserverDirective, OnBattery,
+    PauseArbiter, PauseDecision, PauseReason, PolicyResponse, PowerPolicy, PowerPolicyError,
+    PowerPolicyStatus, PowerResponses, PowerSync, PriorityTier, ReasonDetail, ReasonOrigin,
+    ReasonScope, ReasonSet, RenderBudget, SampleOutcome, SignalOutcome, SourceMotion, ThermalLevel,
+    ThermalPolicyConfig, ThermalReading, ThermalSignal, UnknownCause, WorkInput, WorkPlan,
+    aggregate_decoder, effective_budget, work_plan,
 };
 pub use session::{SessionEffect, SessionLifecycle, SessionSignal};
 
