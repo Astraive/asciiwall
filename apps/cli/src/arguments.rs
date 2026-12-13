@@ -47,6 +47,123 @@ pub enum Command {
     Convert(ConvertArgs),
     /// Ask a running controller to perform one named refresh scope.
     Refresh(RefreshArgs),
+    /// Open a normal interactive preview window; never starts or claims a desktop host.
+    Preview(PreviewArgs),
+    /// Precompute an ASCII clip or rendered video through engine export APIs.
+    Bake(BakeArgs),
+    /// Run an explicitly requested local benchmark and write machine-readable evidence.
+    Benchmark(BenchmarkArgs),
+}
+
+impl Command {
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Convert(_) => "convert",
+            Self::Refresh(_) => "refresh",
+            Self::Preview(_) => "preview",
+            Self::Bake(_) => "bake",
+            Self::Benchmark(_) => "benchmark",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct PreviewArgs {
+    /// Local source path.
+    pub source: PathBuf,
+    /// Named preset; the preset registry is unavailable in this build.
+    #[arg(long, value_name = "NAME")]
+    pub preset: Option<String>,
+    /// Requested preview grid width.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub columns: Option<u32>,
+    /// Start with reduced, conservative rendering and no effects.
+    #[arg(long)]
+    pub safe_mode: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum BakeFormat {
+    #[value(name = "ascii-clip")]
+    AsciiClip,
+    Video,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum EventReplay {
+    /// No recorded interaction is replayed; the bake is a pure function of the recipe.
+    None,
+    /// Replay recorded normalized events; live interaction is never retained.
+    Recorded,
+}
+
+#[derive(Debug, Args)]
+pub struct BakeArgs {
+    /// Local source path.
+    pub source: PathBuf,
+    /// Destination path.
+    #[arg(long, value_name = "FILE")]
+    pub output: PathBuf,
+    /// Output representation; inferred from the extension when omitted.
+    #[arg(long, value_enum)]
+    pub format: Option<BakeFormat>,
+    /// Rational frame rate such as 30 or 30000/1001.
+    #[arg(long, default_value = "30", value_name = "N[/D]")]
+    pub fps: String,
+    /// Start offset such as 0s, 1500ms or 2.5s.
+    #[arg(long, default_value = "0s", value_name = "TIME")]
+    pub start: String,
+    /// Duration such as 12s or 1500ms.
+    #[arg(long, value_name = "TIME")]
+    pub duration: String,
+    /// Output width in pixels (video) or columns (ascii-clip).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub width: Option<u32>,
+    /// Output height in pixels (video) or rows (ascii-clip).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub height: Option<u32>,
+    /// Deterministic seed; recorded in the recipe. Defaults to 0.
+    #[arg(long)]
+    pub seed: Option<u64>,
+    /// Video encoder; must be present in this build's encoder inventory.
+    #[arg(long)]
+    pub encoder: Option<String>,
+    /// Explicit local font path recorded with the recipe.
+    #[arg(long, value_name = "PATH")]
+    pub font: Option<PathBuf>,
+    /// Event replay choice recorded with the recipe.
+    #[arg(long, value_enum, default_value = "none")]
+    pub event_replay: EventReplay,
+    /// Replace an existing output only after a complete successful export.
+    #[arg(long)]
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct BenchmarkArgs {
+    /// Local source image path.
+    pub source: PathBuf,
+    /// Named preset; the preset registry is unavailable in this build.
+    #[arg(long, value_name = "NAME")]
+    pub preset: Option<String>,
+    /// Untimed warmup iterations; required, there is no implicit default.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(0..=1000))]
+    pub warmup: u32,
+    /// Measured iterations; required, there is no implicit default.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10000))]
+    pub frames: u32,
+    /// Grid width benchmarked.
+    #[arg(long, default_value_t = 240, value_parser = clap::value_parser!(u32).range(1..))]
+    pub columns: u32,
+    /// Explicit local font path; no built-in font is currently supplied.
+    #[arg(long, value_name = "PATH")]
+    pub font: Option<PathBuf>,
+    /// Evidence file; without it `--json` prints the evidence to stdout.
+    #[arg(long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
+    /// Replace an existing evidence file only after the run completes.
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 #[derive(Debug, Args)]

@@ -1,12 +1,15 @@
 //! Standalone CLI request validation and shared-engine integration points.
 
 mod arguments;
+mod bake;
+mod benchmark;
 pub mod convert;
 mod diagnostic;
 pub mod font;
 pub mod output;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod posix_output;
+mod preview;
 #[cfg(windows)]
 mod windows_path;
 
@@ -108,12 +111,11 @@ fn run_with_cancellation_to(
     };
 
     let json = cli.json;
-    let command = match cli.command {
-        Command::Convert(_) => "convert",
-        Command::Refresh(_) => "refresh",
-    };
+    let command_name = cli.command.name();
     let result = execute(cli, cancellation, stdout);
-    finish_execution(result, |error| report_error(error, json, command, stdout))
+    finish_execution(result, |error| {
+        report_error(error, json, command_name, stdout)
+    })
 }
 
 fn parse_error_command(args: &[OsString]) -> &'static str {
@@ -143,8 +145,10 @@ fn parse_error_command(args: &[OsString]) -> &'static str {
         {
             continue;
         }
-        if argument == OsStr::new("convert") {
-            return "convert";
+        for name in ["convert", "preview", "bake", "benchmark"] {
+            if argument == OsStr::new(name) {
+                return name;
+            }
         }
         if argument == OsStr::new("refresh") {
             return "refresh";
@@ -186,6 +190,27 @@ fn refresh_unavailable() -> CliError {
     CliError::capability(
         "refresh requires a running AsciiWall controller; this build has no controller control channel, so no scope was performed",
     )
+}
+
+/// New engine commands have no path-pinned offline handles or settings registry yet, so they
+/// fail closed rather than silently ignoring either global.
+fn reject_unsupported_globals(
+    offline: bool,
+    config: Option<&Path>,
+    command: &'static str,
+) -> Result<(), CliError> {
+    if offline {
+        return Err(CliError::capability_detail(
+            format!("--offline path verification is not implemented for {command}"),
+            None,
+        ));
+    }
+    if config.is_some() {
+        return Err(CliError::capability(
+            "configuration loading requires the shared settings registry",
+        ));
+    }
+    Ok(())
 }
 
 enum ExecutionError {
@@ -306,6 +331,27 @@ fn execute(
     let request = match command {
         Command::Convert(request) => request,
         Command::Refresh(_) => return Err(refresh_unavailable().into()),
+        Command::Preview(request) => {
+            return preview::run(&request, json, offline, config.as_deref(), cancellation)
+                .map_err(Into::into);
+        }
+        Command::Bake(request) => {
+            return bake::run(&request, json, offline, config.as_deref(), cancellation)
+                .map_err(Into::into);
+        }
+        Command::Benchmark(request) => {
+            return benchmark::run(
+                &request,
+                benchmark::Context {
+                    json,
+                    quiet,
+                    offline,
+                    config: config.as_deref(),
+                },
+                cancellation,
+                stdout,
+            );
+        }
     };
     #[cfg(windows)]
     let mut offline_io = prepare_offline_io(offline, config.as_deref(), &request)?;
