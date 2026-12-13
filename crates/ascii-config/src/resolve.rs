@@ -359,7 +359,8 @@ fn validate_semantics(
                 }
             }
             SemanticValidator::CustomGlyphRepertoire => {
-                if !matches!(value, SettingValue::Text(text) if crate::grid_font::valid_custom_glyphs(text)) {
+                if !matches!(value, SettingValue::Text(text) if crate::grid_font::valid_custom_glyphs(text))
+                {
                     return Err(ResolveError::SemanticViolation {
                         key: descriptor.key.clone(),
                         related: None,
@@ -367,7 +368,8 @@ fn validate_semantics(
                 }
             }
             SemanticValidator::FontIdentifier => {
-                if !matches!(value, SettingValue::Text(text) if crate::grid_font::valid_font_identifier(text)) {
+                if !matches!(value, SettingValue::Text(text) if crate::grid_font::valid_font_identifier(text))
+                {
                     return Err(ResolveError::SemanticViolation {
                         key: descriptor.key.clone(),
                         related: None,

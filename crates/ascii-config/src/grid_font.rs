@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use unicode_general_category::{GeneralCategory, get_general_category};
 
 use crate::{
-    InvalidationClass, SemanticValidator, SettingDescriptor, SettingKey, SettingPhase, SettingScope,
-    SettingType, SettingValue,
+    InvalidationClass, SemanticValidator, SettingDescriptor, SettingKey, SettingPhase,
+    SettingScope, SettingType, SettingValue,
 };
 
 /// Errors constructing the statically declared CFG-004 descriptors.
@@ -28,20 +28,92 @@ pub fn grid_font_descriptors() -> Result<Vec<SettingDescriptor>, GridFontDescrip
 
     let mut descriptors = Vec::with_capacity(15);
     let definitions = [
-        ("grid.columns", Int(240), Integer { min: 32, max: 1024 }, Conversion),
-        ("grid.rows", Int(0), Integer { min: 0, max: 1024 }, Conversion),
-        ("grid.cell-aspect", Num(0.0), Number { min: 0.0, max: 4.0 }, Conversion),
-        ("grid.fit", Text("contain".into()), Enum { values: strings(&["contain", "cover", "stretch"]) }, Conversion),
-        ("grid.anchor-x", Num(0.5), Number { min: 0.0, max: 1.0 }, Conversion),
-        ("grid.anchor-y", Num(0.5), Number { min: 0.0, max: 1.0 }, Conversion),
-        ("grid.padding-cells", Int(0), Integer { min: 0, max: 64 }, Conversion),
-        ("font.face", Text("builtin-mono".into()), String { max_chars: 80 }, Atlas),
-        ("font.pixel-size", Int(16), Integer { min: 6, max: 128 }, Atlas),
-        ("font.line-spacing", Num(1.0), Number { min: 0.5, max: 3.0 }, Atlas),
-        ("font.letter-spacing", Num(0.0), Number { min: -2.0, max: 8.0 }, Atlas),
+        (
+            "grid.columns",
+            Int(240),
+            Integer { min: 32, max: 1024 },
+            Conversion,
+        ),
+        (
+            "grid.rows",
+            Int(0),
+            Integer { min: 0, max: 1024 },
+            Conversion,
+        ),
+        (
+            "grid.cell-aspect",
+            Num(0.0),
+            Number { min: 0.0, max: 4.0 },
+            Conversion,
+        ),
+        (
+            "grid.fit",
+            Text("contain".into()),
+            Enum {
+                values: strings(&["contain", "cover", "stretch"]),
+            },
+            Conversion,
+        ),
+        (
+            "grid.anchor-x",
+            Num(0.5),
+            Number { min: 0.0, max: 1.0 },
+            Conversion,
+        ),
+        (
+            "grid.anchor-y",
+            Num(0.5),
+            Number { min: 0.0, max: 1.0 },
+            Conversion,
+        ),
+        (
+            "grid.padding-cells",
+            Int(0),
+            Integer { min: 0, max: 64 },
+            Conversion,
+        ),
+        (
+            "font.face",
+            Text("builtin-mono".into()),
+            String { max_chars: 80 },
+            Atlas,
+        ),
+        (
+            "font.pixel-size",
+            Int(16),
+            Integer { min: 6, max: 128 },
+            Atlas,
+        ),
+        (
+            "font.line-spacing",
+            Num(1.0),
+            Number { min: 0.5, max: 3.0 },
+            Atlas,
+        ),
+        (
+            "font.letter-spacing",
+            Num(0.0),
+            Number {
+                min: -2.0,
+                max: 8.0,
+            },
+            Atlas,
+        ),
         ("font.antialias", Bool(true), Boolean, Atlas),
-        ("charset.mode", Text("ascii".into()), Enum { values: strings(&["ascii", "blocks", "braille", "custom"]) }, Atlas),
-        ("charset.custom", Text(" .:-=+*#%@".into()), String { max_chars: 4096 }, Atlas),
+        (
+            "charset.mode",
+            Text("ascii".into()),
+            Enum {
+                values: strings(&["ascii", "blocks", "braille", "custom"]),
+            },
+            Atlas,
+        ),
+        (
+            "charset.custom",
+            Text(" .:-=+*#%@".into()),
+            String { max_chars: 4096 },
+            Atlas,
+        ),
         ("charset.invert", Bool(false), Boolean, Conversion),
     ];
 
@@ -69,7 +141,10 @@ pub fn grid_font_descriptors() -> Result<Vec<SettingDescriptor>, GridFontDescrip
 }
 
 fn strings(values: &[&str]) -> Vec<std::sync::Arc<str>> {
-    values.iter().map(|value| std::sync::Arc::from(*value)).collect()
+    values
+        .iter()
+        .map(|value| std::sync::Arc::from(*value))
+        .collect()
 }
 
 pub(crate) fn valid_font_identifier(face: &str) -> bool {
@@ -101,7 +176,6 @@ pub(crate) fn valid_custom_glyphs(input: &str) -> bool {
 fn supported_glyph(glyph: char) -> bool {
     matches!(glyph as u32, 0x20..=0x7e | 0x2580..=0x259f | 0x2800..=0x28ff)
 }
-
 
 /// Removes duplicate supported scalars while preserving their first occurrence.
 ///
@@ -184,8 +258,14 @@ pub fn resolve_grid(metrics: GridMetrics) -> Result<ResolvedGrid, GridResolution
     {
         return Err(GridResolutionError::InvalidSettings);
     }
-    if ![metrics.source_width, metrics.source_height, metrics.font_advance, metrics.line_height]
-        .iter().all(|value| value.is_finite() && *value > 0.0)
+    if ![
+        metrics.source_width,
+        metrics.source_height,
+        metrics.font_advance,
+        metrics.line_height,
+    ]
+    .iter()
+    .all(|value| value.is_finite() && *value > 0.0)
     {
         return Err(GridResolutionError::InvalidMetrics);
     }
@@ -202,7 +282,9 @@ pub fn resolve_grid(metrics: GridMetrics) -> Result<ResolvedGrid, GridResolution
         return Err(GridResolutionError::InvalidMetrics);
     }
     let rows = if metrics.rows == 0 {
-        let derived = (f64::from(metrics.columns) * (metrics.source_height / metrics.source_width) * aspect).ceil();
+        let derived =
+            (f64::from(metrics.columns) * (metrics.source_height / metrics.source_width) * aspect)
+                .ceil();
         if !derived.is_finite() || derived > 1024.0 {
             return Err(GridResolutionError::RowsExceedLimit);
         }
@@ -214,7 +296,11 @@ pub fn resolve_grid(metrics: GridMetrics) -> Result<ResolvedGrid, GridResolution
     if metrics.cell_caps.iter().any(|cap| cells > *cap) {
         return Err(GridResolutionError::CellBudgetExceeded);
     }
-    Ok(ResolvedGrid { columns: metrics.columns, rows, cell_aspect: aspect })
+    Ok(ResolvedGrid {
+        columns: metrics.columns,
+        rows,
+        cell_aspect: aspect,
+    })
 }
 
 /// Validates a font selection against caller-owned package and built-in font inventory.
@@ -236,7 +322,10 @@ pub fn validate_font_face<'a>(
     if !valid_font_identifier(face) {
         return Err(FontFaceError::InvalidIdentifier);
     }
-    if approved_builtins.into_iter().any(|approved| approved == face) {
+    if approved_builtins
+        .into_iter()
+        .any(|approved| approved == face)
+    {
         Ok(())
     } else {
         Err(FontFaceError::UnapprovedFont)
@@ -251,7 +340,6 @@ pub enum FontFaceError {
     UnapprovedFont,
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,21 +350,88 @@ mod tests {
         let descriptors = grid_font_descriptors().unwrap();
         assert_eq!(descriptors.len(), 15);
         let expected = [
-            ("grid.columns", SettingValue::Integer(240), SettingType::Integer { min: 32, max: 1024 }),
-            ("grid.rows", SettingValue::Integer(0), SettingType::Integer { min: 0, max: 1024 }),
-            ("grid.cell-aspect", SettingValue::Number(0.0), SettingType::Number { min: 0.0, max: 4.0 }),
-            ("grid.fit", SettingValue::Text("contain".into()), SettingType::Enum { values: strings(&["contain", "cover", "stretch"]) }),
-            ("grid.anchor-x", SettingValue::Number(0.5), SettingType::Number { min: 0.0, max: 1.0 }),
-            ("grid.anchor-y", SettingValue::Number(0.5), SettingType::Number { min: 0.0, max: 1.0 }),
-            ("grid.padding-cells", SettingValue::Integer(0), SettingType::Integer { min: 0, max: 64 }),
-            ("font.face", SettingValue::Text("builtin-mono".into()), SettingType::String { max_chars: 80 }),
-            ("font.pixel-size", SettingValue::Integer(16), SettingType::Integer { min: 6, max: 128 }),
-            ("font.line-spacing", SettingValue::Number(1.0), SettingType::Number { min: 0.5, max: 3.0 }),
-            ("font.letter-spacing", SettingValue::Number(0.0), SettingType::Number { min: -2.0, max: 8.0 }),
-            ("font.antialias", SettingValue::Boolean(true), SettingType::Boolean),
-            ("charset.mode", SettingValue::Text("ascii".into()), SettingType::Enum { values: strings(&["ascii", "blocks", "braille", "custom"]) }),
-            ("charset.custom", SettingValue::Text(" .:-=+*#%@".into()), SettingType::String { max_chars: 4096 }),
-            ("charset.invert", SettingValue::Boolean(false), SettingType::Boolean),
+            (
+                "grid.columns",
+                SettingValue::Integer(240),
+                SettingType::Integer { min: 32, max: 1024 },
+            ),
+            (
+                "grid.rows",
+                SettingValue::Integer(0),
+                SettingType::Integer { min: 0, max: 1024 },
+            ),
+            (
+                "grid.cell-aspect",
+                SettingValue::Number(0.0),
+                SettingType::Number { min: 0.0, max: 4.0 },
+            ),
+            (
+                "grid.fit",
+                SettingValue::Text("contain".into()),
+                SettingType::Enum {
+                    values: strings(&["contain", "cover", "stretch"]),
+                },
+            ),
+            (
+                "grid.anchor-x",
+                SettingValue::Number(0.5),
+                SettingType::Number { min: 0.0, max: 1.0 },
+            ),
+            (
+                "grid.anchor-y",
+                SettingValue::Number(0.5),
+                SettingType::Number { min: 0.0, max: 1.0 },
+            ),
+            (
+                "grid.padding-cells",
+                SettingValue::Integer(0),
+                SettingType::Integer { min: 0, max: 64 },
+            ),
+            (
+                "font.face",
+                SettingValue::Text("builtin-mono".into()),
+                SettingType::String { max_chars: 80 },
+            ),
+            (
+                "font.pixel-size",
+                SettingValue::Integer(16),
+                SettingType::Integer { min: 6, max: 128 },
+            ),
+            (
+                "font.line-spacing",
+                SettingValue::Number(1.0),
+                SettingType::Number { min: 0.5, max: 3.0 },
+            ),
+            (
+                "font.letter-spacing",
+                SettingValue::Number(0.0),
+                SettingType::Number {
+                    min: -2.0,
+                    max: 8.0,
+                },
+            ),
+            (
+                "font.antialias",
+                SettingValue::Boolean(true),
+                SettingType::Boolean,
+            ),
+            (
+                "charset.mode",
+                SettingValue::Text("ascii".into()),
+                SettingType::Enum {
+                    values: strings(&["ascii", "blocks", "braille", "custom"]),
+                },
+            ),
+            (
+                "charset.custom",
+                SettingValue::Text(" .:-=+*#%@".into()),
+                SettingType::String { max_chars: 4096 },
+            ),
+            (
+                "charset.invert",
+                SettingValue::Boolean(false),
+                SettingType::Boolean,
+            ),
         ];
         for descriptor in &descriptors {
             assert_eq!(descriptor.scope(), SettingScope::P);
@@ -320,7 +475,10 @@ mod tests {
         assert_eq!(columns.requested(), &SettingValue::Integer(700));
         assert_eq!(columns.effective(), &SettingValue::Integer(512));
         assert_eq!(columns.source(), Some(SettingSource::Package));
-        assert_eq!(columns.constraint_reason(), Some(ConstraintReason::ResourceLimit));
+        assert_eq!(
+            columns.constraint_reason(),
+            Some(ConstraintReason::ResourceLimit)
+        );
         assert_eq!(
             resolved.get_str("grid.rows").unwrap().effective(),
             &SettingValue::Integer(0)
@@ -338,7 +496,11 @@ mod tests {
         let key = SettingKey::new("charset.custom").unwrap();
         for invalid in ["", "\n", "A\u{0301}"] {
             let mut layers = SettingLayers::default();
-            layers.set(SettingSource::Package, key.clone(), SettingValue::Text(invalid.into()));
+            layers.set(
+                SettingSource::Package,
+                key.clone(),
+                SettingValue::Text(invalid.into()),
+            );
             assert!(matches!(
                 resolve_settings(&registry, &layers, &Constraints::default()),
                 Err(ResolveError::SemanticViolation { key: rejected, .. }) if rejected == key
@@ -346,16 +508,26 @@ mod tests {
         }
 
         let mut layers = SettingLayers::default();
-        layers.set(SettingSource::Package, key.clone(), SettingValue::Text("##..".into()));
+        layers.set(
+            SettingSource::Package,
+            key.clone(),
+            SettingValue::Text("##..".into()),
+        );
         let resolved = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
-        assert_eq!(resolved.get(&key).unwrap().requested(), &SettingValue::Text("##..".into()));
+        assert_eq!(
+            resolved.get(&key).unwrap().requested(),
+            &SettingValue::Text("##..".into())
+        );
         assert_eq!(normalize_custom_glyphs("##..").unwrap(), "#.");
 
         let mut constraints = Constraints::default();
-        constraints.set(key.clone(), EffectiveConstraint::Unavailable {
-            fallback: SettingValue::Text("\n".into()),
-            reason: ConstraintReason::SafetyPolicy,
-        });
+        constraints.set(
+            key.clone(),
+            EffectiveConstraint::Unavailable {
+                fallback: SettingValue::Text("\n".into()),
+                reason: ConstraintReason::SafetyPolicy,
+            },
+        );
         assert!(matches!(
             resolve_settings(&registry, &layers, &constraints),
             Err(ResolveError::SemanticViolation { key: rejected, .. }) if rejected == key
@@ -371,9 +543,20 @@ mod tests {
 
         let registry = Registry::new(grid_font_descriptors().unwrap()).unwrap();
         let key = SettingKey::new("font.face").unwrap();
-        for invalid in ["", "C:\\fonts\\face.ttf", "../face", "face\nname", "builtin-\u{202e}evil", "a\u{200b}b"] {
+        for invalid in [
+            "",
+            "C:\\fonts\\face.ttf",
+            "../face",
+            "face\nname",
+            "builtin-\u{202e}evil",
+            "a\u{200b}b",
+        ] {
             let mut layers = SettingLayers::default();
-            layers.set(SettingSource::Package, key.clone(), SettingValue::Text(invalid.into()));
+            layers.set(
+                SettingSource::Package,
+                key.clone(),
+                SettingValue::Text(invalid.into()),
+            );
             assert!(matches!(
                 resolve_settings(&registry, &layers, &Constraints::default()),
                 Err(ResolveError::SemanticViolation { key: rejected, .. }) if rejected == key
@@ -381,15 +564,25 @@ mod tests {
         }
 
         let mut layers = SettingLayers::default();
-        layers.set(SettingSource::Package, key.clone(), SettingValue::Text("package-font".into()));
+        layers.set(
+            SettingSource::Package,
+            key.clone(),
+            SettingValue::Text("package-font".into()),
+        );
         assert!(resolve_settings(&registry, &layers, &Constraints::default()).is_ok());
-        assert_eq!(validate_font_face("package-font", [], false), Err(FontFaceError::PackageAssetMissing));
+        assert_eq!(
+            validate_font_face("package-font", [], false),
+            Err(FontFaceError::PackageAssetMissing)
+        );
 
         let mut constraints = Constraints::default();
-        constraints.set(key.clone(), EffectiveConstraint::Unavailable {
-            fallback: SettingValue::Text("C:\\unsafe.ttf".into()),
-            reason: ConstraintReason::SafetyPolicy,
-        });
+        constraints.set(
+            key.clone(),
+            EffectiveConstraint::Unavailable {
+                fallback: SettingValue::Text("C:\\unsafe.ttf".into()),
+                reason: ConstraintReason::SafetyPolicy,
+            },
+        );
         assert!(matches!(
             resolve_settings(&registry, &layers, &constraints),
             Err(ResolveError::SemanticViolation { key: rejected, .. }) if rejected == key
@@ -400,45 +593,132 @@ mod tests {
     fn custom_glyphs_are_deduplicated_and_unsupported_scalars_rejected() {
         assert_eq!(normalize_custom_glyphs("##.. ").unwrap(), "#. ");
         assert_eq!(normalize_custom_glyphs(" .:-=+*#%@").unwrap(), " .:-=+*#%@");
-        assert_eq!(normalize_custom_glyphs("\n").unwrap_err(), GlyphRepertoireError::UnsupportedCharacter);
-        assert_eq!(normalize_custom_glyphs("").unwrap_err(), GlyphRepertoireError::Empty);
+        assert_eq!(
+            normalize_custom_glyphs("\n").unwrap_err(),
+            GlyphRepertoireError::UnsupportedCharacter
+        );
+        assert_eq!(
+            normalize_custom_glyphs("").unwrap_err(),
+            GlyphRepertoireError::Empty
+        );
     }
 
     #[test]
     fn grid_resolution_uses_metrics_and_enforces_each_cell_cap() {
         let metrics = GridMetrics {
-            columns: 240, rows: 0, cell_aspect: 0.0,
-            source_width: 1920.0, source_height: 1080.0,
-            font_advance: 8.0, line_height: 16.0, letter_spacing: 0.0,
+            columns: 240,
+            rows: 0,
+            cell_aspect: 0.0,
+            source_width: 1920.0,
+            source_height: 1080.0,
+            font_advance: 8.0,
+            line_height: 16.0,
+            letter_spacing: 0.0,
             cell_caps: [1_048_576; 4],
         };
         let resolved = resolve_grid(metrics).unwrap();
         assert_eq!(resolved.rows, 68);
         assert_eq!(resolved.cell_aspect, 0.5);
-        assert_eq!(resolve_grid(GridMetrics { rows: 100, ..metrics }).unwrap().rows, 100);
-        assert_eq!(resolve_grid(GridMetrics { cell_aspect: 1.0, ..metrics }).unwrap().rows, 135);
+        assert_eq!(
+            resolve_grid(GridMetrics {
+                rows: 100,
+                ..metrics
+            })
+            .unwrap()
+            .rows,
+            100
+        );
+        assert_eq!(
+            resolve_grid(GridMetrics {
+                cell_aspect: 1.0,
+                ..metrics
+            })
+            .unwrap()
+            .rows,
+            135
+        );
         for index in 0..4 {
             let mut caps = metrics.cell_caps;
             caps[index] = 240 * 68 - 1;
-            assert_eq!(resolve_grid(GridMetrics { cell_caps: caps, ..metrics }), Err(GridResolutionError::CellBudgetExceeded));
+            assert_eq!(
+                resolve_grid(GridMetrics {
+                    cell_caps: caps,
+                    ..metrics
+                }),
+                Err(GridResolutionError::CellBudgetExceeded)
+            );
         }
-        assert_eq!(resolve_grid(GridMetrics { columns: 1024, rows: 1024, cell_caps: [1_000_000; 4], ..metrics }), Err(GridResolutionError::CellBudgetExceeded));
-        assert_eq!(resolve_grid(GridMetrics { font_advance: 1.0, letter_spacing: -1.0, ..metrics }), Err(GridResolutionError::NonPositiveCellWidth));
-        assert_eq!(resolve_grid(GridMetrics { source_width: 0.0, ..metrics }), Err(GridResolutionError::InvalidMetrics));
-        assert_eq!(resolve_grid(GridMetrics { source_height: f64::NAN, ..metrics }), Err(GridResolutionError::InvalidMetrics));
-        assert_eq!(resolve_grid(GridMetrics { source_height: 1e9, ..metrics }), Err(GridResolutionError::RowsExceedLimit));
+        assert_eq!(
+            resolve_grid(GridMetrics {
+                columns: 1024,
+                rows: 1024,
+                cell_caps: [1_000_000; 4],
+                ..metrics
+            }),
+            Err(GridResolutionError::CellBudgetExceeded)
+        );
+        assert_eq!(
+            resolve_grid(GridMetrics {
+                font_advance: 1.0,
+                letter_spacing: -1.0,
+                ..metrics
+            }),
+            Err(GridResolutionError::NonPositiveCellWidth)
+        );
+        assert_eq!(
+            resolve_grid(GridMetrics {
+                source_width: 0.0,
+                ..metrics
+            }),
+            Err(GridResolutionError::InvalidMetrics)
+        );
+        assert_eq!(
+            resolve_grid(GridMetrics {
+                source_height: f64::NAN,
+                ..metrics
+            }),
+            Err(GridResolutionError::InvalidMetrics)
+        );
+        assert_eq!(
+            resolve_grid(GridMetrics {
+                source_height: 1e9,
+                ..metrics
+            }),
+            Err(GridResolutionError::RowsExceedLimit)
+        );
     }
 
     #[test]
     fn font_faces_resolve_only_from_approved_inventory_or_declared_asset() {
-        assert_eq!(validate_font_face("builtin-mono", ["builtin-mono"], false), Ok(()));
-        assert_eq!(validate_font_face("package-font", [], false), Err(FontFaceError::PackageAssetMissing));
+        assert_eq!(
+            validate_font_face("builtin-mono", ["builtin-mono"], false),
+            Ok(())
+        );
+        assert_eq!(
+            validate_font_face("package-font", [], false),
+            Err(FontFaceError::PackageAssetMissing)
+        );
         assert_eq!(validate_font_face("package-font", [], true), Ok(()));
-        assert_eq!(validate_font_face("C:\\windows\\font.ttf", ["builtin-mono"], false), Err(FontFaceError::InvalidIdentifier));
-        assert_eq!(validate_font_face("\n", ["\n"], false), Err(FontFaceError::InvalidIdentifier));
-        assert_eq!(validate_font_face("face\u{202e}evil", ["face\u{202e}evil"], false), Err(FontFaceError::InvalidIdentifier));
+        assert_eq!(
+            validate_font_face("C:\\windows\\font.ttf", ["builtin-mono"], false),
+            Err(FontFaceError::InvalidIdentifier)
+        );
+        assert_eq!(
+            validate_font_face("\n", ["\n"], false),
+            Err(FontFaceError::InvalidIdentifier)
+        );
+        assert_eq!(
+            validate_font_face("face\u{202e}evil", ["face\u{202e}evil"], false),
+            Err(FontFaceError::InvalidIdentifier)
+        );
         assert_eq!(validate_font_face("café", ["café"], false), Ok(()));
-        assert_eq!(validate_font_face("cafe\u{0301}", ["cafe\u{0301}"], false), Ok(()));
-        assert_eq!(validate_font_face("unknown", ["builtin-mono"], false), Err(FontFaceError::UnapprovedFont));
+        assert_eq!(
+            validate_font_face("cafe\u{0301}", ["cafe\u{0301}"], false),
+            Ok(())
+        );
+        assert_eq!(
+            validate_font_face("unknown", ["builtin-mono"], false),
+            Err(FontFaceError::UnapprovedFont)
+        );
     }
 }

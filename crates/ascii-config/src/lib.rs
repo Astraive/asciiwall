@@ -10,9 +10,9 @@
 mod controller;
 mod document;
 mod error;
+mod grid_font;
 mod migrate;
 mod model;
-mod grid_font;
 mod registry;
 mod resolve;
 mod startup;
@@ -29,14 +29,13 @@ pub use document::{
     CURRENT_SCHEMA_VERSION, DocumentError, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, MAX_SETTING_ENTRIES,
 };
 pub use error::ConfigError;
+pub use grid_font::{
+    FontFaceError, GlyphRepertoireError, GridFontDescriptorError, GridMetrics, GridResolutionError,
+    ResolvedGrid, grid_font_descriptors, normalize_custom_glyphs, resolve_grid, validate_font_face,
+};
 pub use model::{
     DescriptorError, InvalidationClass, KeyError, SemanticValidator, SettingDescriptor, SettingKey,
     SettingPhase, SettingScope, SettingType, SettingValue, TypeViolation, ValueError, ValueKind,
-};
-pub use grid_font::{
-    FontFaceError, GlyphRepertoireError, GridFontDescriptorError, GridMetrics,
-    GridResolutionError, ResolvedGrid, grid_font_descriptors, normalize_custom_glyphs,
-    resolve_grid, validate_font_face,
 };
 pub use registry::{Registry, RegistryError};
 pub use resolve::{
