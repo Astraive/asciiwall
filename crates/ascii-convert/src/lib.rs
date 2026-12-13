@@ -24,7 +24,7 @@ pub use color_fit::{
 };
 pub use density::{
     ConversionSettings, DensityConversion, DensityConversionError, GridSizing, convert_density,
-    convert_density_detailed, preflight_sampling,
+    convert_density_detailed, match_coverage, preflight_sampling,
 };
 pub use font::{
     GlyphConfig, GlyphPreview, GlyphPreviewStatus, GlyphRecord, GlyphRepertoire,
