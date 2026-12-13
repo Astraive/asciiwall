@@ -38,6 +38,7 @@
 mod assignment;
 mod buffer_pool;
 pub mod cache;
+pub mod clock;
 pub mod pause;
 mod queues;
 mod raster_consumer;
