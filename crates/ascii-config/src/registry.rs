@@ -47,7 +47,9 @@ impl Registry {
                     validate_value(descriptor, &descriptor.default)
                         .map_err(RegistryError::InvalidDefaults)?;
                 }
-                SemanticValidator::LessThan(other) | SemanticValidator::GreaterThan(other) => {
+                SemanticValidator::LessThan(other)
+                | SemanticValidator::GreaterThan(other)
+                | SemanticValidator::GreaterThanOrZero(other) => {
                     let Some(other_descriptor) = by_key.get(other) else {
                         return Err(RegistryError::MissingSemanticKey(
                             descriptor.key.clone(),

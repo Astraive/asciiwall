@@ -15,6 +15,7 @@ mod grid_font;
 pub mod interaction;
 mod migrate;
 mod model;
+pub mod playback_scene;
 mod registry;
 mod resolve;
 mod startup;

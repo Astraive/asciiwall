@@ -281,6 +281,8 @@ pub enum SemanticValidator {
     Rgba8,
     /// This value or its related numeric value must be positive when both keys are registered.
     AtLeastOnePositive(SettingKey),
+    /// The value is zero (a sentinel), or strictly greater than the referenced value.
+    GreaterThanOrZero(SettingKey),
 }
 
 /// One authoritative descriptor for a setting.
