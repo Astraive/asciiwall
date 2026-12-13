@@ -2,6 +2,7 @@
 
 mod glitch;
 mod glyph_color;
+mod scanlines;
 pub mod trails;
 
 pub use glitch::{
@@ -13,4 +14,9 @@ pub use glitch::{
 pub use glyph_color::{
     GLYPH_COLOR_BYTES_PER_CELL, GLYPH_COLOR_DESCRIPTOR, GLYPH_COLOR_PRESETS, GlyphColorConfig,
     GlyphColorDescriptor, GlyphColorPresetDescriptor, apply_glyph_color,
+};
+pub use scanlines::{
+    SCANLINES_DESCRIPTOR, SCANLINES_MAX_DPI_SCALE_PERCENT, SCANLINES_MAX_STRENGTH,
+    SCANLINES_PRESETS, ScanlinesConfig, ScanlinesDescriptor, ScanlinesPresetDescriptor,
+    apply_scanlines,
 };

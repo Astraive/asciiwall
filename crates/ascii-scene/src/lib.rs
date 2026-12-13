@@ -67,8 +67,10 @@ pub use effects::{
     GLYPH_COLOR_BYTES_PER_CELL, GLYPH_COLOR_DESCRIPTOR, GLYPH_COLOR_PRESETS, GlitchBurst,
     GlitchConfig, GlitchDescriptor, GlitchPresetDescriptor, GlyphColorConfig, GlyphColorDescriptor,
     GlyphColorPresetDescriptor, INTERVAL_MAX_MS, INTERVAL_MIN_MS, MAX_AFFECTED_CELLS, MAX_BURST_MS,
-    MAX_DISPLACEMENT_CELLS, active_burst, apply_glitch, apply_glyph_color, burst_for_slot,
-    burst_len_ms,
+    MAX_DISPLACEMENT_CELLS, SCANLINES_DESCRIPTOR, SCANLINES_MAX_DPI_SCALE_PERCENT,
+    SCANLINES_MAX_STRENGTH, SCANLINES_PRESETS, ScanlinesConfig, ScanlinesDescriptor,
+    ScanlinesPresetDescriptor, active_burst, apply_glitch, apply_glyph_color, apply_scanlines,
+    burst_for_slot, burst_len_ms,
 };
 pub use event_horizon::{
     EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,

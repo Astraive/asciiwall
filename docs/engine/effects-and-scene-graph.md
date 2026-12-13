@@ -43,6 +43,17 @@ Do not claim equivalent results when the same visual label operates in different
 - Presets (`GLITCH_PRESETS`): `off`, `safe-default` (registry defaults, off until enabled), `restrained` (enabled, 0.05 every 5000 ms), `reduced-motion` (no glitch). Tooltips ship in the descriptors.
 - Evidence: fixtures on 4x4 and 240x68 grids (plus 1-column grids) with exact cell hashes over a 600-step run; no p95 timing or GPU-tolerance claims are made.
 
+### scanlines contract (FX-009)
+
+`scanlines` is an optional pixel-space operator implemented in `crates/ascii-scene/src/effects/scanlines.rs` (stage `pixel-effect`, after rasterization). It never reads or writes character cells, so cell identity, glyph references and alpha are unaffected; wallpaper, preview and deterministic bake share the same pure function. It is not a glyph-space effect and adds no portable schema node.
+
+- Config: `enabled` (default `false`) and `strength` (default `0.1`, finite, `0..=0.5`); anything else is rejected before any buffer is touched. DPI scale is `1..=800` percent.
+- Line spacing: pitch is `max(2, round(2 * dpi_scale))` display pixels (2 px at 100%); the last `pitch / 2` rows of each period are darkened, keyed by absolute display row (`origin_y + y`) so resize and tiling keep phase.
+- Darkening rule: RGB `out = (in * (256 - w) + 128) >> 8` with `w = round(strength * 256)` (0 at strength 0, 128 at 0.5). Alpha is preserved.
+- Identity: disabled or strength 0 returns the buffer unchanged. The operator works in place: no history, no offscreen target, 0 extra bytes. Zero-size targets are a no-op; a length mismatch is rejected before any write.
+- Presets: `off` (disabled, reset value) and `subtle` (enabled, 0.1) via `SCANLINES_PRESETS`; CFG owns persistence and UI binding. Reduced motion does not affect this operator (static, time-independent); saved seed/palette are never altered.
+- No p95 timing or GPU-tolerance claims are made; output is an exact CPU function checked by fixtures. GPU shader parity (RND-001 pass) is not implemented here.
+
 ## Ordering and state
 
 Graph order is explicit, stable, and included in cache keys. A temporal effect owns history tagged by source generation, grid size, font table, and timeline epoch. Any incompatible change resets or migrates that history deliberately. Trail buffers must decay while active and be cleared on privacy/session boundaries.
