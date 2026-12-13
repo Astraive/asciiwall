@@ -4,6 +4,8 @@
 
 This is the proposed control registry, not a list of settings already implemented. Defaults are design choices. `P` means a portable visual default that a package may suggest; `A` means application/user policy; `O` means local output assignment; `S` means temporary session state. No package can set A/O/S controls. Later controls are explicitly excluded from the stable v1 portable schema.
 
+The `ascii-config` crate implements the ten source-owned Privacy descriptors as a registry fragment under CFG-009; this document remains the normative proposed registry, not evidence of a populated application registry or UI controls.
+
 All numbers are finite. JSON rejects NaN/Infinity; UI and TOML parsing must reject them too. Bounds are validation limits, not promises of affordable performance at the maximum. Cross-field and global resource constraints still apply. A disabled capability retains the requested value but reports the effective fallback.
 
 Change classes describe invalidation: uniform, scene/runtime, conversion, atlas, decoder, scheduler, surface, observer, controller, UI, job, or restart. Expensive changes are prepared off-thread and swapped transactionally. No dynamic control writes directly to an unsafe native handle.

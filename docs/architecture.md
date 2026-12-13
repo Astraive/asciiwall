@@ -1,6 +1,6 @@
 # System architecture overview
 
-> **Design baseline:** This document summarizes the proposed architecture across [system overview](architecture/system-overview.md), [crate boundaries](architecture/crate-boundaries.md), [repository structure](architecture/repository-structure.md), [ADR 0001–0004](decisions/0001-native-rust-engine.md), and [stack decisions](tech-stack/stack-decisions.md). No Rust workspace, executable, or native host integration has been built yet.
+> **Design baseline:** This document summarizes the proposed architecture across [system overview](architecture/system-overview.md), [crate boundaries](architecture/crate-boundaries.md), [repository structure](architecture/repository-structure.md), [ADR 0001–0004](decisions/0001-native-rust-engine.md), and [stack decisions](tech-stack/stack-decisions.md). The Rust workspace contains foundation libraries. The desktop application, standalone CLI, and production native host integration remain proposed.
 
 ## Two-repository and offline-core separation
 
@@ -39,9 +39,9 @@ Key architectural invariants:
 - **Generation discipline:** Every source load, seek, Apply, or surface resize increments a monotonic generation ID so stale asynchronous frames or resize events are dropped safely (`COR-002`, `EC-024`, `EC-084`).
 - **Host-native presenter exception:** `wgpu` is the default standalone presenter, whereas KDE Plasma (Qt Quick) and GNOME Shell (GJS/Mutter) own their desktop scene graphs and require explicit, separately benchmarked shell bridges (`LNX-004`–`LNX-008`) without decoding untrusted media inside the shell process.
 
-## Proposed Cargo workspace and crate boundaries
+## Current workspace and proposed crate boundaries
 
-Once `PRJ-001` establishes the workspace, crates are introduced only when exercised by real behavior ([crate boundaries](architecture/crate-boundaries.md)):
+Additional crates are introduced only when exercised by real behavior ([crate boundaries](architecture/crate-boundaries.md)):
 
 | Component | Proposed path | Primary responsibility | Negative boundary (must NOT own) |
 |---|---|---|---|
@@ -54,7 +54,7 @@ Once `PRJ-001` establishes the workspace, crates are introduced only when exerci
 | Platform adapters | `crates/ascii-platform` | Capability discovery, `SurfaceLease`, Windows/macOS/X11/Wayland adapters & bounded feeds | Package parsing, conversion logic |
 | Package contracts | `crates/ascii-package` | Draft v1 manifest/scene schemas, ZIP bomb/traversal validation, staged atomic import/export | Shell execution, permission grants |
 | Local library | `crates/ascii-library` | Immutable import receipts, search index, optional signed static catalog client | Core rendering, telemetry, background downloads |
-| Typed settings | `crates/ascii-config` | 172-key registry, layered precedence (`P`/`A`/`O`/`S`), TOML persistence, reversible migrations | Policy bypasses, host detection |
+| Typed settings | `crates/ascii-config` | Typed descriptors and P/A/O/S authority, requested/effective resolution, revisioned controller, bounded TOML persistence and reversible migrations. Domain descriptors land with CFG-004 through CFG-016. | Policy bypasses, host detection |
 | Local IPC | `crates/ascii-ipc` | Versioned envelopes, peer authentication, validated buffer handoff | Unvalidated peer file paths |
 | Control UI | `crates/ascii-ui` | `egui` navigation, live preview, requested/effective inspector, undo/Apply flows | Duplicate conversion/matching implementations |
 | Executables & bridges | `apps/{desktop,host,media-worker,cli}`, `integrations/{plasma,gnome}`, `xtask` | Process composition, CLI (`ascii-cli`), shell companions, repo automation | Re-implementing core library invariants |

@@ -12,6 +12,20 @@ The audience includes people who simply want a quiet wallpaper, enthusiasts tuni
 
 Live generation/conversion preserves the most flexibility. Preprocessing reduces repeated conversion work but can consume storage or bake away editing freedom. Every source kind must advertise supported editor controls, supported exports, and whether it needs decoding, conversion, or only presentation.
 
+## Initial integrated outcome
+
+The first verified vertical slice is Windows-first: image, then font and grid, then density and structural comparison, then preset, then GPU preview, then Apply, then a package roundtrip. Its owners are `IMG-001`, `FNT-001`, `CNV-001` and `CNV-007`, `RND-*`, `WPH-002`, and `PKG-*`. The native wallpaper-surface spike (`WND-001`, `WND-002`) and the conversion pipeline are separate proofs; neither substitutes for the other, and the slice is not claimed until both have named-environment evidence.
+
+## Phase boundaries
+
+| Phase | Commitment level | Examples |
+| --- | --- | --- |
+| Release scope (M0-M9) | Promised for 1.0 only when owner evidence exists | Five source kinds, Windows first wallpaper, local library, safe packages |
+| Later (M10) | Tracked, not promised | `SCN-008`-`SCN-011`, later settings contracts (`CFG-016`) |
+| Research | Not promised | Audio (`INT-006`, `FX-015`), arbitrary code or shaders, richer generators and timeline, universal Wayland, exact window masks, lock screen, self-update |
+
+Always excluded: accounts, hosted backend, telemetry, root or administrator operation, code injection, remote media in packages, and a web runtime. Performance, passive-input, fallback, offline import/playback and clean-removal claims are promoted only with evidence from a named environment. The product catalog remains intended, not implemented.
+
 ## Scope commitments
 
 The target product includes multiple displays, static fallbacks, cursor/click effects, window-geometry reactions where permitted, configurable transitions, refresh/reload/reattach operations, a local library, presets, a creator workflow, a CLI, safe package import/export, diagnostics, and offline operation. The second repository contains source artwork recipes and curated distribution metadata.

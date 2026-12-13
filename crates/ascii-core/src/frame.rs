@@ -645,11 +645,13 @@ impl<'a> ValidatedRasterFrameView<'a> {
 
 /// Validates raster metadata, stride, accessible extent, budgets, and cancellation without copying.
 ///
-/// This portable contract currently accepts top-down, 8-bit Gray/RGB/RGBA data with sRGB
-/// primaries and transfer, and only unspecified/assumed/declared-sRGB source profiles and
-/// unspecified/full ranges. Profile and range fields are provenance, not color conversion. The
-/// exact required extent is `(height - 1) * row_stride + row_bytes`; unused padding after the last
-/// row is not required, and any trailing backing bytes are allowed.
+/// This portable contract accepts top-down, 8-bit Gray/RGB/RGBA data with sRGB or unknown
+/// primaries/transfer metadata, only unspecified/assumed/declared-sRGB source profiles, and
+/// unspecified/full ranges. Explicit unsupported known profiles remain rejected; unknown
+/// primaries/transfer fields are retained unchanged for the caller's color policy to interpret.
+/// Profile and range fields are provenance, not color conversion. The exact required extent is
+/// `(height - 1) * row_stride + row_bytes`; unused padding after the last row is not required, and
+/// any trailing backing bytes are allowed.
 pub fn validate_raster_frame<'a>(
     view: RasterFrameView<'a>,
     budget: &Budget,
@@ -671,13 +673,16 @@ pub fn validate_raster_frame<'a>(
         | (PixelChannels::Rgba, AlphaMode::Straight | AlphaMode::Premultiplied) => {}
         _ => return Err(Error::Unsupported(UnsupportedReason::AlphaMode)),
     }
-    if view.color.primaries != ColorPrimaries::Srgb
-        || view.color.transfer != TransferFunction::Srgb
-        || !matches!(
-            view.color.source_profile,
-            SourceProfile::Unspecified | SourceProfile::AssumedSrgb | SourceProfile::Srgb
-        )
-        || !matches!(view.color.range, ColorRange::Unspecified | ColorRange::Full)
+    if !matches!(
+        view.color.primaries,
+        ColorPrimaries::Srgb | ColorPrimaries::Other(_)
+    ) || !matches!(
+        view.color.transfer,
+        TransferFunction::Srgb | TransferFunction::Other(_)
+    ) || !matches!(
+        view.color.source_profile,
+        SourceProfile::Unspecified | SourceProfile::AssumedSrgb | SourceProfile::Srgb
+    ) || !matches!(view.color.range, ColorRange::Unspecified | ColorRange::Full)
     {
         return Err(Error::Unsupported(UnsupportedReason::ColorDescription));
     }
