@@ -13,6 +13,7 @@ mod display;
 mod document;
 mod effects;
 mod error;
+mod export;
 mod grid_font;
 pub mod interaction;
 mod migrate;
@@ -41,6 +42,9 @@ pub use effects::{
     descriptors as effects_descriptors, policy_constraints as effects_policy_constraints,
 };
 pub use error::ConfigError;
+pub use export::{
+    ExportBindError, ExportJobSnapshot, ExportLimits, RationalTime, export_descriptors,
+};
 pub use grid_font::{
     FontFaceError, GlyphRepertoireError, GridFontDescriptorError, GridMetrics, GridResolutionError,
     ResolvedGrid, grid_font_descriptors, normalize_custom_glyphs, resolve_grid, validate_font_face,
