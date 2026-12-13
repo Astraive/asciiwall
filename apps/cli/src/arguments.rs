@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use ascii_convert::{
     EncodedSrgb, GlyphRepertoire, LinearRgb, OutputEncoding, decode_srgb, encode_output,
 };
+use ascii_runtime::refresh::{RefreshScope, UnknownRefreshScope};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::diagnostic::CliError;
@@ -44,6 +45,24 @@ pub struct Cli {
 pub enum Command {
     /// Convert a local image without starting a controller or wallpaper host.
     Convert(ConvertArgs),
+    /// Ask a running controller to perform one named refresh scope.
+    Refresh(RefreshArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RefreshArgs {
+    /// One of: redraw, reload-source, restart-scene, reattach-desktop, rescan-library.
+    #[arg(long, value_name = "SCOPE", value_parser = parse_refresh_scope)]
+    pub scope: RefreshScope,
+    /// Settings revision this request was issued against; a newer committed revision conflicts.
+    #[arg(long, value_name = "REVISION")]
+    pub expected_revision: Option<u64>,
+}
+
+fn parse_refresh_scope(value: &str) -> Result<RefreshScope, String> {
+    value
+        .parse()
+        .map_err(|error: UnknownRefreshScope| error.to_string())
 }
 
 #[derive(Debug, Args)]

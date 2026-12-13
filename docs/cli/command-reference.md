@@ -2,7 +2,7 @@
 
 ## Status and conventions
 
-The current `asciiwall` binary provides headless PNG/JPEG conversion to text, ANSI, or bounded offscreen PNG through the shared decoder, density and structural matchers, and renderer. It does not start a controller or wallpaper host. Only `convert` is available; other commands below are planned reference. `--config` parsing exists, but settings-registry loading is an explicit unavailable capability.
+The current `asciiwall` binary provides headless PNG/JPEG conversion to text, ANSI, or bounded offscreen PNG through the shared decoder, density and structural matchers, and renderer. It does not start a controller or wallpaper host. Only `convert` is available. `refresh --scope <scope>` parses the five named scopes (WPH-003) and then returns an explicit unavailable-controller capability error (exit 4), because no controller control channel exists yet; unknown scopes are usage errors (exit 2). Other commands below are planned reference. `--config` parsing exists, but settings-registry loading is an explicit unavailable capability.
 
 Global flags: `--json`, `--quiet`, `--verbose`, `--config <path>`, `--no-color`, `--offline`, and `--help`. Paths are arguments, never interpolated into shell command strings. `--offline` overrides any saved online preference for that invocation.
 
@@ -42,7 +42,7 @@ asciiwall bake scene.json --format video --fps 30 --duration 10s --seed 42 --out
 | `asciiwall wallpaper stop --display <id>` | Detach owned wallpaper and reveal existing background |
 | `asciiwall wallpaper status` | Assignments, capabilities, effective state |
 | `asciiwall displays list` | Local output identifiers and geometry |
-| `asciiwall refresh --scope redraw|source|scene|desktop|library` | Explicit refresh action |
+| `asciiwall refresh --scope redraw|reload-source|restart-scene|reattach-desktop|rescan-library [--expected-revision <n>]` | Explicit refresh action; no catch-all scope and no Explorer-refresh alias |
 | `asciiwall quit` | Graceful controller/host shutdown |
 
 `--all-displays` is an explicit alternative to `--display`, not an implicit default for destructive replacement. Without a controller, mutation commands either start it through a documented `--start` option or return an unavailable-controller error. They must not silently create multiple daemon instances.
