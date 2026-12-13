@@ -110,6 +110,30 @@ fn imports_complete_frame_and_preserves_valid_glyph_table_order() {
 }
 
 #[test]
+fn empty_sections_do_not_overlap_nonempty_sections() {
+    let mut no_frames = valid_clip();
+    no_frames[36..44].copy_from_slice(&0u64.to_le_bytes());
+    no_frames[52..60].copy_from_slice(&((GLYPH_OFFSET + 1) as u64).to_le_bytes());
+    let clip = parse_ascii_clip(&no_frames).expect("empty index occupies no bytes");
+    assert!(clip.frames().is_empty());
+    assert_eq!(clip.glyphs(), &['A', ' ']);
+
+    let mut no_glyphs = valid_clip();
+    no_glyphs[24..28].copy_from_slice(&0u32.to_le_bytes());
+    no_glyphs[44..52].copy_from_slice(&((INDEX_OFFSET + 1) as u64).to_le_bytes());
+    assert_eq!(
+        parse_ascii_clip(&no_glyphs),
+        Err(ClipReadError::InvalidFrame {
+            index: 0,
+            reason: ClipFrameError::GlyphIndexOutOfBounds {
+                cell: 0,
+                glyph_index: 0,
+            },
+        })
+    );
+}
+
+#[test]
 fn rejects_invalid_container_header_and_offsets() {
     assert_eq!(
         parse_ascii_clip(&[0; 63]),

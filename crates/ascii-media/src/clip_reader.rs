@@ -1021,7 +1021,7 @@ fn usize_offset(offset: u64, section: &'static str) -> Result<usize, ClipReadErr
 }
 
 fn overlaps(first: (usize, usize), second: (usize, usize)) -> bool {
-    first.0 < second.1 && second.0 < first.1
+    first.0 < first.1 && second.0 < second.1 && first.0 < second.1 && second.0 < first.1
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> u16 {
