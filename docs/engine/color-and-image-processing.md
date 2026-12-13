@@ -219,6 +219,8 @@ full; JPEG source range is unspecified because the decoder has no authoritative 
 Untagged values are not claimed to have undergone profile conversion. Embedded ICC,
 uncalibrated/unknown EXIF color space, non-sRGB PNG `gAMA`/`cHRM`, and unsupported transfer/HDR
 metadata fail with typed color-description errors; no ICC or HDR conversion accuracy is claimed.
+Duplicate EXIF ColorSpace tags are malformed, even when their values agree, so conflicting
+descriptions cannot be silently labeled sRGB.
 
 Animated WebP routing remains blocked because the current repository has no WebP animation
 handler. An IMG-003 integration must handle that typed signal and route frames through
