@@ -69,3 +69,50 @@ invalidated; no stuck press reaction after return.
 | EC-033 | NOT RUN | none | doc/empty/empty | claude-agent / 2026-12-14 | tests/evidence/qa-107/ec-033.json |
 | EC-034 | NOT RUN | none | doc/empty/empty | claude-agent / 2026-12-14 | tests/evidence/qa-107/ec-034.json |
 | EC-035 | NOT RUN | none | doc/empty/empty | claude-agent / 2026-12-14 | tests/evidence/qa-107/ec-035.json |
+
+## QA-108 scenarios EC-036 to EC-040
+
+Status: procedures authored; no scenario executed. The common setup above applies. macOS/Linux variants deferred by user decision.
+
+### EC-036 Pointer crosses negative-origin monitor (P1)
+
+Required: correct scene coordinate transform.
+1. Arrange a secondary monitor left of or above the primary so its virtual-desktop origin is negative.
+2. Run a pointer-reactive fixture scene spanning both monitors and sweep the pointer across the seam.
+3. Verify scene-space pointer coordinates are continuous across the seam, equal (virtual position minus the wallpaper surface origin) / DPI scale per the coordinate transform, and the reaction tracks the cursor on both monitors with no offset or mirroring.
+
+### EC-037 Overlapping application rectangles (P1)
+
+Required: use union coverage, not sum.
+1. Open two application windows whose rectangles partially overlap, then a third fully inside the overlap.
+2. Read the window-coverage observation for the wallpaper region.
+3. Verify the reported covered fraction equals the area of the union (overlap counted once) and never exceeds 100%; a window nested inside another adds nothing.
+
+### EC-038 Window handle destroyed then reused (P0)
+
+Required: generation prevents stale object mutation.
+1. Track a window by handle; record its object id and generation.
+2. Close it and force handle reuse by opening and closing windows until the OS reissues the same HWND value for a different window.
+3. Verify the reissued handle is assigned a new generation, scene objects bound to the old generation are removed or left unchanged, and no mutation from the new window reaches the stale object.
+
+### EC-039 Translucent window and unknown shape (P1)
+
+Required: treat coverage as estimate, no exact-occlusion claim.
+1. Open a layered/translucent window and a window with a non-rectangular region (shaped or rounded) over the wallpaper.
+2. Read the coverage observation and diagnostics.
+3. Verify coverage is labelled an estimate (bounding-rectangle based), no exact-occlusion or per-pixel visibility claim is made, and scene behavior that depends on exact occlusion is not enabled.
+
+### EC-040 Wayland toplevel list without rectangles (P0)
+
+Required: state-only features may work; geometry effects disabled.
+Wayland-only scenario: out of scope on this machine (macOS/Linux deferred by user decision). Windows-side substitute: with a feed that supplies window state (title/focus/minimized) but no rectangles, verify state-only features work and geometry-dependent effects (coverage, collision) are disabled with a diagnostic. The Wayland run itself stays NOT RUN.
+
+### QA-108 execution records (all NOT RUN)
+
+| ID | Status | Host | Source/binary/fixture hashes | Reviewer/date | Evidence |
+|---|---|---|---|---|---|
+| EC-036 | NOT RUN | none | none | none | none |
+| EC-037 | NOT RUN | none | none | none | none |
+| EC-038 | NOT RUN | none | none | none | none |
+| EC-039 | NOT RUN | none | none | none | none |
+| EC-040 | NOT RUN | none | none | none | none |
