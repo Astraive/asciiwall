@@ -1,0 +1,1285 @@
+{
+  "schema_version": 1,
+  "policy": {
+    "cold_trials": 5,
+    "warm_trials": 5,
+    "warmup_frames": 3,
+    "cell_aspect": "1 wide : 2 tall",
+    "rows_formula": "rows = round(columns * source_height / (2 * source_width)), from the actual source aspect",
+    "outliers": "all trials retained; percentiles reported, never a single best sample",
+    "settings_hash": "sha256 of 'columns;rows;fps;scene;seed;fit;other' as key=value joined by ';'",
+    "claims": "portable-proxy variants prove the spec and report plumbing run; no engine or native measurement is claimed until run on named reference hardware"
+  },
+  "rows": [
+    {
+      "id": "static-image-cold-load",
+      "workload": "Static image cold load",
+      "isolates": "Decode, preprocess, glyph matching, atlas creation",
+      "isolated_stages": [
+        "decode",
+        "preprocess",
+        "glyph_match",
+        "atlas_creation"
+      ],
+      "variants": [
+        {
+          "id": "1080p-120col",
+          "columns": 120,
+          "rows": 34,
+          "fps": 0,
+          "scene": "static-image",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=density;mode=cold-load",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "image-1080p-still"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 10
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/static-image-cold-load/1080p-120col.json",
+          "settings_sha256": "dd8945f5266e89d12d290cc05c8e8cdb50c4ea7e932889bde4b0f1786c29f489"
+        },
+        {
+          "id": "1080p-240col",
+          "columns": 240,
+          "rows": 68,
+          "fps": 0,
+          "scene": "static-image",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=density;mode=cold-load",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "image-1080p-still"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 10
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/static-image-cold-load/1080p-240col.json",
+          "settings_sha256": "6707fca7793ef6a48cdd5750eca1851e0c32e76666499c53c6014098c317c57a"
+        },
+        {
+          "id": "1080p-320col",
+          "columns": 320,
+          "rows": 90,
+          "fps": 0,
+          "scene": "static-image",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=density;mode=cold-load",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "image-1080p-still"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 10
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/static-image-cold-load/1080p-320col.json",
+          "settings_sha256": "95ecf5c5160f250f6c369cb923217d50bdeca45da14e7b8df1713b7a0243a7e6"
+        },
+        {
+          "id": "4k-120col",
+          "columns": 120,
+          "rows": 34,
+          "fps": 0,
+          "scene": "static-image",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=density;mode=cold-load",
+          "source_width": 3840,
+          "source_height": 2160,
+          "fixtures": [
+            "image-4k-still"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 10
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/static-image-cold-load/4k-120col.json",
+          "settings_sha256": "dd8945f5266e89d12d290cc05c8e8cdb50c4ea7e932889bde4b0f1786c29f489"
+        },
+        {
+          "id": "4k-240col",
+          "columns": 240,
+          "rows": 68,
+          "fps": 0,
+          "scene": "static-image",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=density;mode=cold-load",
+          "source_width": 3840,
+          "source_height": 2160,
+          "fixtures": [
+            "image-4k-still"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 10
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/static-image-cold-load/4k-240col.json",
+          "settings_sha256": "6707fca7793ef6a48cdd5750eca1851e0c32e76666499c53c6014098c317c57a"
+        },
+        {
+          "id": "4k-320col",
+          "columns": 320,
+          "rows": 90,
+          "fps": 0,
+          "scene": "static-image",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=density;mode=cold-load",
+          "source_width": 3840,
+          "source_height": 2160,
+          "fixtures": [
+            "image-4k-still"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 10
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/static-image-cold-load/4k-320col.json",
+          "settings_sha256": "95ecf5c5160f250f6c369cb923217d50bdeca45da14e7b8df1713b7a0243a7e6"
+        }
+      ]
+    },
+    {
+      "id": "static-image-idle",
+      "workload": "Static image idle",
+      "isolates": "Unnecessary timers, redraw, background CPU",
+      "isolated_stages": [
+        "idle_wakeups",
+        "redraw",
+        "background_cpu"
+      ],
+      "variants": [
+        {
+          "id": "1080p-120col-60s",
+          "columns": 120,
+          "rows": 34,
+          "fps": 0,
+          "scene": "static-image",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=density;mode=idle;duration_s=60",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "image-1080p-still"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 60
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/static-image-idle/1080p-120col-60s.json",
+          "idle_duration_s": 60,
+          "settings_sha256": "dbd775bd51b718d53af37af3fb2b5f6560d201a68ed66199ff8ed78100f5a6a5"
+        },
+        {
+          "id": "1080p-240col-60s",
+          "columns": 240,
+          "rows": 68,
+          "fps": 0,
+          "scene": "static-image",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=density;mode=idle;duration_s=60",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "image-1080p-still"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 60
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/static-image-idle/1080p-240col-60s.json",
+          "idle_duration_s": 60,
+          "settings_sha256": "45c0572ff2f32933ce697849b40a664b4ce68e2dcc81cf8291982f7407d530e4"
+        },
+        {
+          "id": "1080p-320col-60s",
+          "columns": 320,
+          "rows": 90,
+          "fps": 0,
+          "scene": "static-image",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=density;mode=idle;duration_s=60",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "image-1080p-still"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 60
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/static-image-idle/1080p-320col-60s.json",
+          "idle_duration_s": 60,
+          "settings_sha256": "99fb2a53e2857f8c810bdeeeb9ac435b7026e9e8ba9074cbd5b3710ee4e86ce8"
+        }
+      ]
+    },
+    {
+      "id": "procedural-rain-waves",
+      "workload": "Procedural rain/waves",
+      "isolates": "Simulation and glyph presentation",
+      "isolated_stages": [
+        "simulation",
+        "glyph_presentation"
+      ],
+      "variants": [
+        {
+          "id": "rain-160col-20fps",
+          "columns": 160,
+          "rows": 45,
+          "fps": 20,
+          "scene": "procedural-rain",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 200
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/rain-160col-20fps.json",
+          "settings_sha256": "7ba79d887c3a12fe92448f151ae7ba33130ac31590cd278ed343ad4506f88c01"
+        },
+        {
+          "id": "rain-160col-30fps",
+          "columns": 160,
+          "rows": 45,
+          "fps": 30,
+          "scene": "procedural-rain",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/rain-160col-30fps.json",
+          "settings_sha256": "8081bd6d87f142b7d4d41d5a729c833f944d73a691e2fb01b219a61fd26aff33"
+        },
+        {
+          "id": "rain-160col-60fps",
+          "columns": 160,
+          "rows": 45,
+          "fps": 60,
+          "scene": "procedural-rain",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 600
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/rain-160col-60fps.json",
+          "settings_sha256": "c55c2a85d3788125d3f5489bcb2ed677172b53a66ffee4f905a9138fcbe0e64e"
+        },
+        {
+          "id": "rain-240col-20fps",
+          "columns": 240,
+          "rows": 68,
+          "fps": 20,
+          "scene": "procedural-rain",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 200
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/rain-240col-20fps.json",
+          "settings_sha256": "fea0cb5f7b3dfcc1febe3cec39b3dc51eff852782a219c4f3fa95f41aca4ec2a"
+        },
+        {
+          "id": "rain-240col-30fps",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "procedural-rain",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/rain-240col-30fps.json",
+          "settings_sha256": "7bfda83c8f957fcd8f0a4db791c0230af7a8774b710a147e532349dd389cce44"
+        },
+        {
+          "id": "rain-240col-60fps",
+          "columns": 240,
+          "rows": 68,
+          "fps": 60,
+          "scene": "procedural-rain",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 600
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/rain-240col-60fps.json",
+          "settings_sha256": "d6205feb4e50b3c7c4e8783474821df0a5f4c64c5df77b24fbcd7effaf8b0e8c"
+        },
+        {
+          "id": "rain-320col-20fps",
+          "columns": 320,
+          "rows": 90,
+          "fps": 20,
+          "scene": "procedural-rain",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 200
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/rain-320col-20fps.json",
+          "settings_sha256": "ad3f123bb4aa8adf94aa81446193c429d6b67be52c5e01715d168b6aded88e14"
+        },
+        {
+          "id": "rain-320col-30fps",
+          "columns": 320,
+          "rows": 90,
+          "fps": 30,
+          "scene": "procedural-rain",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/rain-320col-30fps.json",
+          "settings_sha256": "cf3e943d9817660175668010ef632031a8a450576a29f7929715075e05b5a7ba"
+        },
+        {
+          "id": "rain-320col-60fps",
+          "columns": 320,
+          "rows": 90,
+          "fps": 60,
+          "scene": "procedural-rain",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 600
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/rain-320col-60fps.json",
+          "settings_sha256": "7b26125e9a68fb71c24edc33e73436cfe2d548b4217da7c8099d0e631efa7821"
+        },
+        {
+          "id": "waves-160col-20fps",
+          "columns": 160,
+          "rows": 45,
+          "fps": 20,
+          "scene": "procedural-waves",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 200
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/waves-160col-20fps.json",
+          "settings_sha256": "1cb93bb814d67a833b3df2becd37c87681a13b58c743ed21bb0ed7b7fcc5edce"
+        },
+        {
+          "id": "waves-160col-30fps",
+          "columns": 160,
+          "rows": 45,
+          "fps": 30,
+          "scene": "procedural-waves",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/waves-160col-30fps.json",
+          "settings_sha256": "395cdecd885a3bcd64999cf207d938def2e413c539a9e9b21af42d7b2c42a98c"
+        },
+        {
+          "id": "waves-160col-60fps",
+          "columns": 160,
+          "rows": 45,
+          "fps": 60,
+          "scene": "procedural-waves",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 600
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/waves-160col-60fps.json",
+          "settings_sha256": "c15e2c4c5822fb4f2aa67f7ae05f5a6e175b9ff5c1c47e64528e485be311d89c"
+        },
+        {
+          "id": "waves-240col-20fps",
+          "columns": 240,
+          "rows": 68,
+          "fps": 20,
+          "scene": "procedural-waves",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 200
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/waves-240col-20fps.json",
+          "settings_sha256": "74f6ba84c8a23427527c226682b7847d12972e9f048933cfd7f891683daa955a"
+        },
+        {
+          "id": "waves-240col-30fps",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "procedural-waves",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/waves-240col-30fps.json",
+          "settings_sha256": "04484165b49eef90f3954d219d8c08b3a98a5541ca0512a4ac25af5964b55dd8"
+        },
+        {
+          "id": "waves-240col-60fps",
+          "columns": 240,
+          "rows": 68,
+          "fps": 60,
+          "scene": "procedural-waves",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 600
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/waves-240col-60fps.json",
+          "settings_sha256": "aa610d2cc8aa597573f83142136f2d54945f63a42ab4b977c3a6b071dbbe4935"
+        },
+        {
+          "id": "waves-320col-20fps",
+          "columns": 320,
+          "rows": 90,
+          "fps": 20,
+          "scene": "procedural-waves",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 200
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/waves-320col-20fps.json",
+          "settings_sha256": "c38a4e0a65347b8e5ae8caed6cec09776446ee751958f349312b0e1c5bbd28be"
+        },
+        {
+          "id": "waves-320col-30fps",
+          "columns": 320,
+          "rows": 90,
+          "fps": 30,
+          "scene": "procedural-waves",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/waves-320col-30fps.json",
+          "settings_sha256": "bbd6936479d3d7ba580ecfbd08ae1e43035fba3c171e7d5b295ab0f24e278987"
+        },
+        {
+          "id": "waves-320col-60fps",
+          "columns": 320,
+          "rows": 90,
+          "fps": 60,
+          "scene": "procedural-waves",
+          "seed": 7,
+          "fit": "cover",
+          "other": "simulation=bounded",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "procedural-seed-7"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 600
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/procedural-rain-waves/waves-320col-60fps.json",
+          "settings_sha256": "2e46813837eb683cd8dc01e06a26d7293146dd041e34b2b808de865e73583c83"
+        }
+      ]
+    },
+    {
+      "id": "live-video-density",
+      "workload": "Live video density",
+      "isolates": "Decode/resize/CPU match and scheduling",
+      "isolated_stages": [
+        "decode",
+        "resize",
+        "cpu_match",
+        "scheduling"
+      ],
+      "variants": [
+        {
+          "id": "1080p30-smooth",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "live-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=density;temporal=weight1.0,threshold0.5,gap2s",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "video-smooth-1080p30"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/live-video-density/1080p30-smooth.json",
+          "settings_sha256": "d8d42e0bd57b1fc9ac7e024bf3cc12cfc14f7040c8f41d9f948a90edff5d106f"
+        },
+        {
+          "id": "1080p30-hardcut",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "live-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=density;temporal=weight1.0,threshold0.5,gap2s",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "video-hardcut-1080p30"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/live-video-density/1080p30-hardcut.json",
+          "settings_sha256": "d8d42e0bd57b1fc9ac7e024bf3cc12cfc14f7040c8f41d9f948a90edff5d106f"
+        },
+        {
+          "id": "4k30-smooth",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "live-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=density;temporal=weight1.0,threshold0.5,gap2s",
+          "source_width": 3840,
+          "source_height": 2160,
+          "fixtures": [
+            "video-smooth-4k30"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/live-video-density/4k30-smooth.json",
+          "settings_sha256": "d8d42e0bd57b1fc9ac7e024bf3cc12cfc14f7040c8f41d9f948a90edff5d106f"
+        },
+        {
+          "id": "4k30-hardcut",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "live-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=density;temporal=weight1.0,threshold0.5,gap2s",
+          "source_width": 3840,
+          "source_height": 2160,
+          "fixtures": [
+            "video-hardcut-4k30"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/live-video-density/4k30-hardcut.json",
+          "settings_sha256": "d8d42e0bd57b1fc9ac7e024bf3cc12cfc14f7040c8f41d9f948a90edff5d106f"
+        }
+      ]
+    },
+    {
+      "id": "live-video-structural",
+      "workload": "Live video structural",
+      "isolates": "Quality/cost tradeoff of matcher",
+      "isolated_stages": [
+        "structural_match"
+      ],
+      "variants": [
+        {
+          "id": "candidates-4",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "live-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=structural;temporal=weight1.0,threshold0.5,gap2s;candidates=4",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "video-smooth-1080p30"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/live-video-structural/candidates-4.json",
+          "candidate_count": 4,
+          "settings_sha256": "449003419a0e6b6468ad014b483dfc79cc36c954849dc685725c377b85477460"
+        },
+        {
+          "id": "candidates-8",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "live-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=structural;temporal=weight1.0,threshold0.5,gap2s;candidates=8",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "video-smooth-1080p30"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/live-video-structural/candidates-8.json",
+          "candidate_count": 8,
+          "settings_sha256": "fb6fac6f26868cbf1f91ae330f811ced572e8c6667968f7369780c240957baa4"
+        },
+        {
+          "id": "candidates-16",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "live-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=structural;temporal=weight1.0,threshold0.5,gap2s;candidates=16",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "video-smooth-1080p30"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/live-video-structural/candidates-16.json",
+          "candidate_count": 16,
+          "settings_sha256": "965d3d372726fa610dfb8964a953723c9145c0bd71a853c8ed247cf0700eee30"
+        },
+        {
+          "id": "candidates-32",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "live-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "matcher=structural;temporal=weight1.0,threshold0.5,gap2s;candidates=32",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "video-smooth-1080p30"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/live-video-structural/candidates-32.json",
+          "candidate_count": 32,
+          "settings_sha256": "2c381f250c408644ff444861588baa5690234bd3f1a5c2d07827acd4f6871e75"
+        }
+      ]
+    },
+    {
+      "id": "ascii-clip-playback",
+      "workload": "ASCII clip playback",
+      "isolates": "Parsing/decompression/upload without conversion",
+      "isolated_stages": [
+        "parse",
+        "decompress",
+        "upload"
+      ],
+      "variants": [
+        {
+          "id": "240col-30fps",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "ascii-clip",
+          "seed": 7,
+          "fit": "cover",
+          "other": "stages=parse,decompress,upload;conversion=none",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "ascii-clip-240col"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/ascii-clip-playback/240col-30fps.json",
+          "isolated_substages": [
+            "parse",
+            "decompress",
+            "upload"
+          ],
+          "settings_sha256": "4542fa835a17ddd615ef2d64675816bdce69632b400790a406743198749f2e1d"
+        }
+      ]
+    },
+    {
+      "id": "baked-video",
+      "workload": "Baked video",
+      "isolates": "Decoder/presentation baseline, not editable parity",
+      "isolated_stages": [
+        "decoder",
+        "presenter"
+      ],
+      "variants": [
+        {
+          "id": "1080p30-baseline",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "baked-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "baseline=decoder-presenter",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "video-smooth-1080p30"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 10
+          },
+          "execution": "unavailable",
+          "report_artifact": "benches/reports/baked-video/1080p30-baseline.json",
+          "editable_parity_claim": false,
+          "settings_sha256": "4ad90c65aeea944c054eb2213340f2c50a78f5d23bbe4264b5a683b770de2792",
+          "unavailable_reason": "no baked-video encoder, decoder or presenter exists in this repository; unavailable, not a passing result"
+        }
+      ]
+    },
+    {
+      "id": "multi-output",
+      "workload": "Two/four outputs",
+      "isolates": "Aggregate memory, devices, pacing",
+      "isolated_stages": [
+        "aggregate_memory",
+        "device_count",
+        "pacing"
+      ],
+      "variants": [
+        {
+          "id": "2out-independent",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "live-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "outputs=2;sources=independent",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "video-smooth-1080p30",
+            "video-smooth-1080p30-s2"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/multi-output/2out-independent.json",
+          "outputs": 2,
+          "source_mode": "independent",
+          "sync": {
+            "shared_clock": false,
+            "epochs_equal": false
+          },
+          "expected": {
+            "decoders": 2,
+            "sources": 2
+          },
+          "settings_sha256": "a8a0ec32034784a55be6431b3a64c141e3b29334504817568988e8edaab0e0b8"
+        },
+        {
+          "id": "2out-shared-synchronized",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "live-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "outputs=2;sources=shared-synchronized",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "video-smooth-1080p30"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/multi-output/2out-shared-synchronized.json",
+          "outputs": 2,
+          "source_mode": "shared",
+          "sync": {
+            "shared_clock": true,
+            "epochs_equal": true
+          },
+          "expected": {
+            "decoders": 1,
+            "sources": 1
+          },
+          "settings_sha256": "3fe69b1d75ded68090d6cda129c7a15cb6c4e408b6de37a641f5e359a67e92a8"
+        },
+        {
+          "id": "4out-independent",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "live-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "outputs=4;sources=independent",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "video-smooth-1080p30",
+            "video-smooth-1080p30-s2",
+            "video-smooth-1080p30-s3",
+            "video-smooth-1080p30-s4"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/multi-output/4out-independent.json",
+          "outputs": 4,
+          "source_mode": "independent",
+          "sync": {
+            "shared_clock": false,
+            "epochs_equal": false
+          },
+          "expected": {
+            "decoders": 4,
+            "sources": 4
+          },
+          "settings_sha256": "c8b1b467838dd29f0e3b79c29d283ce3dd048b4196aa0b27fa0a8c0a7b4beb71"
+        },
+        {
+          "id": "4out-shared-synchronized",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "live-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "outputs=4;sources=shared-synchronized",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "video-smooth-1080p30"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 300
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/multi-output/4out-shared-synchronized.json",
+          "outputs": 4,
+          "source_mode": "shared",
+          "sync": {
+            "shared_clock": true,
+            "epochs_equal": true
+          },
+          "expected": {
+            "decoders": 1,
+            "sources": 1
+          },
+          "settings_sha256": "f764b09f45e8fbd828536497d594203f1b7bdba7f6217331bfb7b10ddcd47824"
+        }
+      ]
+    },
+    {
+      "id": "shell-bridge",
+      "workload": "Shell bridge",
+      "isolates": "IPC/copy cost and shell responsiveness",
+      "isolated_stages": [
+        "ipc_copy",
+        "shell_responsiveness"
+      ],
+      "variants": [
+        {
+          "id": "qt",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "live-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "bridge=qt",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "video-smooth-1080p30"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 10
+          },
+          "execution": "unavailable",
+          "report_artifact": "benches/reports/shell-bridge/qt.json",
+          "host_limitations": "Qt bridge IPC/copy cost and shell responsiveness unmeasured",
+          "settings_sha256": "91adb3c087c6d765742792c37db61873f9a2898ade1e270b0ee3b342712df5c9",
+          "unavailable_reason": "no Qt shell bridge host adapter exists in this repository; compilation is not evidence"
+        },
+        {
+          "id": "gnome",
+          "columns": 240,
+          "rows": 68,
+          "fps": 30,
+          "scene": "live-video",
+          "seed": 7,
+          "fit": "cover",
+          "other": "bridge=gnome",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "video-smooth-1080p30"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 10
+          },
+          "execution": "unavailable",
+          "report_artifact": "benches/reports/shell-bridge/gnome.json",
+          "host_limitations": "GNOME shell bridge IPC/copy cost and shell responsiveness unmeasured",
+          "settings_sha256": "c0917e0700a1f0172d8bff263016e7b6350630444c3682ee3aba7aefd20a15a1",
+          "unavailable_reason": "GNOME is Linux-only: macOS/Linux deferred by user decision; no adapter exists"
+        }
+      ]
+    },
+    {
+      "id": "interaction-storm",
+      "workload": "Interaction storm",
+      "isolates": "Event scheduling and bounded effects",
+      "isolated_stages": [
+        "event_coalescing",
+        "simulation_scheduling",
+        "effect_caps"
+      ],
+      "variants": [
+        {
+          "id": "pointer-1000hz",
+          "columns": 240,
+          "rows": 68,
+          "fps": 60,
+          "scene": "interaction",
+          "seed": 7,
+          "fit": "cover",
+          "other": "events=pointer;event_hz=1000;sim_hz=60;duration_ms=2000",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "pointer-storm-1000hz"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 120
+          },
+          "execution": "portable-proxy",
+          "report_artifact": "benches/reports/interaction-storm/pointer-1000hz.json",
+          "event_hz": 1000,
+          "sim_hz": 60,
+          "duration_ms": 2000,
+          "caps": {
+            "max_transitions": 32,
+            "max_steps": 120
+          },
+          "settings_sha256": "7fea3e1e7a996ccd1f06a3fe4e9ccd1bba3c373703cdb21cbfde2705ba12af41"
+        },
+        {
+          "id": "window-move-1000hz",
+          "columns": 240,
+          "rows": 68,
+          "fps": 60,
+          "scene": "interaction",
+          "seed": 7,
+          "fit": "cover",
+          "other": "events=window-move;event_hz=1000;sim_hz=60;duration_ms=2000",
+          "source_width": 1920,
+          "source_height": 1080,
+          "fixtures": [
+            "pointer-storm-1000hz"
+          ],
+          "plan": {
+            "cold_trials": 5,
+            "warm_trials": 5,
+            "warmup_frames": 3,
+            "frames_per_trial": 10
+          },
+          "execution": "unavailable",
+          "report_artifact": "benches/reports/interaction-storm/window-move-1000hz.json",
+          "event_hz": 1000,
+          "sim_hz": 60,
+          "duration_ms": 2000,
+          "settings_sha256": "fbeed5b05c5431936969b72f75bdaeb9a6528d77dd6d9990cd425af6272769ca",
+          "unavailable_reason": "window-move storms need a live Windows window observer on a named machine; unverified"
+        }
+      ]
+    }
+  ]
+}

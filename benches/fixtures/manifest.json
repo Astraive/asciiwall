@@ -1,0 +1,192 @@
+{
+  "schema_version": 1,
+  "note": "Fixtures are regenerated from the declared generator and verified by hash; nothing is downloaded at run time. A license is never inferred: every entry declares one explicitly.",
+  "fixtures": [
+    {
+      "id": "image-1080p-still",
+      "kind": "still",
+      "generator": "synthetic-v1",
+      "params": {
+        "width": 1920,
+        "height": 1080,
+        "frames": 1,
+        "seed": 1
+      },
+      "sha256": "808fefbf0de710173b3429f2d540c41b9364e534875a34788f7c48c726eb7e0b",
+      "license": "CC0-1.0",
+      "provenance": "Generated deterministically by crates/ascii-runtime/tests/benchmark_matrix.rs; contains no third-party or captured content",
+      "rights_cleared": true
+    },
+    {
+      "id": "image-4k-still",
+      "kind": "still",
+      "generator": "synthetic-v1",
+      "params": {
+        "width": 3840,
+        "height": 2160,
+        "frames": 1,
+        "seed": 1
+      },
+      "sha256": "8f41a700b6a7aa5d15939efe11d3c4ffeafd1a05e56211c5bc26b13516ba324d",
+      "license": "CC0-1.0",
+      "provenance": "Generated deterministically by crates/ascii-runtime/tests/benchmark_matrix.rs; contains no third-party or captured content",
+      "rights_cleared": true
+    },
+    {
+      "id": "video-smooth-1080p30",
+      "kind": "smooth_motion",
+      "generator": "synthetic-v1",
+      "params": {
+        "width": 1920,
+        "height": 1080,
+        "frames": 6,
+        "fps": 30,
+        "seed": 1
+      },
+      "sha256": "9de14fd000cbe7e8608124773e2bd64dd8e92f4032377ea82bc9bac207ca6b45",
+      "license": "CC0-1.0",
+      "provenance": "Generated deterministically by crates/ascii-runtime/tests/benchmark_matrix.rs; contains no third-party or captured content",
+      "rights_cleared": true
+    },
+    {
+      "id": "video-hardcut-1080p30",
+      "kind": "hard_cut",
+      "generator": "synthetic-v1",
+      "params": {
+        "width": 1920,
+        "height": 1080,
+        "frames": 6,
+        "fps": 30,
+        "seed": 1,
+        "cut_frame": 3
+      },
+      "sha256": "3ee8a3f7fee5fdc64c6c2b699311c57c6e56a2c0cd91d2f620bec19d2641de4b",
+      "license": "CC0-1.0",
+      "provenance": "Generated deterministically by crates/ascii-runtime/tests/benchmark_matrix.rs; contains no third-party or captured content",
+      "rights_cleared": true
+    },
+    {
+      "id": "video-smooth-4k30",
+      "kind": "smooth_motion",
+      "generator": "synthetic-v1",
+      "params": {
+        "width": 3840,
+        "height": 2160,
+        "frames": 4,
+        "fps": 30,
+        "seed": 1
+      },
+      "sha256": "2cd90abe59b6910d9f8e330e566ff1b0c90a20c605513440887eebe9d0c7a7c9",
+      "license": "CC0-1.0",
+      "provenance": "Generated deterministically by crates/ascii-runtime/tests/benchmark_matrix.rs; contains no third-party or captured content",
+      "rights_cleared": true
+    },
+    {
+      "id": "video-hardcut-4k30",
+      "kind": "hard_cut",
+      "generator": "synthetic-v1",
+      "params": {
+        "width": 3840,
+        "height": 2160,
+        "frames": 4,
+        "fps": 30,
+        "seed": 1,
+        "cut_frame": 2
+      },
+      "sha256": "455f2678772dfc2002d8bcf9b89954d82e07952a787a02416b0e07a11b44a755",
+      "license": "CC0-1.0",
+      "provenance": "Generated deterministically by crates/ascii-runtime/tests/benchmark_matrix.rs; contains no third-party or captured content",
+      "rights_cleared": true
+    },
+    {
+      "id": "video-smooth-1080p30-s2",
+      "kind": "smooth_motion",
+      "generator": "synthetic-v1",
+      "params": {
+        "width": 1920,
+        "height": 1080,
+        "frames": 6,
+        "fps": 30,
+        "seed": 2
+      },
+      "sha256": "213876b61db977bc4edba1ea24714f53bdef17f1ab2cf2f34777fbd8c04116dc",
+      "license": "CC0-1.0",
+      "provenance": "Generated deterministically by crates/ascii-runtime/tests/benchmark_matrix.rs; contains no third-party or captured content",
+      "rights_cleared": true
+    },
+    {
+      "id": "video-smooth-1080p30-s3",
+      "kind": "smooth_motion",
+      "generator": "synthetic-v1",
+      "params": {
+        "width": 1920,
+        "height": 1080,
+        "frames": 6,
+        "fps": 30,
+        "seed": 3
+      },
+      "sha256": "47ca1c859b90cc578600032fe2b2728a9ddd9e06df7e670f05a3c6d85a99df98",
+      "license": "CC0-1.0",
+      "provenance": "Generated deterministically by crates/ascii-runtime/tests/benchmark_matrix.rs; contains no third-party or captured content",
+      "rights_cleared": true
+    },
+    {
+      "id": "video-smooth-1080p30-s4",
+      "kind": "smooth_motion",
+      "generator": "synthetic-v1",
+      "params": {
+        "width": 1920,
+        "height": 1080,
+        "frames": 6,
+        "fps": 30,
+        "seed": 4
+      },
+      "sha256": "13c5ce7dab3d922c5b03594ab9398662154849ba2cd99cfaa347f0e9a00f05c2",
+      "license": "CC0-1.0",
+      "provenance": "Generated deterministically by crates/ascii-runtime/tests/benchmark_matrix.rs; contains no third-party or captured content",
+      "rights_cleared": true
+    },
+    {
+      "id": "ascii-clip-240col",
+      "kind": "ascii_clip",
+      "generator": "synthetic-v1",
+      "params": {
+        "columns": 240,
+        "rows": 68,
+        "frames": 30,
+        "fps": 30,
+        "seed": 1
+      },
+      "sha256": "fbdfc47c50ab4903f0c1268ec08d74371a06d6206459d371bfbb2d6cf541d022",
+      "license": "CC0-1.0",
+      "provenance": "Generated deterministically by crates/ascii-runtime/tests/benchmark_matrix.rs; contains no third-party or captured content",
+      "rights_cleared": true
+    },
+    {
+      "id": "procedural-seed-7",
+      "kind": "seed_only",
+      "generator": "synthetic-v1",
+      "params": {
+        "seed": 7
+      },
+      "sha256": "a3dfc86335d88bb4101ca5d43a4d84c36874a67b55481b58cc946ac81c199abb",
+      "license": "CC0-1.0",
+      "provenance": "Generated deterministically by crates/ascii-runtime/tests/benchmark_matrix.rs; contains no third-party or captured content",
+      "rights_cleared": true
+    },
+    {
+      "id": "pointer-storm-1000hz",
+      "kind": "pointer_storm",
+      "generator": "synthetic-v1",
+      "params": {
+        "event_hz": 1000,
+        "duration_ms": 2000,
+        "seed": 1
+      },
+      "sha256": "8a53684ece03245afcf8453b8cb6153e0ab8e1f7194227623364e0d9d2d06dff",
+      "license": "CC0-1.0",
+      "provenance": "Generated deterministically by crates/ascii-runtime/tests/benchmark_matrix.rs; contains no third-party or captured content",
+      "rights_cleared": true
+    }
+  ]
+}
