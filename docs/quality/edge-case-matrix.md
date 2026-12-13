@@ -393,3 +393,30 @@ Manual procedures are in [`tests/platform/displays_resources.md`](../../tests/pl
 For each run record case ID, engine commit/binary hash, fixture hash, OS/session/compositor/GPU, permission state, observed outcome, pass/fail, evidence location, issue, reviewer, and date. Automatable tests belong in CI; native-shell and accessibility tests retain a manual script and reproducible setup.
 
 Use the [acceptance criteria](acceptance-criteria.md) to decide release readiness. A documented limitation cannot waive archive escape, unauthorized observation, destructive file loss, or a desktop that cannot be recovered.
+
+## Execution record: glyphs and rendering EC-016 to EC-020 (QA-104)
+
+Recorded 2026-12-14 against `main` at `ab8415bc` plus the QA-104 test file `crates/ascii-render/tests/qa_104_glyph_rendering.rs`. Host: Windows 11 x64 (build 26300), standard user, no elevation; GPUs reported by the OS: Intel UHD Graphics 32.0.101.7026 and NVIDIA GeForce RTX 3050 6GB Laptop 32.0.16.2124. Adapter-gated tests ran offscreen on a real wgpu adapter (the harness does not record which of the two adapters was selected), so they are not native-surface evidence. Reviewer: none yet; every row is "automated component evidence, awaiting independent review", not a final pass. macOS and Linux are deferred by user decision.
+
+Pinned fixture: synthetic font from `crates/ascii-convert/tests/support/synthetic_font.rs`, SHA-256 `c90ae34f722cdf8d9bc9ee9242fe6c54961bf1e123a999f59290e433666dbef3`. QA-104 test file SHA-256 `4aa14540b4d07e455599c1bb17923c11417b0fadca0e36ebd38587899ab0514a`.
+
+Reproduce (from the repository root, with `CARGO_TARGET_DIR` set to a private directory):
+
+```
+cargo test -p ascii-render --test qa_104_glyph_rendering
+cargo test -p ascii-render --lib
+cargo test -p ascii-render --test surface_recovery
+cargo test -p ascii-render --test surface_recovery -- --ignored      # real adapter, offscreen
+cargo test -p ascii-render --test glyph_render -- --ignored --exact <name>   # real adapter
+cargo test -p ascii-convert --test glyph_table
+```
+
+| ID | Owning tests | Observed on this host | Automated result | Native-manual receipt |
+|---|---|---|---|---|
+| EC-016 (P0) | `qa_104_glyph_rendering`: corrupt, truncated, bit-flipped and out-of-range-directory fonts; oversize byte budget; work-budget rejection. `glyph_table::resource_limits_and_cancellation_fail_before_publishing_a_table` | Typed `Error` for every structural corruption; 16 MiB + 1 and 32 MiB inputs return `BudgetExceeded(EncodedBytes)` before parsing; zero/one/sixteen work units reject before a table is published; no panic | Pass | Not performed: needs a named claimed-support host walkthrough with a reviewer |
+| EC-017 (P0) | `renderer::tests::limits_and_budget_fail_before_allocation`, `padded_atlas_staging_is_preflighted_at_exact_budget_and_device_limits`; `surface_recovery::device_limits_are_checked_against_the_downlevel_baseline`; adapter-gated `glyph_render::narrow_atlas_budget_boundary_and_gpu_copy` | Device-limit and budget violations return `DeviceLimit`/`BudgetExceeded` from the plan step, before any GPU buffer or texture is created; exact-budget boundary accepted | Pass (adapter test ran offscreen) | Not required by the test plan (integration) |
+| EC-018 (P0) | `surface_recovery`: `injected_lost_and_outdated_surfaces_recover_on_the_next_valid_generation`, `device_loss_and_migration_reject_stale_frames_and_rebuild_resources`, `device_recreation_failures_are_bounded_then_fall_back`, `no_adapter_exposes_explicit_fallback_and_leaves_host_stoppable`; adapter-gated `offscreen_device_replacement_rebuilds_atlas_and_rejects_retired_generation` | Scripted lost/outdated/timeout/suboptimal outcomes recover on a new generation; stale frames rejected; recreation attempts bounded, then explicit fallback; offscreen device replacement rebuilt the atlas on a real adapter | Pass (scripted host plus offscreen device) | Not performed: a native surface lost/outdated trigger on a named host with a reviewer has not been run |
+| EC-019 (P1) | `surface_recovery::zero_size_target_idles_for_sixty_simulated_seconds_then_resumes_on_new_generation`, `device_loss_while_minimized_defers_replacement_until_restore`; `presenter_contract::twenty_fps_scene_on_144_hz_output_redraws_on_deadlines_not_refreshes` | 3600 consecutive steps at zero size return `Wait` with no new devices, surfaces or configurations; resume produces a new generation | Pass | Not required by the test plan (integration) |
+| EC-020 (P0) | adapter-gated `glyph_render`: `same_device_font_rotation_reuses_idle_atlases`, `two_device_font_switch_rejects_stale_frames_and_reclaims_retired_atlases`, `queued_atlas_work_pins_cache_entry_after_renderer_drop_until_poll`, `same_device_cache_reuses_fingerprints_and_rejects_generation_without_replacement` | Old atlas stays alive while queued work references it and is reclaimed only after the last contribution; stale-generation frames are rejected | Pass (offscreen, real adapter) | Not required by the test plan (integration) |
+
+Remaining before QA-104 can close: independent reviewer and date for each row, and the native-manual receipts for EC-016 and EC-018 on a named claimed-support Windows host (real surface loss/outdated trigger, sanitized trace via `scripts/evidence.py record`). These are not fabricated here.
