@@ -35,6 +35,18 @@ Do not claim equivalent results when the same visual label operates in different
 
 Graph order is explicit, stable, and included in cache keys. A temporal effect owns history tagged by source generation, grid size, font table, and timeline epoch. Any incompatible change resets or migrates that history deliberately. Trail buffers must decay while active and be cleared on privacy/session boundaries.
 
+### Character trails (implemented, FX-006)
+
+`crates/ascii-scene/src/effects/trails.rs` is the single trail operator shared by wallpaper, preview and deterministic bake (the `trails` graph node calls it).
+
+- **Parameters:** `decay` must be finite and within 0..0.99 (rejected at compile time otherwise, before any frame is allocated); registry defaults are `enabled=false`, `decay=0.8`. Safe preset: off; soft preset: decay 0.8.
+- **Decay rule:** time is quantised to 60 fixed steps per second of active simulation time (frame-rate independent). With `factor = round(decay * 65536)`, each step maps alpha `a` to `(a * factor) >> 16` (truncating), for both foreground and background alpha. Alpha strictly decreases, so history cannot be immortal; a cell whose alphas reach 0 is blank and contributes nothing. `decay = 0` is the identity.
+- **History validity:** history is tagged by source generation, grid, font fingerprint and timeline epoch. Any change, a seek backwards in time, or a gap of 1024 or more steps clears it before the first incompatible frame. `SceneExecutor::lock()` (and `invalidate()`) clear all history at privacy/session lock boundaries.
+- **Resources:** disabled, zero-decay and reduced-motion (`TrailConfig::effective(true)`, which leaves the saved decay untouched) configurations create no history. When enabled, one retained frame per trails node is counted in the compile-time cost estimate.
+- **Pointer trail:** `PointerTrail` is a ring buffer (capacity 1..=256, lifetime up to 10 s, spacing and teleport distance in cells, opacity 0..1). Samples closer than the spacing are dropped, a jump beyond the teleport distance or a time reversal restarts interpolation, and callers use `reset()` when a feed resumes. Stamping writes only blank in-bounds cells. A disabled trail allocates nothing.
+- **Evidence:** `cargo test -p ascii-scene --test trails -- --nocapture` replays 4x4 and 240x68 fixtures for 600 steps and prints peak history bytes and p50/p95 per-frame cost. A debug-build run on the Windows 11 development machine measured 240x68 soft trails at 195,840 retained bytes, p50 about 0.35 ms and p95 about 0.8 ms (informational, unoptimised; not a performance claim). Output is CPU/integer so cell hashes are exactly reproducible.
+- **Not yet implemented:** the executor does not skip decoding of hidden zero-contribution sources solely for trails (no such scheduling layer exists yet), live pointer wiring into the `pointer-force` reaction nodes (FX-001 follow-up), and macOS/Linux evidence (deferred by user decision).
+
 ## Parameter binding
 
 In v1, built-in reaction nodes own their parameterized signal mapping, and exposed UI controls refer only to the approved portable settings registry. There is no arbitrary graph-binding expression field in the v1 schema.
