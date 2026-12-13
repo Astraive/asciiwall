@@ -71,6 +71,15 @@ fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
         "ascii-ipc" => &["ascii-core", "ascii-runtime"],
         "ascii-package" => &["ascii-config", "ascii-core"],
         "ascii-library" => &["ascii-package"],
+        // The editor model reuses the shared settings, conversion, render-plan and scene
+        // engines; it has no platform host, so it cannot request OS observation.
+        "ascii-ui" => &[
+            "ascii-config",
+            "ascii-convert",
+            "ascii-core",
+            "ascii-render",
+            "ascii-scene",
+        ],
         _ => return None,
     })
 }
