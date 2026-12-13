@@ -66,6 +66,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added the partial SCN-004 deterministic wave field with bounded fixed-point phase, validated amplitude, frequency, speed and RGBA metadata, calm/contour/still presets, and immutable nearest-coverage glyph matching. Ripple effects, portable registry validation, rendered color, accepted FNT mapping and native integration remain open; historical branch evidence does not verify the successor head ([SCN-004](docs/engine/procedural-scenes.md#scn-004-deterministic-wave-field-partial-issue-remains-blocked)).
 
 
+- Added `ascii-package` draft v1 manifest/scene models, checked-in local Draft 2020-12 schemas, bounded schema-backed validation with duplicate-key rejection, declared-asset inventory reconciliation, portable-setting drift checks, exact fixtures, and package contract tests ([PKG-001](docs/package/manifest-schema.md)).
 
 ### Changed
 

@@ -89,6 +89,8 @@ jobs:
         run: cargo test --locked --package ascii-core --no-default-features
       - name: Run settings package tests
         run: cargo test --locked --package ascii-config
+      - name: Run package contract tests
+        run: cargo test --locked --package ascii-package
       - name: Inspect core dependency boundary
         run: cargo tree --locked --package ascii-core --edges all
 
