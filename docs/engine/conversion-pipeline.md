@@ -118,7 +118,7 @@ of fit, adjustment and matching re-run. `PipelineOutput` and `DensityConversion`
 and the inverse. `ascii_runtime::raster_consumer::ConvertedFrame::locate_pointer` exposes it to
 runtime consumers. Geometry evidence: `sampling_geometry` (fractional contain/cover/crop coverage
 conservation, portrait/wide/1-pixel round trips, padded stride, budget preallocation rejection)
-and `conversion_pipeline::output_mapping_*`.
+and `conversion_pipeline::pipeline_output_mapping_drives_pointer_hits_and_preview_regions`.
 
 ## Temporal structural conversion (CNV-010)
 
