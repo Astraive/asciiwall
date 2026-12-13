@@ -1957,6 +1957,35 @@ fn ordered_dither_uses_distinct_uneven_coverage_levels() {
             table.glyphs()[cell.glyph() as usize].mean_coverage()
         }).collect::<Vec<_>>()
     };
+    // Independent recursive Bayer construction: each low-order coordinate bit chooses a
+    // quadrant of [[0, 3], [2, 1]], contributing the next high-order rank digit. Seed 23
+    // has the fixed SplitMix64 phase (6, 2); pinning it catches phase and matrix drift.
+    let spatial_oracle = |low: f32, high: f32, target: f64| {
+        let (low64, high64) = (f64::from(low), f64::from(high));
+        (0..8)
+            .flat_map(|row| {
+                (0..8).map(move |column| {
+                    let x = (column + 6) & 7;
+                    let y = (row + 2) & 7;
+                    let mut rank = 0;
+                    for bit in 0..3 {
+                        let quadrant = match ((x >> bit) & 1, (y >> bit) & 1) {
+                            (0, 0) => 0,
+                            (1, 0) => 3,
+                            (0, 1) => 2,
+                            _ => 1,
+                        };
+                        rank = 4 * rank + quadrant;
+                    }
+                    if target - low64 > (f64::from(rank) + 0.5) / 64.0 * (high64 - low64) {
+                        high
+                    } else {
+                        low
+                    }
+                })
+            })
+            .collect::<Vec<_>>()
+    };
     let mut levels: Vec<f32> = uneven.glyphs().iter().map(|g| g.mean_coverage()).collect();
     levels.sort_by(f32::total_cmp);
     levels.dedup();
@@ -1972,6 +2001,7 @@ fn ordered_dither_uses_distinct_uneven_coverage_levels() {
             .count();
         assert!(expected_high > 0 && expected_high < 64);
         let result = convert(&uneven, sample);
+        assert_eq!(result, spatial_oracle(pair[0], pair[1], target), "Bayer phase and spatial ranks");
         assert_eq!(result.iter().filter(|&&coverage| coverage == pair[1]).count(), expected_high);
         assert!(result.iter().all(|&coverage| coverage == pair[0] || coverage == pair[1]));
         assert_eq!(result, convert(&uneven, sample));
@@ -1980,6 +2010,8 @@ fn ordered_dither_uses_distinct_uneven_coverage_levels() {
         .fold(0.0_f32, f32::max));
     let sample = (high * 0.5 * 255.0).round() as u8;
     let unique_result = convert(&unique, sample);
+    let target = f64::from(f32::from(sample) / 255.0);
+    assert_eq!(unique_result, spatial_oracle(0.0, high as f32, target));
     assert_eq!(unique_result, convert(&duplicated, sample), "duplicates must not alter phase or coverage");
     assert!(unique_result.iter().any(|&coverage| coverage == 0.0));
     assert!(unique_result.iter().any(|&coverage| coverage > 0.0));
