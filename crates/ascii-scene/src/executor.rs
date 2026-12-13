@@ -6,8 +6,9 @@
 
 use ascii_core::{Budget, CancellationToken, Error, GridSize, MalformedReason};
 
+use crate::effects::{GlyphColorConfig, apply_glyph_color};
 use crate::graph::{CacheContext, SceneProgram};
-use crate::nodes::{CharCell, CharFrame, NodeOp, composite, glyph_color, trails};
+use crate::nodes::{CharCell, CharFrame, NodeOp, composite, trails};
 
 /// Request handed to the host-approved source provider.
 ///
@@ -151,9 +152,10 @@ impl SceneExecutor {
                         .filter(|checked| checked.grid() == grid)
                         .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?
                 }
-                NodeOp::GlyphColor { color, strength_q8 } => {
-                    glyph_color(input(0)?, *color, *strength_q8)
-                }
+                NodeOp::GlyphColor { color, strength_q8 } => apply_glyph_color(
+                    input(0)?,
+                    GlyphColorConfig::from_parts(*color, *strength_q8),
+                ),
                 // Missing feed: the reaction node is a pure pass-through.
                 NodeOp::Reaction { .. } => input(0)?.clone(),
                 NodeOp::Trails { decay_q8 } => {
