@@ -3,11 +3,13 @@
 mod archive;
 mod compatibility;
 mod export;
+mod extract;
 mod manifest;
 mod manifest_semantics;
 mod scene_registry;
 mod semantic;
 mod settings;
+mod staging;
 mod unique_json;
 mod validation;
 
@@ -28,6 +30,10 @@ pub use export::{
     ExportPurpose, MetadataPreview, PackOptions, PackageSource, PlannedFile, Redistribution,
     RepairAction, Review, Role, SourceFile, SourceMode, plan_export,
 };
+pub use extract::{
+    CancelToken, ExtractError, ExtractErrorCode, ExtractLimits, ExtractOptions, SCENE_PATH,
+    STREAM_BUFFER_BYTES, StagedFile, StagedPackage, extract_archive,
+};
 pub use manifest::*;
 pub use scene_registry::{
     EVENT_HORIZON_FEATURE, SCENE_EXTENSION_DESCRIPTORS, SCENE_EXTENSION_VERSION,
@@ -44,6 +50,9 @@ pub use semantic::{
     validate_scene_source_refs,
 };
 pub use settings::{RegistryComparisonError, RegistryDrift, compare_portable_settings};
+pub use staging::{
+    Confinement, StagingDir, StagingError, cleanup_abandoned_staging, platform_confinement,
+};
 pub use validation::{
     Error, ErrorKind, MAX_JSON_DEPTH, MAX_MANIFEST_BYTES, MAX_SCENE_BYTES, validate_manifest,
     validate_scene,

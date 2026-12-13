@@ -48,6 +48,7 @@ pub mod clock;
 pub mod invalidation;
 pub mod local_data;
 pub mod metrics;
+pub mod output_modes;
 pub mod outputs;
 pub mod pause;
 pub mod power;
@@ -55,6 +56,7 @@ pub mod privacy;
 mod queues;
 mod raster_consumer;
 pub mod refresh;
+pub mod rules;
 pub mod scheduler;
 pub mod session;
 pub mod shutdown;
@@ -69,8 +71,9 @@ pub use assignment::{
     SwitchTransition,
 };
 pub use pause::{
-    PauseAction, PausePolicyError, PlaybackPositionPolicy, ResumeClock, ResumePlan,
-    SurfaceDisposition, SuspendPolicy, SuspendResourcePolicy, TransitionPolicy, pause_action,
+    PauseAction, PauseCoordinator, PausePolicyError, PauseTransition, PlaybackPositionPolicy,
+    ResumeClock, ResumePlan, SurfaceDisposition, SuspendPolicy, SuspendResourcePolicy,
+    TransitionPolicy, pause_action,
 };
 pub use power::{
     ArbiterError, EffectiveMode, ObserverDirective, PauseArbiter, PauseDecision, PauseReason,

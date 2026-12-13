@@ -519,6 +519,13 @@ fn configuration_and_internal_terrain_bounds_are_checked() {
     assert!(TerrainControls::new(0.0, 1, false).is_err());
     assert!(TerrainControls::new(0.0001, 1, false).is_err());
     assert!(TerrainControls::new(0.01, 1, false).is_ok());
+    for spacing in [1.0001, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.1] {
+        assert!(
+            TerrainControls::new(spacing, 1, false).is_err(),
+            "{spacing}"
+        );
+    }
+    assert!(TerrainControls::new(1.0, u32::MAX, true).is_ok());
 
     assert!(NoiseFieldConfig::from_hex_rgba(2.0, 0.2, "#ccccffff").is_ok());
     assert!(NoiseFieldConfig::from_hex_rgba(2.0, 0.2, "ccccffff").is_err());

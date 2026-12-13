@@ -42,4 +42,6 @@ These rules are checked by `cargo test --test engine_boundaries` (`tests/contrac
 - `PresentationTarget` (native wallpaper, preview, offscreen, static fallback) and `PresenterKind` (shared wgpu or shell-native) select only the final presentation step. A shell-native presenter consumes the same conversion, timing, and settings output; it does not fork them.
 - Rust API types stay internal and flexible. The package schema and CLI machine-readable output are versioned separately; there is no stable plugin ABI.
 
+`ascii-ui` may depend only on `ascii-config` and `ascii-core`. Host capability records reach it as `ascii_ui::capability::HostCapabilities` facts mapped by the application, so the UI stays a leaf and never depends on `ascii-platform`.
+
 Still open: platform-specific presenters (Plasma, GNOME) and the CLI/preview consumers are covered by later tickets; the contract uses a fake platform adapter and a fake engine until those exist.

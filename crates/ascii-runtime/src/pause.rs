@@ -6,6 +6,8 @@
 
 use core::{fmt, num::NonZeroU64};
 
+use crate::clock::{ClockError, MediaClock, MonoTime};
+use crate::power::{EffectiveMode, PauseDecision, ReasonSet};
 use crate::{AssignmentSnapshot, AssignmentState, Blocker, Blockers, ReasonCode, StopKind};
 
 /// Whether a suspension keeps the surface attached or releases it.
@@ -234,5 +236,133 @@ impl ResumeClock {
         }
         self.event_watermark = sequence;
         true
+    }
+}
+
+/// Result of changing the pause state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PauseTransition {
+    /// The paused/running state did not change.
+    Unchanged,
+    /// The first reason arrived: the media mapping froze at the current position.
+    Paused,
+    /// The last reason cleared: the runtime epoch was rebased at the supplied instant.
+    Resumed,
+}
+
+/// Coordinates independent pause reasons over one [`MediaClock`].
+///
+/// Two independent sources hold the clock paused: this media's own manual pause
+/// ([`Self::set_manual`]) and the authoritative [`PauseDecision`] from the
+/// [`crate::power::PauseArbiter`] ([`Self::apply_decision`]), whose active
+/// [`ReasonSet`] already carries fullscreen, session, power, and application-rule reasons as a
+/// set. A decision never overwrites the manual pause and clearing the manual pause never
+/// overrides a policy pause, so reasons arriving and clearing in any order resume only when all
+/// are gone. Pause captures the exact media position and resume rebases only the runtime epoch,
+/// so any number of pause/resume cycles accumulates no drift.
+#[derive(Clone, Copy, Debug)]
+pub struct PauseCoordinator {
+    clock: MediaClock,
+    manual: bool,
+    policy: ReasonSet,
+    policy_paused: bool,
+}
+
+impl PauseCoordinator {
+    /// Wraps a running or already paused clock; an already paused clock is treated as manual.
+    #[must_use]
+    pub fn new(clock: MediaClock) -> Self {
+        Self {
+            clock,
+            manual: clock.is_paused(),
+            policy: ReasonSet::EMPTY,
+            policy_paused: false,
+        }
+    }
+
+    /// Returns whether the media's own manual pause is set.
+    #[must_use]
+    pub const fn manual(&self) -> bool {
+        self.manual
+    }
+
+    /// Returns the policy reasons from the last applied decision.
+    #[must_use]
+    pub const fn policy_reasons(&self) -> ReasonSet {
+        self.policy
+    }
+
+    /// Returns whether any source keeps playback paused.
+    #[must_use]
+    pub const fn is_paused(&self) -> bool {
+        self.manual || self.policy_paused
+    }
+
+    /// Returns whether decode and conversion beyond the frame already shown can be suppressed.
+    #[must_use]
+    pub const fn suppresses_work(&self) -> bool {
+        self.is_paused()
+    }
+
+    /// Returns the underlying clock (for deadlines and rate queries).
+    #[must_use]
+    pub const fn clock(&self) -> MediaClock {
+        self.clock
+    }
+
+    /// Returns the media position at `now`; constant while paused.
+    pub fn media_time_at(&self, now: MonoTime) -> Result<i64, ClockError> {
+        self.clock.media_time_at(now)
+    }
+
+    /// Seeks the underlying clock, preserving pause state and reasons.
+    pub fn seek(&mut self, media_time_us: i64, now: MonoTime) -> Result<(), ClockError> {
+        self.clock.seek(media_time_us, now)
+    }
+
+    /// Sets or clears this media's manual pause without touching policy reasons.
+    pub fn set_manual(
+        &mut self,
+        manual: bool,
+        now: MonoTime,
+    ) -> Result<PauseTransition, ClockError> {
+        let transition = self.set(manual, self.policy_paused, now)?;
+        self.manual = manual;
+        Ok(transition)
+    }
+
+    /// Applies the authoritative decision; the manual pause is left exactly as it was.
+    ///
+    /// Static, paused, and suspended modes freeze the media mapping; playing and throttled keep
+    /// it running (throttling reduces render work but is not a pause).
+    pub fn apply_decision(
+        &mut self,
+        decision: &PauseDecision,
+        now: MonoTime,
+    ) -> Result<PauseTransition, ClockError> {
+        let paused = decision.mode >= EffectiveMode::Static;
+        let transition = self.set(self.manual, paused, now)?;
+        self.policy = decision.active;
+        self.policy_paused = paused;
+        Ok(transition)
+    }
+
+    fn set(
+        &mut self,
+        manual: bool,
+        policy_paused: bool,
+        now: MonoTime,
+    ) -> Result<PauseTransition, ClockError> {
+        match (self.is_paused(), manual || policy_paused) {
+            (false, true) => {
+                self.clock.pause(now)?;
+                Ok(PauseTransition::Paused)
+            }
+            (true, false) => {
+                self.clock.resume(now)?;
+                Ok(PauseTransition::Resumed)
+            }
+            _ => Ok(PauseTransition::Unchanged),
+        }
     }
 }
