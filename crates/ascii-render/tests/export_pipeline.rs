@@ -1036,3 +1036,402 @@ fn png_failures() {
     ));
     assert!(sink.is_empty());
 }
+
+// --- VID-012: deterministic bake jobs on a synthetic rational timeline -------------------------
+//
+// Fixture: 80x40 starfield (warp preset), seed 0x154, 60 Hz simulation, synthetic 8x12 font. No
+// external assets or I/O. The artificial encode delays use `thread::sleep` only inside the test
+// encoder to prove the baked output does not depend on wall-clock or encoder speed.
+
+mod bake {
+    use super::build_table;
+    use ascii_core::{CancellationToken, Error, MalformedReason};
+    use ascii_runtime::bake::{
+        BAKE_ALGORITHM_VERSION, BakeEncoder, BakeEvaluator, BakeFrame, BakeLimitation,
+        BakeParameters, BakeReceipt, BakeSpec, BakeSpecError, BakeTime, ColorTarget,
+        EventTrackManifest, EventTrackPermission, InteractionPolicy, MAX_EVENT_TRACK_EVENTS,
+        RendererBackend, run_bake,
+    };
+    use ascii_runtime::clock::Rational;
+    use ascii_scene::{
+        ExportContext, ExportSignalTrack, ExportedFrame, NormalizedPoint, RecordedEvent,
+        RecordedEventKind, SceneDimensions, SceneParameters, SceneResourceBudget, StarfieldConfig,
+        StarfieldGenerator,
+    };
+    use std::time::Duration;
+
+    const SEED: u32 = 0x154;
+    const HZ: u16 = 60;
+
+    fn parameters(
+        fps: (u32, u32),
+        end: BakeTime,
+        interaction: InteractionPolicy,
+    ) -> BakeParameters {
+        BakeParameters {
+            input_digest: [0x11; 32],
+            output_pixels: (640, 480),
+            grid: (80, 40),
+            font_identity: [0x22; 32],
+            algorithm_version: BAKE_ALGORITHM_VERSION,
+            seed: SEED,
+            start: BakeTime::new(0, 1).unwrap(),
+            end,
+            fps: Rational::new(fps.0, fps.1).unwrap(),
+            simulation_hz: HZ,
+            renderer: RendererBackend::Cpu,
+            color_target: ColorTarget::PlainText,
+            effect_settings_digest: [0x33; 32],
+            interaction,
+        }
+    }
+
+    fn scene_parameters() -> SceneParameters {
+        SceneParameters::new(SEED, 1.0, 500, HZ, true).unwrap()
+    }
+
+    fn pointer_events(last_step: u64) -> Vec<RecordedEvent> {
+        (1..=last_step)
+            .map(|step| {
+                let x = u16::try_from((step * 997) % 65_535).unwrap();
+                let y = u16::try_from((step * 4_099) % 65_535).unwrap();
+                RecordedEvent::new(
+                    step,
+                    RecordedEventKind::PointerPosition(NormalizedPoint::new(x, y)),
+                )
+            })
+            .collect()
+    }
+
+    fn frame_for<'a>(
+        glyphs: &'a ascii_convert::GlyphTable,
+        events: &'a [RecordedEvent],
+        step: u64,
+    ) -> ExportedFrame<'a, StarfieldGenerator<'a>> {
+        ExportContext::new(
+            scene_parameters(),
+            1_735_689_600_000,
+            [0x33; 32],
+            *glyphs.fingerprint(),
+            ExportSignalTrack::Recorded(events),
+        )
+        .unwrap()
+        .execute_frame_with(
+            SceneDimensions::new(80, 40).unwrap(),
+            step,
+            &SceneResourceBudget::default(),
+            StarfieldGenerator::new("starfield", StarfieldConfig::warp(), glyphs),
+        )
+        .unwrap()
+    }
+
+    struct StarfieldBake<'a> {
+        frame: ExportedFrame<'a, StarfieldGenerator<'a>>,
+        advanced: Vec<u64>,
+    }
+
+    impl BakeEvaluator for StarfieldBake<'_> {
+        type Output = Vec<char>;
+
+        fn advance_step(&mut self, step_index: u64) -> Result<(), Error> {
+            self.advanced.push(step_index);
+            self.frame.advance_to_step(step_index)
+        }
+
+        fn render_frame(&mut self, frame: &BakeFrame) -> Result<Vec<char>, Error> {
+            assert_eq!(self.frame.step_index(), frame.step_index);
+            Ok(self.frame.cells().to_vec())
+        }
+    }
+
+    type BakedFrame = (u64, u64, (u128, u128), Vec<char>);
+
+    #[derive(Default)]
+    struct Collect {
+        delay: Option<Duration>,
+        frames: Vec<BakedFrame>,
+    }
+
+    impl BakeEncoder<Vec<char>> for Collect {
+        fn encode(&mut self, frame: &BakeFrame, output: Vec<char>) -> Result<(), Error> {
+            if let Some(delay) = self.delay {
+                // Alternate fast and slow encodes: a deterministic bake must not notice.
+                if frame.index.is_multiple_of(2) {
+                    std::thread::sleep(delay);
+                }
+            }
+            self.frames
+                .push((frame.index, frame.step_index, frame.timestamp, output));
+            Ok(())
+        }
+    }
+
+    fn bake_once(
+        spec: &BakeSpec,
+        events: &[RecordedEvent],
+        delay: Option<Duration>,
+    ) -> (BakeReceipt, Collect, Vec<u64>) {
+        let table = build_table(" █⠁");
+        let mut evaluator = StarfieldBake {
+            frame: frame_for(&table, events, 0),
+            advanced: Vec::new(),
+        };
+        let mut encoder = Collect {
+            delay,
+            ..Collect::default()
+        };
+        let receipt = run_bake(
+            spec,
+            &mut evaluator,
+            &mut encoder,
+            &CancellationToken::new(),
+        )
+        .expect("bake runs");
+        (receipt, encoder, evaluator.advanced)
+    }
+
+    fn reference(spec: &BakeSpec, events: &[RecordedEvent]) -> Vec<Vec<char>> {
+        let table = build_table(" █⠁");
+        (0..spec.frame_count())
+            .map(|index| {
+                frame_for(&table, events, spec.step_for_frame(index))
+                    .cells()
+                    .to_vec()
+            })
+            .collect()
+    }
+
+    fn manifest(events: &[RecordedEvent]) -> EventTrackManifest {
+        let steps: Vec<u64> = events.iter().map(|event| event.step_index()).collect();
+        EventTrackManifest::new([0x44; 32], &steps, EventTrackPermission::Granted).unwrap()
+    }
+
+    #[test]
+    fn deterministic_bake_is_independent_of_encode_speed() {
+        // 30000/1001 fps over [1/2 s, 2 s): a non-integer rational timeline.
+        let events = pointer_events(80);
+        let mut p = parameters(
+            (30_000, 1_001),
+            BakeTime::new(2, 1).unwrap(),
+            InteractionPolicy::EventTrack(manifest(&events)),
+        );
+        p.start = BakeTime::new(1, 2).unwrap();
+        let spec = BakeSpec::new(p).unwrap();
+        assert!(spec.frame_count() > 40);
+
+        let (fast_receipt, fast, fast_steps) = bake_once(&spec, &events, None);
+        let (slow_receipt, slow, slow_steps) =
+            bake_once(&spec, &events, Some(Duration::from_millis(3)));
+        assert_eq!(fast.frames, slow.frames);
+        assert_eq!(fast_receipt, slow_receipt);
+        assert_eq!(fast_steps, slow_steps);
+
+        let expected = reference(&spec, &events);
+        let actual: Vec<_> = fast.frames.iter().map(|f| f.3.clone()).collect();
+        assert_eq!(actual, expected);
+
+        // Timestamps are exact reduced rationals: frame 1 is 1/2 + 1001/30000 = 16001/30000.
+        assert_eq!(fast.frames[0].2, (1, 2));
+        assert_eq!(fast.frames[1].2, (16_001, 30_000));
+        // Re-running reproduces the bytes exactly.
+        let (_, again, _) = bake_once(&spec, &events, None);
+        assert_eq!(again.frames, fast.frames);
+    }
+
+    #[test]
+    fn simulation_steps_are_never_skipped_and_events_apply() {
+        // 7 fps against 60 Hz simulation: 8 or 9 steps between frames; the encoder is slow.
+        let events = pointer_events(100);
+        let spec = BakeSpec::new(parameters(
+            (7, 1),
+            BakeTime::new(2, 1).unwrap(),
+            InteractionPolicy::EventTrack(manifest(&events)),
+        ))
+        .unwrap();
+        let (receipt, baked, advanced) = bake_once(&spec, &events, Some(Duration::from_millis(2)));
+        let final_step = spec.final_step();
+        assert!(final_step >= 100);
+        let contiguous: Vec<u64> = (1..=final_step).collect();
+        assert_eq!(advanced, contiguous, "every intermediate step ran in order");
+        assert_eq!(receipt.steps_evaluated, final_step);
+        assert_eq!(receipt.frames_encoded, spec.frame_count());
+        assert_eq!(receipt.frames_encoded as usize, baked.frames.len());
+
+        let expected = reference(&spec, &events);
+        let actual: Vec<_> = baked.frames.iter().map(|f| f.3.clone()).collect();
+        assert_eq!(actual, expected);
+
+        // The permitted events changed the scene versus an idle bake of the same range.
+        let idle_spec = BakeSpec::new(parameters(
+            (7, 1),
+            BakeTime::new(2, 1).unwrap(),
+            InteractionPolicy::None,
+        ))
+        .unwrap();
+        let (_, idle, _) = bake_once(&idle_spec, &[], None);
+        assert_ne!(
+            idle.frames.last().unwrap().3,
+            baked.frames.last().unwrap().3
+        );
+        assert!(baked.frames.windows(2).any(|pair| pair[0].3 != pair[1].3));
+    }
+
+    #[test]
+    fn cancellation_stops_the_job_without_a_receipt() {
+        let spec = BakeSpec::new(parameters(
+            (30, 1),
+            BakeTime::new(1, 1).unwrap(),
+            InteractionPolicy::None,
+        ))
+        .unwrap();
+        let table = build_table(" █⠁");
+        let mut evaluator = StarfieldBake {
+            frame: frame_for(&table, &[], 0),
+            advanced: Vec::new(),
+        };
+        let token = CancellationToken::new();
+        token.cancel();
+        let result = run_bake(&spec, &mut evaluator, &mut Collect::default(), &token);
+        assert_eq!(result, Err(Error::Cancelled));
+        assert!(evaluator.advanced.is_empty());
+    }
+
+    struct MustNotRun;
+    impl BakeEvaluator for MustNotRun {
+        type Output = ();
+        fn advance_step(&mut self, _: u64) -> Result<(), Error> {
+            panic!("job executed")
+        }
+        fn render_frame(&mut self, _: &BakeFrame) -> Result<(), Error> {
+            panic!("job executed")
+        }
+    }
+
+    #[test]
+    fn interaction_policy_defaults_to_none_and_rejects_bad_tracks_before_execution() {
+        let end = BakeTime::new(1, 1).unwrap();
+        let none = BakeSpec::new(parameters((30, 1), end, InteractionPolicy::None)).unwrap();
+        assert_eq!(none.interaction(), InteractionPolicy::None);
+        // Idle bake: the encoder-visible output equals an unmodified, event-free reference.
+        let (_, idle, _) = bake_once(&none, &[], None);
+        let actual: Vec<_> = idle.frames.iter().map(|f| f.3.clone()).collect();
+        assert_eq!(actual, reference(&none, &[]));
+
+        // Unauthorized track.
+        let steps = [1_u64, 2, 3];
+        assert_eq!(
+            EventTrackManifest::new([0; 32], &steps, EventTrackPermission::NotGranted),
+            Err(BakeSpecError::EventTrackNotPermitted)
+        );
+        assert_eq!(
+            Error::from(BakeSpecError::EventTrackNotPermitted),
+            Error::PermissionDenied
+        );
+        // Oversized track.
+        let oversized = vec![0_u64; MAX_EVENT_TRACK_EVENTS as usize + 1];
+        assert_eq!(
+            EventTrackManifest::new([0; 32], &oversized, EventTrackPermission::Granted),
+            Err(BakeSpecError::EventTrackTooLarge)
+        );
+        // Unordered track.
+        assert_eq!(
+            EventTrackManifest::new([0; 32], &[5, 4], EventTrackPermission::Granted),
+            Err(BakeSpecError::EventTrackUnordered)
+        );
+        // An event after the last baked step would be skipped, so the spec is rejected.
+        let late =
+            EventTrackManifest::new([0; 32], &[10_000], EventTrackPermission::Granted).unwrap();
+        assert_eq!(
+            BakeSpec::new(parameters(
+                (30, 1),
+                end,
+                InteractionPolicy::EventTrack(late)
+            )),
+            Err(BakeSpecError::EventAfterEnd)
+        );
+        // Rejection happens at spec construction, so no evaluator method can have been reached.
+        let _unused = MustNotRun;
+        // A synthetic demonstration is an explicit, recorded choice, not a live capture.
+        let demo = BakeSpec::new(parameters(
+            (30, 1),
+            end,
+            InteractionPolicy::SyntheticDemonstration {
+                demonstration_id: 1,
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            demo.interaction(),
+            InteractionPolicy::SyntheticDemonstration {
+                demonstration_id: 1
+            }
+        );
+    }
+
+    #[test]
+    fn spec_validation_rejects_unordered_unrepresentable_and_invalid_inputs() {
+        let one = BakeTime::new(1, 1).unwrap();
+        let none = InteractionPolicy::None;
+        assert_eq!(BakeTime::new(1, 0), Err(BakeSpecError::UnorderedRange));
+        // end == start and end < start.
+        for end in [BakeTime::new(0, 1).unwrap(), BakeTime::new(0, 7).unwrap()] {
+            let mut p = parameters((30, 1), end, none);
+            p.start = BakeTime::new(0, 1).unwrap();
+            assert_eq!(BakeSpec::new(p), Err(BakeSpecError::UnorderedRange));
+        }
+        // Frame count beyond the job bound.
+        assert_eq!(
+            BakeSpec::new(parameters(
+                (240, 1),
+                BakeTime::new(u64::MAX, 1).unwrap(),
+                none
+            )),
+            Err(BakeSpecError::UnrepresentableTimeline)
+        );
+        let mut p = parameters((30, 1), one, none);
+        p.simulation_hz = 0;
+        assert_eq!(BakeSpec::new(p), Err(BakeSpecError::InvalidSimulationRate));
+        let mut p = parameters((30, 1), one, none);
+        p.algorithm_version = BAKE_ALGORITHM_VERSION + 1;
+        assert_eq!(
+            BakeSpec::new(p),
+            Err(BakeSpecError::UnsupportedAlgorithmVersion)
+        );
+        let mut p = parameters((30, 1), one, none);
+        p.output_pixels = (0, 480);
+        assert_eq!(
+            BakeSpec::new(p),
+            Err(BakeSpecError::ZeroOrOversizedResolution)
+        );
+        let mut p = parameters((30, 1), one, none);
+        p.grid = (80, 100_000);
+        assert_eq!(BakeSpec::new(p), Err(BakeSpecError::ZeroOrOversizedGrid));
+        assert_eq!(
+            Error::from(BakeSpecError::UnorderedRange),
+            Error::Malformed(MalformedReason::InvalidConfiguration)
+        );
+    }
+
+    #[test]
+    fn receipt_records_spec_identity_and_baked_limitations() {
+        let spec = BakeSpec::new(parameters(
+            (30, 1),
+            BakeTime::new(1, 1).unwrap(),
+            InteractionPolicy::None,
+        ))
+        .unwrap();
+        let (receipt, _, _) = bake_once(&spec, &[], None);
+        assert_eq!(receipt.spec.font_identity(), [0x22; 32]);
+        assert_eq!(receipt.spec.input_digest(), [0x11; 32]);
+        assert_eq!(receipt.spec.seed(), SEED);
+        assert_eq!(receipt.spec.algorithm_version(), BAKE_ALGORITHM_VERSION);
+        for limitation in [
+            BakeLimitation::FontAndDensityBaked,
+            BakeLimitation::SourceDetailNotRecoverable,
+            BakeLimitation::NotEditable,
+            BakeLimitation::LiveInteractionNotRetained,
+        ] {
+            assert!(receipt.limitations().contains(&limitation));
+        }
+    }
+}

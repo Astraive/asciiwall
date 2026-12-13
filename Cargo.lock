@@ -215,6 +215,7 @@ dependencies = [
  "ascii-convert",
  "ascii-core",
  "ascii-package",
+ "ascii-runtime",
  "ascii-scene",
  "png",
  "pollster 0.3.0",

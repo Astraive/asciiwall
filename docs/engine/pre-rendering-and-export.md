@@ -32,6 +32,18 @@ Run exports as cancellable low-priority jobs with bounded memory and temporary o
 
 Write a temporary file in the destination filesystem, validate the completed result, then rename atomically when supported. Cancellation must not overwrite an existing output. A forced overwrite flag must be explicit in CLI and confirmed in UI.
 
+### Bake jobs (`ascii_runtime::bake`)
+
+`BakeSpec::new` validates a bake specification before any job runs: input package/project digest, output pixels and cell grid, font identity, algorithm version (`BAKE_ALGORITHM_VERSION`), seed, rational start/end (`BakeTime`), rational FPS, simulation Hz, renderer backend, color target, effect-settings digest, and an `InteractionPolicy`. Start must be strictly before end, the frame count (`ceil((end - start) * fps)`) is bounded by `MAX_BAKE_FRAMES`, and all timeline arithmetic is exact integer rational math.
+
+`run_bake` walks a synthetic timeline: frame `n` is at exactly `start + n / fps` seconds and needs fixed simulation step `floor(n * hz / fps)` counted from the bake start. Before each frame the runner calls `BakeEvaluator::advance_step` once for every intermediate step, in order, so a faster or slower encoder never skips a stateful step or a permitted event. No wall clock, sleep or encoder timing is read; cancellation is polled before every step and frame, and a cancelled or failed job returns no receipt.
+
+Interaction is `None`, `SyntheticDemonstration`, or an `EventTrack` described by an `EventTrackManifest`. A manifest requires explicit `EventTrackPermission::Granted`, at most `MAX_EVENT_TRACK_EVENTS` events and ordered steps, and the spec rejects tracks with events after the last baked step. There is no live-capture variant: the bake never records desktop, window or session activity. All rejections occur before job execution.
+
+`BakeReceipt` carries the validated spec, frames encoded, steps evaluated, and the limitations (`FontAndDensityBaked`, `SourceDetailNotRecoverable`, `NotEditable`, `LiveInteractionNotRetained`) that rendered output must disclose. Codec selection, container writing, GUI wiring and CLI wiring are separate tickets; this layer is portable (no OS APIs).
+
+Verification: `cargo test -p ascii-render --test export_pipeline bake -- --nocapture` (tests `deterministic_bake`, `simulation_steps`, `interaction_policy` plus validation/cancellation/receipt) on Windows 11 x64 with the in-repo synthetic font and the starfield scene (seed `0x154`, 60 Hz); macOS/Linux deferred by user decision.
+
 ## Terminal safety
 
 Plain-text output contains only supported printable glyphs and structural LFs; unsafe glyph-table entries are rejected rather than copied into output. ANSI output emits only engine-generated approved color sequences and printable glyph data. Package metadata is never printed as raw escape codes. Do not embed OSC hyperlinks, clipboard sequences, terminal title changes, or arbitrary control strings from user content.
