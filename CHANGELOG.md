@@ -98,8 +98,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - [COR-003] Preserve a security or forced assignment stop and its detach acknowledgement when later stop requests arrive.
 - [COR-003] Cancel pending assignment preparation on session lock, display power-off, or host loss before hidden attachment, and retain blockers across stop and restart.
-- [WND-002] Require an active Windows session as well as the default input desktop before attaching or resuming wallpaper; presenting uses a fresh, polled connectivity observation rather than querying WTS each frame. Native RDP lifecycle acceptance remains pending.
-- [WND-002] Require an active Windows session and the default input desktop before attaching or resuming wallpaper. Retire leases before refreshing an expired connectivity observation, and recheck the session during attachment before drawing or publishing the new lease. Native RDP lifecycle acceptance remains pending.
 - [WND-002] Require an active Windows session and the default input desktop before attaching or resuming wallpaper. Retire leases before refreshing expired connectivity and recheck the session during attachment. Only explicit WTS lock/unlock notifications supply lock observations, and reconciliation preserves their original timestamps. Retain desired displays through disconnect and retry a failed resume enumeration before issuing replacement leases. Native RDP lifecycle acceptance remains pending.
 - [WND-002] Treat a confirmed Explorer exit during the initial probe, target discovery, or attachment as shell loss: retire active leases and use bounded recovery, without recategorizing genuine placement errors.
 - [COR-009] Continue cache eviction past lock-blocked entries sharing an LRU tick; test identity
