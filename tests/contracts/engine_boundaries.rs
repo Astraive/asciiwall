@@ -72,7 +72,8 @@ fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
             "ascii-config",
             "ascii-package",
         ],
-        "ascii-render" => &["ascii-core", "ascii-convert"],
+        // The video export pipeline drives the encoder capability model from ascii-media (VID-013).
+        "ascii-render" => &["ascii-core", "ascii-convert", "ascii-media"],
         "ascii-runtime" => &["ascii-core", "ascii-convert"],
         "ascii-ipc" => &["ascii-core", "ascii-runtime"],
         "ascii-package" => &["ascii-config", "ascii-core"],
