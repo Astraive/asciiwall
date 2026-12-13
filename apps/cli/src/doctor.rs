@@ -6,21 +6,29 @@ use ascii_media::{
 };
 use serde_json::{Value, json};
 
+use crate::arguments::DoctorArgs;
+use crate::diagnostic::CliError;
 use crate::package::Report;
 
 /// Builds the capability report from the exact `ascii-media` build; reads no input.
-pub fn report() -> Report {
+pub fn report(request: &DoctorArgs) -> Result<Report, CliError> {
     let capabilities = image_capabilities();
     let mut human = String::from("asciiwall doctor: image decode capabilities\n");
     for line in capabilities.doctor_lines() {
         human.push_str(&line);
         human.push('\n');
     }
-    Report {
+    let (extra_human, extra_json) = crate::diagnostic_report::build(request)?;
+    human.push_str(&extra_human);
+    let mut json = capabilities_json(&capabilities);
+    if let (Some(base), Some(extra)) = (json.as_object_mut(), extra_json.as_object()) {
+        base.extend(extra.clone());
+    }
+    Ok(Report {
         command: "doctor",
         human,
-        json: capabilities_json(&capabilities),
-    }
+        json,
+    })
 }
 
 fn capabilities_json(capabilities: &ImageCapabilities) -> Value {
@@ -60,10 +68,20 @@ fn capabilities_json(capabilities: &ImageCapabilities) -> Value {
 #[cfg(test)]
 mod tests {
     use super::report;
+    use crate::arguments::DoctorArgs;
+
+    fn args() -> DoctorArgs {
+        DoctorArgs {
+            symptom: None,
+            redact_display: false,
+            redact_driver: false,
+            safe_mode: false,
+        }
+    }
 
     #[test]
     fn report_gates_unsupported_animation_variants() {
-        let report = report();
+        let report = report(&args()).unwrap();
         assert_eq!(report.command, "doctor");
         assert_eq!(report.json["image"]["webp"]["animated"], false);
         assert_eq!(report.json["image"]["gif"]["animated"], true);

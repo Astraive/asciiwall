@@ -473,6 +473,12 @@ impl OutputTransform {
         self.output.desktop
     }
 
+    /// Returns the rotated surface dimensions in pixels captured with this transform.
+    #[must_use]
+    pub const fn surface_dimensions(&self) -> (f64, f64) {
+        self.output.surface_dimensions()
+    }
+
     /// Converts a point on the selected output's closed desktop bounds to local logical units.
     pub fn desktop_to_output_logical(
         &self,
