@@ -4,7 +4,7 @@
 
 This is the proposed control registry, not a list of settings already implemented. Defaults are design choices. `P` means a portable visual default that a package may suggest; `A` means application/user policy; `O` means local output assignment; `S` means temporary session state. No package can set A/O/S controls. Later controls are explicitly excluded from the stable v1 portable schema.
 
-The `ascii-config` crate implements the ten source-owned Privacy descriptors as a registry fragment under CFG-009; CFG-010 likewise adds the six local-output `display.*` descriptors through `display_descriptors()`; CFG-015 adds the seven application-policy `export.*` descriptors through `export_descriptors()`; this document remains the normative proposed registry, not evidence of a populated application registry or UI controls.
+The `ascii-config` crate implements the ten source-owned Privacy descriptors as a registry fragment under CFG-009; CFG-010 likewise adds the six local-output `display.*` descriptors through `display_descriptors()`; CFG-014 adds the ten `startup.*`, `recovery.*` and `diagnostics.*` descriptors through `startup_recovery_diagnostics_descriptors()`; CFG-015 adds the seven application-policy `export.*` descriptors through `export_descriptors()`; this document remains the normative proposed registry, not evidence of a populated application registry or UI controls.
 
 All numbers are finite. JSON rejects NaN/Infinity; UI and TOML parsing must reject them too. Bounds are validation limits, not promises of affordable performance at the maximum. Cross-field and global resource constraints still apply. A disabled capability retains the requested value but reports the effective fallback.
 
