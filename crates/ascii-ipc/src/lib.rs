@@ -1,6 +1,7 @@
 //! Local IPC framing and ownership contracts. The Windows transport uses real, local-only named
 //! pipes. No application executable, native wallpaper consumer, or Unix endpoint is provided.
 
+pub mod composition;
 #[cfg(windows)]
 mod controller;
 mod envelope;

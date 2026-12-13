@@ -134,6 +134,7 @@ name = "ascii-ipc"
 version = "0.1.0"
 dependencies = [
  "ascii-core",
+ "ascii-media",
  "ascii-runtime",
  "getrandom 0.3.4",
  "serde",
