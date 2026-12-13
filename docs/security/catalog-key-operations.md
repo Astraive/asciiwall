@@ -118,6 +118,56 @@ Catalog packages and application binaries use different trust paths:
 - **No immediate revocation offline.** An offline client cannot learn about a compromise until it receives a newer trust root. Expiry limits the exposure to one catalog lifetime.
 - **Outages never disable checks.** A hosting, DNS, TLS-certificate or signing-service outage is a refresh error (for example `envelope_malformed` for a missing signature document). The verifier has no skip option, operators must not ship one, and installed wallpapers keep working with a precise message.
 
+## Persisted trust state (LIBAPP-006)
+
+`ascii_library::TrustStateStore` keeps the client's trust decisions in one versioned file, `catalog-trust-state.json`, in a directory the caller chooses. Keep that directory apart from catalog caches and package storage: the cache can be replaced or deleted at any time, and the file is what survives. No trust-state code reads a clock (callers pass `now`) or touches installed artwork.
+
+Schema `schema_version` 1 (closed JSON, at most 2 MiB):
+
+| Field | Meaning |
+|---|---|
+| `generation` | Commit counter. A write succeeds only if the file on disk still holds the generation the caller loaded. |
+| `namespace` | Trust namespace; a file for another namespace is refused (`namespace_mismatch`). |
+| `root_chain` | Rotations accepted after the application's pinned root, at most 8: each link holds the root bytes, its signature list and the `accepted_at` time it was verified at. |
+| `accepted` | Per catalog ID, the highest accepted `sequence` and the SHA-256 of those exact bytes (at most 64 IDs). |
+| `receipts`, `next_receipt_id` | Append-only audit log of advanced recovery actions (at most 256). |
+
+Trust enters only from the application's pinned root (signed application release) or from a rotation approved by the root in force. `load(pinned)` re-derives the root by replaying the chain with `verify_rotation`, so a hand-edited or forged chain is `trust_state_corrupt`, never trusted. A newer application release that embeds a later root supersedes stored links at or below its version. A catalog cannot introduce a key: an unknown key ID is `unknown_key`, a reused key ID with another private key is `signature_invalid`, and a new key ID never changes any accepted sequence.
+
+Rules enforced by the store:
+
+- **Atomic writes.** Write a temporary file, `sync_all`, then rename over the old file. A crash leaves either the old or the new state; a leftover `.tmp` is ignored and replaced. Memory changes only after the write succeeded.
+- **Rollback floor.** `commit_catalog` refuses a lower sequence (`rollback`) and different bytes at an accepted sequence (`sequence_reuse`); identical bytes are an idempotent no-op. Rotation keeps every accepted sequence.
+- **No stale overwrite.** A snapshot loaded before another commit, or after the file was deleted, cannot write (`trust_state_conflict`), so a stale copy cannot lower the floor.
+- **No silent reset.** Missing file means first run only. A corrupt, oversized or unknown-field file is `trust_state_corrupt`, a newer schema is `trust_state_version`, an I/O failure is `trust_state_io`; none is replaced automatically.
+
+### Status
+
+`CatalogStatus` is reported separately from signature trust: `fresh`, `stale` (past half of the validity window: refresh due, installs still allowed), `expired` (browsable with a warning; new remote installs blocked, `metadata_not_fresh`), `not_yet_published` (clock suspect; installs blocked), and for rejected or revoked metadata `rollback`, `revoked` and `unverified` (neither browsable nor installable). A key the current root revokes turns an already-cached catalog `revoked`. Warnings are fixed strings, never catalog text.
+
+### Advanced recovery
+
+Recovery is explicit, user-visible, scoped and receipted. `record_recovery` stores a `RecoveryReceipt` with a reason (8..=256 bytes, printable), one catalog ID the root authorizes, the root version and a window of at most 24 hours:
+
+- `expired_metadata_install`: allow new installs from an already verified but expired catalog (offline or failed refresh).
+- `clock_untrusted`: the same, and also for a verified catalog dated in the future.
+
+A receipt only lets `LoadedTrust::authorize_install` accept a catalog that has already passed every signature, origin, hash, sequence and revocation check. It never disables signature or TLS validation, lowers the rollback floor, re-enables a revoked key or marks metadata current (`status` still says `expired`). There is deliberately no rollback-floor override: a frozen catalog ID is recovered by an authenticated root rotation to a new catalog ID, as in [Compromise](#catalog-key-compromise).
+
+`reset_corrupt` is the one action that loses state: if the file is unreadable the floor is unknowable, so the damaged file is kept as `catalog-trust-state.json.corrupt`, a fresh state at the pinned root is written, and a `state_reset` receipt records the reason. It is never automatic, refuses a readable file, and refuses a newer-schema file (never a downgrade). After a reset, clients accept any validly signed sequence again, so operators should publish a new catalog ID after an incident.
+
+Installed artwork is never changed by refresh, revocation, expiry, rotation or recovery: pinned wallpapers are not removed, disabled or replaced. An advisory may name affected hashes, but an offline client cannot prove currentness or learn of a revocation before it receives a newer root.
+
+### Residual limits and emergency recovery
+
+- This is not TUF: no snapshot or timestamp roles, delegations or consistent snapshots; freeze and offline-revocation exposure are bounded only by the 31-day catalog lifetime.
+- The state file is trusted against accidental damage and replay, not a local attacker who can write it; deleting it while no process holds a snapshot looks like a first run. Protect it with the user profile's permissions.
+- Root compromise at or above threshold needs a new signed application release embedding a new root; the client cannot recover on its own.
+- Back up `catalog-trust-state.json` with the profile. To restore after loss, restore the backup (the floor and receipts return) rather than using `reset_corrupt`. If no backup exists, use `reset_corrupt`, then publish under a new catalog ID if rollback is a concern.
+- Production private keys never appear in fixtures or code; tests use fixed-seed nonproduction keys in `org.asciiwall.nonproduction.*`. Release signing belongs to REL-001.
+
+Evidence: `cargo test -p ascii-library --test catalog_trust lifecycle` and `... recovery` (Windows 11 x64), covering restart and cache deletion, key rotation, injected keys, forged and unauthorized rotations, freshness states, interrupted and failed writes, stale snapshots, receipts and corrupt-file reset. The manual "release rehearsal" step needs a published catalog host and human root holders, so it was not run; the automated nonproduction rehearsal above stands in for it, and macOS and Linux are out of scope (deferred by user decision).
+
 ## Recovery rehearsal record
 
 Procedure: the SEC-008 test-plan scenario, automated with throwaway keys from fixed seeds in `org.asciiwall.nonproduction.rehearsal`. It uses no network access and no production secrets; "denied network" means no signature document arrives.
@@ -145,4 +195,4 @@ cargo test -p ascii-library --test catalog_rotation
 | Client still on root v1 | Cannot use the new key; stolen-key catalog stops authorizing installs at expiry | `unknown_key`; `allows_remote_install` false after 8 days |
 | Expired root rotating to a fresh successor; expired successor; catalog under an expired root | Accept, refuse, refuse | Accepted, `root_expired`, `root_expired` |
 
-Not run: a production key ceremony, hardware-token custody, a published catalog host, a real network or certificate outage, client persistence of the root and state (LIBAPP-006), and an application release that embeds a root. These belong to REL-001 and the LIBAPP catalog client work.
+Not run: a production key ceremony, hardware-token custody, a published catalog host, a real network or certificate outage, an application release that embeds a root. These belong to REL-001 and the LIBAPP catalog client work.

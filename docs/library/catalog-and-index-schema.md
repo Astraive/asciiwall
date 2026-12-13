@@ -274,7 +274,7 @@ This simple signed catalog is not a full TUF implementation and does not solve e
 
 ## Implemented verifier (LIBAPP-004)
 
-`ascii-library::verify_catalog(bytes, &Envelope, &TrustStore) -> Result<TrustedCatalog, Error>` implements the signature profile and semantic checks above as a pure, offline verifier. The crate has no network, clock, filesystem or persistence dependency; downloading is LIBAPP-005 and trust-state persistence/recovery is LIBAPP-006. Only the verifier exists: no downloader, no installer and no catalog client are implemented, and verification never installs or changes active artwork.
+`ascii-library::verify_catalog(bytes, &Envelope, &TrustStore) -> Result<TrustedCatalog, Error>` implements the signature profile and semantic checks above as a pure, offline verifier. Verification has no network, clock or filesystem dependency; downloading is LIBAPP-005 and trust-state persistence/recovery is LIBAPP-006 ([persisted state](../security/catalog-key-operations.md#persisted-trust-state-libapp-006)). Only the verifier exists: no downloader, no installer and no catalog client are implemented, and verification never installs or changes active artwork.
 
 **Order of checks.** (1) catalog bytes at most 16 MiB (inclusive; checked before anything else); (2) envelope fields; (3) trusted `key_id` lookup; (4) strict Ed25519 (`verify_strict`) over `asciiwall-catalog-v1\0 || exact bytes`, never reserialized; (5) only then UTF-8, JSON depth, parsing and schema/semantic validation; (6) rollback check against the accepted sequence held in the in-memory `TrustStore`.
 
