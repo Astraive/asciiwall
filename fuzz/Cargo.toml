@@ -12,12 +12,19 @@ resolver = "2"
 
 [dependencies]
 ascii-core = { path = "../crates/ascii-core" }
-ascii-media = { path = "../crates/ascii-media" }
+ascii-media = { path = "../crates/ascii-media", features = ["clip-zstd"] }
 libfuzzer-sys = "=0.4.10"
 
 [[bin]]
 name = "image_decode"
 path = "fuzz_targets/image_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "clip_reader"
+path = "fuzz_targets/clip_reader.rs"
 test = false
 doc = false
 bench = false

@@ -7,12 +7,12 @@ use ascii_core::CancellationToken;
 use std::fmt;
 use std::sync::Arc;
 
-const HEADER_LEN: usize = 64;
-const FRAME_INDEX_ENTRY_LEN: usize = 40;
-const CELL_LEN: usize = 12;
-const MAX_CELLS_PER_FRAME: u64 = 1_048_576;
-const MAX_FRAME_COUNT: u64 = 65_536;
-const MAX_DECODED_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const HEADER_LEN: usize = 64;
+pub(crate) const FRAME_INDEX_ENTRY_LEN: usize = 40;
+pub(crate) const CELL_LEN: usize = 12;
+pub(crate) const MAX_CELLS_PER_FRAME: u64 = 1_048_576;
+pub(crate) const MAX_FRAME_COUNT: u64 = 65_536;
+pub(crate) const MAX_DECODED_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Per-call limits and shared retained-storage ledger for clip parsing.
 ///
@@ -201,6 +201,11 @@ pub enum ClipReadError {
         index: u64,
         reason: ClipFrameError,
     },
+    /// A requested frame index is not in the clip's frame index.
+    FrameOutOfRange {
+        index: u64,
+        count: u64,
+    },
     DecodedLimitExceeded {
         bytes: u64,
         maximum: u64,
@@ -228,14 +233,50 @@ pub enum ClipFrameError {
     ZeroDuration,
     NonIncreasingTimestamp,
     InvalidReserved,
-    UnsupportedCodec { codec: u8 },
-    UnsupportedFrameKind { kind: u8 },
-    RawLengthMismatch { declared: u32, expected: u64 },
-    StoredLengthMismatch { declared: u32, expected: u32 },
+    UnsupportedCodec {
+        codec: u8,
+    },
+    UnsupportedFrameKind {
+        kind: u8,
+    },
+    RawLengthMismatch {
+        declared: u32,
+        expected: u64,
+    },
+    StoredLengthMismatch {
+        declared: u32,
+        expected: u32,
+    },
     PayloadOutOfBounds,
     PayloadOverlap,
-    ChecksumMismatch { expected: u32, actual: u32 },
-    GlyphIndexOutOfBounds { cell: u64, glyph_index: u32 },
+    ChecksumMismatch {
+        expected: u32,
+        actual: u32,
+    },
+    GlyphIndexOutOfBounds {
+        cell: u64,
+        glyph_index: u32,
+    },
+    /// `codec=1` appears in a clip whose header does not declare the zstd feature.
+    FeatureNotDeclared,
+    /// The zstd frame header or stream is malformed, uses a dictionary, or fails to decode.
+    ZstdInvalid,
+    /// The zstd window exceeds the bound derived from the frame's raw length.
+    ZstdWindowTooLarge {
+        window: u64,
+        maximum: u64,
+    },
+    /// The zstd stream ended before producing exactly the declared raw length.
+    DecompressedLengthMismatch {
+        expected: u32,
+        actual: u64,
+    },
+    /// The zstd stream would produce more than the declared raw length.
+    DecompressionOverrun {
+        expected: u32,
+    },
+    /// Bytes remain in the stored payload after the zstd frame ended.
+    TrailingPayloadBytes,
 }
 
 impl fmt::Display for ClipReadError {
@@ -296,6 +337,9 @@ impl fmt::Display for ClipReadError {
             Self::InvalidFrame { index, reason } => {
                 write!(formatter, "invalid ASCII clip frame {index}: {reason}")
             }
+            Self::FrameOutOfRange { index, count } => {
+                write!(formatter, "ASCII clip frame {index} is outside 0..{count}")
+            }
             Self::DecodedLimitExceeded { bytes, maximum } => write!(
                 formatter,
                 "ASCII clip decoded data size {bytes} exceeds limit {maximum}"
@@ -350,6 +394,24 @@ impl fmt::Display for ClipFrameError {
                 formatter,
                 "cell {cell} references glyph {glyph_index} outside the glyph table"
             ),
+            Self::FeatureNotDeclared => {
+                formatter.write_str("codec 1 (zstd) is used without the clip declaring it")
+            }
+            Self::ZstdInvalid => formatter.write_str("zstd payload is malformed or unsupported"),
+            Self::ZstdWindowTooLarge { window, maximum } => write!(
+                formatter,
+                "zstd window {window} exceeds the permitted {maximum} bytes"
+            ),
+            Self::DecompressedLengthMismatch { expected, actual } => write!(
+                formatter,
+                "zstd payload decoded to {actual} bytes, expected {expected}"
+            ),
+            Self::DecompressionOverrun { expected } => {
+                write!(formatter, "zstd payload decodes beyond {expected} bytes")
+            }
+            Self::TrailingPayloadBytes => {
+                formatter.write_str("bytes follow the end of the zstd frame")
+            }
         }
     }
 }
@@ -380,7 +442,7 @@ pub fn parse_ascii_clip_with_limits(
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ParsePhase {
+pub(crate) enum ParsePhase {
     Header,
     Glyph,
     Index,
@@ -757,7 +819,7 @@ fn validate_then_decode<T>(
     decode(entries, poll)
 }
 
-fn glyph_table_end(
+pub(crate) fn glyph_table_end(
     bytes: &[u8],
     offset: usize,
     count: u32,
@@ -803,7 +865,7 @@ fn glyph_table_end(
 }
 
 // In-place heapsort bounds work between cancellation checks without allocating scratch.
-fn sort_ranges(
+pub(crate) fn sort_ranges(
     ranges: &mut [(usize, usize)],
     poll: &mut impl FnMut(ParsePhase) -> Result<(), ClipReadError>,
 ) -> Result<(), ClipReadError> {
@@ -834,19 +896,19 @@ fn sort_ranges(
     Ok(())
 }
 
-fn usize_offset(offset: u64, section: &'static str) -> Result<usize, ClipReadError> {
+pub(crate) fn usize_offset(offset: u64, section: &'static str) -> Result<usize, ClipReadError> {
     usize::try_from(offset).map_err(|_| ClipReadError::InvalidOffset { section, offset })
 }
 
-fn overlaps(first: (usize, usize), second: (usize, usize)) -> bool {
+pub(crate) fn overlaps(first: (usize, usize), second: (usize, usize)) -> bool {
     first.0 < first.1 && second.0 < second.1 && first.0 < second.1 && second.0 < first.1
 }
 
-fn u16_at(bytes: &[u8], offset: usize) -> u16 {
+pub(crate) fn u16_at(bytes: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
 }
 
-fn u32_at(bytes: &[u8], offset: usize) -> u32 {
+pub(crate) fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(
         bytes[offset..offset + 4]
             .try_into()
@@ -854,7 +916,7 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     )
 }
 
-fn u64_at(bytes: &[u8], offset: usize) -> u64 {
+pub(crate) fn u64_at(bytes: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(
         bytes[offset..offset + 8]
             .try_into()
@@ -862,7 +924,7 @@ fn u64_at(bytes: &[u8], offset: usize) -> u64 {
     )
 }
 
-fn crc32(
+pub(crate) fn crc32(
     bytes: &[u8],
     poll: &mut impl FnMut(ParsePhase) -> Result<(), ClipReadError>,
 ) -> Result<u32, ClipReadError> {
