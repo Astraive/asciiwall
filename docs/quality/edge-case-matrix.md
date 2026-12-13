@@ -298,6 +298,10 @@ Manual procedures are in [`tests/platform/displays_resources.md`](../../tests/pl
 
 Manual procedures are in [`tests/platform/displays_resources.md`](../../tests/platform/displays_resources.md). EC-056 through EC-060 are all NOT RUN: each needs a named reviewer and specific Windows hardware (mirrored outputs, a 4K span with a missing monitor, a battery host, a fullscreen workflow, many-source memory pressure), and no native result, reviewer receipt or acceptance is claimed. `not-run` receipts are in `tests/evidence/qa-112/`. macOS/Linux variants are deferred by user decision.
 
+### QA-121 scenario status (EC-101 to EC-105)
+
+Procedures and receipt index are in [`tests/platform/cli_diagnostics.md`](../../tests/platform/cli_diagnostics.md); automated cases are in `tests/quality/cli_security.rs`. EC-101, EC-102, EC-104 and EC-105 (same-user, headless Windows 11 x64) PASS with receipts in `tests/evidence/qa-121/`. EC-103 (wrong user/session IPC peer) is NOT RUN: it needs a second Windows principal and a named reviewer, and no native result or acceptance is claimed. macOS/Linux variants are deferred by user decision.
+
 ## Archives and packages
 
 | ID | Priority | Condition | Required outcome |

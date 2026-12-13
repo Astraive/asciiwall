@@ -28,7 +28,12 @@ serde_json = "=1.0.149"
 name = "cli_diagnostics"
 path = "../../tests/quality/cli_diagnostics.rs"
 
+[[test]]
+name = "cli_security"
+path = "../../tests/quality/cli_security.rs"
+
 [dev-dependencies]
+ascii-ipc = { path = "../../crates/ascii-ipc" }
 tempfile = "=3.23.0"
 png = "=0.18.0"
 
