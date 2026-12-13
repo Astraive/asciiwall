@@ -78,6 +78,17 @@ Do not claim equivalent results when the same visual label operates in different
 - Presets (`GLYPH_SUBSTITUTION_PRESETS`): `identity` (probability 0, reset value), `subtle` (0.02), `reduced-motion` (0.02, frozen). Tooltips ship in the descriptors.
 - Evidence: fixtures on 4x4 and 240x68 grids over 600 steps check exact identity, set membership, determinism, observed rate (about 50% at 0.5) and budget rejection. No p95 timing or GPU-tolerance claims are made; the output is a pure CPU function.
 
+### vignette contract (FX-010)
+
+`vignette` is a pixel-space operator (not a draft-v1 character-frame graph node) implemented in `crates/ascii-scene/src/effects/vignette.rs` and shared by wallpaper, preview and deterministic bake. It runs after glyph raster/compositing and before presentation-only passes; setting `effects.vignette` (CFG owns persistence and UI binding) is its strength.
+
+- Config: `strength` is a finite number in `0..=1`, default `0`. NaN, infinities and out-of-range values are rejected before any allocation. Presets: `off` (0, reset value) and `gentle` (0.15); descriptors and tooltips are `VIGNETTE_DESCRIPTOR` / `VIGNETTE_PRESETS`.
+- Rule: input is a tightly packed straight sRGBA8 raster. Pixel-center distance from the raster center is divided by the center-to-corner distance (aspect-aware, circular in pixels, corners at 1), `falloff = smoothstep(0.5, 1, d)`, and RGB is multiplied by `1 - strength * falloff` in Q8 fixed point (round half up). Alpha and palette data are never modified; the falloff is mirror-symmetric on both axes for wide and tall targets.
+- Identity: strength 0 returns before touching the raster. The in-place API needs no history and no offscreen target (0 scratch bytes besides one `width` sized row table); the copying API's only allocation is the output raster (4 bytes per pixel).
+- Budget: edges up to 16384 and at most 33,177,600 pixels (8K UHD); zero dimensions, a wrong buffer length and over-budget rasters are rejected with typed errors before allocation.
+- Reduced motion does not affect this operator (stateless, time-independent); seed and palette are untouched.
+- Evidence: fixtures on 4x4 and 240x68 over 600 repeated applications compare exact pinned FNV-1a hashes (CPU, deterministic IEEE basic operations plus `sqrt`). No GPU parity, p95 timing or performance claims are made.
+
 ## Ordering and state
 
 Graph order is explicit, stable, and included in cache keys. A temporal effect owns history tagged by source generation, grid size, font table, and timeline epoch. Any incompatible change resets or migrates that history deliberately. Trail buffers must decay while active and be cleared on privacy/session boundaries.
