@@ -34,6 +34,8 @@ For v1, the scene schema exposes the core visual controls and built-in node para
 
 Save a customized wallpaper as a new local variant. Preserve attribution and base package identity in provenance. A portable export contains resolved visual choices and permitted assets, not diagnostic logs, local path history, machine identifiers, app rules, or permissions.
 
+Status (UIX-007): the export wizard keeps only `Visual` and `Attribution` metadata categories and lists every excluded key before Save. See [export implementation status](../ui/library-and-import-flows.md#implementation-status-uix-007).
+
 ## Implementation status (CFG-002)
 
 `ascii_config::resolve_settings` is implemented and exercised by `cargo test -p ascii-config --test settings_resolution` (Windows host run; no other platform run). Verified behavior:
