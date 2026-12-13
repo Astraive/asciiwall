@@ -381,6 +381,25 @@ The build configuration specifies Rust `1.100.0` in `rust-toolchain.toml`; `asci
 graphs; the fuzz workspace pins `libfuzzer-sys` 0.4.10. These are repository configuration facts,
 not a claim about the toolchain or features used in any unrecorded execution.
 
+The corpus also retains hostile, allocation-heavy and malformed seeds: 2^31-1 PNG dimensions, a
+~3 KiB deflate stream that expands to 1 MiB, a PNG cut inside IDAT, a JPEG SOF of 65535 x 65535,
+a GIF with a 65535 x 65535 logical screen, 300 tiny GIF frames, an APNG declaring 16,777,215
+frames, an APNG sub-frame outside its canvas, and WebP containers (animated 2^24 canvas plus the
+four pinned still-WebP fixtures from `image_capabilities.rs`). `fuzz/corpus/image_decode/MANIFEST.json`
+records each seed's SHA-256, size, format, provenance, the exact outcome category of `decode_image`
+and `decode_animation` under the libFuzzer harness limits, and the build identity (dependency
+versions read from `Cargo.lock`, enabled decoder features, WebP pixel decode disabled, FFmpeg not
+built). `ascii-media/tests/corpus_manifest.rs` regenerates the generated seeds byte-for-byte and
+fails if any file, digest, outcome or build version drifts; a directory/manifest cross-check
+rejects unlisted files. It also runs a bounded in-process mutation pass (160 bit-flip, boundary
+overwrite, truncation and 0xFF-run mutations per seed through both entry points, 60 s harness
+limit) that requires typed failures, no WebP success, in-limit outputs and ledger reservations
+back at baseline after every case. Regenerate with
+`ASCIIWALL_REGENERATE_CORPUS=1 cargo test -p ascii-media --test corpus_manifest`.
+Long libFuzzer runs need a nightly toolchain new enough for the workspace's Rust 1.100 floor; the
+nightly installed on the Windows development host is older, so no new long-run fuzz result is
+claimed here. The in-process pass and the historical run above are the evidence on record.
+
 `image_decode.rs` and `animation_decode.rs` assert the valid still/animation seeds decode through
 their intended APIs and release ledger reservations. On the original IMG-004 branch, one Windows
 ASan libFuzzer run completed 234,046 executions over eight seeds without a crash; that historical

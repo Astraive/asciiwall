@@ -67,9 +67,25 @@ GIF canvas initialization is charged against the work budget before allocation a
 
 GIF still-image decoding, animated WebP, and all WebP pixel decoding remain disabled;
 WebP's pinned lossless meta-code can allocate unbounded Huffman groups outside the memory ledger.
-No CLI doctor/import surface exists yet, and the library API is not wired to application
-preview/export; those acceptance items remain open. Do not infer support from a file extension
-or still-image capability.
+The container is classified and a typed `Unsupported` error is returned; no frame is published.
+Do not infer support from a file extension or still-image capability.
+
+`asciiwall doctor` (human text, or `--json` with schema version 1) reports the exact capability
+set of the build through `ImageCapabilities::doctor_lines()`: per-variant PNG/APNG/JPEG/GIF/WebP
+support, the reason each gated variant is disabled, and the timeline policy (10 ms floor, 256
+frames, 24 h loop). It reads no input and never claims a variant the decoder does not decode.
+`Animation::frame_at` is the single selection primitive for local preview and export; tests
+sample both a 16.6 ms wall-clock cadence and 30 fps export steps against an independent interval
+table and require identical frames (pointer-identical) including loop wrap and finite-play hold.
+
+Evidence for the three test-plan groups lives in `ascii-media/tests/animation_decode.rs` as
+`canvas_semantics` (64 seeded partial-rectangle GIF animations with transparency and every
+disposal, each composed canvas compared pixel-for-pixel with an independent reference model, plus a
+retained-history cap), `normalized_timeline` (floor, positive total, wrap/hold, preview/export
+equality, accumulated-duration cap) and `bounds_and_cancel` (every truncation length of a valid
+animation fails, pre-cancelled jobs, out-of-canvas rectangles). Cancellation inside previous-canvas
+restore is covered for APNG and GIF by unit tests in `image.rs`; each asserts all reservations are
+released and a valid decode succeeds afterwards.
 
 ### Reproducible animation fixtures
 
