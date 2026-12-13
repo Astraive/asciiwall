@@ -8,9 +8,12 @@ mod calibration;
 mod descriptor;
 mod determinism;
 mod event_horizon;
+mod executor;
 mod export;
 mod generator;
+mod graph;
 mod matrix_rain;
+mod nodes;
 mod noise_field;
 mod params;
 mod resource;
@@ -35,15 +38,23 @@ pub use event_horizon::{
     EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,
     EVENT_HORIZON_PRESETS, EventHorizonConfig, EventHorizonGenerator, EventHorizonPresetDescriptor,
 };
+pub use executor::{
+    ExecutionContext, FrameSourceProvider, NoSources, SceneExecutor, SourceRequest,
+};
 pub use export::{
     ExportContext, ExportSignalTrack, ExportedFrame, MAX_RECORDED_EVENTS, RecordedEvent,
     RecordedEventKind,
 };
 pub use generator::{ParticleFieldGenerator, STARFIELD_NODE_ID, SceneGenerator, SceneRuntime};
+pub use graph::{
+    CacheContext, CompileDiagnostic, CompiledNode, CostEstimate, FitFailure, SceneDocument,
+    SceneProgram, compile_scene, compile_scene_diagnosed, compile_scene_with_registry,
+};
 pub use matrix_rain::{
     MATRIX_RAIN_DESCRIPTOR, MATRIX_RAIN_PRESETS, MatrixRainConfig, MatrixRainGenerator,
     MatrixRainPresetDescriptor,
 };
+pub use nodes::{CharCell, CharFrame, NodeOp};
 pub use noise_field::{
     NOISE_ALGORITHM, NOISE_FIELD_DESCRIPTOR, NOISE_FIELD_NODE_ID, NOISE_FIELD_PRESETS,
     NoiseFieldConfig, NoiseFieldGenerator, NoiseFieldPresetDescriptor, TerrainControls,
