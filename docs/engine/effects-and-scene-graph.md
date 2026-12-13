@@ -100,6 +100,16 @@ Do not claim equivalent results when the same visual label operates in different
 - Budget: edges up to 16384 and at most 33,177,600 pixels (8K UHD); zero dimensions, a wrong buffer length and over-budget rasters are rejected with typed errors before allocation.
 - Reduced motion does not affect this operator (stateless, time-independent); seed and palette are untouched.
 - Evidence: fixtures on 4x4 and 240x68 over 600 repeated applications compare exact pinned FNV-1a hashes (CPU, deterministic IEEE basic operations plus `sqrt`). No GPU parity, p95 timing or performance claims are made.
+### density-modulation contract (FX-016)
+
+`density-modulation` is a unary character-space engine effect (not a v1 graph node; `DENSITY_MODULATION_DESCRIPTOR.is_graph_node == false`) at the character-effect stage, implemented in `crates/ascii-scene/src/effects/density_modulation.rs`. It is a pure function of `(input frame, DensityTable, config)`, so wallpaper, preview and deterministic bake produce identical cells. It is distinct from pre-conversion exposure: it only re-picks glyphs and never touches colors, alpha or geometry.
+
+- Config (registry values consumed, not owned): `gain` finite `0..=2` (default 1), `bias` finite `-1..=1` (default 0); density is clamped to `0..=1`. Non-finite or out-of-range values are rejected before any allocation.
+- Ordering: an explicit `DensityTable` (2..=256 unique non-control glyphs, least to most dense; default `" .:-=+*#%@"`). Missing/duplicate/too-short tables are a typed error, never ad-hoc font sorting.
+- Rule: with `n` glyphs and index `i`, new index = `clamp(round_half_up((i*gain_milli + bias_milli*(n-1))/1000), 0, n-1)`. Blank cells and glyphs absent from the table are preserved, so output glyphs are always valid table members.
+- Identity: gain 1 / bias 0 returns the input exactly. No history, no offscreen target; the only logical allocation is the output frame (12 bytes per cell, 0 when identity).
+- Presets: `identity` (1, 0) and `subtle` (0.9, 0.05) via `DENSITY_MODULATION_PRESETS`; CFG owns persistence and UI binding. Reduced motion does not affect this stateless operator; saved seed/palette are never altered.
+- No p95 timing or GPU-tolerance claims are made; fixtures compare exact cell hashes on 4x4 and 240x68 grids over 600 steps.
 
 ### pixel-noise contract (FX-011)
 
