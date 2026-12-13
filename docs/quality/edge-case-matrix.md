@@ -313,6 +313,20 @@ Manual procedures are in [`tests/platform/displays_resources.md`](../../tests/pl
 | EC-069 | P0 | Same ID/version different hash | Conflict, never silent replace |
 | EC-070 | P0 | Cancel/crash/disk full during import | Existing packages/assignments unchanged |
 
+### QA-114 scenario status (EC-066 to EC-070)
+
+Automated on Windows 11 x64 (headless, CPU-only) via `cargo test -p ascii-package --test archive_packages -- --nocapture` ([`tests/quality/archive_packages.rs`](../../tests/quality/archive_packages.rs)); each run prints a `QA-114 receipt` line and records are in `tests/evidence/qa-114/`.
+
+| ID | Result | What was observed |
+| --- | --- | --- |
+| EC-066 | FAIL (partial) | Undeclared files, hash/size mismatches, missing and duplicate entries are rejected by `validate_manifest` and no files are created. Deletion of private staging is not demonstrable: no staging importer exists. |
+| EC-067 | FAIL (partial) | Lying central/local size headers, over-cap entries and over-cap declared totals are rejected by `inspect_archive` before extraction. Counting actual output while extracting is not demonstrable: no extractor exists. |
+| EC-068 | PASS | Missing license listing, `LicenseRef` without text, missing font/source/preview declarations, absent license/source bytes and a missing license field are all rejected. |
+| EC-069 | PASS (core layer) | Same package ID and version with a different content digest yields `ReleaseConflict::ContentDigestChanged`; an assignment cannot be silently rebound. Install-time wiring awaits an installed-package store. |
+| EC-070 | FAIL (not exercised) | Cancel/crash/disk-full during import cannot be exercised: no importer, staging area or installed-package store exists. No pass is inferred. |
+
+Blocked on the importer/extractor/store work (PKG-006, PKG-008). No native desktop, GPU or assistive-technology result is claimed. macOS/Linux variants are deferred by user decision.
+
 ## Scenes and clips
 
 | ID | Priority | Condition | Required outcome |

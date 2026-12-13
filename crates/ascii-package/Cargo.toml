@@ -20,3 +20,7 @@ sha2 = "=0.10.9"
 [[test]]
 name = "settings_transactions"
 path = "../../tests/quality/settings_transactions.rs"
+
+[[test]]
+name = "archive_packages"
+path = "../../tests/quality/archive_packages.rs"
