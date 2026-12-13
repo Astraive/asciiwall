@@ -304,6 +304,22 @@ impl StagingDir {
         verify_owner_marker(&self.owner, &self.id)
     }
 
+    /// Atomically renames the staging tree to `dest` (the commit linearization point).
+    ///
+    /// Ownership is verified first and every directory handle is released (a pinned
+    /// directory cannot be renamed on Windows). The rename never replaces a non-empty
+    /// directory, so an existing install at `dest` is never overwritten. On failure the
+    /// tree is left in place and is still discarded by [`Self::discard`] or `Drop`.
+    pub(crate) fn commit_rename(&mut self, dest: &Path) -> Result<(), StagingError> {
+        self.verify_owned()?;
+        self.pinned.clear();
+        fs::rename(&self.root, dest)?;
+        self.live = false;
+        // A leftover marker without a tree is harmless and removed by recovery.
+        let _ = fs::remove_file(&self.owner);
+        Ok(())
+    }
+
     /// Removes this staging tree after verifying ownership.
     pub fn discard(mut self) -> Result<(), StagingError> {
         self.remove()

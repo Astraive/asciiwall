@@ -1124,3 +1124,576 @@ mod staging_races {
         assert_outside_unchanged(&out);
     }
 }
+
+/// PKG-008: immutable commit, identity conflicts and rollback around the commit point.
+mod import_support {
+    use super::*;
+    use ascii_package::{
+        CancelToken, FaultAction, ImportOptions, ImportPhase, LibraryRoot, RECEIPT_FILE,
+    };
+    use image::ImageEncoder;
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+
+    pub fn sha(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    fn png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(
+                &[10, 20, 30, 40, 50, 60],
+                2,
+                1,
+                image::ColorType::Rgb8.into(),
+            )
+            .unwrap();
+        bytes
+    }
+
+    /// A valid image package archive; `summary` varies the bytes (and so the hash).
+    pub fn archive_for(id: &str, version: &str, summary: &str) -> Vec<u8> {
+        let image = png();
+        let license = b"Original test fixture, CC0-1.0.\n";
+        let manifest = serde_json::json!({
+            "format": "asciiwall", "format_version": "1.0", "id": id,
+            "version": version, "name": "Example", "summary": summary,
+            "authors": [{"name": "Fixture Author"}], "license": "CC0-1.0",
+            "license_files": ["licenses/example.txt"],
+            "engine": {"min_version": "1.0.0", "features_required": []},
+            "source": {"kind": "image", "path": "assets/source.png"},
+            "settings": {}, "capabilities": {"required": [], "optional": []}, "tags": [],
+            "assets": [
+                {"path": "assets/source.png", "media_type": "image/png",
+                 "sha256": sha(&image), "size": image.len(), "license": "CC0-1.0"},
+                {"path": "licenses/example.txt", "media_type": "text/plain",
+                 "sha256": sha(license), "size": license.len(), "license": "CC0-1.0"},
+            ],
+        });
+        build(&[
+            stored("manifest.json", &serde_json::to_vec(&manifest).unwrap()),
+            stored("assets/source.png", &image),
+            stored("licenses/example.txt", license),
+        ])
+    }
+
+    pub fn archive() -> Vec<u8> {
+        archive_for("example.package", "1.2.3", "Test package")
+    }
+
+    pub fn root(tag: &str) -> (std::path::PathBuf, LibraryRoot) {
+        let dir = library(&format!("p8-{tag}"));
+        let root = LibraryRoot::open(&dir).unwrap();
+        (dir, root)
+    }
+
+    pub fn package_dirs(lib: &std::path::Path) -> Vec<String> {
+        match std::fs::read_dir(lib.join("packages")) {
+            Ok(rd) => rd
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect(),
+            Err(_) => vec![],
+        }
+    }
+
+    pub fn import(
+        root: &LibraryRoot,
+        bytes: &[u8],
+        options: &ImportOptions,
+    ) -> Result<ascii_package::ImportOutcome, ascii_package::ImportError> {
+        ascii_package::import_archive_detailed(
+            &mut Cursor::new(bytes.to_vec()),
+            root,
+            &CancelToken::new(),
+            options,
+        )
+    }
+
+    pub fn hooked(phase: ImportPhase, action: FaultAction) -> ImportOptions {
+        ImportOptions {
+            hook: Some(Arc::new(move |p| {
+                if p == phase {
+                    action
+                } else {
+                    FaultAction::Continue
+                }
+            })),
+            ..ImportOptions::default()
+        }
+    }
+
+    pub fn receipt_path(lib: &std::path::Path, digest: &str) -> std::path::PathBuf {
+        lib.join("packages").join(digest).join(RECEIPT_FILE)
+    }
+}
+
+mod import_transaction {
+    use super::import_support::*;
+    use super::*;
+    use ascii_package::{
+        CancelToken, ImportDisposition as D, ImportErrorCode as E, ImportOptions, ImportTrust,
+        LibraryRoot, import_archive, preview_archive, verify_installed,
+    };
+
+    #[test]
+    fn commits_one_content_addressed_tree_with_a_receipt() {
+        let (lib, root) = root("commit");
+        let bytes = archive();
+        let outcome = import(&root, &bytes, &ImportOptions::default()).unwrap();
+        assert_eq!(outcome.disposition, D::Installed);
+        let r = &outcome.receipt;
+        assert_eq!(r.archive_sha256, sha(&bytes));
+        assert_eq!(r.location, format!("packages/{}", sha(&bytes)));
+        assert_eq!(r.pin(), ("example.package", "1.2.3", sha(&bytes).as_str()));
+        assert_eq!(r.metadata.trust, ImportTrust::Unverified);
+        assert_eq!(r.metadata.source_origin, "local-file");
+        assert!(!r.metadata.compatibility.evaluated);
+        assert!(
+            r.metadata
+                .author_label()
+                .starts_with("Claimed author (unverified)"),
+            "{}",
+            r.metadata.author_label()
+        );
+        assert_eq!(r.files.len(), 3);
+        assert_eq!(r.phase_trace.last().map(String::as_str), Some("commit"));
+        assert_eq!(package_dirs(&lib), vec![sha(&bytes)]);
+        assert!(receipt_path(&lib, &sha(&bytes)).is_file());
+        // The archive digest is external: the installed manifest carries no such field.
+        let manifest =
+            std::fs::read(lib.join("packages").join(sha(&bytes)).join("manifest.json")).unwrap();
+        assert!(!String::from_utf8_lossy(&manifest).contains(&sha(&bytes)));
+        assert!(staging_children(&lib).is_empty(), "staging is cleaned");
+        assert_installed_intact(&lib);
+        assert_eq!(
+            verify_installed(&root, &sha(&bytes)).unwrap(),
+            outcome.receipt
+        );
+    }
+
+    #[test]
+    fn importing_twice_is_idempotent_deduplication() {
+        let (lib, root) = root("twice");
+        let bytes = archive();
+        let first = import(&root, &bytes, &ImportOptions::default()).unwrap();
+        let second = import(&root, &bytes, &ImportOptions::default()).unwrap();
+        assert_eq!(first.disposition, D::Installed);
+        assert_eq!(second.disposition, D::Deduplicated);
+        assert_eq!(first.receipt, second.receipt);
+        assert_eq!(package_dirs(&lib).len(), 1);
+        // The convenience entry point returns the same receipt.
+        let third = import_archive(&mut Cursor::new(bytes), &root, &CancelToken::new()).unwrap();
+        assert_eq!(third, first.receipt);
+    }
+
+    #[test]
+    fn concurrent_identical_imports_yield_one_install_and_equal_receipts() {
+        let (lib, root) = root("concurrent");
+        let bytes = archive();
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let (root, bytes) = (root.clone(), bytes.clone());
+                    scope.spawn(move || import(&root, &bytes, &ImportOptions::default()))
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let outcomes: Vec<_> = results.into_iter().map(|r| r.expect("import")).collect();
+        let installed = outcomes
+            .iter()
+            .filter(|o| o.disposition == D::Installed)
+            .count();
+        assert_eq!(installed, 1, "exactly one immutable install wins");
+        assert!(outcomes.iter().all(|o| o.receipt == outcomes[0].receipt));
+        assert_eq!(package_dirs(&lib).len(), 1);
+        assert!(staging_children(&lib).is_empty(), "no staging left behind");
+    }
+
+    #[test]
+    fn differing_hash_at_same_id_and_version_conflicts_and_keeps_prior_bytes() {
+        let (lib, root) = root("conflict");
+        let original = archive();
+        let first = import(&root, &original, &ImportOptions::default()).unwrap();
+        let other = archive_for("example.package", "1.2.3", "Different bytes");
+        let error = import(&root, &other, &ImportOptions::default()).unwrap_err();
+        assert_eq!(error.code, E::IdentityConflict);
+        assert_eq!(error.code.as_str(), "import.identity_conflict");
+        assert!(!error.action.is_empty() && error.message.len() <= 160);
+        assert_eq!(package_dirs(&lib), vec![sha(&original)]);
+        assert_eq!(
+            verify_installed(&root, &sha(&original)).unwrap(),
+            first.receipt
+        );
+        assert!(staging_children(&lib).is_empty());
+        assert_installed_intact(&lib);
+        // Re-importing the original still deduplicates.
+        let again = import(&root, &original, &ImportOptions::default()).unwrap();
+        assert_eq!(again.disposition, D::Deduplicated);
+    }
+
+    #[test]
+    fn different_versions_coexist() {
+        let (lib, root) = root("versions");
+        import(
+            &root,
+            &archive_for("example.package", "1.0.0", "a"),
+            &ImportOptions::default(),
+        )
+        .unwrap();
+        import(
+            &root,
+            &archive_for("example.package", "1.1.0", "a"),
+            &ImportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(package_dirs(&lib).len(), 2);
+    }
+
+    #[test]
+    fn concurrent_conflicting_identities_install_exactly_one() {
+        let (lib, root) = root("race-identity");
+        let variants: Vec<Vec<u8>> = (0..6)
+            .map(|i| archive_for("example.package", "2.0.0", &format!("variant {i}")))
+            .collect();
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = variants
+                .iter()
+                .map(|bytes| {
+                    let root = root.clone();
+                    scope.spawn(move || import(&root, bytes, &ImportOptions::default()))
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let ok = results.iter().filter(|r| r.is_ok()).count();
+        assert_eq!(ok, 1, "one winner");
+        for r in results.iter().filter_map(|r| r.as_ref().err()) {
+            assert_eq!(r.code, E::IdentityConflict);
+        }
+        assert_eq!(package_dirs(&lib).len(), 1);
+        assert!(staging_children(&lib).is_empty());
+    }
+
+    #[test]
+    fn corrupt_installed_tree_is_never_trusted_or_replaced() {
+        let (lib, root) = root("corrupt");
+        let bytes = archive();
+        let digest = sha(&bytes);
+        import(&root, &bytes, &ImportOptions::default()).unwrap();
+        let asset = lib
+            .join("packages")
+            .join(&digest)
+            .join("assets")
+            .join("source.png");
+        std::fs::write(&asset, b"user edited").unwrap();
+        let error = import(&root, &bytes, &ImportOptions::default()).unwrap_err();
+        assert_eq!(error.code, E::InstalledCorrupt);
+        assert_eq!(
+            std::fs::read(&asset).unwrap(),
+            b"user edited",
+            "never replaced"
+        );
+        // An extra file is also corruption.
+        std::fs::write(lib.join("packages").join(&digest).join("extra.txt"), b"x").unwrap();
+        assert_eq!(
+            verify_installed(&root, &digest).unwrap_err().code,
+            E::InstalledCorrupt
+        );
+    }
+
+    #[test]
+    fn preview_exposes_safe_metadata_without_installing() {
+        let (lib, root) = root("preview");
+        let bytes = archive();
+        let meta = preview_archive(
+            &mut Cursor::new(bytes.clone()),
+            &root,
+            &CancelToken::new(),
+            &ImportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(meta.name, "Example");
+        assert_eq!(meta.claimed_authors, vec!["Fixture Author".to_owned()]);
+        assert_eq!(meta.source_kind, "image");
+        assert_eq!(meta.archive_size, bytes.len() as u64);
+        assert_eq!(meta.license, "CC0-1.0");
+        assert_eq!(meta.trust, ImportTrust::Unverified);
+        assert!(!meta.provenance_claimed);
+        assert!(package_dirs(&lib).is_empty(), "preview installs nothing");
+        assert!(staging_children(&lib).is_empty());
+    }
+
+    #[test]
+    fn display_text_is_escaped_and_bounded() {
+        let shown = ascii_package::display_safe("a\u{202E}b\nc\u{0}");
+        assert_eq!(shown, "a\\u{202e}b\\u{000a}c\\u{0000}");
+        let long = "x".repeat(1000);
+        assert!(ascii_package::display_safe(&long).chars().count() <= 201);
+    }
+
+    #[test]
+    fn invalid_inputs_are_rejected_without_installing() {
+        let (lib, root) = root("invalid");
+        for bytes in [
+            b"not a zip".to_vec(),
+            build(&[stored("manifest.json", b"{}")]),
+            build(&[stored("../evil.txt", b"x"), manifest()]),
+        ] {
+            let error = import(&root, &bytes, &ImportOptions::default()).unwrap_err();
+            assert!(matches!(error.code, E::Archive | E::Manifest), "{error}");
+            assert!(error.message.is_ascii() && error.location.len() <= 80);
+        }
+        assert!(package_dirs(&lib).is_empty());
+        assert!(staging_children(&lib).is_empty());
+        assert_installed_intact(&lib);
+    }
+
+    #[test]
+    fn read_failure_and_changed_source_fail_without_installing() {
+        struct Failing(Cursor<Vec<u8>>);
+        impl Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("boom"))
+            }
+        }
+        impl Seek for Failing {
+            fn seek(&mut self, p: SeekFrom) -> std::io::Result<u64> {
+                self.0.seek(p)
+            }
+        }
+        let (lib, root) = root("source");
+        let mut failing = Failing(Cursor::new(archive()));
+        let error =
+            ascii_package::import_archive(&mut failing, &root, &CancelToken::new()).unwrap_err();
+        assert_eq!(error.code, E::Io);
+
+        // Bytes change between the outer digest and extraction.
+        struct Flipping {
+            inner: Cursor<Vec<u8>>,
+            seeks_to_start: u32,
+        }
+        impl Read for Flipping {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                if self.seeks_to_start >= 2 && n > 0 {
+                    buf[0] ^= 0xFF;
+                }
+                Ok(n)
+            }
+        }
+        impl Seek for Flipping {
+            fn seek(&mut self, p: SeekFrom) -> std::io::Result<u64> {
+                if p == SeekFrom::Start(0) {
+                    self.seeks_to_start += 1;
+                }
+                self.inner.seek(p)
+            }
+        }
+        let mut flipping = Flipping {
+            inner: Cursor::new(archive()),
+            seeks_to_start: 0,
+        };
+        let error =
+            ascii_package::import_archive(&mut flipping, &root, &CancelToken::new()).unwrap_err();
+        assert!(
+            matches!(error.code, E::SourceChanged | E::Archive | E::Io),
+            "{error}"
+        );
+        assert!(package_dirs(&lib).is_empty());
+        assert!(staging_children(&lib).is_empty());
+    }
+
+    #[test]
+    fn library_root_refuses_missing_and_non_directories() {
+        let (lib, _) = root("rootcheck");
+        assert_eq!(
+            LibraryRoot::open(lib.join("missing")).unwrap_err().code,
+            E::UntrustedRoot
+        );
+        std::fs::write(lib.join("file"), b"x").unwrap();
+        assert_eq!(
+            LibraryRoot::open(lib.join("file")).unwrap_err().code,
+            E::UntrustedRoot
+        );
+    }
+}
+
+mod commit_recovery {
+    use super::import_support::*;
+    use super::*;
+    use ascii_package::{
+        CancelToken, FaultAction as F, ImportDisposition as D, ImportErrorCode as E, ImportOptions,
+        ImportPhase as P, recover_library, verify_installed,
+    };
+
+    fn tree_hash(dir: &std::path::Path) -> String {
+        fn walk(dir: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>, base: &std::path::Path) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let e = e.unwrap();
+                let rel = e
+                    .path()
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                if e.path().is_dir() {
+                    walk(&e.path(), out, base);
+                } else {
+                    out.push((rel, std::fs::read(e.path()).unwrap()));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(dir, &mut files, dir);
+        files.sort();
+        let mut all = Vec::new();
+        for (name, bytes) in files {
+            all.extend_from_slice(name.as_bytes());
+            all.extend_from_slice(&bytes);
+        }
+        sha(&all)
+    }
+
+    #[test]
+    fn faults_before_the_commit_point_install_nothing() {
+        for phase in [P::Preflight, P::Staged, P::Validated, P::BeforeCommit] {
+            for (fault, code) in [
+                (F::Cancel, E::Cancelled),
+                (F::DiskFull, E::DiskFull),
+                (F::Io, E::Io),
+            ] {
+                let (lib, root) = root("pre");
+                let error = import(&root, &archive(), &hooked(phase, fault)).unwrap_err();
+                assert_eq!(error.code, code, "{phase:?} {fault:?}");
+                assert!(package_dirs(&lib).is_empty(), "{phase:?}: nothing visible");
+                assert!(
+                    staging_children(&lib).is_empty(),
+                    "{phase:?}: staging cleaned"
+                );
+                // Only the app-owned bookkeeping directories may have appeared.
+                let after: Vec<_> = std::fs::read_dir(&lib)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .filter(|n| !matches!(n.as_str(), ".staging" | ".locks" | "packages"))
+                    .collect();
+                assert_eq!(after, vec!["installed".to_owned()]);
+                assert_installed_intact(&lib);
+                let report = recover_library(&root).unwrap();
+                assert!(report.committed.is_empty() && report.damaged.is_empty());
+                // The same archive then imports cleanly (replay after failure).
+                let ok = import(&root, &archive(), &ImportOptions::default()).unwrap();
+                assert_eq!(ok.disposition, D::Installed);
+            }
+        }
+    }
+
+    #[test]
+    fn faults_after_the_commit_point_return_the_committed_receipt() {
+        for phase in [P::AfterCommit, P::IndexHandoff] {
+            for fault in [F::Cancel, F::DiskFull, F::Io] {
+                let (lib, root) = root("post");
+                let bytes = archive();
+                let outcome = import(&root, &bytes, &hooked(phase, fault)).unwrap();
+                assert_eq!(outcome.disposition, D::Installed, "{phase:?} {fault:?}");
+                assert_eq!(package_dirs(&lib), vec![sha(&bytes)]);
+                assert_eq!(
+                    verify_installed(&root, &sha(&bytes)).unwrap(),
+                    outcome.receipt
+                );
+                // Replaying the complete receipt is idempotent and changes nothing.
+                let before = tree_hash(&lib.join("packages"));
+                let replay = import(&root, &bytes, &ImportOptions::default()).unwrap();
+                assert_eq!(replay.disposition, D::Deduplicated);
+                assert_eq!(replay.receipt, outcome.receipt);
+                assert_eq!(tree_hash(&lib.join("packages")), before);
+            }
+        }
+    }
+
+    #[test]
+    fn pre_cancelled_token_never_touches_the_library() {
+        let (lib, root) = root("precancel");
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let error =
+            ascii_package::import_archive(&mut Cursor::new(archive()), &root, &cancel).unwrap_err();
+        assert_eq!(error.code, E::Cancelled);
+        assert!(package_dirs(&lib).is_empty());
+        assert!(!lib.join(".staging").exists());
+    }
+
+    #[test]
+    fn rename_failure_rolls_back_and_preserves_the_prior_install() {
+        let (lib, root) = root("rename");
+        let first = archive_for("example.package", "1.0.0", "first");
+        let kept = import(&root, &first, &ImportOptions::default()).unwrap();
+        let before = tree_hash(&lib.join("packages"));
+        // A plain file occupying the destination makes the rename fail after validation.
+        let second = archive_for("example.package", "1.1.0", "second");
+        std::fs::write(lib.join("packages").join(sha(&second)), b"squatter").unwrap();
+        let error = import(&root, &second, &ImportOptions::default()).unwrap_err();
+        assert!(matches!(error.code, E::InstalledCorrupt | E::Io), "{error}");
+        assert_eq!(
+            std::fs::read(lib.join("packages").join(sha(&second))).unwrap(),
+            b"squatter"
+        );
+        assert!(staging_children(&lib).is_empty());
+        std::fs::remove_file(lib.join("packages").join(sha(&second))).unwrap();
+        assert_eq!(tree_hash(&lib.join("packages")), before);
+        assert_eq!(verify_installed(&root, &sha(&first)).unwrap(), kept.receipt);
+    }
+
+    #[test]
+    fn crash_recovery_separates_committed_trees_from_owned_staging() {
+        let (lib, root) = root("crash");
+        let bytes = archive();
+        let committed = import(&root, &bytes, &ImportOptions::default()).unwrap();
+
+        // Simulated crash mid-import: an owned staging tree whose process died (no
+        // handles remain), recognised only by its ownership marker.
+        let area = lib.join(".staging");
+        std::fs::create_dir_all(area.join("sdead-1-1").join("assets")).unwrap();
+        std::fs::write(
+            area.join("sdead-1-1").join("assets").join("a.bin"),
+            b"partial",
+        )
+        .unwrap();
+        std::fs::write(
+            area.join("sdead-1-1.owner"),
+            "asciiwall-staging-v1\nsdead-1-1\n",
+        )
+        .unwrap();
+        // A foreign directory without an ownership marker must survive recovery.
+        let foreign = lib.join(".staging").join("not-ours");
+        std::fs::create_dir_all(&foreign).unwrap();
+        std::fs::write(foreign.join("keep.txt"), b"keep").unwrap();
+        // A tree with no receipt is reported, never deleted.
+        let orphan = lib.join("packages").join("a".repeat(64));
+        std::fs::create_dir_all(&orphan).unwrap();
+        std::fs::write(orphan.join("data"), b"orphan").unwrap();
+
+        let report = recover_library(&root).unwrap();
+        assert_eq!(report.abandoned_staging_removed, 1);
+        assert_eq!(
+            report.committed,
+            vec![committed.receipt.archive_sha256.clone()]
+        );
+        assert_eq!(report.damaged, vec!["a".repeat(64)]);
+        assert_eq!(std::fs::read(foreign.join("keep.txt")).unwrap(), b"keep");
+        assert_eq!(std::fs::read(orphan.join("data")).unwrap(), b"orphan");
+        assert_eq!(
+            verify_installed(&root, &sha(&bytes)).unwrap(),
+            committed.receipt
+        );
+        assert_installed_intact(&lib);
+        // Recovery is idempotent.
+        let again = recover_library(&root).unwrap();
+        assert_eq!(again.abandoned_staging_removed, 0);
+        assert_eq!(again.committed, report.committed);
+    }
+}

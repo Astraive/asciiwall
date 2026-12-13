@@ -264,6 +264,10 @@ impl StagedPackage {
         let file = self.files.iter().find(|f| f.path == path)?;
         self.staging.read_file(&file.path, file.size).ok()
     }
+    /// Hands the staging handle to the commit step.
+    pub(crate) fn into_staging(self) -> StagingDir {
+        self.staging
+    }
     /// Removes the staging tree (ownership verified first).
     pub fn discard(self) -> Result<(), StagingError> {
         self.staging.discard()
