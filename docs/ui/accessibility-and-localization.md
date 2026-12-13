@@ -29,3 +29,15 @@ Screen-reader announcements should not expose hidden local file paths or window 
 ## Acceptance tests
 
 Keyboard-only import/apply/pause/export, screen-reader control values, no focus trap in modal dialogs, reduced-motion toggled while a transition runs, high-contrast theme, long translations, and error-message announcements. These are planned tests, not completed accessibility certification.
+
+## Implementation status (ACC-002)
+
+Implemented as pure models in `crates/ascii-ui/src/access_policy.rs`, exercised by `cargo test -p ascii-ui --test access_policy_model`:
+
+- Reduced motion and high contrast resolve `system`/`on`/`off` with explicit user override over the system signal; an unavailable system signal is reported as "not reported, treated as off", never as support. Requested and effective values and the reason are kept side by side. Packages cannot set any `accessibility.*` key (the resolver rejects it).
+- Reduced motion replaces every transition with an immediate switch (matching the `ascii-config` policy constraints); with only flashes disabled, glitch becomes a fade. A running transition re-reads the policy on every tick, so a mid-transition toggle ends or replaces it without a stale spatial or glitch frame; the original request is not modified.
+- One pause-all control (labelled Pause/Resume, tab stop, `SetUserPaused`) and safe-startup commands (start paused, reduced motion forced for the session, preview motion held off). Thumbnails are static unless `accessibility.preview-motion` is effective and the user opts in per item, bounded to one preview at 12 fps and 5 seconds. Preview rectangles stay generic.
+- Control state cues (text plus a distinct shape marker, thicker outlines in high contrast, disabled help always visible) so status and focus are never colour-only; contrast combines with light, dark and system themes and never touches artwork settings.
+- UI scale is `accessibility.ui-scale` times the monitor factor and has no input to the wallpaper grid; tests show grid and all other effective settings are identical across UI scales. A layout planner keeps Apply and Cancel pinned (row, then stacked, then overflow menu) at 200 percent and narrow widths, or returns an error rather than clipping.
+
+Not verified: native widget rendering, OS preference probes, real assistive-technology (screen reader) behavior, high-contrast rendering on a named host, and the mixed-DPI monitor walkthrough with video or state receipts. The `tests/platform/accessibility.md` walkthrough is a not-run procedure. macOS and Linux are deferred by user decision.

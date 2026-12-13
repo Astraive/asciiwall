@@ -23,9 +23,13 @@
 //! plural/number/date-aware messages, `ui.language` resolution, safe user names) and
 //! [`accessibility`] (announcements, wrapping at narrow/200-percent layouts, focus order).
 //!
+//! The accessibility policy (ACC-002) lives in [`access_policy`]: live reduced-motion, contrast,
+//! preview-motion and independent UI scale models.
+//!
 //! Nothing here renders widgets: a native egui front end binds to these models.
 #![deny(unsafe_code)]
 
+pub mod access_policy;
 pub mod accessibility;
 pub mod capability;
 pub mod compare;
