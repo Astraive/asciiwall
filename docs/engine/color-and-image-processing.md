@@ -91,15 +91,17 @@ Area/box sampling is a practical baseline for shrink-heavy conversion. Compare a
 
 ## Input coverage
 
-This build decodes PNG/JPEG. WebP is recognized only for bounded RIFF and image-header
+This build decodes PNG/JPEG, composes 8- and 16-bit APNG, and supports animated GIF through a
+bounded low-level decoder path. WebP is recognized only for bounded RIFF and image-header
 classification; pixel decoding remains disabled until a codec can meet the decoder budgets.
 Extensions are not codec guarantees. Check dimensions and allocation limits before large buffers;
 codec limits are one layer of defense, not a substitute for process budgets.
 
 ### Image decoder implementation status (IMG-001)
 
-`ascii-media::decode_image` sniffs PNG/JPEG/WebP bytes from the caller's current stream position;
-it does not open paths or URLs. The stream is copied into a size-bounded, budgeted snapshot
+`ascii-media::decode_image` sniffs PNG/JPEG/WebP bytes for still decoding, while
+`decode_animation` additionally handles APNG/GIF from the caller's current stream position; neither
+opens paths or URLs. The stream is copied into a size-bounded, budgeted snapshot
 before codec parsing so all validation and decode passes observe identical bytes. PNG handling
 uses `png` 0.18.0 and validates every chunk CRC through an exact terminal IEND. JPEG handling
 uses the strict, safe-mode pure-Rust `zune-jpeg` 0.5.5 decoder; it does not cross a native
@@ -117,14 +119,17 @@ dimensions, and a shared `DecodeResources` ledger for concurrent decode slots an
 memory. The owned input snapshot, codec scratch and temporary rasters are preflighted and
 charged before output allocation. PNG scratch includes row/inflater and reader buffers plus the
 largest non-IDAT chunk buffer; large IDAT payloads are streamed and are not counted again as
-codec scratch. JPEG scan-block work is budgeted with encoded-input work. WebP is only a linear,
-allocation-free RIFF chunk scan and is charged as header work; no WebP pixel codec or decoder
-scratch is enabled. Retained output remains charged until its `DecodedFrame` is dropped; its
+codec scratch. GIF's per-frame palette-index buffer, RGBA compositor canvas, one restore rectangle,
+reader buffer, and retained full-canvas frames are preflighted against `max_decoder_bytes`, `Budget`,
+and the shared ledger. GIF's `MemoryLimit` is additional per-allocation defense; its application
+permit is reserved before parsing. JPEG scan-block work is budgeted with encoded-input work. WebP
+is only a linear, allocation-free RIFF chunk scan and is charged as header work; no WebP pixel codec
+or decoder scratch is enabled. Retained output remains charged until its `DecodedFrame` is dropped; its
 `RasterFrameView` borrows from that owner. Snapshot acquisition requests at most 128 bytes per
 caller `Read` and checks cancellation between completed calls; a blocked underlying `Read` cannot
 be interrupted. Codec compressed-input reads use a 128-byte buffer; JPEG marker/entropy FF-fill
-loops poll at 8 KiB offsets. WebP container scans poll between chunk headers. Pixel normalization
-polls at each row boundary and after each 128 pixels within a row.
+loops poll at 8 KiB offsets. WebP container scans poll between chunk headers. GIF input reads poll
+between refill calls. Pixel normalization polls at each row boundary and after each 128 pixels within a row.
 WebP classification ignores reserved VP8X and ANMF bits, and rejects canvases exceeding the
 format's pixel-count limit, animation frames outside the canvas, and frame dimensions
 inconsistent with their nested image headers. These checks do not validate compressed pixels
@@ -144,13 +149,17 @@ per-fixture hashes are recorded in `image_capabilities.rs`. They cover rejection
 RGB/RGBA and lossless RGB/RGBA, and classification of two-frame WebP (`100ms`, loop count 0).
 The generated APNG and malformed WebP cases must not publish a still frame. The cancellation
 case releases the WebP snapshot and slot, then reuses the same ledger to decode a still PNG.
-None of these fixtures is evidence of WebP pixel decoding or animation composition.
+None of these fixtures is evidence of WebP pixel decoding or WebP animation composition.
 
 These fixture checks do not imply native-codec, performance, or platform-support claims.
 ### Image capability contract (IMG-002)
 
-`ascii-media::image_capabilities()` reports still PNG and baseline/progressive JPEG as enabled.
-APNG and all WebP pixel-decoding variants are disabled. For recognized still WebP, the decoder
+`ascii-media::image_capabilities()` reports still PNG, baseline/progressive JPEG, APNG composition,
+and animated GIF composition. APNG supports 8- and 16-bit samples, participating or separate
+default images, and Adam7 subframes. A separate default is validated but never seeds the animation
+canvas. OVER blends straight sRGB colors in linear light with linear alpha, then re-encodes and
+rounds to the canvas sample depth; 16-bit composition and disposal history retain precision before
+final 8-bit output rounding. GIF remains animation-only. For recognized still WebP, the decoder
 reports `Unsupported(StillWebp)` and recommends PNG or JPEG instead of treating it as an unknown
 format. APNG and animated WebP are not decoded as static images; their animation markers can
 produce `Unsupported(AnimatedImage)`. WebP classification checks RIFF extents, chunk bounds and
@@ -191,8 +200,8 @@ the bytes exist within the chunk. `set_memory_limit` does not constrain those al
 the library has no operation work counter or cancellation hook inside buffered decoding. This
 build does not rely on its memory limit or a canvas-only estimate to enable any WebP variant.
 
-The current build matrix is: PNG still and JPEG baseline/progressive decode; APNG is unsupported
-animation; WebP lossy, lossless, lossy-alpha and lossless-alpha stills are classified but not
+The current build matrix is: PNG still and JPEG baseline/progressive decode; APNG and animated
+GIF compose; WebP lossy, lossless, lossy-alpha and lossless-alpha stills are classified but not
 decoded; WebP animation is classified but neither routed nor composed. No WebP capability flag
 is enabled. The separate VID-001 video branch uses a Windows-only isolated FFmpeg worker for
 VP8/VP9 in IVF, not a WebP decoder in this build. Its process memory cap alone would not establish
@@ -213,15 +222,23 @@ The repository currently has no CLI doctor or import-error surface to consume th
 report. Those user-facing diagnostics remain blocked until those product surfaces exist; callers
 can query the media-library API in the meantime.
 
-For accepted PNG and JPEG, `ColorDescription::source_profile()` distinguishes observed sRGB
-metadata from untagged data handled under the documented sRGB assumption. PNG sample range is
-full; JPEG source range is unspecified because the decoder has no authoritative range tag.
-Untagged values are not claimed to have undergone profile conversion. Embedded ICC,
-uncalibrated/unknown EXIF color space, non-sRGB PNG `gAMA`/`cHRM`, and unsupported transfer/HDR
-metadata fail with typed color-description errors; no ICC or HDR conversion accuracy is claimed.
+For accepted PNG, JPEG, APNG, and GIF, `ColorDescription::source_profile()` distinguishes observed
+sRGB metadata from untagged data handled under the documented sRGB assumption. PNG/APNG and GIF
+samples use the full range; JPEG source range is unspecified because the decoder has no authoritative
+range tag. APNG and GIF output is straight-alpha RGBA; PNG orientation is applied once to the
+complete APNG canvas after frame composition. Untagged values are not claimed to have undergone
+profile conversion. Embedded ICC, uncalibrated/unknown EXIF color space, non-sRGB PNG `gAMA`/`cHRM`,
+and unsupported transfer/HDR metadata fail with typed color-description errors; no ICC or HDR
+conversion accuracy is claimed.
 Duplicate EXIF ColorSpace tags are malformed, even when their values agree, so conflicting
 descriptions cannot be silently labeled sRGB.
 
-Animated WebP routing remains blocked because the current repository has no WebP animation
-handler. An IMG-003 integration must handle that typed signal and route frames through
-timeline/composition, disposal/blend, cancellation, and bounded-history semantics.
+`ascii-media::decode_animation` shares a normalized APNG/GIF timeline with deterministic
+`Animation::frame_at` selection. It applies a 10 ms minimum delay, bounds each loop to 24 hours and
+256 frames, and accounts canvas, restore history, decoder scratch, and retained output against
+`DecodeLimits`/`DecodeResources`. APNG supports 8- and 16-bit source/over blends with either
+participating or separate default images and none/background/previous disposal. GIF supports palette
+transparency and keep/any, background-color, and previous disposal with finite/infinite play
+semantics. GIF still images, animated WebP, and all WebP pixel decoding remain unsupported; GIF ICC,
+XMP, and user-input-dependent variants return typed errors. No CLI doctor/import-error surface or
+application preview/export consumer exists yet, so those acceptance criteria remain open.
