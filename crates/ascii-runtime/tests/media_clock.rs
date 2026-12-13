@@ -114,6 +114,32 @@ fn pause_rate_change_seek_and_wall_clock_independence_rebase_without_drift() {
 }
 
 #[test]
+fn already_due_frames_can_precede_the_monotonic_origin_after_seek() {
+    let mut clock = MediaClock::new(0, MonoTime::from_nanos(0), rate(1, 1)).unwrap();
+    clock.seek(5_000_000, MonoTime::from_nanos(0)).unwrap();
+    assert_eq!(clock.deadline_for(0), Err(ClockError::Overflow));
+    assert_eq!(clock.is_due(0, MonoTime::from_nanos(0)), Ok(true));
+    assert_eq!(clock.is_due(5_000_001, MonoTime::from_nanos(999)), Ok(false));
+    assert_eq!(clock.is_due(5_000_001, MonoTime::from_nanos(1_000)), Ok(true));
+
+    // At 3/2 speed a timestamp one microsecond earlier has a -666 ns
+    // ceiling-rounded offset. Exercise deadlines on both sides of zero.
+    for (epoch_ns, deadline, due_at_zero) in [
+        (665, Err(ClockError::Overflow), true),
+        (666, Ok(MonoTime::from_nanos(0)), true),
+        (667, Ok(MonoTime::from_nanos(1)), false),
+    ] {
+        let mut clock = MediaClock::new(0, MonoTime::from_nanos(0), rate(3, 2)).unwrap();
+        clock.rebase_discontinuity(1, MonoTime::from_nanos(epoch_ns)).unwrap();
+        assert_eq!(clock.deadline_for(0), deadline);
+        assert_eq!(clock.is_due(0, MonoTime::from_nanos(0)), Ok(due_at_zero));
+    }
+
+    let extreme = MediaClock::new(0, MonoTime::from_nanos(u64::MAX), rate(1, 1)).unwrap();
+    assert_eq!(extreme.is_due(1, MonoTime::from_nanos(u64::MAX)), Err(ClockError::Overflow));
+}
+
+#[test]
 fn presentation_limiter_bounds_work_without_changing_decode_timeline() {
     let mut limiter = OutputRateLimiter::new(Rational::new(30, 1).unwrap()).unwrap();
     assert!(limiter.should_present(MonoTime::from_nanos(0)).unwrap());

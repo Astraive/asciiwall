@@ -144,6 +144,12 @@ impl MediaClock {
     /// Returns the runtime deadline for a media timestamp; deadlines never wrap.
     pub fn deadline_for(self, media_time_us: i64) -> Result<MonoTime, ClockError> {
         if self.paused { return Err(ClockError::Paused); }
+        let deadline = self.signed_deadline_for(media_time_us)?;
+        let deadline = u64::try_from(deadline).map_err(|_| ClockError::Overflow)?;
+        Ok(MonoTime(deadline))
+    }
+
+    fn signed_deadline_for(self, media_time_us: i64) -> Result<i128, ClockError> {
         let delta_us = i128::from(media_time_us) - i128::from(self.media_epoch_us);
         let numerator = delta_us
             .checked_mul(i128::from(self.rate.denominator()))
@@ -153,17 +159,19 @@ impl MediaClock {
         // Round deadlines toward the future so an early sub-nanosecond approximation cannot
         // present a frame before its media timestamp.
         let delta_ns = div_ceil_signed(numerator, denominator);
-        let deadline = i128::from(self.runtime_epoch.0).checked_add(delta_ns).ok_or(ClockError::Overflow)?;
-        let deadline = u64::try_from(deadline).map_err(|_| ClockError::Overflow)?;
-        Ok(MonoTime(deadline))
+        i128::from(self.runtime_epoch.0).checked_add(delta_ns).ok_or(ClockError::Overflow)
     }
 
     /// Tests a timestamp against monotonic time without using the optional wall clock.
+    /// A deadline before the monotonic origin is already due, even though it cannot be
+    /// represented by [`MonoTime`] and `deadline_for` returns an overflow for it.
     pub fn is_due(self, media_time_us: i64, now: MonoTime) -> Result<bool, ClockError> {
         if self.paused {
             return Ok(media_time_us <= self.media_epoch_us);
         }
-        Ok(self.deadline_for(media_time_us)? <= now)
+        let deadline = self.signed_deadline_for(media_time_us)?;
+        if deadline > i128::from(u64::MAX) { return Err(ClockError::Overflow); }
+        Ok(deadline <= i128::from(now.0))
     }
 
 
