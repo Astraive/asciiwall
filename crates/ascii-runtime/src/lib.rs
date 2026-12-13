@@ -49,6 +49,7 @@ mod raster_consumer;
 pub mod scheduler;
 pub mod session;
 pub mod storage;
+pub mod windows;
 
 pub use assignment::{
     ApplyInput, AssignmentController, AssignmentHost, AssignmentSnapshot, AssignmentState, Blocker,
