@@ -44,6 +44,7 @@ pub mod catalog;
 pub mod clock;
 pub mod local_data;
 pub mod metrics;
+pub mod outputs;
 pub mod pause;
 pub mod power;
 pub mod privacy;
