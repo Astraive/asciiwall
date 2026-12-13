@@ -384,6 +384,12 @@ impl CommandState {
         {
             return Err(Rejection::InvalidPayload);
         }
+        if let Request::Apply { package_id, .. } = request
+            && !self.packages.contains(package_id)
+        {
+            // Apply only what an earlier import installed; never fetch or install implicitly.
+            return Err(Rejection::InvalidPayload);
+        }
         let revision = Some(self.revision);
         Ok(match request {
             Request::Pause { display_id }
