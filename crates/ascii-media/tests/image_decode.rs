@@ -2,7 +2,10 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use ascii_core::{Budget, BudgetKind, CancellationToken};
+use ascii_core::{
+    AlphaMode, Budget, BudgetKind, CancellationToken, ColorPrimaries, ColorRange, SourceProfile,
+    TransferFunction,
+};
 use ascii_media::{DecodeLimits, DecodeResources, decode_image};
 use image::ImageEncoder;
 use sha2::{Digest, Sha256};
@@ -96,15 +99,18 @@ fn decode(bytes: &[u8]) -> Result<ascii_media::DecodedFrame, ascii_core::Error> 
 
 #[test]
 fn codec_matrix_fixture_configuration_and_hashes() {
-    const SETTINGS: &str = "image=0.25.10;png=0.18.0;zune-jpeg=0.5.5;rgb=10,20,30;rgba=11,22,33,44;gray8=77;gray16=0x1234;jpeg_encoder=quality100;jpeg_rgb=255,0,0,0,255,0";
+    const SETTINGS: &str = "image=0.25.10;png=0.18.0;zune-jpeg=0.5.5;rgb=10,20,30;rgba=11,22,33,44;gray8=77;gray16=0x1234;jpeg_encoder=quality100;jpeg_rgb=255,0,0,0,255,0;color_metadata=untagged-and-sRGB;range=PNG-full-JPEG-unspecified";
     println!(
         "environment os={} arch={} settings_sha256={:x} settings={SETTINGS}",
         std::env::consts::OS,
         std::env::consts::ARCH,
         Sha256::digest(SETTINGS.as_bytes())
     );
+    let untagged_png = png(1, 1, image::ColorType::Rgb8, &[10, 20, 30]);
+    let srgb_png = png_with_chunk_after_ihdr(&untagged_png, *b"sRGB", &[0]);
     let fixtures = [
-        ("png_rgb", png(1, 1, image::ColorType::Rgb8, &[10, 20, 30])),
+        ("png_rgb", untagged_png.clone()),
+        ("png_srgb_metadata", srgb_png),
         (
             "png_rgba",
             png(1, 1, image::ColorType::Rgba8, &[11, 22, 33, 44]),
@@ -135,6 +141,33 @@ fn codec_matrix_png_rgb_rgba_grayscale_and_sixteen_bit_normalize() {
     assert_eq!(gray.pixels(), &[77, 77, 77]);
     let gray16 = decode(&png(1, 1, image::ColorType::L16, &0x1234u16.to_ne_bytes())).unwrap();
     assert_eq!(gray16.pixels(), &[0x12, 0x12, 0x12]);
+}
+
+#[test]
+fn decoded_color_description_preserves_source_metadata_and_assumptions() {
+    let untagged = decode(&png(1, 1, image::ColorType::Rgb8, &[10, 20, 30])).unwrap();
+    assert_eq!(untagged.color().primaries(), ColorPrimaries::Srgb);
+    assert_eq!(untagged.color().transfer(), TransferFunction::Srgb);
+    assert_eq!(
+        untagged.color().source_profile(),
+        SourceProfile::AssumedSrgb
+    );
+    assert_eq!(untagged.color().range(), ColorRange::Full);
+    assert_eq!(untagged.color().alpha_mode(), AlphaMode::Opaque);
+
+    let encoded = png(1, 1, image::ColorType::Rgb8, &[10, 20, 30]);
+    let tagged = png_with_chunk_after_ihdr(&encoded, *b"sRGB", &[0]);
+    let tagged = decode(&tagged).unwrap();
+    assert_eq!(tagged.color().source_profile(), SourceProfile::Srgb);
+    assert_eq!(tagged.color().range(), ColorRange::Full);
+
+    let rgba = decode(&png(1, 1, image::ColorType::Rgba8, &[11, 22, 33, 44])).unwrap();
+    assert_eq!(rgba.color().alpha_mode(), AlphaMode::Straight);
+
+    let jpeg = decode(&jpeg(1, 1, &[30, 20, 10])).unwrap();
+    assert_eq!(jpeg.color().source_profile(), SourceProfile::AssumedSrgb);
+    assert_eq!(jpeg.color().range(), ColorRange::Unspecified);
+    assert_eq!(jpeg.color().alpha_mode(), AlphaMode::Opaque);
 }
 
 #[test]
@@ -201,6 +234,45 @@ fn codec_matrix_baseline_jpeg_and_signature_not_suffix() {
     let frame = decode_image(&mut input, &limits(), &CancellationToken::new()).unwrap();
     assert_eq!((frame.width(), frame.height()), (2, 1));
     assert_eq!(frame.pixels().len(), 6);
+}
+
+#[test]
+fn duplicate_exif_color_space_is_rejected_for_png_and_jpeg() {
+    // TIFF little-endian IFD0 points to an Exif IFD containing two ColorSpace tags.
+    let tiff = |first: u16, second: u16| {
+        let mut bytes = vec![
+            b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0,
+            0, 0, 2, 0,
+        ];
+        for value in [first, second] {
+            bytes.extend_from_slice(&[1, 0xa0, 3, 0, 1, 0, 0, 0]);
+            bytes.extend_from_slice(&value.to_le_bytes());
+            bytes.extend_from_slice(&[0, 0]);
+        }
+        bytes.extend_from_slice(&[0; 4]);
+        bytes
+    };
+    let png = png(1, 1, image::ColorType::Rgb8, &[10, 20, 30]);
+    let jpeg = jpeg(1, 1, &[10, 20, 30]);
+    for (first, second) in [(1, 1), (1, u16::MAX), (u16::MAX, 1)] {
+        let exif = tiff(first, second);
+        let tagged_png = png_with_chunk_after_ihdr(&png, *b"eXIf", &exif);
+        let mut payload = b"Exif\0\0".to_vec();
+        payload.extend_from_slice(&exif);
+        let mut tagged_jpeg = jpeg[..2].to_vec();
+        tagged_jpeg.extend_from_slice(&[0xff, 0xe1]);
+        tagged_jpeg.extend_from_slice(&u16::try_from(payload.len() + 2).unwrap().to_be_bytes());
+        tagged_jpeg.extend_from_slice(&payload);
+        tagged_jpeg.extend_from_slice(&jpeg[2..]);
+        for image in [&tagged_png, &tagged_jpeg] {
+            assert!(matches!(
+                decode(image),
+                Err(ascii_core::Error::Malformed(
+                    ascii_core::MalformedReason::InvalidEncodedData
+                ))
+            ));
+        }
+    }
 }
 
 #[test]
@@ -351,6 +423,54 @@ fn malformed_unsupported_and_truncated_are_distinct() {
         decode(&valid[..idat_start + 2]),
         Err(ascii_core::Error::Malformed(_))
     ));
+}
+
+#[test]
+fn short_png_payload_releases_reservations_and_allows_next_decode() {
+    // Rights-cleared locally generated 1x1 RGB PNG; retain its zlib header but omit the
+    // compressed raster and remaining IDAT framing to make the short input deterministic.
+    let valid = png(1, 1, image::ColorType::Rgb8, &[10, 20, 30]);
+    let mut chunk_offset = 8;
+    let (idat_start, idat_length) = loop {
+        let length = u32::from_be_bytes([
+            valid[chunk_offset],
+            valid[chunk_offset + 1],
+            valid[chunk_offset + 2],
+            valid[chunk_offset + 3],
+        ]) as usize;
+        if &valid[chunk_offset + 4..chunk_offset + 8] == b"IDAT" {
+            break (chunk_offset + 8, length);
+        }
+        chunk_offset += 12 + length;
+    };
+    assert!(idat_length > 2);
+    let short = &valid[..idat_start + 2];
+    println!(
+        "short-png source_sha256={:x} short_sha256={:x}",
+        Sha256::digest(&valid),
+        Sha256::digest(short)
+    );
+
+    let decode_limits = limits();
+    let resources = decode_limits.resources.clone();
+    let token = CancellationToken::new();
+    let baseline = (resources.cpu_bytes_in_use(), resources.active_decodes());
+    assert!(matches!(
+        decode_image(&mut Cursor::new(short), &decode_limits, &token),
+        Err(ascii_core::Error::Malformed(_))
+    ));
+    assert_eq!(
+        (resources.cpu_bytes_in_use(), resources.active_decodes()),
+        baseline
+    );
+
+    let frame = decode_image(&mut Cursor::new(&valid), &decode_limits, &token).unwrap();
+    assert_eq!(frame.pixels(), &[10, 20, 30]);
+    drop(frame);
+    assert_eq!(
+        (resources.cpu_bytes_in_use(), resources.active_decodes()),
+        baseline
+    );
 }
 
 #[test]
@@ -594,6 +714,19 @@ fn limits_and_ownership_cancel_and_errors_release_all_ledger_permits() {
     .unwrap();
     drop(frame);
     assert_eq!(resources.cpu_bytes_in_use(), 0);
+    assert_eq!(resources.active_decodes(), 0);
+
+    let jpeg = jpeg(1, 1, &[20, 40, 60]);
+    let frame = decode_image(
+        &mut Cursor::new(&jpeg),
+        &decode_limits,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!((frame.width(), frame.height()), (1, 1));
+    drop(frame);
+    assert_eq!(resources.cpu_bytes_in_use(), 0);
+    assert_eq!(resources.active_decodes(), 0);
 }
 
 struct BlockingInput<'a> {
@@ -735,4 +868,36 @@ fn compressed_raster_exceeding_budget_is_rejected() {
     ));
     assert_eq!(decode_limits.resources.cpu_bytes_in_use(), 0);
     assert_eq!(decode_limits.resources.active_decodes(), 0);
+}
+
+#[test]
+fn fuzz_corpus_png_and_jpeg_seeds_decode_as_still_images() {
+    let resources = DecodeResources::new(1, 16 << 20);
+    let mut decode_limits = limits();
+    decode_limits.resources = resources.clone();
+
+    for (encoded, width, height) in [
+        (
+            &include_bytes!("../../../fuzz/corpus/image_decode/repo-png-1x1")[..],
+            1,
+            1,
+        ),
+        (
+            &include_bytes!("../../../fuzz/corpus/image_decode/repo-jpeg-2x1")[..],
+            2,
+            1,
+        ),
+    ] {
+        let frame = decode_image(
+            &mut Cursor::new(encoded),
+            &decode_limits,
+            &CancellationToken::new(),
+        )
+        .expect("fuzz corpus still seed must decode through decode_image");
+        assert_eq!((frame.width(), frame.height()), (width, height));
+        assert!(resources.cpu_bytes_in_use() > 0);
+        drop(frame);
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+    }
 }

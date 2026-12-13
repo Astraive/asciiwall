@@ -33,3 +33,13 @@ For v1, the scene schema exposes the core visual controls and built-in node para
 ## Sharing
 
 Save a customized wallpaper as a new local variant. Preserve attribution and base package identity in provenance. A portable export contains resolved visual choices and permitted assets, not diagnostic logs, local path history, machine identifiers, app rules, or permissions.
+
+## Implementation status (CFG-002)
+
+`ascii_config::resolve_settings` is implemented and exercised by `cargo test -p ascii-config --test settings_resolution` (Windows host run; no other platform run). Verified behavior:
+
+- Package, preset, assignment, application and session layers resolve in ascending priority with per-value source attribution (`ResolvedValue::source`; `None` means the registry default). The package layer may set only P keys; any A/O/S key fails resolution with `UnauthorizedSource` before any value is produced, so nothing is enabled.
+- Constraints (`Constraints`) produce effective values without mutating the layers. A 60 FPS request capped to 10 reports requested 60 / effective 10 with its `ConstraintReason`, and returns to 60 when the constraint is removed.
+- `Constraints::set_with_rule` attaches a `ConstraintRule` (bounded ASCII rule id and, for capability constraints, the specific missing capability) that `ResolvedValue::constraint_rule` exposes per control. Only the constrained control is affected.
+
+Not yet verified or implemented here: a policy engine that produces the constraints from live battery, accessibility or capability state, and the editor inspector UI; those remain draft and belong to later tickets.

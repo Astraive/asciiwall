@@ -32,3 +32,16 @@ Wallpaper packages may declare optional needs and recommended fallbacks; they ca
 No screenshots or OCR are required for window-aware effects. No keystrokes, clipboard, browser history, installed-app inventory, or analytics identifier. Diagnostics exports are previewable and redacted, with full paths available only through a separate explicit action.
 
 A local-only claim is tested with network denied for import, conversion, playback, settings, and export. Dependency behavior and FFmpeg protocols must be included in that test; the absence of an HTTP client in the UI alone does not prove offline operation. [S32](../research/source-register.md#s32)
+
+## Implementation status (INT-005)
+
+Portable enforcement lives in `crates/ascii-platform/src/consent.rs` and `crates/ascii-runtime/src/privacy.rs`; it is verified on the Windows development host and with synthetic fixtures only. macOS and Linux behavior is deferred by user decision and is not claimed.
+
+- `ConsentGate` keeps application consent separate from the OS grant. A feed is effective only when the user requested it, the OS/protocol state allows it, the session is unlocked and the host is healthy; the UI indicator follows the effective state. Pointer position, pointer buttons, window rectangles, window state, file-audio analysis, audio capture and the online catalog are separate switches, all off by default.
+- Turning a switch off, an OS denial or revocation, a session lock, or an unhealthy host returns a `ConsentTransition` naming the feeds to unsubscribe, clears only those feeds' transient history, and discards queued private events (including events observed before a re-enable). Other features and wallpaper rendering continue.
+- `ConsentGate::take_os_prompt` yields at most one prompt per feature, only after the user enabled it while the OS requires a prompt. Denied, revoked and unsupported (for example missing Wayland protocol) states never prompt again. Import, apply and rendering never call it.
+- `plan_apply_disclosure` lists a package's declared optional needs; the result always states that nothing is granted, no network/autostart/extension change is made and no OS prompt is shown.
+- `DiagnosticsReport` redacts coordinates, window titles, document paths and media content in previews and default exports. Paths are exported only with a separate `PathInclusionAck`; coordinates, titles and media content are never exportable. `scan_for_sensitive` is the fixture scan used by tests.
+- `require_local_source` refuses network URLs, UNC shares and FFmpeg nested-protocol prefixes for import, conversion, playback, settings and export inputs.
+
+Known limits: no live OS permission probe or network-traffic capture was run; offline behavior is enforced by source validation and verified with unit tests, not packet inspection.

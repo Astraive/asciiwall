@@ -18,6 +18,20 @@ An optional static fallback can be displayed with user consent when live activat
 
 Missing pointer/window access should make optional effects pass through, not reject the entire scene. A package that truly requires interaction should say so and may be preview-only on a limited host.
 
+## Implemented query (`ascii-package::compatibility`)
+
+`evaluate_compatibility(facts, host, trust)` is a pure function over `PackageFacts` (derived from a validated manifest/scene by `PackageFacts::from_manifest`) and a `HostProfile` snapshot of what this build actually has enabled. It returns three distinct states plus typed reasons:
+
+- **Stored validity**: `Valid` (package format understood) or `MetadataOnly` (newer package format; read-only metadata, no export, no fallback).
+- **Activation**: `Live`, `PreviewOnly` (only when every failure is missing pointer interaction and the host opted in) or `Blocked`. Only `Live` can Apply.
+- **Trust**: supplied by the caller's verification layer and echoed; a package cannot declare or raise it.
+
+Reasons are evaluated in the documented order and have stable codes: `engine-version-invalid`, `engine-too-old`, `feature-unknown` (union of declared and source/scene-implied features), `package-format-unsupported`, `scene-version-unsupported`, `clip-version-unsupported`, `codec-disabled`, `font-unavailable`, `budget-exceeded`, `capability-required-unavailable`. Non-blocking notes are `optional-effect-pass-through` and `setting-capped`; a capped setting such as `grid.columns` is reported, never overwritten.
+
+Limits: SemVer is parsed strictly (2.0.0 precedence, build metadata ignored). Package format, scene and clip binary versions are `major.minor` and supported per major up to a highest minor; anything newer is refused and `clip_parser_invocable` is false so no older parser sees a newer binary. Catalog schema, config and IPC versions are recorded in `HostProfile` but never compared with package versions. A capability missing from the host snapshot is `Unknown`, which is not support. Catalog freshness is not an input, so expired catalog metadata cannot disable installed artwork. Nothing is claimed about any platform: the host snapshot is supplied by the adapter that measured it, and macOS/Linux adapters are not part of this implementation.
+
+`decide_fallback` returns `NotOffered`, `ConsentRequired` or `ShowStatic` (labelled `StaticFallbackNotLive`). A validated static image fallback is offered only when activation is not `Live`, and displayed only after explicit `FallbackConsent::Given`. Fallback display is never Apply and never reported as live success.
+
 ## Migration policy
 
 Never mutate imported immutable bytes or rewrite a published version in place. Migrate into a new local derived variant, retain source hash/provenance, and validate the output. Preserve license and attribution files. Back up user overrides separately from package contents.

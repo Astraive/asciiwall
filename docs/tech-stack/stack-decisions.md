@@ -11,7 +11,7 @@
 | Font masks | `fontdue` | Deterministic glyph rasterization for a restricted monospace repertoire |
 | Raster codecs | `image` with selected features | Local input/output, explicit decoder limits |
 | Video codecs | FFmpeg behind `Decoder` abstraction | Mature demux/codec support; conversion stays our Rust code |
-| FFmpeg binding | Initial candidate `ffmpeg-the-third`; retain replaceability | Must pass ABI/build/security review against `ffmpeg-next` alternative |
+| FFmpeg binding | Direct `ffmpeg-sys-next =9.1.1` confined to `ascii-media` on x86_64 Windows MSVC; no high-level wrapper adopted | PRJ-002 comparison in [dependency selection](dependency-selection-and-version-policy.md#prj-002-ffmpeg-binding-comparison); `ffmpeg-the-third` targets FFmpeg 9.0, native build is 9.1; replaceable via `Decoder` |
 | CPU work | `rayon` with explicit pool size | Parallel independent cells/tiles; not uncontrolled nested pools |
 | Queues | `crossbeam-channel` or equivalent bounded channels | Backpressure and generation-aware cancellation |
 | Settings | `serde`, `toml`, `serde_json` | Human-readable local config and portable package contracts |
@@ -29,7 +29,7 @@
 | Tests | Rust tests, `proptest`, `criterion`, `cargo-fuzz` | Invariants, benchmarks, malformed-input coverage |
 | CI/tooling | GitHub Actions + Rust `xtask` | Reusable release and library validation pipeline |
 
-These are proposed dependencies, not an already compiled bill of materials. The core graphics, font, image, and native-toolkit choices have documented capabilities. [S24](../research/source-register.md#s24) [S25](../research/source-register.md#s25) [S26](../research/source-register.md#s26) [S27](../research/source-register.md#s27) [S23](../research/source-register.md#s23) [S52](../research/source-register.md#s52)
+The graphics family (`egui`/`egui-wgpu`/`egui-winit` 0.37, `wgpu` 30, `winit` 0.30, `raw-window-handle` 0.6) has a compile-only compatibility record in [dependency selection](dependency-selection-and-version-policy.md#prj-002-graphicsui-family-compatibility-record); it is not yet a workspace dependency. These are proposed dependencies, not an already compiled bill of materials. The core graphics, font, image, and native-toolkit choices have documented capabilities. [S24](../research/source-register.md#s24) [S25](../research/source-register.md#s25) [S26](../research/source-register.md#s26) [S27](../research/source-register.md#s27) [S23](../research/source-register.md#s23) [S52](../research/source-register.md#s52)
 
 ## Alternatives considered
 

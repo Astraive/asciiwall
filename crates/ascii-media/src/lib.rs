@@ -1,15 +1,59 @@
-//! Content-sniffed PNG/JPEG decoding into bounded, validated owned raster frames.
+//! Bounded media import for validated ASCII clips, PNG/JPEG raster frames, and APNG/GIF animation.
 //!
-//! Input is copied once into a size-bounded snapshot so codec metadata inspection and decoding
+//! Clip parsing validates the full uncompressed v1 container into complete owned frames. Image
+//! input is copied once into a size-bounded snapshot so codec metadata inspection and decoding
 //! cannot observe different source bytes. PNGs are checked through IEND and every chunk CRC;
-//! JPEG uses the pure-Rust strict `zune-jpeg` backend, avoiding native callback/panic paths.
-//! Codec crate limits are defense in depth; decoder scratch, input, work, and retained output
-//! are also preflighted and charged to local and shared resource ledgers.
+//! JPEG uses strict pure-Rust `zune-jpeg`. APNG and GIF subframes are composed into budgeted
+//! full-canvas frames on a shared normalized timeline. WebP is limited to bounded container and
+//! image-header classification and is never pixel-decoded until a codec meets decoder budgets.
 
+mod animation;
+mod capabilities;
+mod clip;
+mod clip_codec;
+mod clip_reader;
+mod confinement;
 mod decoded_frame;
 mod image;
 mod resources;
 
+pub use animation::{
+    Animation, AnimationFrame, AnimationLoops, MAX_ANIMATION_DURATION, MAX_ANIMATION_FRAMES,
+    MIN_FRAME_DURATION,
+};
+pub use capabilities::{
+    AudioCapabilities, AudioModeStatus, GifCapabilities, HardwareBackendState,
+    HardwareBackendStatus, ImageCapabilities, JpegCapabilities, PngCapabilities,
+    VideoBuildIdentity, VideoCapabilities, VideoCapabilityError, VideoContainer, VideoDynamicRange,
+    VideoPixelFormat, VideoStreamCodec, VideoStreamDescription, VideoSupportedCombination,
+    WebpCapabilities, check_video_stream, image_capabilities, video_capabilities,
+};
+#[cfg(all(
+    feature = "video-ffmpeg",
+    not(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))
+))]
+compile_error!(
+    "video-ffmpeg requires x86-64 Windows MSVC and the restricted FFmpeg worker package"
+);
+
+#[cfg(all(
+    feature = "video-ffmpeg",
+    target_arch = "x86_64",
+    target_os = "windows",
+    target_env = "msvc"
+))]
+pub mod video;
+
+pub use clip::{ClipGlyphTable, ClipGlyphTableError, MAX_CLIP_GLYPH_COUNT, parse_clip_glyph_table};
+pub use clip_codec::{CLIP_FLAG_ZSTD, ClipReadFailure, ClipReader};
+pub use clip_reader::{
+    AsciiClip, ClipCell, ClipFrame, ClipFrameError, ClipReadError, ClipReadLimits,
+    parse_ascii_clip, parse_ascii_clip_with_limits,
+};
+pub use confinement::{
+    ActivationRefused, CheckOutcome, ConfinementCheck, ConfinementEvidence, EnvironmentWorkarounds,
+    IsolationState, MediaOrigin,
+};
 pub use decoded_frame::DecodedFrame;
-pub use image::{DecodeLimits, ReadSeek, decode_image};
+pub use image::{DecodeLimits, ReadSeek, decode_animation, decode_image};
 pub use resources::DecodeResources;

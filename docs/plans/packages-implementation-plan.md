@@ -48,6 +48,8 @@ The [repository layout](../architecture/repository-structure.md) defines crate b
 - [ ] Run `cargo test -p ascii-config --test settings_resolution -- --nocapture` again, then affected workspace regressions. Expected: all applicable assertions pass; record unsupported native environments separately, not as success.
 - [ ] Review the diff and commit this independently testable unit with its fixtures/spec changes. Do not amend a failing unrelated test merely to make the suite green.
 
+The [CFG-001 implementation boundary](../settings/validation-and-migrations.md#cfg-001-implementation-boundary) describes the current crate, its synthetic migration fixtures, and the remaining acceptance gaps.
+
 ## P02: Manifest and scene semantic validator
 
 **Files:** Create or modify `crates/ascii-package/src/{manifest.rs,schema.rs,semantic.rs}`. Test file: `crates/ascii-package/tests/manifest_validation.rs`. Any necessary crate manifest/setup belongs to this unit, not an untestable separate scaffold ticket.
@@ -63,6 +65,8 @@ The [repository layout](../architecture/repository-structure.md) defines crate b
 - [ ] Implement the stated interface in the owned files with validated inputs, explicit error categories, cancellation/resource limits where relevant, and no package-controlled OS/network actions.
 - [ ] Run `cargo test -p ascii-package --test manifest_validation -- --nocapture` again, then affected workspace regressions. Expected: all applicable assertions pass; record unsupported native environments separately, not as success.
 - [ ] Review the diff and commit this independently testable unit with its fixtures/spec changes. Do not amend a failing unrelated test merely to make the suite green.
+
+**Current implementation status (PKG-003 draft):** `ascii-package` exposes the versioned 14-kind data-only registry, unique-key bounded parsing, graph/capability validation, and a pre-allocation aggregate estimate. Feed results preserve WPH availability states and use private lowercase ASCII reason-code tokens capped at 64 bytes; `SceneFeeds` remains data-only, with no WPH `CapabilitySnapshot` adapter mapping or host integration. The validated result is not an executor. Activation still depends on CFG-004–CFG-016 portable setting descriptors/defaults; particle, decoder, and aggregate-memory limits must be supplied by the engine, and COR-001 work units do not define calibrated wall time. Keep PKG-003 open until those external authorities and end-to-end integration are implemented and independently verified.
 
 ## P03: Safe staged archive importer
 

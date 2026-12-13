@@ -1,0 +1,22 @@
+FFmpeg 9.1 (libavutil, libavcodec, libavformat)
+Copyright (c) the FFmpeg developers. https://ffmpeg.org/
+
+These libraries are licensed under the GNU Lesser General Public License,
+version 2.1 or later (LGPL-2.1-or-later). The full licence text is included
+as COPYING.LGPLv2.1. This build is configured without --enable-gpl,
+--enable-version3 or --enable-nonfree and is linked dynamically: the DLLs
+(avutil-*.dll, avcodec-*.dll, avformat-*.dll) sit beside the application and
+may be replaced by a compatible build of the same libraries.
+
+Enabled components: IVF demuxer, VP8 and VP9 decoders, VP9 parser and the
+vp9_superframe_split bitstream filter. No encoders, muxers, network
+protocols, hardware accelerators or platform-native codecs are included.
+
+The exact configure options and the SHA-256 of every shipped DLL are recorded
+in ffmpeg-provenance.json. Corresponding source is the unmodified upstream
+release archive ffmpeg-9.1.tar.xz (SHA-256
+1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433); see
+SOURCE-OFFER.txt.
+
+This notice does not state that any codec is free of patent claims in any
+jurisdiction.

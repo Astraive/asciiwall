@@ -1,0 +1,455 @@
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use ascii_convert::{
+    EncodedSrgb, GlyphRepertoire, LinearRgb, OutputEncoding, decode_srgb, encode_output,
+};
+use ascii_runtime::refresh::{RefreshScope, UnknownRefreshScope};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+use crate::diagnostic::CliError;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "asciiwall",
+    about = "Headless AsciiWall conversion (some engine integrations are not yet available)",
+    color = clap::ColorChoice::Never
+)]
+pub struct Cli {
+    /// Emit a single machine-readable status object on stdout.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Suppress non-error human output.
+    #[arg(long, global = true)]
+    pub quiet: bool,
+    /// Request additional diagnostics on stderr.
+    #[arg(long, global = true)]
+    pub verbose: bool,
+    /// Read application settings from this path; the settings registry is unavailable in this build.
+    /// A valid `convert` invocation using `--config` returns a capability error (exit 4).
+    #[arg(long, global = true, value_name = "PATH")]
+    pub config: Option<PathBuf>,
+    /// Disable diagnostic color; explicit ANSI artwork is unaffected.
+    #[arg(long, global = true)]
+    pub no_color: bool,
+    /// Windows rejects recognized remote roots/provider flags and reparse points, then pins traversal and file I/O to checked handles; this does not guarantee no network I/O. Unsupported platforms reject offline conversion.
+    #[arg(long, global = true)]
+    pub offline: bool,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Convert a local image without starting a controller or wallpaper host.
+    Convert(ConvertArgs),
+    /// Ask a running controller to perform one named refresh scope.
+    Refresh(RefreshArgs),
+    /// Open a normal interactive preview window; never starts or claims a desktop host.
+    Preview(PreviewArgs),
+    /// Precompute an ASCII clip or rendered video through engine export APIs.
+    Bake(BakeArgs),
+    /// Run an explicitly requested local benchmark and write machine-readable evidence.
+    Benchmark(BenchmarkArgs),
+}
+
+impl Command {
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Convert(_) => "convert",
+            Self::Refresh(_) => "refresh",
+            Self::Preview(_) => "preview",
+            Self::Bake(_) => "bake",
+            Self::Benchmark(_) => "benchmark",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct PreviewArgs {
+    /// Local source path.
+    pub source: PathBuf,
+    /// Named preset; the preset registry is unavailable in this build.
+    #[arg(long, value_name = "NAME")]
+    pub preset: Option<String>,
+    /// Requested preview grid width.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub columns: Option<u32>,
+    /// Start with reduced, conservative rendering and no effects.
+    #[arg(long)]
+    pub safe_mode: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum BakeFormat {
+    #[value(name = "ascii-clip")]
+    AsciiClip,
+    Video,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum EventReplay {
+    /// No recorded interaction is replayed; the bake is a pure function of the recipe.
+    None,
+    /// Replay recorded normalized events; live interaction is never retained.
+    Recorded,
+}
+
+#[derive(Debug, Args)]
+pub struct BakeArgs {
+    /// Local source path.
+    pub source: PathBuf,
+    /// Destination path.
+    #[arg(long, value_name = "FILE")]
+    pub output: PathBuf,
+    /// Output representation; inferred from the extension when omitted.
+    #[arg(long, value_enum)]
+    pub format: Option<BakeFormat>,
+    /// Rational frame rate such as 30 or 30000/1001.
+    #[arg(long, default_value = "30", value_name = "N[/D]")]
+    pub fps: String,
+    /// Start offset such as 0s, 1500ms or 2.5s.
+    #[arg(long, default_value = "0s", value_name = "TIME")]
+    pub start: String,
+    /// Duration such as 12s or 1500ms.
+    #[arg(long, value_name = "TIME")]
+    pub duration: String,
+    /// Output width in pixels (video) or columns (ascii-clip).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub width: Option<u32>,
+    /// Output height in pixels (video) or rows (ascii-clip).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub height: Option<u32>,
+    /// Deterministic seed; recorded in the recipe. Defaults to 0.
+    #[arg(long)]
+    pub seed: Option<u64>,
+    /// Video encoder; must be present in this build's encoder inventory.
+    #[arg(long)]
+    pub encoder: Option<String>,
+    /// Explicit local font path recorded with the recipe.
+    #[arg(long, value_name = "PATH")]
+    pub font: Option<PathBuf>,
+    /// Event replay choice recorded with the recipe.
+    #[arg(long, value_enum, default_value = "none")]
+    pub event_replay: EventReplay,
+    /// Replace an existing output only after a complete successful export.
+    #[arg(long)]
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct BenchmarkArgs {
+    /// Local source image path.
+    pub source: PathBuf,
+    /// Named preset; the preset registry is unavailable in this build.
+    #[arg(long, value_name = "NAME")]
+    pub preset: Option<String>,
+    /// Untimed warmup iterations; required, there is no implicit default.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(0..=1000))]
+    pub warmup: u32,
+    /// Measured iterations; required, there is no implicit default.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10000))]
+    pub frames: u32,
+    /// Grid width benchmarked.
+    #[arg(long, default_value_t = 240, value_parser = clap::value_parser!(u32).range(1..))]
+    pub columns: u32,
+    /// Explicit local font path; no built-in font is currently supplied.
+    #[arg(long, value_name = "PATH")]
+    pub font: Option<PathBuf>,
+    /// Evidence file; without it `--json` prints the evidence to stdout.
+    #[arg(long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
+    /// Replace an existing evidence file only after the run completes.
+    #[arg(long)]
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct RefreshArgs {
+    /// One of: redraw, reload-source, restart-scene, reattach-desktop, rescan-library.
+    #[arg(long, value_name = "SCOPE", value_parser = parse_refresh_scope)]
+    pub scope: RefreshScope,
+    /// Settings revision this request was issued against; a newer committed revision conflicts.
+    #[arg(long, value_name = "REVISION")]
+    pub expected_revision: Option<u64>,
+}
+
+fn parse_refresh_scope(value: &str) -> Result<RefreshScope, String> {
+    value
+        .parse()
+        .map_err(|error: UnknownRefreshScope| error.to_string())
+}
+
+#[derive(Debug, Args)]
+pub struct ConvertArgs {
+    /// Local source image path.
+    pub image: PathBuf,
+    /// Destination path, or '-' for stdout.
+    #[arg(long, value_name = "FILE")]
+    pub output: PathBuf,
+    /// Explicit local font path; no built-in font is currently supplied.
+    #[arg(long, value_name = "PATH")]
+    pub font: Option<PathBuf>,
+    /// Requested output grid width.
+    #[arg(long, default_value_t = 240, value_parser = clap::value_parser!(u32).range(1..))]
+    pub columns: u32,
+    /// Matching algorithm: density or bounded structural shortlist/reconstruction.
+    #[arg(long, value_enum, default_value = "density")]
+    pub matcher: Matcher,
+    /// Strict supported single-cell glyph repertoire.
+    #[arg(long, default_value = " .:-=+*#%@", value_name = "GLYPHS")]
+    pub charset: String,
+    /// Cell colors. Source mode uses original-color fitting for the selected matcher.
+    #[arg(long, value_enum, default_value = "mono")]
+    pub color: Color,
+    /// sRGB foreground for monochrome matching as RRGGBB; incompatible with `--color source`.
+    #[arg(long, value_name = "RRGGBB")]
+    pub foreground: Option<String>,
+    /// sRGB background for monochrome matching as RRGGBB; incompatible with `--color source`.
+    #[arg(long, value_name = "RRGGBB")]
+    pub background: Option<String>,
+    /// Output format; inferred from .txt, .ans/.ansi, or .png. PNG rasterizes the shared frame
+    /// through the offscreen GPU renderer; unavailable adapters return a capability error.
+    #[arg(long, value_enum)]
+    pub format: Option<Format>,
+    /// ANSI palette for ANSI output; defaults to truecolor. Valid only with ANSI output.
+    #[arg(long, value_enum)]
+    pub ansi_palette: Option<AnsiPalette>,
+    /// Replace an existing output only after a complete successful export.
+    #[arg(long)]
+    pub overwrite: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum Matcher {
+    Density,
+    Structural,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum Color {
+    Mono,
+    Source,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum AnsiPalette {
+    Ansi16,
+    Ansi256,
+    Truecolor,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum Format {
+    Txt,
+    Ansi,
+    Png,
+}
+
+impl Format {
+    fn from_path(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?;
+        if extension.eq_ignore_ascii_case("txt") {
+            Some(Self::Txt)
+        } else if extension.eq_ignore_ascii_case("ans") || extension.eq_ignore_ascii_case("ansi") {
+            Some(Self::Ansi)
+        } else if extension.eq_ignore_ascii_case("png") {
+            Some(Self::Png)
+        } else {
+            None
+        }
+    }
+}
+
+impl ConvertArgs {
+    /// Validates the request without opening or modifying the destination.
+    pub fn validate(&self, json: bool) -> Result<(Format, GlyphRepertoire), CliError> {
+        #[cfg(windows)]
+        {
+            self.validate_inner(json, None)
+        }
+        #[cfg(not(windows))]
+        {
+            self.validate_inner(json)
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn validate_with_output_state(
+        &self,
+        json: bool,
+        output_state: OutputPathState,
+    ) -> Result<(Format, GlyphRepertoire), CliError> {
+        self.validate_inner(json, Some(output_state))
+    }
+
+    fn validate_inner(
+        &self,
+        json: bool,
+        #[cfg(windows)] bound_output_state: Option<OutputPathState>,
+    ) -> Result<(Format, GlyphRepertoire), CliError> {
+        if self.image.as_os_str().is_empty()
+            || self.output.as_os_str().is_empty()
+            || self
+                .font
+                .as_ref()
+                .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(CliError::usage(
+                "input, font, and output paths must not be empty",
+            ));
+        }
+
+        let stdout = self.output.as_os_str() == OsStr::new("-");
+        if json && stdout {
+            return Err(CliError::usage(
+                "artwork and JSON status cannot both be written to stdout",
+            ));
+        }
+
+        // Offline Windows callers supply state from the pinned destination directory handle;
+        // other callers retain the path-based validation contract.
+        #[cfg(windows)]
+        let output_metadata = if !stdout && bound_output_state.is_none() {
+            Some(fs::symlink_metadata(&self.output))
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        let output_metadata = if !stdout {
+            Some(fs::symlink_metadata(&self.output))
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        let output_exists = match bound_output_state {
+            Some(OutputPathState::Missing) => false,
+            Some(OutputPathState::File | OutputPathState::Directory) => true,
+            None => matches!(&output_metadata, Some(Ok(_))),
+        };
+        #[cfg(not(windows))]
+        let output_exists = matches!(&output_metadata, Some(Ok(_)));
+        if !stdout && !self.overwrite && output_exists {
+            return Err(CliError::usage(
+                "output already exists; use --overwrite to replace it",
+            ));
+        }
+
+        if !stdout {
+            #[cfg(windows)]
+            match bound_output_state {
+                Some(OutputPathState::Directory) => {
+                    return Err(CliError::io("output path is a directory"));
+                }
+                Some(OutputPathState::Missing | OutputPathState::File) => {}
+                None => match output_metadata.unwrap_or_else(|| fs::symlink_metadata(&self.output))
+                {
+                    Ok(metadata) if metadata.is_dir() => {
+                        return Err(CliError::io("output path is a directory"));
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                        return Err(CliError::permission("cannot inspect output path"));
+                    }
+                    Err(_) => return Err(CliError::io("cannot inspect output path")),
+                },
+            }
+            #[cfg(not(windows))]
+            match output_metadata.unwrap_or_else(|| fs::symlink_metadata(&self.output)) {
+                Ok(metadata) if metadata.is_dir() => {
+                    return Err(CliError::io("output path is a directory"));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    return Err(CliError::permission("cannot inspect output path"));
+                }
+                Err(_) => return Err(CliError::io("cannot inspect output path")),
+            }
+        }
+
+        let inferred = if stdout {
+            None
+        } else {
+            Format::from_path(&self.output)
+        };
+        if self.format.is_some() && inferred.is_some() && self.format != inferred {
+            return Err(CliError::usage(
+                "output format conflicts with the file extension",
+            ));
+        }
+        let format = match (self.format, inferred, stdout) {
+            (Some(format), _, _) | (None, Some(format), _) => format,
+            (None, None, true) => Format::Txt,
+            (None, None, false) => {
+                return Err(CliError::usage(
+                    "specify --format when the output extension does not identify a format",
+                ));
+            }
+        };
+        if self.color == Color::Source && (self.foreground.is_some() || self.background.is_some()) {
+            return Err(CliError::usage(
+                "--foreground and --background cannot be used with --color source",
+            ));
+        }
+        if self.color == Color::Mono {
+            self.density_colors()?;
+        }
+
+        if self.ansi_palette.is_some() && format != Format::Ansi {
+            return Err(CliError::usage(
+                "--ansi-palette is only valid with ANSI output",
+            ));
+        }
+
+        let repertoire = GlyphRepertoire::new(&self.charset).map_err(|_| {
+            CliError::validation("charset must contain unique supported single-cell glyphs")
+        })?;
+        Ok((format, repertoire))
+    }
+
+    pub(crate) fn density_colors(&self) -> Result<(LinearRgb, LinearRgb), CliError> {
+        let foreground = parse_srgb_hex(self.foreground.as_deref().unwrap_or("FFFFFF"))?;
+        let background = parse_srgb_hex(self.background.as_deref().unwrap_or("000000"))?;
+        if foreground.luminance().value() == background.luminance().value()
+            || encode_output(foreground, OutputEncoding::Srgb8).channels()
+                == encode_output(background, OutputEncoding::Srgb8).channels()
+        {
+            return Err(CliError::validation(
+                "foreground and background must be visually distinct",
+            ));
+        }
+        Ok((foreground, background))
+    }
+}
+
+fn parse_srgb_hex(value: &str) -> Result<LinearRgb, CliError> {
+    let digits = value.strip_prefix('#').unwrap_or(value);
+    if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(CliError::validation(
+            "foreground and background must use six-digit sRGB hex colors",
+        ));
+    }
+    let channel = |range| {
+        u8::from_str_radix(&digits[range], 16)
+            .map(|value| f64::from(value) / 255.0)
+            .map_err(|_| {
+                CliError::validation("foreground and background must use six-digit sRGB hex colors")
+            })
+    };
+    let encoded =
+        EncodedSrgb::new(channel(0..2)?, channel(2..4)?, channel(4..6)?).map_err(|_| {
+            CliError::validation("foreground and background must use six-digit sRGB hex colors")
+        })?;
+    Ok(decode_srgb(encoded))
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OutputPathState {
+    Missing,
+    File,
+    Directory,
+}

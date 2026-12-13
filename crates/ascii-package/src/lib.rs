@@ -1,0 +1,49 @@
+//! Shared draft v1 package contracts. Structural validation is deliberately
+//! separate from archive, graph, compatibility, and capability semantics.
+mod archive;
+mod compatibility;
+mod export;
+mod manifest;
+mod manifest_semantics;
+mod scene_registry;
+mod semantic;
+mod settings;
+mod unique_json;
+mod validation;
+
+pub use archive::{
+    ArchiveError, ArchiveErrorCode, ArchivePlan, CompressionMethod, EntryKind, InspectedEntry,
+    MANIFEST_PATH, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES, MAX_ASSET_BYTES, MAX_EXPANDED_BYTES,
+    MAX_FONT_BYTES, MAX_PATH_CHARS, MAX_PATH_COMPONENTS, MAX_PREVIEW_BYTES, PathError,
+    inspect_archive, validate_portable_path,
+};
+pub use compatibility::{
+    Activation, BudgetKind, CodecKind, CompatibilityNote, CompatibilityReport, DeviceBudgets,
+    FallbackConsent, FallbackDecision, FallbackLabel, FormatSupport, FormatVersion, HostProfile,
+    IncompatibilityReason, PACKAGE_FONT_FACE, PackageFacts, PackagePin, PreReleaseId, SemVer,
+    SourceKind, StoredValidity, Trust, VersionError, decide_fallback, evaluate_compatibility,
+};
+pub use export::{
+    BakedAlternative, BakedKind, BlockCode, EditabilityLoss, ExportBlock, ExportPlan,
+    ExportPurpose, MetadataPreview, PackOptions, PackageSource, PlannedFile, Redistribution,
+    RepairAction, Review, Role, SourceFile, SourceMode, plan_export,
+};
+pub use manifest::*;
+pub use scene_registry::{
+    SCENE_NODE_DESCRIPTORS, SCENE_REGISTRY_VERSION, SceneArity, SceneNodeDescriptor, ScenePortType,
+    descriptor_for_node, parameter_schema,
+};
+pub use semantic::{
+    MAX_DECODED_IMAGE_BYTES, MAX_DECODED_IMAGE_PIXELS, MAX_SCENE_EDGES,
+    MAX_SCENE_FEED_REASON_CODE_BYTES, MAX_SCENE_NODES, SceneCapabilityPlan, SceneFeedDecision,
+    SceneFeedReason, SceneFeedReasonError, SceneFeedState, SceneFeedStatus, SceneFeeds,
+    ScenePolicy, SceneResourceEstimate, SceneResourceInputs, SceneResourceLimits,
+    SceneSemanticError, SceneValidationPlan, SourceResource, estimate_scene_resources,
+    validate_graph, validate_scene_capabilities, validate_scene_semantics,
+    validate_scene_source_refs,
+};
+pub use settings::{RegistryComparisonError, RegistryDrift, compare_portable_settings};
+pub use validation::{
+    Error, ErrorKind, MAX_JSON_DEPTH, MAX_MANIFEST_BYTES, MAX_SCENE_BYTES, validate_manifest,
+    validate_scene,
+};

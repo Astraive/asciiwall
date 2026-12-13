@@ -27,3 +27,200 @@ Maintain an SBOM and third-party notices for each distributed artifact. Scan Rus
 For every accepted dependency family, record Rust compiler version, target triples, graphics backends, native media ABI, system package prerequisites, enabled features, known limitations, and build commands. Store this record beside CI results. Version ranges in a research document do not replace that evidence.
 
 Prefer versioned documentation links in release notes. When consulting a `latest` documentation URL, record the resolved version and date because its contents can change.
+
+## PRJ-002 graphics/UI family compatibility record
+
+Status: evaluated on one host for compile-only evidence; no GPU, window, or runtime behavior was exercised. Nothing here is a manifest recommendation: no workspace crate depends on the family yet, so `Cargo.toml` and `Cargo.lock` are intentionally unchanged. The family must be adopted by a dedicated dependency change that repeats the commands below inside the workspace.
+
+**Candidate family (resolved together, not independently newest).** On 2026-12-13 a scratch crate outside the repository (not committed) requested `egui`/`egui-wgpu`/`egui-winit` `0.37` and `winit` `0.30`. Cargo resolved one coherent graph:
+
+| Crate | Resolved | Note |
+| --- | --- | --- |
+| `egui`, `egui-wgpu`, `egui-winit` | 0.37.0 | `egui-wgpu` requires `wgpu ^30` and optional `winit ^0.30.13` |
+| `wgpu` (and `wgpu-core`, `wgpu-hal`, `wgpu-types`, `naga`) | 30.0.2 | single copy in the graph |
+| `winit` | 0.30.13 | single copy |
+| `raw-window-handle` | 0.6.2 | single copy shared by `wgpu`, `winit` and `egui-winit` (`rwh_06`); no 0.5 duplicate |
+
+`cargo tree -i raw-window-handle` showed one 0.6.2 node used by `egui-winit`, `wgpu`, `wgpu-core`, `wgpu-hal`, `wgpu-types` and `winit`, which is the compatibility property this record exists to protect. Unrelated duplicates (`syn`, `rustc-hash`, `windows-sys`) exist and are not a GPU-type mismatch.
+
+**Features and backends.** The probe used `default-features = false` everywhere and then added only what a target needs:
+
+- `egui-wgpu` with `winit`; `wgpu` with `std`, `wgsl`, `dx12`, `vulkan`.
+- With `default-features = false` on `wgpu` and no backend features, the graph compiles but contains no GPU backend (no `ash`, no `gpu-allocator`); that configuration cannot present anything and must not be mistaken for a working renderer.
+- `winit` with only `rwh_06` fails on Linux: `error: The platform you're compiling for is not supported by winit`. Linux needs `x11` and/or `wayland` (probe: `rwh_06`, `x11`, `wayland`, `wayland-dlopen`).
+- Metal, OpenGL/GLES and the web backends were not selected or built.
+
+**Evidence (compile only).** Compiler `rustc 1.100.0 (0ef1bc386 2026-11-09)`, the repository `rust-toolchain.toml` channel, host Windows 11 x64. Command per target: `cargo check --locked --target <triple>` (with `CARGO_BUILD_JOBS=4`).
+
+| Target | Features | Result |
+| --- | --- | --- |
+| `x86_64-pc-windows-msvc` | `dx12`, `vulkan`, `wgsl`, `std` | `Finished` with exit 0 (3m00s); two manifest warnings about unused dependencies, no code errors |
+| `x86_64-unknown-linux-gnu` (cross `check` from Windows; no linking, no system packages needed because winit uses `wayland-dlopen`/`x11-dl`) | `vulkan`, `dx12` (inert on Linux), `x11`, `wayland`, `wayland-dlopen` | `Finished` with exit 0 (5m44s); same two manifest warnings |
+
+Resolved crate counts (normal edges, unique): about 142 on Windows and 171 on Linux. `cargo check` earlier with Rust 1.95.0 also succeeded for both targets, but the 1.100.0 run is the cited one.
+
+**Not verified; do not claim.** macOS (`x86_64`/`aarch64-apple-darwin` targets are not installed here; Metal untested), Wayland/X11 runtime behavior, linking and system-library prerequisites on Linux, any adapter creation or presentation on any OS, behavior without a hardware GPU, and `egui-wgpu` callback types under a real render pass. Windows ARM64 was not built. MSRV for the family is not established beyond "builds with 1.100.0"; the workspace `rust-version` stays 1.100.
+
+**CPU rasterization is separate.** The static CPU/software rasterizer used for PNG/text export is our own deterministic code and does not depend on `wgpu`. A GPU "software adapter" (for example WARP or llvmpipe) is an environment property that this record did not probe; it must not be assumed to exist and is never the static export path.
+
+## PRJ-002 FFmpeg binding comparison
+
+Review basis: crates.io and GitHub metadata read on 2026-12-13, plus the VID-001 findings recorded below. No candidate wrapper was compiled against a native FFmpeg in this ticket; ABI behavior, unsafe surface and error propagation findings are therefore documentation/issue-based, not measured here.
+
+| Property | `ffmpeg-the-third` | `ffmpeg-next` |
+| --- | --- | --- |
+| Latest release | 6.0.0+ffmpeg-9.0 (2026-08-09; sys crate `ffmpeg-sys-the-third` same version) | 9.1.0 (2026-11-11; sys crate `ffmpeg-sys-next` 9.1.1) |
+| FFmpeg line targeted | 9.0 (release series 8.1, 8.0, 7.1 before it) | 9.1 |
+| Declared MSRV | 1.80.0 | none declared |
+| License | WTFPL | WTFPL |
+| Repository last push | 2026-08-09, 36 open issues | 2026-12-10, 98 open issues |
+| `SECURITY.md` | not present | not present |
+| Build script | sys crate builds or links FFmpeg | sys crate builds or links FFmpeg, `FFMPEG_DIR` supported |
+
+Findings:
+
+- The native build recorded for VID-001 is FFmpeg 9.1. `ffmpeg-the-third`'s newest release targets 9.0, so adopting it would add a native-version skew; `ffmpeg-next`/`ffmpeg-sys-next` 9.1.x match the pinned native line.
+- Neither project publishes a security policy or advisory channel; security response cannot be assumed for either. Issue counts alone are not maintenance evidence (see the gate above), but recent pushes show both active as of this date.
+- The VID-001 review (issues #154, #157, #158) found wrapper surfaces with frame-setter, invalid-UTF-8 dictionary and mutable-aliasing reports. Those reports were not re-verified here.
+- Cross-compilation was not exercised for either candidate.
+
+**Decision.** The earlier stack table named `ffmpeg-the-third` as the initial candidate. That candidate is superseded: neither high-level wrapper is adopted. Production code uses only `ffmpeg-sys-next = "=9.1.1"` (default features off, `avformat` only), with all binding types confined to `ascii-media` (see `crates/ascii-media/Cargo.toml`, target-gated to x86_64 Windows MSVC). A wrapper can be reconsidered only through the binding selection gate with native builds, ownership/unsafe review and a recorded security-response path. Other targets have no FFmpeg binding decision and no claim.
+
+## Pinning and lockfile rules (restated for PRJ-002)
+
+- Production dependencies are exact (`=x.y.z`) or locked by `Cargo.lock` with `--locked` builds; no `*`, `latest`, or Git branch dependencies. Current exact pins are in `crates/ascii-media/Cargo.toml` and `crates/ascii-convert/Cargo.toml`.
+- Codecs, demuxers, protocols and GPU backends are opt-in per the reviewed profile in the next section; defaults stay off.
+- A graphics-family or FFmpeg update is its own pull request containing the lockfile diff, the target compile logs and, for native media, the provenance file.
+- Native FFmpeg identity (source archive hash and signature, configure arguments, compiler and SDK versions, DLL/import library hashes, patches (none), licenses (LGPL-only profile)) is produced by `tools/ffmpeg/build.ps1` as `ffmpeg-provenance.json` and belongs in release metadata; wrapper crate versions never stand in for it. Source archive and toolchain identifiers for the Windows reference build are listed below.
+
+## VID-001 Windows FFmpeg source build
+
+The Windows reference build uses the upstream FFmpeg 9.1 release archive as its source. `tools/ffmpeg/build.ps1` checks `ffmpeg-9.1.tar.xz` against the pinned SHA-256 (`1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433`) and verifies its [official detached signature](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz.asc) using a build-local GnuPG keyring. It requires a successful verifier exit and exactly one well-formed machine-readable `VALIDSIG` matching the [FFmpeg release-archive signing key](https://ffmpeg.org/download.html#release-verification), `FCF986EA15E6E293A5644F10B4322F04D67658D8`. It extracts the verified build-local copy into the private build root with MSYS2 `tar`. The build does not use a Git checkout or claim the archive is identical to a Git tree. `tools/ffmpeg/test-gpg-status.ps1` contains deterministic positive and negative status cases; it is not run by provisioning.
+
+The worker depends directly on `ffmpeg-sys-next = 9.1.1` with default features disabled and only `avformat` enabled (`avcodec` is selected by that feature; `avutil` is baseline). It deliberately does not ship the higher-level `ffmpeg-next` wrapper: direct FFI is confined to the worker so it can control NULL-URL/custom-AVIO operation, deny secondary opens, check native layouts/ownership, and keep synchronous callback lifetimes explicit rather than use wrapper surfaces implicated by frame-setter, invalid-UTF-8 dictionary, and mutable-aliasing reports (#154, #157, #158).
+
+The native target is x64 MSVC toolset directory `14.44.35207`, compiler binary version `19.44.35228.0`, and Windows SDK `10.0.26100.0`. `build.ps1` verifies the toolset environment, compiler file version, and a successful bounded compile probe in the private build root; it records both version identities. The build uses isolated caller-provided build/install roots and an isolated MSYS2 `bash`/`make`/`cygpath` root; it does not install FFmpeg globally. `tools/ffmpeg/provision-llvm.ps1` provisions the matching `clang.exe`, `libclang.dll`, and resource headers for bindgen from the official LLVM 20.1.8 release tarball after SHA-256 verification (`f229769f11d6a6edc8ada599c0cda964b7dee6ab1a08c6cf9dd7f513e85b107f`). Pinned MSVC `dumpbin` verifies their native dependencies before staging. Set both `CLANG_PATH` and `LIBCLANG_PATH`: bindgen uses the driver to discover system include paths independently of the library, and otherwise may pick an unrelated compiler from `PATH`. The recipe pins the target and resource directory, clears ambient Clang include-path variables, and restricts `INCLUDE` to the selected MSVC and Windows SDK headers.
+
+The reviewed FFmpeg component profile is dynamic LGPL-only x64: `libavutil`, `libavcodec`, and `libavformat`; IVF demuxer; VP8 and VP9 decoders; VP9 parser and `vp9_superframe_split` bitstream filter required by the VP9 decoder dependency closure. No other demuxers, protocols, encoders, muxers, hardware accelerators, devices, filters, `swscale`, `swresample`, or assembly are enabled; all FFmpeg threading backends are disabled. The exact configure arguments and SHA-256 hashes of headers/import libraries/runtime DLLs are recorded by the build script in `ffmpeg-provenance.json`. MOV is unsupported.
+
+Use `tools/ffmpeg/stage-worker.ps1` to place the worker executable and the three matching FFmpeg DLLs beside one another in the application-owned package directory. This avoids `PATH`-based lookup and global installation. Keep the worker package's FFmpeg provenance and `COPYING.LGPLv2.1` notice. The runtime job-object memory cap is not filesystem/network confinement; restricted local handles and custom AVIO remain mandatory. It is not an aggregate native-allocation accounting claim.
+
+FFmpeg build and LLVM provisioning require PowerShell 7 or later (`pwsh`), not Windows PowerShell 5.1. Run the following commands from the repository root in a Visual Studio Developer PowerShell with the stated MSVC/SDK selected. Use an isolated local MSYS2 installation and paths without spaces. Cargo reports the worker and test executable paths; the recipe does not assume a target directory layout.
+
+Run this recipe with a trusted Cargo, toolchain, and checkout. Cargo JSON reports where artifacts were written; it does not authenticate them. Staging accepts only the expected executables inside fresh, task-owned Cargo directories.
+
+ ```powershell
+ pwsh -File tools/ffmpeg/provision-llvm.ps1 -Root D:\ffmpeg-tools\llvm-20.1.8 -Msys2Root D:\ffmpeg-tools\msys64
+ if ($LASTEXITCODE -ne 0) { throw 'Pinned LLVM provisioning failed; do not reuse an unverified root.' }
+ $env:LIBCLANG_PATH = 'D:\ffmpeg-tools\llvm-20.1.8\bin'
+ $env:CLANG_PATH = 'D:\ffmpeg-tools\llvm-20.1.8\bin\clang.exe'
+ if (-not (Test-Path -LiteralPath $env:CLANG_PATH -PathType Leaf) -or
+     -not (Test-Path -LiteralPath (Join-Path $env:LIBCLANG_PATH 'libclang.dll') -PathType Leaf) -or
+     -not (Test-Path -LiteralPath 'D:\ffmpeg-tools\llvm-20.1.8\lib\clang\20\include' -PathType Container)) {
+     throw 'Pinned LLVM driver, library, or resource headers are missing.'
+ }
+ foreach ($name in @('CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'OBJC_INCLUDE_PATH', 'EXTERNAL_INCLUDE', 'CCC_OVERRIDE_OPTIONS')) {
+     Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+ }
+ if ($env:VCToolsVersion -ne '14.44.35207' -or $env:WindowsSDKVersion.TrimEnd('\') -ne '10.0.26100.0') {
+     throw 'Select MSVC 14.44.35207 and Windows SDK 10.0.26100.0 first.'
+ }
+ $sdkInclude = Join-Path $env:WindowsSdkDir 'Include\10.0.26100.0'
+ $includeDirs = @((Join-Path $env:VCToolsInstallDir 'include'), (Join-Path $sdkInclude 'ucrt'),
+     (Join-Path $sdkInclude 'shared'), (Join-Path $sdkInclude 'um'))
+ foreach ($directory in $includeDirs) {
+     if (-not (Test-Path -LiteralPath $directory -PathType Container)) { throw "Missing MSVC/SDK include directory: $directory" }
+ }
+ $env:INCLUDE = $includeDirs -join ';'
+ $bindgenArgs = '--no-default-config --target=x86_64-pc-windows-msvc -resource-dir=D:/ffmpeg-tools/llvm-20.1.8/lib/clang/20'
+ Set-Item 'Env:BINDGEN_EXTRA_CLANG_ARGS_x86_64-pc-windows-msvc' $bindgenArgs
+ Set-Item 'Env:BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc' $bindgenArgs
+ pwsh -File tools/ffmpeg/build.ps1 -BuildRoot D:\ffmpeg-build\9.1 -InstallRoot D:\ffmpeg-stage\9.1 -Msys2Root D:\ffmpeg-tools\msys64
+ if ($LASTEXITCODE -ne 0) { throw 'FFmpeg build failed; do not use its install root.' }
+ $env:FFMPEG_DIR = 'D:\ffmpeg-stage\9.1'
+ function Get-PlainItem([string] $Path) {
+     $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+     for ($entry = $item; $null -ne $entry;) {
+         if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+             throw 'Refusing a symlink or other reparse point in a Cargo artifact path.'
+         }
+         $parent = [IO.Path]::GetDirectoryName($entry.FullName)
+         if (-not $parent) { break }
+         $entry = Get-Item -LiteralPath $parent -Force -ErrorAction Stop
+     }
+     return $item
+ }
+
+ $scratchParent = Get-PlainItem ([Environment]::GetFolderPath('LocalApplicationData'))
+ $scratchPath = Join-Path $scratchParent.FullName ('asciiwall-vid001-' + [Guid]::NewGuid().ToString('N'))
+ $scratchRoot = (New-Item -ItemType Directory -Path $scratchPath -ErrorAction Stop).FullName
+ $env:CARGO_TARGET_DIR = Join-Path $scratchRoot 'target'
+ $env:CARGO_BUILD_BUILD_DIR = Join-Path $scratchRoot 'build'
+ $cargoRoots = @($env:CARGO_TARGET_DIR, $env:CARGO_BUILD_BUILD_DIR)
+ $target = 'x86_64-pc-windows-msvc'
+ $mediaManifest = (Resolve-Path -LiteralPath 'crates/ascii-media/Cargo.toml' -ErrorAction Stop).ProviderPath
+ function Get-MediaCargoExecutable([string[]] $Messages, [string] $Name, [string] $Kind, [string] $Source) {
+     $targetSource = (Resolve-Path -LiteralPath $Source -ErrorAction Stop).ProviderPath
+     $artifacts = @(foreach ($line in $Messages) {
+         # Other tools can write non-JSON lines to Cargo's stdout.
+         if (-not $line.StartsWith('{', [StringComparison]::Ordinal)) { continue }
+         try {
+             $message = ConvertFrom-Json -InputObject $line -ErrorAction Stop
+         } catch {
+             throw 'Could not parse Cargo JSON artifact metadata.'
+         }
+         if ($message.reason -ceq 'compiler-artifact' -and
+             [string]::Equals($message.manifest_path, $mediaManifest, [StringComparison]::Ordinal) -and
+             [string]::Equals($message.target.src_path, $targetSource, [StringComparison]::Ordinal) -and
+             $message.target.name -ceq $Name -and $message.target.kind -ccontains $Kind -and
+             $message.profile.test -is [bool] -and $message.profile.test -eq ($Kind -ceq 'test')) {
+             $message
+         }
+     })
+     if ($artifacts.Count -ne 1) {
+         throw "Expected exactly one Cargo artifact for $Name; got $($artifacts.Count)."
+     }
+     $reported = $artifacts[0].executable
+     if ($reported -isnot [string] -or $reported -cnotmatch '\A[A-Za-z]:[\\/]' -or
+         $reported.Substring(3) -match '[<>:"|?*\x00-\x1f]') {
+         throw "Cargo did not report a normal absolute executable path for $Name."
+     }
+     $path = $reported.Replace('/', '\')
+     if (-not [string]::Equals($path, [IO.Path]::GetFullPath($path), [StringComparison]::Ordinal) -or
+         $path -match '[. ](?:\\|\z)') {
+         throw "Cargo reported a non-canonical path for $Name."
+     }
+     $roots = @($cargoRoots | Where-Object { $path.StartsWith(($_ + '\'), [StringComparison]::Ordinal) })
+     if ($roots.Count -ne 1) {
+         throw "Cargo reported an executable outside the task's build and target directories for $Name."
+     }
+     $fileName = [IO.Path]::GetFileName($path)
+     if (($Kind -ceq 'bin' -and $fileName -cne "$Name.exe") -or
+         ($Kind -ceq 'test' -and $fileName -cnotmatch '\Avideo_decode-[0-9a-f]{16}\.exe\z')) {
+         throw "Cargo reported an unexpected executable filename for $Name."
+     }
+     $item = Get-PlainItem $path
+     if ($item -isnot [IO.FileInfo] -or
+         -not [string]::Equals($item.FullName, $path, [StringComparison]::Ordinal)) {
+         throw "Cargo did not report the canonical path of an existing executable for $Name."
+     }
+     return $item.FullName
+ }
+
+ $workerMessages = @(cargo build --locked -p ascii-media --features video-ffmpeg --bin ascii-media-video-worker --target $target --message-format=json)
+ if ($LASTEXITCODE -ne 0) { throw 'Video worker build failed.' }
+ $workerExe = Get-MediaCargoExecutable -Messages $workerMessages -Name 'ascii-media-video-worker' -Kind 'bin' -Source 'crates/ascii-media/src/bin/ascii-media-video-worker.rs'
+ $testMessages = @(cargo test --no-run --locked -p ascii-media --features video-ffmpeg --test video_decode --target $target --message-format=json)
+ if ($LASTEXITCODE -ne 0) { throw 'Video test compilation failed.' }
+ $testExe = Get-MediaCargoExecutable -Messages $testMessages -Name 'video_decode' -Kind 'test' -Source 'crates/ascii-media/tests/video_decode.rs'
+ $runtimeDirectory = Split-Path -LiteralPath $testExe
+ pwsh -File tools/ffmpeg/stage-test-runtime.ps1 -InstallRoot $env:FFMPEG_DIR -WorkerExe $workerExe -RuntimeDirectories $runtimeDirectory
+ if ($LASTEXITCODE -ne 0) { throw 'Video test runtime staging failed.' }
+ cargo test --locked -p ascii-media --features video-ffmpeg --test video_decode --target $target
+ if ($LASTEXITCODE -ne 0) { throw 'Video decoder tests failed.' }
+ $packageDirectory = Join-Path $scratchRoot 'package'
+ pwsh -File tools/ffmpeg/stage-worker.ps1 -WorkerExe $workerExe -InstallRoot $env:FFMPEG_DIR -OutputDirectory $packageDirectory
+ if ($LASTEXITCODE -ne 0) { throw 'Video worker staging failed.' }
+ ```
+
+The build script emits exact artifact byte counts and hashes rather than relying on estimates. The LLVM download is approximately 896 MB compressed (as reported on its upstream release); extracted bindgen resources and all generated FFmpeg artifacts are measured in their manifests. No native build or decode test result is implied by this recipe.

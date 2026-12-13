@@ -26,10 +26,29 @@ Suggested default: pause after at least 98 percent estimated coverage sustained 
 
 Fullscreen pause is a separate signal and may work without rectangles. Support per-output pause and a separate 'pause all outputs when an app rule matches' option. Never resume over a manual pause or lock reason.
 
+These signals feed `ascii_runtime::power::PauseArbiter` (PWR-001) as the per-output `Fullscreen` and `Coverage` reasons and the global `ApplicationRule` reason; they rank below user pause, lock, suspend, and host safety, so clearing them cannot resume a manually paused or locked output. See [Power, lock, session, and shutdown policy](../platform/power-lock-and-session.md#priority-model).
+
 ## Permission and state transitions
 
 When a window feed disappears, remove its capability, decay obstacles over a short interval, and keep the underlying animation functional. On lock, clear the snapshot immediately. On workspace switch, rebuild membership before generating move effects to avoid a burst of fake window motion.
 
+## Runtime metadata model (WIN-001)
+
+`ascii_runtime::windows::WindowTracker` implements the portable metadata model above. It is a pure state machine: native adapters feed it, and no native window feed is wired to it yet.
+
+- **Identity.** Each record is keyed by an adapter-local token plus an object generation (`WindowKey`, the same semantics as the platform observer's `WindowIdentity`). Move, state, z-order and destroy events must name the tracked generation (`StaleGeneration` otherwise). Removed generations leave a bounded tombstone (`max_tombstones`), so a late create or a snapshot entry cannot resurrect a destroyed window or update the window that reused its handle. Events older than the record's latest observation are rejected as `OutOfOrder`.
+- **Snapshots and repair.** `apply_snapshot(entries, captured_at, now)` replaces membership without producing effects. Records updated after `captured_at` keep their newer values, and windows created after the query survive it, so query races cannot roll state back. `needs_repair` requests a low-frequency re-query (default 1 s) and after rate-limit drops, capacity refusals, loss, unlock and workspace changes.
+- **Unknown is not zero.** Bounds, minimized, cloaked, fullscreen, workspace, output membership and z-order are each optional. Missing or out-of-range geometry (`max_coordinate`, `max_extent`) is stored as unknown and never becomes an obstacle; a first move from unknown geometry produces no wake effect.
+- **Filtering.** Own-process windows and shell chrome are dropped at the boundary. Records carry no title, document name, process path or content, and the types do not implement serialization.
+- **Decay.** A record not confirmed within `stale_after_ns` (default 3 s, longer than the repair interval) fades linearly over `stale_fade_ns` (1 s) and is then expired. Feed loss (`feed_lost`, `Denied` for permission revocation, `Unavailable` otherwise) clears the capability at once and fades the remaining influence over the declared `loss_fade_ns` (500 ms). The animation itself never depends on window metadata. `lock()` clears every record immediately.
+- **Workspaces.** `workspace_changed` recomputes membership (windows on another known workspace stop being obstacles) and suppresses move and lifecycle effects until the next repair snapshot, or for at most `rebuild_settle_ns` (500 ms). Unlock uses the same rebuild.
+- **State-only feeds.** With `WindowFeedCapability::StateOnly` (for example a Wayland toplevel list), `fullscreen()` can report a per-output signal from reported output membership, but `obstacles()` is always empty and no move effects are produced.
+- **Per-output geometry.** `obstacles(transform, generation, now)` clips each visible rectangle with the typed `OutputTransform::clip_desktop_rect_to_surface` (scale and rotation aware) and rejects a stale topology generation. Window count, output membership (16), event rate (token bucket, default 240/s with a burst of 480), rectangle size and per-window move-effect spacing (33 ms) are all bounded. A resize storm updates the latest shape only.
+
+Known limitations: there is no union-coverage estimate or pause hysteresis yet (D09 `coverage`), no native Windows, macOS or Linux feed is connected, and confidence is reported only as native or estimated. Native adapter runs, the named OS/session tuple and binary/fixture hashes are not recorded here; macOS and Linux adapters are deferred by user decision.
+
 ## Test scenarios
 
-Overlapping windows, maximized versus borderless fullscreen, translucent terminal, always-on-top app, desktop switch, rapid minimize/restore, drag across outputs, destroyed/reused handles, monitor rotation, stale data, and permission revocation. Pixel-perfect detection of every third-party application's shape is explicitly not promised.
+Unit coverage: `cargo test -p ascii-runtime --test window_snapshot` (initial snapshot filtering, destroyed/reused handles, missing properties, stale fade and expiry, query races, permission loss versus lock, workspace rebuild without effect bursts, state-only feeds, rotated per-output clipping, stale topology, resize storms, count and rate bounds).
+
+Native scenarios: overlapping windows, maximized versus borderless fullscreen, translucent terminal, always-on-top app, desktop switch, rapid minimize/restore, drag across outputs, destroyed/reused handles, monitor rotation, stale data, and permission revocation. Pixel-perfect detection of every third-party application's shape is explicitly not promised.

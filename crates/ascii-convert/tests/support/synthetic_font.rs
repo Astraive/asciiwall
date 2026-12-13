@@ -11,6 +11,31 @@ pub fn synthetic_font(narrow_b: bool) -> Vec<u8> {
     ];
     font_with_glyphs(glyphs, false)
 }
+
+/// Builds a source-only font fixture for every glyph in the CLI's default repertoire.
+pub fn default_repertoire_font() -> Vec<u8> {
+    let glyphs = vec![
+        rectangle(600, 800),
+        Vec::new(),
+        rectangle(500, 700),
+        rectangle(350, 700),
+    ];
+    font_with_glyphs_and_cmap(glyphs, cmap_default_repertoire())
+}
+
+/// Source-built equal-area horizontal and vertical masks for structural orientation tests.
+#[allow(dead_code)]
+pub fn equal_area_orientation_font() -> Vec<u8> {
+    font_with_glyphs(
+        vec![
+            rectangle(600, 800),
+            Vec::new(),
+            rectangle(500, 250),
+            rectangle(250, 500),
+        ],
+        false,
+    )
+}
 /// A Unicode format-4 map coexisting with a legacy format-2 map for the same character.
 /// The Unicode map selects glyph 2 while format 2 maps the character to glyph 3.
 pub fn legacy_format2_font(malformed: bool) -> Vec<u8> {
@@ -35,6 +60,20 @@ pub fn diagonal_font(alias_b: bool) -> Vec<u8> {
             rectangle(500, 700),
         ],
         alias_b,
+    )
+}
+
+/// A source-built pair of mirrored diagonal masks; A has the lower glyph index.
+#[allow(dead_code)]
+pub fn diagonal_orientation_font() -> Vec<u8> {
+    font_with_glyphs(
+        vec![
+            rectangle(600, 800),
+            Vec::new(),
+            polygon([(320, 0), (500, 0), (180, 700), (0, 700)]),
+            polygon([(0, 0), (180, 0), (500, 700), (320, 700)]),
+        ],
+        false,
     )
 }
 
@@ -175,7 +214,32 @@ fn rectangle(width: u16, height: u16) -> Vec<u8> {
     glyph
 }
 
-fn head() -> Vec<u8> {
+#[allow(dead_code)]
+fn polygon(points: [(i16, i16); 4]) -> Vec<u8> {
+    let min_x = points.iter().map(|(x, _)| *x).min().expect("four points");
+    let min_y = points.iter().map(|(_, y)| *y).min().expect("four points");
+    let max_x = points.iter().map(|(x, _)| *x).max().expect("four points");
+    let max_y = points.iter().map(|(_, y)| *y).max().expect("four points");
+    let mut glyph = Vec::new();
+    push_i16(&mut glyph, 1); // one contour
+    for bound in [min_x, min_y, max_x, max_y] {
+        push_i16(&mut glyph, bound);
+    }
+    push_u16(&mut glyph, 3); // four points, indexed from zero
+    push_u16(&mut glyph, 0); // no instructions
+    glyph.extend_from_slice(&[1; 4]); // on-curve points, signed 16-bit deltas
+    for axis in 0..2 {
+        let mut previous = 0;
+        for &(x, y) in &points {
+            let coordinate = if axis == 0 { x } else { y };
+            push_i16(&mut glyph, coordinate - previous);
+            previous = coordinate;
+        }
+    }
+    glyph
+}
+
+pub(super) fn head() -> Vec<u8> {
     let mut table = Vec::with_capacity(54);
     push_u32(&mut table, 0x0001_0000); // version
     push_u32(&mut table, 0x0001_0000); // font revision
@@ -231,6 +295,62 @@ fn maxp() -> Vec<u8> {
     for value in [1024, 256, 2048, 512, 1, 0, 0, 0, 0, 0, 0, 2, 1] {
         push_u16(&mut table, value);
     }
+    table
+}
+
+fn cmap_default_repertoire() -> Vec<u8> {
+    let mappings = [
+        (0x0020u16, 1u16),
+        (0x0023, 2),
+        (0x0025, 3),
+        (0x002a, 2),
+        (0x002b, 3),
+        (0x002d, 2),
+        (0x002e, 3),
+        (0x003a, 2),
+        (0x003d, 3),
+        (0x0040, 2),
+    ];
+    let segment_count = mappings.len() + 1;
+    let segment_count_x2 =
+        u16::try_from(segment_count * 2).expect("fixture cmap segment count fits");
+    let search_power = 1u16 << segment_count.ilog2();
+    let search_range = search_power * 2;
+
+    let mut subtable = Vec::new();
+    push_u16(&mut subtable, 4); // format 4
+    push_u16(&mut subtable, 0); // length, filled below
+    push_u16(&mut subtable, 0); // language
+    push_u16(&mut subtable, segment_count_x2);
+    push_u16(&mut subtable, search_range);
+    push_u16(&mut subtable, u16::try_from(search_power.ilog2()).unwrap());
+    push_u16(&mut subtable, segment_count_x2 - search_range);
+    for &(character, _) in &mappings {
+        push_u16(&mut subtable, character);
+    }
+    push_u16(&mut subtable, 0xffff);
+    push_u16(&mut subtable, 0); // reservedPad
+    for &(character, _) in &mappings {
+        push_u16(&mut subtable, character);
+    }
+    push_u16(&mut subtable, 0xffff);
+    for &(character, glyph) in &mappings {
+        push_u16(&mut subtable, glyph.wrapping_sub(character));
+    }
+    push_u16(&mut subtable, 1); // sentinel maps to glyph 0
+    for _ in 0..segment_count {
+        push_u16(&mut subtable, 0);
+    }
+    let length = u16::try_from(subtable.len()).expect("fixture cmap length fits");
+    subtable[2..4].copy_from_slice(&length.to_be_bytes());
+
+    let mut table = Vec::new();
+    push_u16(&mut table, 0); // version
+    push_u16(&mut table, 1); // one encoding record
+    push_u16(&mut table, 3); // Windows platform
+    push_u16(&mut table, 1); // Unicode BMP encoding
+    push_u32(&mut table, 12); // subtable offset
+    table.extend_from_slice(&subtable);
     table
 }
 
@@ -318,7 +438,7 @@ fn cmap_with_legacy_format2(malformed: bool) -> Vec<u8> {
     table
 }
 
-fn sfnt(mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
+pub(super) fn sfnt(mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
     tables.sort_unstable_by_key(|(tag, _)| *tag);
     let count = u16::try_from(tables.len()).expect("fixture table count fits");
     let power = 1u16 << (u32::from(count).ilog2());
@@ -374,14 +494,14 @@ fn align4(value: usize) -> usize {
     (value + 3) & !3
 }
 
-fn push_u16(bytes: &mut Vec<u8>, value: u16) {
+pub(super) fn push_u16(bytes: &mut Vec<u8>, value: u16) {
     bytes.extend_from_slice(&value.to_be_bytes());
 }
 
-fn push_i16(bytes: &mut Vec<u8>, value: i16) {
+pub(super) fn push_i16(bytes: &mut Vec<u8>, value: i16) {
     bytes.extend_from_slice(&value.to_be_bytes());
 }
 
-fn push_u32(bytes: &mut Vec<u8>, value: u32) {
+pub(super) fn push_u32(bytes: &mut Vec<u8>, value: u32) {
     bytes.extend_from_slice(&value.to_be_bytes());
 }

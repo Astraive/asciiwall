@@ -1,6 +1,6 @@
 # Documentation index
 
-**100 Markdown documents**, organized for implementation rather than one enormous specification. All delivered filenames/folders are lowercase kebab-case. Begin with [start here](start-here.md); the application and library repositories are proposed, not created by this pack.
+The frozen inventory contains **100 original source documents**. Later repository and planning guides are not part of that count. Filenames and folders use lowercase kebab-case. Begin with [start here](start-here.md); this index describes the authored pack, not the implementation status of the application or library.
 
 ## Fast paths
 
@@ -37,8 +37,9 @@ Proposed commands, scripting, local IPC, output formats, and stable errors.
 
 ## Decisions (4)
 
-Four architecture decisions with alternatives, rationale, and consequences.
+Four proposed architecture decisions with alternatives, rationale, consequences, and revisit criteria. Proposed status describes intended design, not compiled behavior; promotion requires linked implementation and verification evidence.
 
+- [Decision register and lifecycle](decisions/README.md)
 - [ADR 0001 - Own Rust engine and shared frame model](decisions/0001-native-rust-engine.md)
 - [ADR 0002 - Capability-aware native wallpaper hosts](decisions/0002-capability-aware-native-hosts.md)
 - [ADR 0003 - Declarative .asciiwall packages](decisions/0003-declarative-portable-packages.md)
@@ -53,6 +54,7 @@ Dependency-aware milestones, 40 work units, packaging, CI, contribution, and ris
 - [Implementation backlog and ownership](delivery/implementation-backlog.md)
 - [Milestones and dependency-aware delivery](delivery/milestones-and-dependencies.md)
 - [Packaging, signing, installation, and removal](delivery/packaging-and-signing.md)
+- [License review and redistribution ledger (REL-002)](delivery/license-review.md)
 - [Risk register and proof-of-concept gates](delivery/risks-and-spikes.md)
 
 ## Engine (11)
@@ -182,12 +184,13 @@ Threat boundaries, restricted media, offline privacy, supply chain, and data-onl
 - [Complete proposed settings registry](settings/settings-reference.md)
 - [Configuration validation and migrations](settings/validation-and-migrations.md)
 
-## Tech Stack (3)
+## Tech Stack (4)
 
 Selected technologies, dependency compatibility policy, and build environment.
 
 - [Build environment and toolchain](tech-stack/build-environment-and-toolchain.md)
 - [Dependency selection and version policy](tech-stack/dependency-selection-and-version-policy.md)
+- [Rights and third-party inventory](tech-stack/rights-and-third-party-inventory.md)
 - [Technology stack and alternatives](tech-stack/stack-decisions.md)
 
 ## Ui (4)

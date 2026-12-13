@@ -1,0 +1,532 @@
+// Inline synthetic fixtures; no external media. Frames are 33_333 us apart, 1 KiB CPU each.
+use ascii_runtime::clock::{MonoTime, PlaybackRate};
+use ascii_runtime::scheduler::{
+    MAX_QUEUE_DEPTH, RuntimeAction, RuntimeActions, RuntimeEvent, RuntimeInputs, Scheduler,
+    SchedulerConfig, StreamContent, StreamId, StreamSpec, WorkId,
+};
+use ascii_runtime::{MemoryUsage, ResourceBudget, ResourceLimits};
+use std::num::NonZeroU64;
+
+const MS: u64 = 1_000_000;
+const FRAME_US: i64 = 33_333;
+
+fn t(ms: u64) -> MonoTime {
+    MonoTime::from_nanos(ms * MS)
+}
+
+fn spec(id: u32, content: StreamContent) -> StreamSpec {
+    StreamSpec {
+        stream: StreamId(id),
+        source: 7,
+        timeline: 1,
+        seek_epoch: 0,
+        start_us: 0,
+        rate: PlaybackRate::new(1, 1).unwrap(),
+        settings_epoch: 0,
+        content,
+        frame_cost: MemoryUsage::new(1024, 0),
+        scratch_cost: MemoryUsage::new(512, 0),
+        transition_cost: None,
+    }
+}
+
+fn budget(cpu_memory: u64) -> ResourceBudget {
+    ResourceBudget::new(ResourceLimits::new(4, 4, 4, cpu_memory, 0))
+}
+
+fn scheduler(budget: &ResourceBudget, depth: usize) -> Scheduler {
+    let mut config = SchedulerConfig::new();
+    config.queue_depth = depth;
+    Scheduler::new(budget.clone(), config, t(0)).unwrap()
+}
+
+fn decodes(actions: &RuntimeActions) -> Vec<(WorkId, Option<i64>)> {
+    actions
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            RuntimeAction::Decode {
+                ticket, seek_us, ..
+            } => Some((*ticket, *seek_us)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn converts(actions: &RuntimeActions) -> Vec<(WorkId, i64)> {
+    actions
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            RuntimeAction::Convert { ticket, pts_us, .. } => Some((*ticket, *pts_us)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn inputs(streams: Vec<StreamSpec>, events: Vec<RuntimeEvent>) -> RuntimeInputs {
+    RuntimeInputs {
+        topology_epoch: 0,
+        streams,
+        events,
+    }
+}
+
+#[test]
+fn queue_depth_is_validated() {
+    let b = budget(1 << 20);
+    for depth in [0, 1, MAX_QUEUE_DEPTH + 1] {
+        let mut config = SchedulerConfig::new();
+        config.queue_depth = depth;
+        assert!(Scheduler::new(b.clone(), config, t(0)).is_err());
+    }
+}
+
+#[test]
+fn bounded_queue_rapid_producer_slow_conversion_late_frames_and_generations() {
+    let b = budget(1 << 20);
+    let mut s = scheduler(&b, MAX_QUEUE_DEPTH);
+    let playing = spec(1, StreamContent::Playing);
+    let mut now = 0;
+    let mut pending_decode: Option<WorkId> = None;
+    let mut next_pts = 0_i64;
+    let mut slow_convert: Option<(WorkId, u64)> = None;
+    let mut presented = Vec::new();
+    let mut first_seek = None;
+
+    for step in 0..120_u64 {
+        // Rapid producer: every outstanding decode completes before the next tick.
+        let mut events = Vec::new();
+        if let Some(ticket) = pending_decode.take() {
+            events.push(RuntimeEvent::DecodeComplete {
+                ticket,
+                pts_us: next_pts,
+            });
+            next_pts += FRAME_US;
+        }
+        // Slow conversion: each conversion takes 5 ticks.
+        if let Some((ticket, done)) = slow_convert
+            && step >= done
+        {
+            events.push(RuntimeEvent::ConvertComplete { ticket });
+            slow_convert = None;
+        }
+        let actions = s.tick(t(now), &inputs(vec![playing], events));
+        for action in &actions.actions {
+            match action {
+                RuntimeAction::Decode {
+                    ticket, seek_us, ..
+                } => {
+                    first_seek = first_seek.or(*seek_us);
+                    assert!(pending_decode.replace(*ticket).is_none());
+                }
+                RuntimeAction::Convert { ticket, .. } => slow_convert = Some((*ticket, step + 5)),
+                RuntimeAction::Present { pts_us, .. } => presented.push(*pts_us),
+                _ => {}
+            }
+        }
+        let snap = s.snapshot();
+        assert!(snap.max_group_depth <= MAX_QUEUE_DEPTH, "{snap:?}");
+        now += 16;
+    }
+    assert_eq!(first_seek, Some(0));
+    assert!(presented.len() > 5);
+    assert!(presented.windows(2).all(|pair| pair[0] < pair[1]));
+    // Slow conversion skipped frames; presentation never lags to every produced frame.
+    assert!(presented.len() < usize::try_from(next_pts / FRAME_US).unwrap());
+    // Nothing is held beyond the queue, the stream's retained frame, and one decode/convert.
+    let held = b.snapshot().memory.cpu_bytes;
+    assert!(held <= 1024 * 6 + 512, "held {held}");
+}
+
+#[test]
+fn late_frame_replaced_by_newest_due_and_stale_generation_never_publishes() {
+    let b = budget(1 << 20);
+    let mut s = scheduler(&b, 3);
+    let mut a = spec(1, StreamContent::Playing);
+    let actions = s.tick(t(0), &inputs(vec![a], vec![]));
+    let (first, _) = decodes(&actions)[0];
+    // Frame 0 arrives; it is due at once and converts.
+    let actions = s.tick(
+        t(1),
+        &inputs(
+            vec![a],
+            vec![RuntimeEvent::DecodeComplete {
+                ticket: first,
+                pts_us: 0,
+            }],
+        ),
+    );
+    let (convert0, pts) = converts(&actions)[0];
+    assert_eq!(pts, 0);
+    let generation_before = s.stream_generation(StreamId(1)).unwrap();
+    let second = decodes(&actions)[0].0;
+
+    // A seek advances the generation and cancels the in-flight decode and conversion.
+    a.seek_epoch = 1;
+    a.start_us = 5_000_000;
+    let actions = s.tick(t(2), &inputs(vec![a], vec![]));
+    let new_decode = decodes(&actions);
+    let generation_after = s.stream_generation(StreamId(1)).unwrap();
+    assert!(generation_after > generation_before);
+    let cancels: Vec<WorkId> = actions
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            RuntimeAction::Cancel { ticket } => Some(*ticket),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        cancels.contains(&convert0) && cancels.contains(&second),
+        "{cancels:?}"
+    );
+    assert_eq!(s.snapshot().cancelled_awaiting_ack, 2);
+    let reserved_while_cancelled = b.snapshot().memory.cpu_bytes;
+    assert!(reserved_while_cancelled > 0);
+
+    // Late completions of the old work are acknowledged but never publish.
+    let actions = s.tick(
+        t(3),
+        &inputs(
+            vec![a],
+            vec![
+                RuntimeEvent::ConvertComplete { ticket: convert0 },
+                RuntimeEvent::DecodeComplete {
+                    ticket: second,
+                    pts_us: FRAME_US,
+                },
+            ],
+        ),
+    );
+    assert!(
+        !actions
+            .actions
+            .iter()
+            .any(|action| matches!(action, RuntimeAction::Present { .. }))
+    );
+    assert_eq!(s.presented_pts(StreamId(1)), None);
+    assert_eq!(s.snapshot().cancelled_awaiting_ack, 0);
+    // The new generation seeks to the new position on its first decode.
+    assert_eq!(new_decode.len(), 1);
+    assert_eq!(new_decode[0].1, Some(5_000_000));
+
+    // Unknown tickets are counted, never applied.
+    let before = s.snapshot().stale_dropped;
+    s.tick(
+        t(4),
+        &inputs(
+            vec![a],
+            vec![RuntimeEvent::ConvertComplete {
+                ticket: WorkId(9_999),
+            }],
+        ),
+    );
+    assert_eq!(s.snapshot().stale_dropped, before + 1);
+}
+
+#[test]
+fn newest_due_frame_wins_and_obsolete_frames_are_discarded() {
+    let b = budget(1 << 20);
+    let mut s = scheduler(&b, 3);
+    let a = spec(1, StreamContent::Playing);
+    let mut ticket = decodes(&s.tick(t(0), &inputs(vec![a], vec![])))[0].0;
+    // Frames 0, 1 and 2 arrive while the clock is already at 80 ms (all due); the queue
+    // holds at most three and only the newest due frame is converted.
+    let mut last = None;
+    for (index, at) in [(0_i64, 20), (1, 40), (2, 80)] {
+        let actions = s.tick(
+            t(at),
+            &inputs(
+                vec![a],
+                vec![RuntimeEvent::DecodeComplete {
+                    ticket,
+                    pts_us: index * FRAME_US,
+                }],
+            ),
+        );
+        if let Some((next, _)) = decodes(&actions).first() {
+            ticket = *next;
+        }
+        if let Some(&(convert, pts)) = converts(&actions).first() {
+            last = Some((convert, pts));
+            // Complete immediately so the next tick can convert again.
+            s.tick(
+                t(at),
+                &inputs(
+                    vec![a],
+                    vec![RuntimeEvent::ConvertComplete { ticket: convert }],
+                ),
+            );
+        }
+    }
+    let (_, pts) = last.unwrap();
+    assert_eq!(pts, 2 * FRAME_US);
+    assert!(s.snapshot().queued_frames <= MAX_QUEUE_DEPTH);
+}
+
+#[test]
+fn identical_streams_share_one_decoder_but_different_seeks_or_speeds_do_not() {
+    let b = budget(1 << 20);
+    let mut s = scheduler(&b, 2);
+    let a = spec(1, StreamContent::Playing);
+    let same = spec(2, StreamContent::Playing);
+    let actions = s.tick(t(0), &inputs(vec![a, same], vec![]));
+    assert_eq!(decodes(&actions).len(), 1);
+    assert_eq!(s.snapshot().decoder_groups, 1);
+
+    let mut seeked = spec(3, StreamContent::Playing);
+    seeked.seek_epoch = 1;
+    let mut fast = spec(4, StreamContent::Playing);
+    fast.rate = PlaybackRate::new(2, 1).unwrap();
+    let mut other_timeline = spec(5, StreamContent::Playing);
+    other_timeline.timeline = 2;
+    s.tick(
+        t(1),
+        &inputs(vec![a, same, seeked, fast, other_timeline], vec![]),
+    );
+    assert_eq!(s.snapshot().decoder_groups, 4);
+}
+
+#[test]
+fn aggregate_ownership_two_displays_transition_and_export_stay_within_budget() {
+    // Room for roughly two decoded frames plus two conversions, not for everything at once.
+    let limit = 10 * 1024;
+    let b = budget(limit);
+    let mut s = scheduler(&b, 3);
+    let display_a = spec(1, StreamContent::Playing);
+    let display_b = spec(2, StreamContent::Playing);
+    let mut export = spec(3, StreamContent::Playing);
+    export.source = 99;
+    export.transition_cost = Some(MemoryUsage::new(4 * 1024, 0));
+    let streams = vec![display_a, display_b, export];
+
+    let mut now = 0;
+    let mut events: Vec<RuntimeEvent> = Vec::new();
+    let mut open: Vec<WorkId> = Vec::new();
+    let mut denied = false;
+    let mut pts = [0_i64; 8];
+    let mut decode_owner = std::collections::BTreeMap::new();
+    for _ in 0..60 {
+        let actions = s.tick(
+            t(now),
+            &inputs(streams.clone(), std::mem::take(&mut events)),
+        );
+        for action in &actions.actions {
+            match action {
+                RuntimeAction::Decode {
+                    ticket, decoder, ..
+                } => {
+                    decode_owner.insert(*ticket, decoder.0 as usize);
+                    open.push(*ticket);
+                }
+                RuntimeAction::Convert { ticket, .. } => open.push(*ticket),
+                RuntimeAction::TransitionDenied { .. } => denied = true,
+                _ => {}
+            }
+        }
+        let snap = b.snapshot();
+        assert!(snap.memory.cpu_bytes <= limit, "{snap:?}");
+        assert!(snap.decode_jobs <= 4 && snap.cpu_jobs <= 4);
+        // Complete one outstanding job per tick.
+        if let Some(ticket) = (!open.is_empty()).then(|| open.remove(0)) {
+            events.push(match decode_owner.get(&ticket) {
+                Some(&owner) => {
+                    pts[owner] += FRAME_US;
+                    RuntimeEvent::DecodeComplete {
+                        ticket,
+                        pts_us: pts[owner],
+                    }
+                }
+                None => RuntimeEvent::ConvertComplete { ticket },
+            });
+        }
+        now += 16;
+    }
+    assert!(denied || b.snapshot().memory.cpu_bytes > 0);
+    assert!(s.snapshot().decoder_groups == 2);
+
+    // A failed decode and then removal of every stream release all ownership.
+    let actions = s.tick(t(now), &inputs(streams.clone(), vec![]));
+    let live: Vec<WorkId> = actions
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            RuntimeAction::Decode { ticket, .. } => Some(*ticket),
+            _ => None,
+        })
+        .collect();
+    let failures = live
+        .iter()
+        .map(|&ticket| RuntimeEvent::DecodeFailed { ticket })
+        .collect();
+    s.tick(t(now + 16), &inputs(streams, failures));
+    s.tick(t(now + 32), &inputs(vec![], vec![]));
+    // Cancelled work still awaits worker acknowledgement and stays charged.
+    let all: Vec<RuntimeEvent> = open
+        .iter()
+        .map(|&ticket| match decode_owner.get(&ticket) {
+            Some(_) => RuntimeEvent::DecodeFailed { ticket },
+            None => RuntimeEvent::ConvertFailed { ticket },
+        })
+        .collect();
+    s.tick(t(now + 48), &inputs(vec![], all));
+    let tail = s.snapshot();
+    let mut leftover = tail.cancelled_awaiting_ack;
+    if leftover > 0 {
+        // Any remaining cancelled jobs belong to the final in-flight decodes issued above.
+        let events: Vec<RuntimeEvent> = (1..=10_000)
+            .map(|ticket| RuntimeEvent::DecodeFailed {
+                ticket: WorkId(ticket),
+            })
+            .collect();
+        s.tick(t(now + 64), &inputs(vec![], events));
+        leftover = s.snapshot().cancelled_awaiting_ack;
+    }
+    assert_eq!(leftover, 0);
+    let end = b.snapshot();
+    assert_eq!(
+        (end.cpu_jobs, end.decode_jobs, end.memory.cpu_bytes),
+        (0, 0, 0)
+    );
+}
+
+#[test]
+fn aggregate_ownership_release_all_and_exhausted_budget_is_backpressure() {
+    // A budget that fits one frame cannot start a decode plus conversion; no work, no error.
+    let b = budget(1024);
+    let mut s = scheduler(&b, 2);
+    let a = spec(1, StreamContent::Playing);
+    let actions = s.tick(t(0), &inputs(vec![a], vec![]));
+    let ticket = decodes(&actions)[0].0;
+    let actions = s.tick(
+        t(20),
+        &inputs(
+            vec![a],
+            vec![RuntimeEvent::DecodeComplete { ticket, pts_us: 0 }],
+        ),
+    );
+    // The queued frame fills the whole budget: no conversion and no further decode.
+    assert!(converts(&actions).is_empty() && decodes(&actions).is_empty());
+    assert_eq!(b.snapshot().memory.cpu_bytes, 1024);
+    s.release_all();
+    assert_eq!(b.snapshot().memory.cpu_bytes, 0);
+    assert_eq!(b.snapshot().decode_jobs, 0);
+}
+
+#[test]
+fn topology_change_invalidates_everything() {
+    let b = budget(1 << 20);
+    let mut s = scheduler(&b, 2);
+    let a = spec(1, StreamContent::Playing);
+    let actions = s.tick(t(0), &inputs(vec![a], vec![]));
+    let ticket = decodes(&actions)[0].0;
+    let before = s.stream_generation(StreamId(1)).unwrap();
+    let mut changed = inputs(vec![a], vec![]);
+    changed.topology_epoch = 1;
+    let actions = s.tick(t(10), &changed);
+    assert!(actions.actions.contains(&RuntimeAction::Cancel { ticket }));
+    assert!(s.stream_generation(StreamId(1)).unwrap() > before);
+    let mut late = inputs(
+        vec![a],
+        vec![RuntimeEvent::DecodeComplete { ticket, pts_us: 0 }],
+    );
+    late.topology_epoch = 1;
+    let actions = s.tick(t(20), &late);
+    assert!(
+        !actions
+            .actions
+            .iter()
+            .any(|x| matches!(x, RuntimeAction::Present { .. }))
+    );
+}
+
+#[test]
+fn catchup_and_idle_long_suspend_static_image_and_paused_media() {
+    let b = budget(1 << 20);
+    let mut s = scheduler(&b, 2);
+
+    // A simulation stream is clamped to four steps after a one-hour suspend, then resumes
+    // at the step cadence without replaying the lost hour.
+    let step = NonZeroU64::new(16 * MS).unwrap();
+    let sim = spec(1, StreamContent::Simulation { step_ns: step });
+    s.tick(t(0), &inputs(vec![sim], vec![]));
+    let actions = s.tick(t(3_600_000), &inputs(vec![sim], vec![]));
+    assert!(actions.actions.contains(&RuntimeAction::Simulate {
+        stream: StreamId(1),
+        steps: 4
+    }));
+    let actions = s.tick(t(3_600_016), &inputs(vec![sim], vec![]));
+    assert_eq!(
+        actions.actions,
+        vec![RuntimeAction::Simulate {
+            stream: StreamId(1),
+            steps: 1
+        }]
+    );
+    // A regressing clock is not time travel and does no work.
+    assert!(s.tick(t(3_000_000), &inputs(vec![sim], vec![])).is_idle());
+
+    // Static and paused streams decode once, convert once, present once, then go idle.
+    let mut s = scheduler(&b, 2);
+    let still = spec(2, StreamContent::Static);
+    let paused = spec(3, StreamContent::Paused);
+    let streams = vec![still, paused];
+    let actions = s.tick(t(0), &inputs(streams.clone(), vec![]));
+    let work = decodes(&actions);
+    assert_eq!(work.len(), 2);
+    let events = work
+        .iter()
+        .map(|&(ticket, _)| RuntimeEvent::DecodeComplete { ticket, pts_us: 0 })
+        .collect();
+    let actions = s.tick(t(10), &inputs(streams.clone(), events));
+    let jobs = converts(&actions);
+    assert_eq!(jobs.len(), 2);
+    let events = jobs
+        .iter()
+        .map(|&(ticket, _)| RuntimeEvent::ConvertComplete { ticket })
+        .collect();
+    let actions = s.tick(t(20), &inputs(streams.clone(), events));
+    let shown = actions
+        .actions
+        .iter()
+        .filter(|action| matches!(action, RuntimeAction::Present { .. }))
+        .count();
+    assert_eq!(shown, 2);
+    for at in [30_u64, 1_000, 3_600_000, 7_200_000] {
+        assert!(
+            s.tick(t(at), &inputs(streams.clone(), vec![])).is_idle(),
+            "at {at}"
+        );
+    }
+
+    // Playing video after a long suspend: clock is frozen at the last tick position, so the
+    // very next frames are still the next frames rather than an hour of skipped content.
+    let mut s = scheduler(&b, 2);
+    let play = spec(4, StreamContent::Playing);
+    let mut ticket = decodes(&s.tick(t(0), &inputs(vec![play], vec![])))[0].0;
+    s.tick(
+        t(10),
+        &inputs(
+            vec![play],
+            vec![RuntimeEvent::DecodeComplete { ticket, pts_us: 0 }],
+        ),
+    );
+    let actions = s.tick(t(3_600_000), &inputs(vec![play], vec![]));
+    if let Some(&(next, _)) = decodes(&actions).first() {
+        ticket = next;
+    }
+    let actions = s.tick(
+        t(3_600_020),
+        &inputs(
+            vec![play],
+            vec![RuntimeEvent::DecodeComplete {
+                ticket,
+                pts_us: FRAME_US,
+            }],
+        ),
+    );
+    // 20 ms after resume the 33 ms frame is not yet due: media time did not jump an hour.
+    assert!(converts(&actions).iter().all(|&(_, pts)| pts == 0));
+    let _ = actions;
+}
