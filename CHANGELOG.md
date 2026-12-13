@@ -55,8 +55,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- Apply time scale once to Matrix Rain and budget exact exports by column updates and actual render passes rather than charging a full live refresh for every offline step ([SCN-002]).
-
 - [COR-009] Continue cache eviction past lock-blocked entries sharing an LRU tick; test identity
   changes for every GPU uniform independently.
 - [COR-009] Reject symlink output destinations and retain dangling recovery paths; roll back
@@ -64,6 +62,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - [COR-009] Preserve existing Unix output-file permissions during transactional replacement and
   create new outputs with owner-only permissions.
+- Apply time scale once to Matrix Rain and budget exact exports by column updates and actual render passes rather than charging a full live refresh for every offline step ([SCN-002]).
 
 - [COR-009] Keep expanded-input and scratch capacity charged after reservation drop until a fresh
   host-space probe reconciles files that can survive cancellation or errors.
