@@ -1,6 +1,6 @@
 use ascii_core::{
-    AlphaMode, BudgetKind, CancellationToken, ColorPrimaries, Error, MalformedReason, PixelChannels,
-    TransferFunction, UnsupportedReason,
+    AlphaMode, BudgetKind, CancellationToken, ColorPrimaries, Error, MalformedReason,
+    PixelChannels, TransferFunction, UnsupportedReason,
 };
 
 use crate::{DecodeLimits, DecodedFrame, decoded_frame::DecodedFrameData, resources::MemoryPermit};
@@ -50,7 +50,11 @@ impl Native {
         init[8..12].copy_from_slice(&limits.decode.max_height.to_le_bytes());
         worker.request(&init, cancel)?;
         expect_ok(&mut worker, cancel)?;
-        Ok(Self { worker, input, _worker_permit: permit })
+        Ok(Self {
+            worker,
+            input,
+            _worker_permit: permit,
+        })
     }
 
     pub(super) fn record(&self, start: usize) -> Result<Option<Record>, Error> {
@@ -63,7 +67,10 @@ impl Native {
             1 => {
                 let mut metadata = [0; META_LEN];
                 self.worker.read(&mut metadata, cancel)?;
-                Ok(ReadResult::Frame(decode_metadata(metadata, self.input.metadata)?))
+                Ok(ReadResult::Frame(decode_metadata(
+                    metadata,
+                    self.input.metadata,
+                )?))
             }
             2 => Ok(ReadResult::NeedInput),
             3 => Ok(ReadResult::Eof),
@@ -118,7 +125,8 @@ impl Native {
             },
             &limits.budget,
             cancel,
-        ).map(|frame| frame.with_video_metadata(metadata))
+        )
+        .map(|frame| frame.with_video_metadata(metadata))
     }
 }
 
@@ -147,8 +155,10 @@ fn expect_ok(worker: &mut Worker, cancel: &CancellationToken) -> Result<(), Erro
 
 fn worker_error(worker: &Worker, code: u8) -> Error {
     let error = decode_error(code);
-    if matches!(error, Error::AllocationFailed | Error::TemporarilyUnavailable)
-        && worker.failure() == RASTER_LIMIT
+    if matches!(
+        error,
+        Error::AllocationFailed | Error::TemporarilyUnavailable
+    ) && worker.failure() == RASTER_LIMIT
     {
         return RASTER_LIMIT;
     }
@@ -203,7 +213,10 @@ pub(super) fn encode_metadata(metadata: VideoFrameMetadata) -> [u8; META_LEN] {
     output
 }
 
-fn decode_metadata(bytes: [u8; META_LEN], stream: VideoStreamMetadata) -> Result<VideoFrameMetadata, Error> {
+fn decode_metadata(
+    bytes: [u8; META_LEN],
+    stream: VideoStreamMetadata,
+) -> Result<VideoFrameMetadata, Error> {
     let pts = i64::from_le_bytes(bytes[..8].try_into().map_err(|_| INVALID_DATA)?);
     let duration = i64::from_le_bytes(bytes[8..16].try_into().map_err(|_| INVALID_DATA)?);
     let matrix = match bytes[16] {

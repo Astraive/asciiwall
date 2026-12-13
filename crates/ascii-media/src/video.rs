@@ -178,7 +178,11 @@ impl VideoDecoder {
         input: &mut dyn ReadSeek,
         limits: &VideoDecodeLimits,
         cancel: &CancellationToken,
-        launch: impl FnOnce(&process::Snapshot, usize, &CancellationToken) -> Result<process::Worker, Error>,
+        launch: impl FnOnce(
+            &process::Snapshot,
+            usize,
+            &CancellationToken,
+        ) -> Result<process::Worker, Error>,
     ) -> Result<Self, Error> {
         check_cancel(cancel)?;
         let decode = &limits.decode;
@@ -258,7 +262,9 @@ impl VideoDecoder {
     ) -> Result<T, Error> {
         let session = self.state.as_mut().map_err(|err| *err)?;
         let result = check_cancel(cancel).and_then(|()| operation(session));
-        let result = cancel.commit_if_not_cancelled(|| result).and_then(|value| value);
+        let result = cancel
+            .commit_if_not_cancelled(|| result)
+            .and_then(|value| value);
         if let Err(err) = result {
             self.state = Err(err);
             return Err(err);
@@ -286,12 +292,18 @@ impl Session {
             match self.native.receive(cancel)? {
                 ReadResult::Frame(metadata) => {
                     self.frames_left = self.frames_left.checked_sub(1).ok_or(WORK_LIMIT)?;
-                    if self.seek_target.is_some_and(|target| metadata.pts.is_none_or(|pts| pts < target)) {
+                    if self
+                        .seek_target
+                        .is_some_and(|target| metadata.pts.is_none_or(|pts| pts < target))
+                    {
                         // The next receive releases this frame before obtaining another one.
                         continue;
                     }
                     self.seek_target = None;
-                    return self.native.copy_frame(metadata, &self.limits.decode, &mut self.work_left, cancel).map(Some);
+                    return self
+                        .native
+                        .copy_frame(metadata, &self.limits.decode, &mut self.work_left, cancel)
+                        .map(Some);
                 }
                 ReadResult::Eof if self.phase == Phase::Draining => {
                     self.phase = Phase::Eof;

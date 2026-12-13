@@ -10,10 +10,20 @@ mod decoded_frame;
 mod image;
 mod resources;
 
-#[cfg(all(feature = "video-ffmpeg", not(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))))]
-compile_error!("video-ffmpeg requires x86-64 Windows MSVC and the restricted FFmpeg worker package");
+#[cfg(all(
+    feature = "video-ffmpeg",
+    not(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))
+))]
+compile_error!(
+    "video-ffmpeg requires x86-64 Windows MSVC and the restricted FFmpeg worker package"
+);
 
-#[cfg(all(feature = "video-ffmpeg", target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+#[cfg(all(
+    feature = "video-ffmpeg",
+    target_arch = "x86_64",
+    target_os = "windows",
+    target_env = "msvc"
+))]
 pub mod video;
 
 pub use decoded_frame::DecodedFrame;
