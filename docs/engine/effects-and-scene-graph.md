@@ -149,6 +149,17 @@ Do not claim equivalent results when the same visual label operates in different
 - Presets (`BLOOM_PRESETS`): `off` (baseline) and `subtle` (enabled, 0.2), with tooltips.
 - Evidence: `cargo test -p ascii-scene --test bloom -- --nocapture` replays 4x4 and 240x68 fixtures for 600 steps with exact hashes and prints extra bytes and p50/p95 per frame for the `cpu-reference` backend. A debug-build run on the Windows 11 development machine measured 240x68 at 64,440 extra bytes (3 levels), p50 about 9.9 ms and p95 about 15 ms (informational, unoptimised; not a performance claim).
 - Not yet implemented: a GPU presenter bloom pass and its perceptual-tolerance/p95 evidence (no GPU presenter pass exists), and macOS/Linux evidence (deferred by user decision).
+### color-waves contract (FX-018)
+
+`color-waves` is a first-party bounded operator at the character-effect stage (`COLOR_WAVES_DESCRIPTOR.is_pixel_filter == false`), implemented in `crates/ascii-scene/src/effects/color_waves.rs`. It is a pure function of `(input frame, validated config, timeline time, reduced-motion flag, Budget)`, so wallpaper, preview and deterministic bake produce identical cells. Its position in the pass order is the caller's stable graph order; it is a palette modulation of character foreground color, not a pixel-space filter.
+
+- Config (registry keys are consumed, not owned): `amplitude` finite `0..=1` (default 0), `frequency` finite `0..=20` turns across the grid width (default 1), `speed` finite `0..=10` turns per second (default .5), an approved palette of 1..=16 `#RRGGBBAA` colors and an independent `u32` seed. Malformed, nonfinite, out-of-range or oversized values are rejected (`InvalidConfiguration`) before the output is allocated.
+- Wave: all apply-time math is fixed point (Q16 phase, triangle wave, piecewise-linear palette lookup, Q8 blend), so results are bit-reproducible across platforms. Phase = `x * frequency / columns + time * speed + seed offset (global + per-row jitter)`. Only timeline time is used, so equal times give equal colors at 20/30/60 FPS.
+- Only foreground RGB of non-blank cells changes; glyph identity, foreground alpha, backgrounds and blank cells are preserved.
+- Identity: amplitude 0 (or an all-transparent palette) returns the input unchanged with no budget check; speed 0 is time-invariant. Otherwise the only logical allocation is the output frame (12 bytes per cell) checked against `Budget::max_frame_bytes` first. No history, queue or offscreen target.
+- Reduced motion pins time to 0 (static bands); the saved seed and palette are never altered.
+- Presets (`COLOR_WAVES_PRESETS`): `identity` (amplitude 0, reset value), `gentle` (amplitude .1, frequency 1, speed .25), `reduced-motion` (gentle, speed 0). The gentle blend weight is at most 0.1, so per-channel change from the source is bounded (no full-screen high-contrast flashing). Tooltips ship in the descriptors; the palette is supplied by the caller.
+- Evidence: `crates/ascii-scene/tests/color_waves.rs` covers identity, speed zero, frame-rate equivalence, bounds/invalid configs, budget, reduced motion, a pinned 4x4 golden cell hash and a 4x4 / 240x68 600-step reproducibility run. No p95 timing, peak-byte measurement or GPU-tolerance claims are made; none were measured (logical bytes are 12 per cell).
 
 ## Ordering and state
 

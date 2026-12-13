@@ -84,6 +84,11 @@ pub use effects::{
     displacement_at, opacity_to_q8,
 };
 pub use effects::{
+    COLOR_WAVES_BYTES_PER_CELL, COLOR_WAVES_DESCRIPTOR, COLOR_WAVES_MAX_FREQUENCY,
+    COLOR_WAVES_MAX_SPEED, COLOR_WAVES_PRESETS, ColorWavesConfig, ColorWavesDescriptor,
+    ColorWavesPresetDescriptor, MAX_PALETTE_COLORS, apply_color_waves, wave_time_ms,
+};
+pub use effects::{
     DENSITY_DEFAULT_RAMP, DENSITY_MODULATION_BYTES_PER_CELL, DENSITY_MODULATION_DESCRIPTOR,
     DENSITY_MODULATION_PRESETS, DENSITY_TABLE_MAX_GLYPHS, DensityModulationConfig,
     DensityModulationDescriptor, DensityModulationPresetDescriptor, DensityTable,

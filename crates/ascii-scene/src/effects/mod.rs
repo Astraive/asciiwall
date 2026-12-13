@@ -2,6 +2,7 @@
 
 mod bloom;
 mod cell_displacement;
+mod color_waves;
 pub(crate) mod composite;
 mod density_modulation;
 mod glitch;
@@ -22,6 +23,11 @@ pub use cell_displacement::{
     CELL_DISPLACEMENT_BYTES_PER_CELL, CELL_DISPLACEMENT_DESCRIPTOR, CELL_DISPLACEMENT_MAX_OFFSET,
     CELL_DISPLACEMENT_PRESETS, CellDisplacementConfig, CellDisplacementDescriptor,
     CellDisplacementPresetDescriptor, apply_cell_displacement, displacement_at,
+};
+pub use color_waves::{
+    COLOR_WAVES_BYTES_PER_CELL, COLOR_WAVES_DESCRIPTOR, COLOR_WAVES_MAX_FREQUENCY,
+    COLOR_WAVES_MAX_SPEED, COLOR_WAVES_PRESETS, ColorWavesConfig, ColorWavesDescriptor,
+    ColorWavesPresetDescriptor, MAX_PALETTE_COLORS, apply_color_waves, wave_time_ms,
 };
 pub use composite::{
     COMPOSITE_PRESETS, COMPOSITE_RESET, CompositePresetDescriptor, GLYPH_COVERAGE_THRESHOLD,
