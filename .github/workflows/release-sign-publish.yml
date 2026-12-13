@@ -1,0 +1,63 @@
+name: Release signing and publication
+
+# Layer 5 (restricted trusted job): verifies what enters signing, then signs/attests.
+# Triggered only manually; the operator supplies the preparation run id and the manifest
+# digest recorded by that run. The environment requires reviewer approval.
+on:
+  workflow_dispatch:
+    inputs:
+      prepare-run-id:
+        description: Run id of the Release preparation workflow
+        required: true
+        type: string
+      manifest-sha256:
+        description: Expected SHA-256 of release-manifest.json (from the preparation run output)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-publish:
+    name: Verify inputs, attest, publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      actions: read
+    steps:
+      - name: Require a protected ref
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/tags/v*) ;;
+            *) echo "signing runs only from main or a protected v* tag" >&2; exit 1 ;;
+          esac
+      - name: Check out repository (verification tooling only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Download prepared artifacts from the named preparation run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-prepared-${{ inputs.prepare-run-id }}
+          path: incoming/
+          run-id: ${{ inputs.prepare-run-id }}
+          github-token: ${{ github.token }}
+      - name: Verify manifest digest and every artifact hash before signing
+        run: |
+          python scripts/release_manifest.py verify incoming/release-manifest.json --root incoming --expect-manifest-sha256 "${{ inputs.manifest-sha256 }}"
+      - name: Attest build provenance of verified artifacts
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: incoming/release-manifest.json
+      # Signing-key operations and publication are intentionally not implemented here yet:
+      # they need the nonproduction signing namespace and explicit approval (REL-003 to REL-006).
+      # An attestation proves the producing workflow context, not that the code or art is safe.

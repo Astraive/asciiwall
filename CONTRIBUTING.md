@@ -10,6 +10,36 @@ AsciiWall is currently in its **design, backlog-tooling, and repository-infrastr
 - Every change must truthfully state what was verified versus what remains unimplemented.
 - Community wallpaper recipes, artwork metadata, and catalog submissions belong in the companion repository [`Astraive/asciiwall-library`](https://github.com/Astraive/asciiwall-library), not inside `Astraive/asciiwall`.
 
+## Ownership and Community Scope Boundaries
+
+Two repositories, two owners. Pick the route that matches your change; the maintainer (`@NeerajCodz`, see [GOVERNANCE.md](GOVERNANCE.md)) is the review contact for both.
+
+| You want to... | Where it goes | Review route |
+| --- | --- | --- |
+| Fix or extend Rust algorithms, `ascii-core`, native adapters, CLI, schemas, or repository tooling | `Astraive/asciiwall` (this repository) | Pull request here, checked against [docs/delivery/contributor-workflow.md](docs/delivery/contributor-workflow.md) |
+| Propose wallpaper recipes, artwork metadata, attribution, or catalog entries | [`Astraive/asciiwall-library`](https://github.com/Astraive/asciiwall-library) | Pull request there, checked against [docs/library/contribution-and-review.md](docs/library/contribution-and-review.md) |
+| Report a vulnerability, or a crash caused by an untrusted file | Private advisory per [SECURITY.md](SECURITY.md) | Never a public issue, PR, or attachment |
+
+### Engine versus artwork repository
+
+- The engine repository owns code, specs, schemas, and a **small, properly licensed fixture corpus** plus bundled first-run scenes. It must not accumulate a large media collection under `assets/` ([docs/architecture/repository-structure.md](docs/architecture/repository-structure.md)).
+- The artwork repository owns community metadata and recipe review. It consumes a **pinned shared CLI/engine release** to validate submissions rather than copying engine code ([docs/library/repository-structure.md](docs/library/repository-structure.md)).
+- Every fixture needs recorded provenance, redistribution permission, and a hash ([docs/library/licensing-and-attribution.md](docs/library/licensing-and-attribution.md)).
+
+### Newcomer paths
+
+1. **Rust algorithms and native adapters:** start from a ticket in the engine repository, follow the test-first loop below, keep `ascii-core` free of UI/native/network dependencies, and record the exact platform tuple for any native claim.
+2. **Declarative creator submissions:** submit data-only metadata and recipe definitions to the artwork repository. Submissions are reviewed as data; they never include scripts, shaders, hooks, or binaries.
+3. **Security concerns:** use the private route in [SECURITY.md](SECURITY.md). Do not attach untrusted media, secrets, or host paths to issues or pull requests.
+
+### What the project does not promise
+
+- No account system, hosted service, analytics/telemetry, marketplace, or free-hosting guarantee exists or is implied.
+- Distribution of the static catalog is manual and optional; maintainers decide cost and rights questions case by case.
+- Any optional online service requires an explicit product and privacy decision recorded in [docs/decisions/](docs/decisions/) before work starts ([docs/security/privacy-and-network-policy.md](docs/security/privacy-and-network-policy.md)).
+- The 36 starter wallpaper recipes ([docs/library/starter-wallpaper-catalog.md](docs/library/starter-wallpaper-catalog.md)) are **design briefs**, not finished artwork, until licensed assets, a preview, and review exist. No document may claim the app or artwork is complete before then.
+- The community cannot grant observation permissions (capture, input, or screen access) and cannot add executable hooks; those remain user-controlled and out of v1 packages ([docs/security/plugin-and-shader-policy.md](docs/security/plugin-and-shader-policy.md)).
+
 ## Prerequisites and Local Verification
 
 Current repository checks use Python 3.12+ (standard library only), PowerShell 7 (`pwsh`), and Git:
@@ -21,6 +51,10 @@ pwsh -NoProfile -File scripts/check-powershell.ps1
 ```
 
 Wait for actual Rust/cargo tooling to exist in later milestones before running `cargo` workflows; do not invent passing Rust or native test claims before those prerequisites exist ([docs/quality-gates.md](docs/quality-gates.md)).
+
+## Native Developer Setup and Safety
+
+Platform-specific setup (MSVC/Windows SDK/FFmpeg/D3D12, Xcode/AppKit, X11/Vulkan, Wayland, Plasma/GNOME shell versions) is listed with its proof status in [build environment and toolchain](docs/tech-stack/build-environment-and-toolchain.md); there is no universal Linux package command. Use disposable malformed fixtures, never run package scripts, and keep signing secrets out of local and pull-request environments. Debug wallpaper hosts must keep Stop reachable without the tray (CLI `asciiwall wallpaper stop`, launcher); keep GPU validation, profiling, and verbose traces separate from redacted support bundles.
 
 ## Opt-In Local Git Hooks
 
@@ -34,7 +68,7 @@ This configures **only** repository-local `core.hooksPath = .githooks`. It does 
 
 ## Commit Messages, PR Titles, and Identity Rules
 
-Pull requests are squash-merged into `main`, so your PR title becomes the commit subject on `main`. Both local commit subjects (`commit-msg`) and PR titles (`scripts/check-conventions.py`) enforce:
+Pull requests are merged into `main` with merge commits (squash is disabled), so your PR title and every commit subject must follow the format. Both local commit subjects (`commit-msg`) and PR titles (`scripts/check-conventions.py`) enforce:
 
 ```text
 type(scope): subject [TICKET-ID]

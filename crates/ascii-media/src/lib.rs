@@ -3,16 +3,19 @@
 //! Clip parsing validates the full uncompressed v1 container into complete owned frames. Image
 //! input is copied once into a size-bounded snapshot so codec metadata inspection and decoding
 //! cannot observe different source bytes. PNGs are checked through IEND and every chunk CRC;
-//! JPEG uses the pure-Rust strict `zune-jpeg` backend, avoiding native callback/panic paths.
-//! Codec crate limits are defense in depth; decoder scratch, input, work, and retained output
-//! are also preflighted and charged to local and shared resource ledgers.
+//! JPEG uses strict pure-Rust `zune-jpeg`. WebP is limited to bounded container and image-header
+//! classification and is never pixel-decoded until a codec meets the decoder budgets.
 
+mod capabilities;
 mod clip;
 mod clip_reader;
 mod decoded_frame;
 mod image;
 mod resources;
 
+pub use capabilities::{
+    ImageCapabilities, JpegCapabilities, PngCapabilities, WebpCapabilities, image_capabilities,
+};
 #[cfg(all(
     feature = "video-ffmpeg",
     not(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))
@@ -31,7 +34,8 @@ pub mod video;
 
 pub use clip::{ClipGlyphTable, ClipGlyphTableError, MAX_CLIP_GLYPH_COUNT, parse_clip_glyph_table};
 pub use clip_reader::{
-    AsciiClip, ClipCell, ClipFrame, ClipFrameError, ClipReadError, parse_ascii_clip,
+    AsciiClip, ClipCell, ClipFrame, ClipFrameError, ClipReadError, ClipReadLimits,
+    parse_ascii_clip, parse_ascii_clip_with_limits,
 };
 pub use decoded_frame::DecodedFrame;
 pub use image::{DecodeLimits, ReadSeek, decode_image};
