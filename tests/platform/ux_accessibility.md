@@ -1,0 +1,58 @@
+# UX and accessibility scenarios EC-116 to EC-120 [QA-124]
+
+Procedure and receipt index for `docs/quality/edge-case-matrix.md` ("UX and
+accessibility"). Evidence records follow `tests/evidence/evidence-record.schema.json`
+and `docs/quality/acceptance-criteria.md` ("Evidence policy").
+
+## Status
+
+| ID | Level | Outcome | Receipt |
+| --- | --- | --- | --- |
+| EC-116 | native-manual | NOT RUN | `tests/evidence/qa-124/ec-116.json` |
+| EC-117 | native-manual | NOT RUN | `tests/evidence/qa-124/ec-117.json` |
+| EC-118 | native-manual | NOT RUN | `tests/evidence/qa-124/ec-118.json` |
+| EC-119 | integration (automated, plan-level) | pass | `tests/evidence/qa-124/ec-119.json` |
+| EC-120 | native-manual | NOT RUN | `tests/evidence/qa-124/ec-120.json` |
+
+No gallery, editor draft/output-switch flow, reaction-capability UI or uninstaller exists on
+`main` (UIX-001, UIX-002, UIX-004, UIX-007, ACC-004 and REL-003 are not landed), and the
+native scenarios need a named claimed-support Windows host and reviewer, which this run
+does not have. `not-run` receipts are never a pass. EC-119 passes only at the plan level:
+`tests/quality/ux_accessibility.rs` executes the `remove_managed_library` plan against a real
+temporary tree and shows the referenced original stays byte-identical; there is no gallery
+"delete entry" action to drive yet. P0 loss/escape cannot be waived. macOS/Linux variants are
+deferred by user decision.
+
+Run: `cargo test -p ascii-runtime --test ux_accessibility -- --nocapture`. The test prints
+one `QA-124 receipt` line with the fixture SHA-256. Receipt hashes: `source_hash` is the
+SHA-256 of `tests/quality/ux_accessibility.rs` (EC-119) or of this file (others);
+`binary_hash` is the test executable (EC-119) or of empty input (others); `fixture_hash` is
+the printed digest (EC-119) or of empty input (others).
+
+## Scenarios
+
+### EC-116 (P1) Many animated gallery entries
+Procedure `QA124-EC116`. Populate the gallery with 200+ synthetic animated entries on a
+named Windows host. Require static thumbnails by default and bounded preview work (record
+CPU/memory and decoder counts with the gallery idle, scrolling and with one preview hovered).
+
+### EC-117 (P1) Unsupported optional reaction
+Procedure `QA124-EC117`. Request a reaction the host cannot provide (no observation feed).
+Require the UI to show requested and effective state separately with one explanation, and
+no repeated permission prompt. Related policy: `ascii-platform` `reaction_scope`.
+
+### EC-118 (P1) Unsaved draft then switch output
+Procedure `QA124-EC118`. Edit a draft on output A without saving, then switch to output B.
+Require a save/discard prompt and that nothing is applied to the wrong output; check the
+draft on A is either saved or explicitly discarded.
+
+### EC-119 (P0) Delete managed entry referencing original media
+Automated plan-level pass (above). Native follow-up: delete a managed gallery entry that
+references an original outside the library and confirm the original file hash is unchanged.
+
+### EC-120 (P0) Uninstall with active wallpaper/autostart
+Procedure `QA124-EC120`. Install, set an active wallpaper and enable autostart, then
+uninstall. Require owned surfaces and startup entries removed, the desktop restored, and
+explicit separate keep/remove choices for settings, library and cache. Supporting
+plan-level test `ec_120_support_uninstall_plan_requires_explicit_retention_choices` checks only
+that choices default to keep and startup removal is planned; it is not a pass.

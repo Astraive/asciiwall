@@ -427,6 +427,10 @@ macOS and Linux runs are deferred by user decision. No native, assistive-technol
 | EC-119 | P0 | Delete managed entry referencing original media | Original remains untouched |
 | EC-120 | P0 | Uninstall with active wallpaper/autostart | Clean owned surfaces/startup, explicit data retention choice |
 
+### QA-124 scenario status (EC-116 to EC-120)
+
+Procedures and receipt index are in [`tests/platform/ux_accessibility.md`](../../tests/platform/ux_accessibility.md); supporting automated cases are in `tests/quality/ux_accessibility.rs`. EC-119 (P0) passes at the plan level only (managed entry removed, referenced original byte-identical, on a real temporary tree). EC-116, EC-117, EC-118 and EC-120 are NOT RUN: the gallery, draft/output-switch flow, reaction UI and uninstaller are not on `main` and each needs a named Windows host and reviewer; no native result or acceptance is claimed. Receipts are in `tests/evidence/qa-124/`. macOS/Linux variants are deferred by user decision.
+
 ## Execution record fields
 
 For each run record case ID, engine commit/binary hash, fixture hash, OS/session/compositor/GPU, permission state, observed outcome, pass/fail, evidence location, issue, reviewer, and date. Automatable tests belong in CI; native-shell and accessibility tests retain a manual script and reproducible setup.
