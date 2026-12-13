@@ -46,6 +46,14 @@ pub enum ReasonCode {
     ThermalPolicy,
     HostUnavailable,
     ExportContention,
+    /// The system is suspending or has resumed without a completed host reprobe.
+    SystemSuspend,
+    /// An explicit user application-match rule paused presentation.
+    ApplicationRule,
+    /// Power policy selected a static snapshot or pause instead of throttled playback.
+    PowerPolicyPause,
+    /// Estimated window coverage paused this output as a visibility optimization.
+    CoverageOptimization,
     StopInProgress,
     /// A prior switch has not yet been reconciled.
     ReconciliationRequired,
@@ -66,6 +74,14 @@ pub enum Blocker {
     ThermalPolicy,
     HostUnavailable,
     ExportContention,
+    /// System suspend, or resume before the host has completed a fresh reprobe.
+    SystemSuspend,
+    /// An explicit user application-match rule.
+    ApplicationRule,
+    /// Power policy chose a static snapshot or pause rather than throttled playback.
+    PowerPolicyPause,
+    /// Estimated window coverage above the configured visibility threshold.
+    CoverageOptimization,
 }
 
 /// Presentation policy passed only for an assignment replacement, not shutdown.
@@ -93,6 +109,10 @@ impl Blockers {
             Blocker::ThermalPolicy => 1 << 6,
             Blocker::HostUnavailable => 1 << 7,
             Blocker::ExportContention => 1 << 8,
+            Blocker::SystemSuspend => 1 << 9,
+            Blocker::ApplicationRule => 1 << 10,
+            Blocker::PowerPolicyPause => 1 << 11,
+            Blocker::CoverageOptimization => 1 << 12,
         }
     }
 
@@ -122,7 +142,11 @@ impl Blockers {
 pub(crate) const fn state_for(blockers: Blockers) -> AssignmentState {
     if hard_blocker_reason(blockers).is_some() {
         AssignmentState::Suspended
-    } else if blockers.contains(Blocker::UserPause) || blockers.contains(Blocker::FullscreenPolicy)
+    } else if blockers.contains(Blocker::UserPause)
+        || blockers.contains(Blocker::ApplicationRule)
+        || blockers.contains(Blocker::PowerPolicyPause)
+        || blockers.contains(Blocker::FullscreenPolicy)
+        || blockers.contains(Blocker::CoverageOptimization)
     {
         AssignmentState::Paused
     } else if !blockers.is_empty() {
@@ -137,8 +161,14 @@ const fn reason_for(blockers: Blockers) -> Option<ReasonCode> {
         Some(reason)
     } else if blockers.contains(Blocker::UserPause) {
         Some(ReasonCode::UserPause)
+    } else if blockers.contains(Blocker::ApplicationRule) {
+        Some(ReasonCode::ApplicationRule)
+    } else if blockers.contains(Blocker::PowerPolicyPause) {
+        Some(ReasonCode::PowerPolicyPause)
     } else if blockers.contains(Blocker::FullscreenPolicy) {
         Some(ReasonCode::FullscreenPolicy)
+    } else if blockers.contains(Blocker::CoverageOptimization) {
+        Some(ReasonCode::CoverageOptimization)
     } else if blockers.contains(Blocker::ThermalPolicy) {
         Some(ReasonCode::ThermalPolicy)
     } else if blockers.contains(Blocker::LowBattery) {
@@ -152,13 +182,16 @@ const fn reason_for(blockers: Blockers) -> Option<ReasonCode> {
     }
 }
 
+/// Hard blockers in PWR-001 priority order: safety/invalid host, then lock/suspend/display sleep.
 const fn hard_blocker_reason(blockers: Blockers) -> Option<ReasonCode> {
-    if blockers.contains(Blocker::SessionLocked) {
+    if blockers.contains(Blocker::HostUnavailable) {
+        Some(ReasonCode::HostUnavailable)
+    } else if blockers.contains(Blocker::SessionLocked) {
         Some(ReasonCode::SessionLocked)
+    } else if blockers.contains(Blocker::SystemSuspend) {
+        Some(ReasonCode::SystemSuspend)
     } else if blockers.contains(Blocker::DisplayOff) {
         Some(ReasonCode::DisplayOff)
-    } else if blockers.contains(Blocker::HostUnavailable) {
-        Some(ReasonCode::HostUnavailable)
     } else {
         None
     }
