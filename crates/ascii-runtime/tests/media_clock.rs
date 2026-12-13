@@ -114,6 +114,29 @@ fn pause_rate_change_seek_and_wall_clock_independence_rebase_without_drift() {
 }
 
 #[test]
+fn paused_seek_and_discontinuity_reject_reversed_time_without_mutation() {
+    let mut clock = MediaClock::new(10, MonoTime::from_nanos(0), rate(1, 1)).unwrap();
+    clock.pause(MonoTime::from_nanos(100)).unwrap();
+    let paused = clock;
+    assert_eq!(clock.seek(20, MonoTime::from_nanos(50)), Err(ClockError::ClockReversed));
+    assert_eq!(clock, paused);
+    assert_eq!(clock.rebase_discontinuity(30, MonoTime::from_nanos(99)), Err(ClockError::ClockReversed));
+    assert_eq!(clock, paused);
+    assert_eq!(clock.resume(MonoTime::from_nanos(50)), Err(ClockError::ClockReversed));
+    assert_eq!(clock, paused);
+
+    clock.seek(20, MonoTime::from_nanos(100)).unwrap();
+    assert!(clock.is_paused());
+    assert_eq!(clock.media_time_at(MonoTime::from_nanos(200)), Ok(20));
+    clock.rebase_discontinuity(30, MonoTime::from_nanos(200)).unwrap();
+    let rebased = clock;
+    assert_eq!(clock.resume(MonoTime::from_nanos(199)), Err(ClockError::ClockReversed));
+    assert_eq!(clock, rebased);
+    clock.resume(MonoTime::from_nanos(200)).unwrap();
+    assert_eq!(clock.media_time_at(MonoTime::from_nanos(1_200)), Ok(31));
+}
+
+#[test]
 fn already_due_frames_can_precede_the_monotonic_origin_after_seek() {
     let mut clock = MediaClock::new(0, MonoTime::from_nanos(0), rate(1, 1)).unwrap();
     clock.seek(5_000_000, MonoTime::from_nanos(0)).unwrap();

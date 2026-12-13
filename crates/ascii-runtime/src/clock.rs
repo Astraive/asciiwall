@@ -177,7 +177,11 @@ impl MediaClock {
 
     pub fn seek(&mut self, media_time_us: i64, now: MonoTime) -> Result<(), ClockError> {
         if media_time_us < 0 { return Err(ClockError::NegativeMediaTime); }
-        if !self.paused { let _ = self.media_time_at(now)?; }
+        if self.paused {
+            if now < self.runtime_epoch { return Err(ClockError::ClockReversed); }
+        } else {
+            let _ = self.media_time_at(now)?;
+        }
         self.media_epoch_us = media_time_us;
         self.runtime_epoch = now;
         Ok(())
