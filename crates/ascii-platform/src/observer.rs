@@ -123,6 +123,16 @@ pub enum DesktopHitClassification {
     Unknown,
 }
 
+impl From<DesktopHitClassification> for crate::HitTarget {
+    fn from(value: DesktopHitClassification) -> Self {
+        match value {
+            DesktopHitClassification::EmptyWallpaper => Self::EmptyWallpaper,
+            DesktopHitClassification::Occupied => Self::Occupied,
+            DesktopHitClassification::Unknown => Self::Unknown,
+        }
+    }
+}
+
 /// A passive button-down observation, never an input delivery or replay instruction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DesktopClickObservation {

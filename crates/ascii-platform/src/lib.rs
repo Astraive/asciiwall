@@ -9,6 +9,7 @@ mod observer;
 mod pointer;
 #[cfg(windows)]
 mod probe;
+mod reaction_scope;
 #[cfg(windows)]
 mod windows_display;
 #[cfg(windows)]
@@ -60,6 +61,11 @@ pub use probe::{
     Architecture, EnvironmentTuple, GateObservations, GpuBackend, HierarchyObservation,
     HierarchySummary, HostProbeReport, Observation, ObservationReason, ProbeStatus, SessionKind,
     WindowClass, WindowsVersion, probe_host,
+};
+pub use reaction_scope::{
+    HIT_CLASSIFICATION_MAX_AGE_MS, HitObservation, HitTarget, ObserverState,
+    ObserverUnavailableReason, ReactionButton, ReactionButtons, ReactionDecision, ReactionEvent,
+    ReactionIntent, ReactionScope, ReactionScopePolicy, ScopeControls, SuppressionReason,
 };
 #[cfg(windows)]
 pub use windows_host::{
