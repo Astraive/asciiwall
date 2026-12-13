@@ -12,6 +12,8 @@
 //! Trust roots, key roles, revocation, rotation and root-anchored catalog
 //! policy ([`verify_catalog_with_root`]) are SEC-008.
 mod catalog;
+#[cfg(feature = "online-catalog")]
+mod download;
 mod error;
 mod index;
 mod persist;
@@ -21,6 +23,11 @@ mod trust_root;
 pub use catalog::{
     Catalog, CatalogEntry, Freshness, MAX_CATALOG_BYTES, MAX_CATALOG_ENTRIES,
     MAX_CATALOG_JSON_DEPTH, MAX_REMOTE_SIZE, RemoteFile, SourceKind,
+};
+#[cfg(feature = "online-catalog")]
+pub use download::{
+    CacheRecord, CancelToken, Consent, ConsentPrompt, DownloadPolicy, Downloader, Fetched,
+    MAX_PREVIEW_BYTES, NETWORK_DISCLOSURE, Request, Response, Transport, TransportError,
 };
 pub use error::{Error, ErrorCode};
 pub use index::{

@@ -49,6 +49,7 @@ Run: `cargo test -p ascii-runtime --test offline_privacy` and `cargo test -p asc
 ### Not run
 
 - **Firewall-denied integration run: NOT RUN.** Procedure: deny all outbound traffic for the built binaries (Windows Defender Firewall outbound block rule, needs an elevated shell), run each local workflow, inspect sockets (`Get-NetTCPConnection -OwningProcess`), logs and exports, then allow one approved catalog origin and perform one manual download. No result is recorded.
+- **Library downloader (LIBAPP-005).** `ascii-library` has an off-by-default `online-catalog` feature with a consent-gated, bounded downloader behind a `Transport` port (see [catalog and index schema](../library/catalog-and-index-schema.md#implemented-downloader-libapp-005)); tests use an in-memory fixture origin. Still no shipped HTTPS client, so no real-network or firewall-denied evidence.
 - **Catalog transport: not implemented.** No HTTPS client is shipped; a certificate-validating transport, catalog UI and download installer remain future work. The controller cannot be exercised against a real host yet.
 - **Uninstaller: not implemented.** `UninstallPlan` defines the policy an installer must follow; no installer applies it yet (PKG-001).
 - macOS and Linux runs are deferred by user decision.

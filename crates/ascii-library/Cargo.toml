@@ -14,6 +14,17 @@ path = "../../tests/security/catalog_rotation.rs"
 name = "catalog_distribution"
 path = "../../tests/quality/catalog_distribution.rs"
 
+[features]
+default = []
+# Optional explicit-consent catalog/package downloader (LIBAPP-005). Off by
+# default: the core build has no network code path at all.
+online-catalog = []
+
+[[test]]
+name = "catalog_download"
+path = "tests/catalog_download.rs"
+required-features = ["online-catalog"]
+
 [dependencies]
 ascii-package = { path = "../ascii-package" }
 base64 = "=0.22.1"
@@ -26,4 +37,5 @@ sha2 = "=0.10.9"
 [dev-dependencies]
 ed25519-dalek = { version = "=2.2.0", features = ["rand_core"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
+tempfile = "=3.23.0"
 sha2 = "0.10.9"

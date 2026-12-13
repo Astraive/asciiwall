@@ -61,6 +61,18 @@ pub enum ErrorCode {
     TagInvalid,
     EntryNotFound,
     QueryInvalid,
+    ConsentRequired,
+    PrivateAddress,
+    RedirectRejected,
+    TlsFailure,
+    NetworkFailure,
+    ResponseTooLarge,
+    ContentTypeRejected,
+    HttpStatus,
+    Cancelled,
+    DownloadIo,
+    DownloadBusy,
+    ResumeInvalid,
 }
 
 impl ErrorCode {
@@ -125,6 +137,18 @@ impl ErrorCode {
             Self::TagInvalid => "tag_invalid",
             Self::EntryNotFound => "entry_not_found",
             Self::QueryInvalid => "query_invalid",
+            Self::ConsentRequired => "consent_required",
+            Self::PrivateAddress => "private_address",
+            Self::RedirectRejected => "redirect_rejected",
+            Self::TlsFailure => "tls_failure",
+            Self::NetworkFailure => "network_failure",
+            Self::ResponseTooLarge => "response_too_large",
+            Self::ContentTypeRejected => "content_type_rejected",
+            Self::HttpStatus => "http_status",
+            Self::Cancelled => "cancelled",
+            Self::DownloadIo => "download_io",
+            Self::DownloadBusy => "download_busy",
+            Self::ResumeInvalid => "resume_invalid",
         }
     }
 }
