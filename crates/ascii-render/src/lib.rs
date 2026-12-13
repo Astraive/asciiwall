@@ -4,9 +4,11 @@
 #![forbid(unsafe_code)]
 
 mod export;
+mod png_export;
 mod renderer;
 mod surface;
 
 pub use export::{AnsiColorMode, ExportError, ExportOutput, ExportTarget, export};
+pub use png_export::PngExportError;
 pub use renderer::{DeviceStatus, Error, PresenterStats, Renderer, SHADER_REVISION};
 pub use surface::{PresentOutcome, RecoverableReason, RenderTarget, SkippedReason};
