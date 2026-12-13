@@ -659,6 +659,40 @@ fn truncated_jpeg_is_reported_as_malformed() {
 }
 
 #[test]
+fn truncated_jpeg_releases_reservations_and_allows_next_decode() {
+    // Derive the short input from the documented rights-cleared 4x3 baseline JPEG by
+    // removing its terminal EOI marker; the source fixture hash is recorded above.
+    let baseline = fixture_bytes(BASELINE_JPEG_HEX);
+    let short = &baseline[..baseline.len() - 2];
+    println!(
+        "truncated-jpeg source_sha256={:x} truncated_sha256={:x}",
+        Sha256::digest(&baseline),
+        Sha256::digest(short)
+    );
+
+    let decode_limits = limits();
+    let resources = decode_limits.resources.clone();
+    let token = CancellationToken::new();
+    let reservation_baseline = (resources.cpu_bytes_in_use(), resources.active_decodes());
+    assert!(matches!(
+        decode_with(short, &decode_limits, &token),
+        Err(Error::Malformed(_))
+    ));
+    assert_eq!(
+        (resources.cpu_bytes_in_use(), resources.active_decodes()),
+        reservation_baseline
+    );
+
+    let frame = decode_with(&baseline, &decode_limits, &token).unwrap();
+    assert_gray_grid(&frame, (4, 3), SOURCE_SAMPLES);
+    drop(frame);
+    assert_eq!(
+        (resources.cpu_bytes_in_use(), resources.active_decodes()),
+        reservation_baseline
+    );
+}
+
+#[test]
 fn jpeg_rejects_an_eoi_marker_in_place_of_entropy_data() {
     // Derived from the hashed 4x3 baseline fixture: retain its entire SOS header,
     // remove the scan entropy, and leave an otherwise well-formed EOI marker.
