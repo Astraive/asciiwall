@@ -9,13 +9,38 @@
 //! `ascii-platform`. The desktop application maps platform capability records
 //! into [`capability::HostCapabilities`] before building these models.
 //!
+//! The shared-engine preview (UIX-003) lives in [`preview`], [`controls`], [`compare`] and
+//! [`simulation`]. It holds no conversion, matching or rendering algorithm of its own: it
+//! resolves settings through `ascii-config`, plans preview quality through `ascii-render`,
+//! converts with `ascii-convert` and feeds preview-local simulated input to `ascii-scene`.
+//!
 //! Nothing here renders widgets: a native egui front end binds to these models.
 #![deny(unsafe_code)]
 
 pub mod capability;
+pub mod compare;
+pub mod controls;
 pub mod displays;
 pub mod editor;
+pub mod preview;
 pub mod settings;
+pub mod simulation;
+
+pub use compare::{
+    BasisField, BeforeAfterComparison, CellInspection, ComparisonError, InspectError, MatchScore,
+    MatcherComparison, OriginalAsciiComparison, basis_differences, compare_matchers, inspect_cell,
+};
+pub use controls::{
+    Applicability, Availability, BasicItem, CONTROL_SPECS, CatalogError, ControlGroup,
+    ControlInput, ControlSpec, ControlTier, EditorControl, EffectiveExplanation, EntryError,
+    SourceKind, Unit, basic_panel, build_controls, control_spec, editor_registry,
+};
+pub use preview::{
+    ComparisonBasis, ConversionPlan, DEFAULT_PREVIEW_MAX_CELLS, Delivery, Matcher, PreviewError,
+    PreviewFidelity, PreviewFrame, PreviewJob, PreviewPolicy, PreviewRequest, PreviewScheduler,
+    PreviewState, SceneTime, render_preview,
+};
+pub use simulation::{InteractionOrigin, SIMULATION_NOTICE, SimulatedInteraction};
 
 /// Primary navigation pages (see `docs/ui/information-architecture.md`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -71,9 +71,16 @@ fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
         "ascii-ipc" => &["ascii-core", "ascii-runtime"],
         "ascii-package" => &["ascii-config", "ascii-core"],
         "ascii-library" => &["ascii-package"],
-        // Controls read validated settings and local identities; host facts are
-        // mapped in by the application, so the UI never depends on the host crate.
-        "ascii-ui" => &["ascii-config", "ascii-core"],
+        // Controls read validated settings and local identities, and the preview reuses the
+        // shared conversion, render-plan and scene engines. Host facts are mapped in by the
+        // application, so the UI never depends on the host crate or requests OS observation.
+        "ascii-ui" => &[
+            "ascii-config",
+            "ascii-convert",
+            "ascii-core",
+            "ascii-render",
+            "ascii-scene",
+        ],
         _ => return None,
     })
 }

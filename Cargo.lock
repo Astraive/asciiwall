@@ -263,7 +263,10 @@ name = "ascii-ui"
 version = "0.1.0"
 dependencies = [
  "ascii-config",
+ "ascii-convert",
  "ascii-core",
+ "ascii-render",
+ "ascii-scene",
 ]
 
 [[package]]
