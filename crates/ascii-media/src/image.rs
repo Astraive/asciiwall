@@ -4147,6 +4147,111 @@ mod codec_cancellation_tests {
         assert_eq!(resources.cpu_bytes_in_use(), 0);
         assert_eq!(resources.active_decodes(), 0);
     }
+    fn restore_limits(resources: &DecodeResources) -> DecodeLimits {
+        DecodeLimits::new(
+            Budget::new(1 << 20, 1 << 20, 1 << 20),
+            resources.clone(),
+            8,
+            8,
+            1 << 20,
+            1 << 20,
+        )
+    }
+
+    #[test]
+    fn apng_cancellation_during_previous_canvas_restore_releases_resources() {
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut encoded, 2, 2);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_animated(3, 0).unwrap();
+            encoder.validate_sequence(true);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[9; 16]).unwrap();
+            writer.set_dispose_op(png::DisposeOp::Previous).unwrap();
+            writer.set_frame_dimension(1, 1).unwrap();
+            writer.set_frame_position(1, 1).unwrap();
+            writer.write_image_data(&[255, 0, 0, 255]).unwrap();
+            writer.set_dispose_op(png::DisposeOp::None).unwrap();
+            writer.set_frame_dimension(1, 1).unwrap();
+            writer.set_frame_position(0, 0).unwrap();
+            writer.write_image_data(&[0, 255, 0, 255]).unwrap();
+            writer.finish().unwrap();
+        }
+
+        let resources = DecodeResources::new(1, 1 << 20);
+        let cancel = CancellationToken::new();
+        let polls = Cell::new(0);
+        // The between-frame predicate stays quiet; the token flips just before frame three, so
+        // the pending restore of the saved previous canvas observes the cancellation.
+        let result = decode_apng_snapshot(&encoded, &restore_limits(&resources), &cancel, || {
+            let poll = polls.get();
+            polls.set(poll + 1);
+            if poll == 2 {
+                cancel.cancel();
+            }
+            false
+        });
+
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+
+        let followup = decode_apng_snapshot(
+            &encoded,
+            &restore_limits(&resources),
+            &CancellationToken::new(),
+            || false,
+        )
+        .expect("a valid decode remains possible after cancellation");
+        assert_eq!(followup.frames().len(), 3);
+        drop(followup);
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+    }
+
+    #[test]
+    fn gif_cancellation_during_previous_canvas_restore_releases_resources() {
+        let palette = [0, 0, 0, 255, 0, 0, 0, 255, 0];
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = gif::Encoder::new(&mut encoded, 2, 2, &palette).unwrap();
+            encoder
+                .write_frame(&gif::Frame::from_indexed_pixels(2, 2, vec![1; 4], None))
+                .unwrap();
+            let mut frame = gif::Frame::from_indexed_pixels(1, 1, vec![2], None);
+            frame.dispose = gif::DisposalMethod::Previous;
+            encoder.write_frame(&frame).unwrap();
+            encoder
+                .write_frame(&gif::Frame::from_indexed_pixels(1, 1, vec![0], None))
+                .unwrap();
+        }
+
+        let resources = DecodeResources::new(1, 1 << 20);
+        let cancel = CancellationToken::new();
+        let polls = Cell::new(0);
+        let result = decode_gif_snapshot(&encoded, &restore_limits(&resources), &cancel, || {
+            let poll = polls.get();
+            polls.set(poll + 1);
+            if poll == 2 {
+                cancel.cancel();
+            }
+            false
+        });
+
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+
+        let followup = decode_gif_snapshot(
+            &encoded,
+            &restore_limits(&resources),
+            &CancellationToken::new(),
+            || false,
+        )
+        .expect("a valid decode remains possible after cancellation");
+        assert_eq!(followup.frames().len(), 3);
+    }
     #[test]
     fn apng_16bit_cancellation_after_first_frame_releases_resources() {
         let mut encoded = Vec::new();
