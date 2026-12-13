@@ -71,6 +71,8 @@ Model tests exercise pause-reason combinations, generation cancellation, bounded
 
 Validate schemas, semantic graphs, paths, hashes, budgets, unknown fields, migration backups, revision conflicts, and deterministic packing. Fuzz archive headers, manifest parser, scene graph, clip binary reader, and IPC envelope. Run fuzz jobs in isolated environments; malicious fixtures are not opened manually in the desktop shell.
 
+QA-002 keeps the fuzz seeds and the permanent rejection corpus apart from native evidence: `tests/fixtures/ascii-package/regression/` holds minimized, synthetic CC0 samples with hashes, replayed by `cargo test -p ascii-package --test regression_corpus` (portable regression coverage, not fuzz coverage), plus an index mapping all 120 EC IDs to one scenario evidence issue and an existing script. `fuzz/README.md` and `scripts/run-fuzz-isolated.ps1` define the bounded isolated fuzz runs; no fuzz or sanitizer run is recorded until one completes.
+
 Native parser dependencies require sanitizer/fuzz coverage where supported. Known-advisory scanning is an additional input, not a replacement for runtime defenses. [S62](../research/source-register.md#s62)
 
 ## Platform contracts

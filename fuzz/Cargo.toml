@@ -13,6 +13,8 @@ resolver = "2"
 [dependencies]
 ascii-core = { path = "../crates/ascii-core" }
 ascii-media = { path = "../crates/ascii-media", features = ["clip-zstd"] }
+ascii-ipc = { path = "../crates/ascii-ipc" }
+ascii-package = { path = "../crates/ascii-package" }
 libfuzzer-sys = "=0.4.10"
 
 [[bin]]
@@ -25,6 +27,27 @@ bench = false
 [[bin]]
 name = "clip_reader"
 path = "fuzz_targets/clip_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive_inspect"
+path = "fuzz_targets/archive_inspect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest_scene"
+path = "fuzz_targets/manifest_scene.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ipc_envelope"
+path = "fuzz_targets/ipc_envelope.rs"
 test = false
 doc = false
 bench = false

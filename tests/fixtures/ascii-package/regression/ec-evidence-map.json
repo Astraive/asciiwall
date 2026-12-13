@@ -1,0 +1,726 @@
+{
+ "schema_version": 1,
+ "note": "Maps each edge-case ID to its single scenario evidence issue and the script that holds its procedure or test. This map is a coverage index, not execution: it does not record that any scenario passed, and native or accessibility procedures remain not-run until their receipts say otherwise.",
+ "scenarios": [
+  {
+   "ec": "EC-001",
+   "evidence_issue": "QA-101",
+   "script": "crates/ascii-convert/tests/qa_101_input_conversion.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-002",
+   "evidence_issue": "QA-101",
+   "script": "crates/ascii-convert/tests/qa_101_input_conversion.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-003",
+   "evidence_issue": "QA-101",
+   "script": "crates/ascii-convert/tests/qa_101_input_conversion.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-004",
+   "evidence_issue": "QA-101",
+   "script": "crates/ascii-convert/tests/qa_101_input_conversion.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-005",
+   "evidence_issue": "QA-101",
+   "script": "crates/ascii-convert/tests/qa_101_input_conversion.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-006",
+   "evidence_issue": "QA-102",
+   "script": "crates/ascii-convert/tests/qa_102_input_conversion.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-007",
+   "evidence_issue": "QA-102",
+   "script": "crates/ascii-convert/tests/qa_102_input_conversion.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-008",
+   "evidence_issue": "QA-102",
+   "script": "crates/ascii-convert/tests/qa_102_input_conversion.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-009",
+   "evidence_issue": "QA-102",
+   "script": "crates/ascii-convert/tests/qa_102_input_conversion.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-010",
+   "evidence_issue": "QA-102",
+   "script": "crates/ascii-convert/tests/qa_102_input_conversion.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-011",
+   "evidence_issue": "QA-103",
+   "script": "tests/quality/glyph_rendering.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-012",
+   "evidence_issue": "QA-103",
+   "script": "tests/quality/glyph_rendering.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-013",
+   "evidence_issue": "QA-103",
+   "script": "tests/quality/glyph_rendering.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-014",
+   "evidence_issue": "QA-103",
+   "script": "tests/quality/glyph_rendering.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-015",
+   "evidence_issue": "QA-103",
+   "script": "tests/quality/glyph_rendering.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-016",
+   "evidence_issue": "QA-104",
+   "script": "crates/ascii-render/tests/qa_104_glyph_rendering.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-017",
+   "evidence_issue": "QA-104",
+   "script": "crates/ascii-render/tests/qa_104_glyph_rendering.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-018",
+   "evidence_issue": "QA-104",
+   "script": "crates/ascii-render/tests/qa_104_glyph_rendering.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-019",
+   "evidence_issue": "QA-104",
+   "script": "crates/ascii-render/tests/qa_104_glyph_rendering.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-020",
+   "evidence_issue": "QA-104",
+   "script": "crates/ascii-render/tests/qa_104_glyph_rendering.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-021",
+   "evidence_issue": "QA-105",
+   "script": "tests/quality/video_clocks_ec021_025.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-022",
+   "evidence_issue": "QA-105",
+   "script": "tests/quality/video_clocks_ec021_025.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-023",
+   "evidence_issue": "QA-105",
+   "script": "tests/quality/video_clocks_ec021_025.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-024",
+   "evidence_issue": "QA-105",
+   "script": "tests/quality/video_clocks_ec021_025.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-025",
+   "evidence_issue": "QA-105",
+   "script": "tests/quality/video_clocks_ec021_025.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-026",
+   "evidence_issue": "QA-106",
+   "script": "tests/quality/video_clocks.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-027",
+   "evidence_issue": "QA-106",
+   "script": "tests/quality/video_clocks.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-028",
+   "evidence_issue": "QA-106",
+   "script": "tests/quality/video_clocks.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-029",
+   "evidence_issue": "QA-106",
+   "script": "tests/quality/video_clocks.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-030",
+   "evidence_issue": "QA-106",
+   "script": "tests/quality/video_clocks.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-031",
+   "evidence_issue": "QA-107",
+   "script": "tests/platform/pointer_windows.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-032",
+   "evidence_issue": "QA-107",
+   "script": "tests/platform/pointer_windows.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-033",
+   "evidence_issue": "QA-107",
+   "script": "tests/platform/pointer_windows.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-034",
+   "evidence_issue": "QA-107",
+   "script": "tests/platform/pointer_windows.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-035",
+   "evidence_issue": "QA-107",
+   "script": "tests/platform/pointer_windows.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-036",
+   "evidence_issue": "QA-108",
+   "script": "tests/platform/pointer_windows.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-037",
+   "evidence_issue": "QA-108",
+   "script": "tests/platform/pointer_windows.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-038",
+   "evidence_issue": "QA-108",
+   "script": "tests/platform/pointer_windows.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-039",
+   "evidence_issue": "QA-108",
+   "script": "tests/platform/pointer_windows.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-040",
+   "evidence_issue": "QA-108",
+   "script": "tests/platform/pointer_windows.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-041",
+   "evidence_issue": "QA-109",
+   "script": "tests/platform/desktop_lifecycle.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-042",
+   "evidence_issue": "QA-109",
+   "script": "tests/platform/desktop_lifecycle.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-043",
+   "evidence_issue": "QA-109",
+   "script": "tests/platform/desktop_lifecycle.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-044",
+   "evidence_issue": "QA-109",
+   "script": "tests/platform/desktop_lifecycle.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-045",
+   "evidence_issue": "QA-109",
+   "script": "tests/platform/desktop_lifecycle.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-046",
+   "evidence_issue": "QA-110",
+   "script": "tests/platform/desktop_lifecycle.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-047",
+   "evidence_issue": "QA-110",
+   "script": "tests/platform/desktop_lifecycle.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-048",
+   "evidence_issue": "QA-110",
+   "script": "tests/platform/desktop_lifecycle.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-049",
+   "evidence_issue": "QA-110",
+   "script": "tests/platform/desktop_lifecycle.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-050",
+   "evidence_issue": "QA-110",
+   "script": "tests/platform/desktop_lifecycle.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-051",
+   "evidence_issue": "QA-111",
+   "script": "tests/platform/displays_resources.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-052",
+   "evidence_issue": "QA-111",
+   "script": "tests/platform/displays_resources.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-053",
+   "evidence_issue": "QA-111",
+   "script": "tests/platform/displays_resources.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-054",
+   "evidence_issue": "QA-111",
+   "script": "tests/platform/displays_resources.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-055",
+   "evidence_issue": "QA-111",
+   "script": "tests/platform/displays_resources.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-056",
+   "evidence_issue": "QA-112",
+   "script": "tests/platform/displays_resources.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-057",
+   "evidence_issue": "QA-112",
+   "script": "tests/platform/displays_resources.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-058",
+   "evidence_issue": "QA-112",
+   "script": "tests/platform/displays_resources.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-059",
+   "evidence_issue": "QA-112",
+   "script": "tests/platform/displays_resources.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-060",
+   "evidence_issue": "QA-112",
+   "script": "tests/platform/displays_resources.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-061",
+   "evidence_issue": "QA-113",
+   "script": "tests/quality/archive_transport.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-062",
+   "evidence_issue": "QA-113",
+   "script": "tests/quality/archive_transport.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-063",
+   "evidence_issue": "QA-113",
+   "script": "tests/quality/archive_transport.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-064",
+   "evidence_issue": "QA-113",
+   "script": "tests/quality/archive_transport.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-065",
+   "evidence_issue": "QA-113",
+   "script": "tests/quality/archive_transport.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-066",
+   "evidence_issue": "QA-114",
+   "script": "tests/quality/archive_packages.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-067",
+   "evidence_issue": "QA-114",
+   "script": "tests/quality/archive_packages.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-068",
+   "evidence_issue": "QA-114",
+   "script": "tests/quality/archive_packages.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-069",
+   "evidence_issue": "QA-114",
+   "script": "tests/quality/archive_packages.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-070",
+   "evidence_issue": "QA-114",
+   "script": "tests/quality/archive_packages.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-071",
+   "evidence_issue": "QA-115",
+   "script": "tests/quality/scenes_clips.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-072",
+   "evidence_issue": "QA-115",
+   "script": "tests/quality/scenes_clips.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-073",
+   "evidence_issue": "QA-115",
+   "script": "tests/quality/scenes_clips.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-074",
+   "evidence_issue": "QA-115",
+   "script": "tests/quality/scenes_clips.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-075",
+   "evidence_issue": "QA-115",
+   "script": "tests/quality/scenes_clips.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-076",
+   "evidence_issue": "QA-116",
+   "script": "tests/quality/scenes_clips_ec076_080.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-077",
+   "evidence_issue": "QA-116",
+   "script": "tests/quality/scenes_clips_ec076_080.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-078",
+   "evidence_issue": "QA-116",
+   "script": "tests/quality/scenes_clips_ec076_080.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-079",
+   "evidence_issue": "QA-116",
+   "script": "tests/quality/scenes_clips_ec076_080.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-080",
+   "evidence_issue": "QA-116",
+   "script": "tests/quality/scenes_clips_ec076_080.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-081",
+   "evidence_issue": "QA-117",
+   "script": "tests/quality/settings_transactions.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-082",
+   "evidence_issue": "QA-117",
+   "script": "tests/quality/settings_transactions.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-083",
+   "evidence_issue": "QA-117",
+   "script": "tests/quality/settings_transactions.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-084",
+   "evidence_issue": "QA-117",
+   "script": "tests/quality/settings_transactions.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-085",
+   "evidence_issue": "QA-117",
+   "script": "tests/quality/settings_transactions.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-086",
+   "evidence_issue": "QA-118",
+   "script": "tests/quality/settings_transactions_ec086_090.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-087",
+   "evidence_issue": "QA-118",
+   "script": "tests/quality/settings_transactions_ec086_090.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-088",
+   "evidence_issue": "QA-118",
+   "script": "tests/quality/settings_transactions_ec086_090.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-089",
+   "evidence_issue": "QA-118",
+   "script": "tests/quality/settings_transactions_ec086_090.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-090",
+   "evidence_issue": "QA-118",
+   "script": "tests/quality/settings_transactions_ec086_090.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-091",
+   "evidence_issue": "QA-119",
+   "script": "tests/quality/catalog_distribution_ec091_095.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-092",
+   "evidence_issue": "QA-119",
+   "script": "tests/quality/catalog_distribution_ec091_095.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-093",
+   "evidence_issue": "QA-119",
+   "script": "tests/quality/catalog_distribution_ec091_095.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-094",
+   "evidence_issue": "QA-119",
+   "script": "tests/quality/catalog_distribution_ec091_095.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-095",
+   "evidence_issue": "QA-119",
+   "script": "tests/quality/catalog_distribution_ec091_095.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-096",
+   "evidence_issue": "QA-120",
+   "script": "tests/quality/catalog_distribution.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-097",
+   "evidence_issue": "QA-120",
+   "script": "tests/quality/catalog_distribution.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-098",
+   "evidence_issue": "QA-120",
+   "script": "tests/quality/catalog_distribution.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-099",
+   "evidence_issue": "QA-120",
+   "script": "tests/quality/catalog_distribution.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-100",
+   "evidence_issue": "QA-120",
+   "script": "tests/quality/catalog_distribution.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-101",
+   "evidence_issue": "QA-121",
+   "script": "tests/quality/cli_security.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-102",
+   "evidence_issue": "QA-121",
+   "script": "tests/quality/cli_security.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-103",
+   "evidence_issue": "QA-121",
+   "script": "tests/quality/cli_security.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-104",
+   "evidence_issue": "QA-121",
+   "script": "tests/quality/cli_security.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-105",
+   "evidence_issue": "QA-121",
+   "script": "tests/quality/cli_security.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-106",
+   "evidence_issue": "QA-122",
+   "script": "tests/quality/cli_diagnostics.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-107",
+   "evidence_issue": "QA-122",
+   "script": "tests/quality/cli_diagnostics.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-108",
+   "evidence_issue": "QA-122",
+   "script": "tests/quality/cli_diagnostics.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-109",
+   "evidence_issue": "QA-122",
+   "script": "tests/quality/cli_diagnostics.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-110",
+   "evidence_issue": "QA-122",
+   "script": "tests/quality/cli_diagnostics.rs",
+   "script_kind": "automated-test"
+  },
+  {
+   "ec": "EC-111",
+   "evidence_issue": "QA-123",
+   "script": "tests/platform/usability_accessibility.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-112",
+   "evidence_issue": "QA-123",
+   "script": "tests/platform/usability_accessibility.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-113",
+   "evidence_issue": "QA-123",
+   "script": "tests/platform/usability_accessibility.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-114",
+   "evidence_issue": "QA-123",
+   "script": "tests/platform/usability_accessibility.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-115",
+   "evidence_issue": "QA-123",
+   "script": "tests/platform/usability_accessibility.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-116",
+   "evidence_issue": "QA-124",
+   "script": "tests/platform/ux_accessibility.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-117",
+   "evidence_issue": "QA-124",
+   "script": "tests/platform/ux_accessibility.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-118",
+   "evidence_issue": "QA-124",
+   "script": "tests/platform/ux_accessibility.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-119",
+   "evidence_issue": "QA-124",
+   "script": "tests/platform/ux_accessibility.md",
+   "script_kind": "manual-script"
+  },
+  {
+   "ec": "EC-120",
+   "evidence_issue": "QA-124",
+   "script": "tests/platform/ux_accessibility.md",
+   "script_kind": "manual-script"
+  }
+ ]
+}

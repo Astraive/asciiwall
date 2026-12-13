@@ -187,6 +187,7 @@ version = "0.1.0"
 dependencies = [
  "ascii-config",
  "ascii-core",
+ "ascii-ipc",
  "ascii-media",
  "ascii-runtime",
  "crc32fast",
