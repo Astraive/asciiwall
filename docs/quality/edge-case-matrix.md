@@ -156,6 +156,10 @@ Only the two QA-101 commits from PR #317 were replayed onto exact CNV-001 PR #31
 | EC-049 | P1 | Unsupported shell/compositor version | Explain unsupported adapter; preview/export still usable |
 | EC-050 | P0 | Tray unavailable | Relaunch/CLI can open controls and stop wallpapers |
 
+### QA-109 scenario status (EC-041 to EC-045)
+
+Manual procedures are in [`tests/platform/desktop_lifecycle.md`](../../tests/platform/desktop_lifecycle.md). EC-041, EC-042, EC-043, EC-044 and EC-045 are all NOT RUN: each needs a named reviewer on a Windows host with a visible wallpaper, and no native result, reviewer receipt or acceptance is claimed. Supporting automated coverage only (not scenario evidence): `cargo test -p ascii-platform --lib` at source tree `ca0b222a609d60aac71fc6f275762b63e95791de` passed 101 tests with 3 Explorer/GPU-dependent lock and lease tests ignored. macOS/Linux variants are deferred by user decision.
+
 ## Displays and resources
 
 | ID | Priority | Condition | Required outcome |
