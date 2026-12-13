@@ -31,6 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added the deterministic `ascii_scene::render_calibration` diagnostic renderer in `ascii-scene`, with numbered cells, corner markers, a phase line, optional pointer, and explicit sanitized monitor-label opt-in. It renders caller-owned character storage and is not evidence of native desktop presentation.
 - Added the experimental Windows `WindowsHost` library adapter with hidden-first-frame Explorer placement, generation-checked owned surfaces, and bounded recovery ([WND-002](docs/platform/windows.md#surface-lifecycle)). The read-only hierarchy probe is unchanged; application integration and native acceptance remain separate.
 - [INT-001] Added a separate `asciiwall-desktop` Windows GUI binary using the bounded deterministic scene runtime and experimental Windows host, with keyboard-accessible Pause/Resume/Stop controls, bounded Explorer retry, and opt-in global pointer and mouse-button observation. The pointer halo is confined to the routed monitor. Session lock or unavailability revokes observation, displays a reason and explicit re-consent prompt, and never re-enables observation automatically. Native/manual UI verification remains **NOT RUN**; transport/device completion is not implemented.
+
+- Added headless CLI conversion with density and shared structural matching, source-color fitting, explicit monochrome colors, terminal palettes, bounded offscreen PNG, typed errors, and staged output publication ([CLI-001]).
 - Initial repository MIT license ([LICENSE](LICENSE), `Copyright (c) 2026 Astraive`).
 - Frozen 100-document research and engineering specification pack (`docs/`, merged in PR `#1` at `3801d37`), plus documentation verification report ([docs/quality/documentation-verification.md](docs/quality/documentation-verification.md)).
 - External local-backlog validation and dry-run publication tooling (`scripts/validate-backlog.py`, `scripts/publish-issues.ps1`, [docs/backlog-validation.md](docs/backlog-validation.md), [docs/backlog-publication.md](docs/backlog-publication.md)); live issue creation requires explicit authorization for the requested scope.
@@ -115,6 +117,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Reject package manifest assets whose MIME type or path extension falls outside the explicit v1 data, image, video, font, and ASCII-clip allowlist, including executable native/Wasm/script declarations even when inventory hashes and sizes match; this is metadata policy, not byte-content validation (`[SEC-007]`).
 
 
+- Preserve clap help and argument parsing before Windows offline path checks, while retaining UNC rejection for conversion paths ([CLI-001]).
 - Apply time scale once to Matrix Rain and budget exact exports by column updates and actual render passes rather than charging a full live refresh for every offline step ([SCN-002]).
 
 - [COR-003] Preserve a security or forced assignment stop and its detach acknowledgement when later stop requests arrive.

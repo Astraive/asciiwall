@@ -125,6 +125,8 @@ jobs:
         run: cargo test --locked --package ascii-convert
       - name: Run portable ascii-media image tests
         run: cargo test --locked --package ascii-media
+      - name: Run CLI tests
+        run: cargo test --locked --package asciiwall-cli
       - name: Inspect core dependency boundary
         run: cargo tree --locked --package ascii-core --edges all
 
