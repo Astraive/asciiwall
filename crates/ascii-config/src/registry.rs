@@ -42,7 +42,9 @@ impl Registry {
                         ));
                     }
                 }
-                SemanticValidator::CustomGlyphRepertoire | SemanticValidator::FontIdentifier => {
+                SemanticValidator::CustomGlyphRepertoire
+                | SemanticValidator::FontIdentifier
+                | SemanticValidator::LocaleTag => {
                     if !matches!(&descriptor.value_type, SettingType::String { .. }) {
                         return Err(RegistryError::IncompatibleSemanticHook(
                             descriptor.key.clone(),
