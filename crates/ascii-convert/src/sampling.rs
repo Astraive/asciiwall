@@ -478,6 +478,171 @@ impl FitTransform {
     }
 }
 
+/// What a display-surface point addresses under a published [`GridMapping`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PointerTarget {
+    /// The point lies on source content inside `column`/`row`; `source_x`/`source_y` are
+    /// pixel-edge source coordinates from the same transform used for sampling.
+    Content {
+        /// Zero-based grid column.
+        column: u32,
+        /// Zero-based grid row.
+        row: u32,
+        /// Source x coordinate in pixel-edge units.
+        source_x: f64,
+        /// Source y coordinate in pixel-edge units.
+        source_y: f64,
+    },
+    /// The point lies inside the grid but in a contain letterbox: no source pixel is addressed.
+    Letterbox {
+        /// Zero-based grid column.
+        column: u32,
+        /// Zero-based grid row.
+        row: u32,
+    },
+    /// The point is outside the cell grid, including fixed-surface right/bottom leftovers.
+    Outside,
+}
+
+/// Preview and pointer mapping between a converted cell grid and its source raster.
+///
+/// It wraps the exact [`FitTransform`] used for sampling, so a preview highlight and a pointer hit
+/// can never disagree with conversion. Cells own their display area with half-open intervals
+/// (`[x0, x1)`); the grid's outer right/bottom edge is outside. Letterboxed points and points
+/// beyond a cover/custom crop are rejected explicitly rather than clamped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridMapping {
+    transform: FitTransform,
+    grid: GridSize,
+    cell_width: u32,
+    cell_height: u32,
+}
+
+impl GridMapping {
+    /// Binds a transform to the grid it was sampled for. The transform's display surface must be
+    /// exactly `grid` cells of `cell_width` by `cell_height` pixels.
+    pub fn new(
+        transform: FitTransform,
+        grid: GridSize,
+        cell_width: u32,
+        cell_height: u32,
+    ) -> Result<Self, Error> {
+        if grid.is_empty() || cell_width == 0 || cell_height == 0 {
+            return Err(Error::Malformed(MalformedReason::EmptyDimensions));
+        }
+        let width = u64::from(grid.columns())
+            .checked_mul(u64::from(cell_width))
+            .ok_or(Error::SizeOverflow)?;
+        let height = u64::from(grid.rows())
+            .checked_mul(u64::from(cell_height))
+            .ok_or(Error::SizeOverflow)?;
+        if transform.display_dimensions() != (width, height) {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        Ok(Self {
+            transform,
+            grid,
+            cell_width,
+            cell_height,
+        })
+    }
+
+    /// Returns the shared sampling transform.
+    #[must_use]
+    pub const fn transform(self) -> FitTransform {
+        self.transform
+    }
+
+    /// Returns the converted grid size.
+    #[must_use]
+    pub const fn grid(self) -> GridSize {
+        self.grid
+    }
+
+    /// Returns the cell size in display pixels.
+    #[must_use]
+    pub const fn cell_size(self) -> (u32, u32) {
+        (self.cell_width, self.cell_height)
+    }
+
+    /// Classifies a display-surface point and maps content points to source coordinates.
+    #[must_use]
+    pub fn locate(self, x: f64, y: f64) -> PointerTarget {
+        let Some((column, row)) = self.cell_at(x, y) else {
+            return PointerTarget::Outside;
+        };
+        match self.transform.map_display_to_source(x, y) {
+            Some((source_x, source_y)) => PointerTarget::Content {
+                column,
+                row,
+                source_x,
+                source_y,
+            },
+            None => PointerTarget::Letterbox { column, row },
+        }
+    }
+
+    /// Returns the source rectangle whose pixels contribute to a cell, clipped to the published
+    /// source content; `None` for cells outside the grid or entirely inside a letterbox.
+    #[must_use]
+    pub fn cell_source_rect(self, column: u32, row: u32) -> Option<SamplingRect> {
+        if column >= self.grid.columns() || row >= self.grid.rows() {
+            return None;
+        }
+        let display = self.transform.display_rect;
+        let x0 = (f64::from(column) * f64::from(self.cell_width)).max(display.x);
+        let y0 = (f64::from(row) * f64::from(self.cell_height)).max(display.y);
+        let x1 = (f64::from(column + 1) * f64::from(self.cell_width)).min(display.right());
+        let y1 = (f64::from(row + 1) * f64::from(self.cell_height)).min(display.bottom());
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let (source_x0, source_y0) = self.transform.map_display_to_source(x0, y0)?;
+        let (source_x1, source_y1) = self.transform.map_display_to_source(x1, y1)?;
+        SamplingRect::new(
+            source_x0,
+            source_y0,
+            source_x1 - source_x0,
+            source_y1 - source_y0,
+        )
+        .ok()
+    }
+
+    /// Maps a source point to the cell that samples it, rejecting points outside a cover/custom
+    /// crop. Points on the source content's outer right/bottom edge map to the last content cell.
+    #[must_use]
+    pub fn source_to_cell(self, x: f64, y: f64) -> Option<(u32, u32)> {
+        let (display_x, display_y) = self.transform.map_source_to_display(x, y)?;
+        let max_x = f64::from(self.grid.columns()) * f64::from(self.cell_width);
+        let max_y = f64::from(self.grid.rows()) * f64::from(self.cell_height);
+        // Closed outer content edges belong to the last cell on that axis.
+        let column = cell_index(display_x.min(max_x), self.cell_width, self.grid.columns())?;
+        let row = cell_index(display_y.min(max_y), self.cell_height, self.grid.rows())?;
+        Some((column, row))
+    }
+
+    fn cell_at(self, x: f64, y: f64) -> Option<(u32, u32)> {
+        if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+            return None;
+        }
+        let column = (x / f64::from(self.cell_width)).floor();
+        let row = (y / f64::from(self.cell_height)).floor();
+        if column >= f64::from(self.grid.columns()) || row >= f64::from(self.grid.rows()) {
+            return None;
+        }
+        Some((column as u32, row as u32))
+    }
+}
+
+fn cell_index(coordinate: f64, cell_extent: u32, count: u32) -> Option<u32> {
+    if !coordinate.is_finite() || coordinate < 0.0 {
+        return None;
+    }
+    let index = (coordinate / f64::from(cell_extent)).floor();
+    let last = f64::from(count.checked_sub(1)?);
+    Some(index.min(last) as u32)
+}
+
 /// Stable SHA-256 identity of the resolved crop, grid geometry, filter, and patch dimensions.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SamplingIdentity([u8; 32]);

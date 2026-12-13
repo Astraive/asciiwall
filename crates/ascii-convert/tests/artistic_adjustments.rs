@@ -547,3 +547,68 @@ fn pipeline_rejects_invalid_settings_and_budgets_before_publishing() {
     convert(linear_gray(&pixels, 64, 64), &table, &adjusted, &resources);
     assert_eq!(resources.retained_bytes_in_use(), 0);
 }
+
+#[test]
+fn invalidation_tint_skips_decode_and_conversion_while_gamma_reuses_normalized_source() {
+    use std::cell::Cell;
+
+    use ascii_convert::{
+        ConversionPipeline, MatcherMode, PipelineRequest, PostRenderTint, SourceKey, StageReport,
+    };
+
+    let table = pipeline_table();
+    let cancellation = CancellationToken::new();
+    let pixels: Vec<u8> = (0..16 * 24).map(|i| (i * 11 % 256) as u8).collect();
+    let key = SourceKey::from_content(&pixels);
+    let decodes = Cell::new(0);
+    let mut pipeline = ConversionPipeline::new(NormalizedRasterResources::new(u64::MAX), u64::MAX);
+    let mut run = |settings: ConversionSettings<'_>, tint: Option<PostRenderTint>| {
+        let request = PipelineRequest::new(key, settings, MatcherMode::Density);
+        let request = tint.map_or(request, |tint| request.with_tint(tint));
+        pipeline
+            .convert(&request, &table, &PIPELINE_BUDGET, |_| {
+                decodes.set(decodes.get() + 1);
+                Ok::<_, ()>(linear_gray(&pixels, 16, 24))
+            })
+            .expect("pipeline conversion succeeds")
+            .stages()
+    };
+    let base = patch_settings(
+        &table,
+        &cancellation,
+        GridSizing::columns(2),
+        FitMode::Contain,
+    );
+    let warm = base
+        .with_adjustments(AdjustmentSettings {
+            gamma: 1.4,
+            ..AdjustmentSettings::default()
+        })
+        .unwrap();
+    assert!(run(warm, None).decoded);
+    let tint = PostRenderTint::new([0, 128, 255], 0.25).unwrap();
+    assert_eq!(
+        run(warm, Some(tint)),
+        StageReport {
+            tinted: true,
+            ..StageReport::default()
+        },
+        "post-render tint invokes neither decode nor conversion"
+    );
+    let cooler = base
+        .with_adjustments(AdjustmentSettings {
+            gamma: 0.8,
+            ..AdjustmentSettings::default()
+        })
+        .unwrap();
+    assert_eq!(
+        run(cooler, None),
+        StageReport {
+            adjusted: true,
+            matched: true,
+            ..StageReport::default()
+        },
+        "gamma reconverts from the cached normalized source and fitted lattice"
+    );
+    assert_eq!(decodes.get(), 1);
+}

@@ -22,9 +22,7 @@ use std::vec::Vec;
 
 use ascii_core::{Budget, BudgetKind, CancellationToken, Error, GridSize, MalformedReason};
 
-use crate::adjustments::{
-    AdjustmentError, AdjustmentIdentity, AdjustmentSettings, apply_adjustments,
-};
+use crate::adjustments::{AdjustmentError, AdjustmentSettings, apply_adjustments};
 use crate::color::{LinearRgb, NormalizedRaster, NormalizedRasterResources};
 use crate::density::{ConversionSettings, GridSizing};
 use crate::sampling::{CropRect, FitMode, PatchDimensions, SamplingOptions, SamplingPlan};
@@ -36,34 +34,12 @@ pub(crate) const MAX_FITTED_LATTICE: u32 = 256;
 /// Cell-aligned linear-light samples after fit/resampling and before adjustments.
 #[derive(Debug)]
 pub(crate) struct FittedRaster {
-    grid: GridSize,
-    lattice_x: u32,
-    lattice_y: u32,
     width: u32,
     height: u32,
     pixels: Vec<LinearRgb>,
     coverage_x: Vec<f64>,
     coverage_y: Vec<f64>,
     background: LinearRgb,
-}
-
-impl FittedRaster {
-    pub(crate) const fn grid(&self) -> GridSize {
-        self.grid
-    }
-
-    pub(crate) const fn lattice(&self) -> (u32, u32) {
-        (self.lattice_x, self.lattice_y)
-    }
-
-    pub(crate) fn retained_bytes(&self) -> Result<u64, Error> {
-        fitted_bytes(self.width, self.height)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn pixels(&self) -> &[LinearRgb] {
-        &self.pixels
-    }
 }
 
 fn gcd(mut a: u64, mut b: u64) -> u64 {
@@ -224,9 +200,6 @@ pub(crate) fn fit_raster(
         return Err(Error::Cancelled);
     }
     Ok(FittedRaster {
-        grid,
-        lattice_x: lattice.0,
-        lattice_y: lattice.1,
         width,
         height,
         pixels,
@@ -454,13 +427,4 @@ pub(crate) fn adjusted_pass_settings<'a>(
             settings.sampling().patch(),
         ))
         .without_adjustments())
-}
-
-/// Identity reported by a conversion whose adjustments ran in the pipeline.
-pub(crate) fn adjustment_identity_of(
-    settings: Option<AdjustmentSettings>,
-) -> Result<Option<AdjustmentIdentity>, Error> {
-    settings
-        .map(|settings| settings.identity().map_err(adjustment_core_error))
-        .transpose()
 }

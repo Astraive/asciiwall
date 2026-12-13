@@ -12,6 +12,7 @@ mod font_portability;
 mod font_preflight;
 mod glyphs;
 mod palette;
+mod pipeline;
 
 mod sampling;
 mod structural;
@@ -60,9 +61,14 @@ pub use palette::{
     MAX_PALETTE_RESOLUTION_WORK_UNITS, PALETTE_ALGORITHM_VERSION, Palette, PaletteColor,
     PaletteColorPair, PaletteDefinition, PaletteDistanceSpace, PaletteError, PaletteKind,
 };
+pub use pipeline::{
+    ConversionPipeline, DecodedRaster, MatcherMode, PIPELINE_CACHE_VERSION, PipelineError,
+    PipelineOutput, PipelineRequest, PipelineStats, PostRenderTint, SourceKey, StageReport,
+};
 pub use sampling::{
-    CropRect, FitMode, FitTransform, PatchDescriptors, PatchDimensions, QualityPatches,
-    SamplingFilter, SamplingIdentity, SamplingOptions, SamplingPreflight, SamplingRect,
+    CropRect, FitMode, FitTransform, GridMapping, PatchDescriptors, PatchDimensions, PointerTarget,
+    QualityPatches, SamplingFilter, SamplingIdentity, SamplingOptions, SamplingPreflight,
+    SamplingRect,
 };
 pub use structural::{
     MAX_STRUCTURAL_CANDIDATES, ReconstructionWeights, ShortlistOptions, StructuralCandidate,

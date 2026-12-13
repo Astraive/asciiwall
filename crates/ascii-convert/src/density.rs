@@ -28,8 +28,9 @@ use crate::palette::{Palette, PaletteError, PaletteKind};
 #[cfg(test)]
 use crate::sampling::SampleCancellationPoll;
 use crate::sampling::{
-    ConversionSource, FitMode, FitTransform, PatchDimensions, QualityPatches, SamplingError,
-    SamplingIdentity, SamplingOptions, SamplingPlan, SamplingPreflight, prepare_sampling,
+    ConversionSource, FitMode, FitTransform, GridMapping, PatchDimensions, QualityPatches,
+    SamplingError, SamplingIdentity, SamplingOptions, SamplingPlan, SamplingPreflight,
+    prepare_sampling,
 };
 use crate::structural::{
     MAX_STRUCTURAL_CANDIDATES, ReconstructionInput, ReconstructionWeights, ShortlistOptions,
@@ -465,9 +466,16 @@ pub struct DensityConversion {
     color_fit_strategy: Option<ColorFitStrategy>,
     terminal_appearance_notice: Option<&'static str>,
     adjustment_identity: Option<AdjustmentIdentity>,
+    grid_mapping: GridMapping,
 }
 
 impl DensityConversion {
+    /// Returns the preview/pointer mapping bound to this frame's grid and sampling transform.
+    #[must_use]
+    pub const fn grid_mapping(&self) -> GridMapping {
+        self.grid_mapping
+    }
+
     /// Returns the identity of the artistic adjustments applied before quantization, if any.
     #[must_use]
     pub const fn adjustment_identity(&self) -> Option<AdjustmentIdentity> {
@@ -1069,6 +1077,12 @@ fn convert_density_detailed_impl(
         conversion.transform = adjusted.plan.transform();
         conversion.sampling_identity = adjusted.plan.identity();
         conversion.adjustment_identity = Some(adjusted.identity);
+        conversion.grid_mapping = GridMapping::new(
+            adjusted.plan.transform(),
+            grid,
+            glyphs.cell_width(),
+            glyphs.cell_height(),
+        )?;
         conversion.normalization_warning = adjusted.warning;
         return Ok(conversion);
     }
@@ -1279,6 +1293,12 @@ fn convert_density_detailed_impl(
         color_fit_strategy,
         terminal_appearance_notice,
         adjustment_identity: None,
+        grid_mapping: GridMapping::new(
+            sampling.transform(),
+            size,
+            glyphs.cell_width(),
+            glyphs.cell_height(),
+        )?,
     })
 }
 
