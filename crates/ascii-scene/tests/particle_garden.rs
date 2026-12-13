@@ -148,7 +148,8 @@ fn descriptor_presets_and_bounds_are_documented() {
     assert_eq!(ParticleGardenConfig::new(controls()).unwrap(), garden);
 
     assert_eq!(PARTICLE_GARDEN_DESCRIPTOR.id, "builtin.particle-garden");
-    assert!(PARTICLE_GARDEN_DESCRIPTOR.deterministic_export);
+    let descriptor = std::hint::black_box(PARTICLE_GARDEN_DESCRIPTOR);
+    assert!(descriptor.deterministic_export);
     assert_eq!(PARTICLE_GARDEN_DESCRIPTOR.limits.max_particles, 20_000);
     let emission = &PARTICLE_GARDEN_DESCRIPTOR.parameters[0];
     assert_eq!(emission.name, "emission");
@@ -165,7 +166,8 @@ fn descriptor_presets_and_bounds_are_documented() {
 #[test]
 fn malformed_nonfinite_and_out_of_range_configuration_fails_before_allocation() {
     let invalid = Error::Malformed(MalformedReason::InvalidConfiguration);
-    let mutations: Vec<Box<dyn Fn(&mut ParticleGardenControls)>> = vec![
+    type Mutation = Box<dyn Fn(&mut ParticleGardenControls)>;
+    let mutations: Vec<Mutation> = vec![
         Box::new(|c| c.emission_per_second = f32::NAN),
         Box::new(|c| c.emission_per_second = f32::INFINITY),
         Box::new(|c| c.emission_per_second = -0.1),
@@ -251,10 +253,8 @@ fn pool_and_lifetime_counters_never_exceed_effective_caps() {
             assert!(scene.dropped_spawns() > 0, "storm must drop above budget");
         }
         // The artist's saved values are untouched by the runtime cap.
-        assert_eq!(
-            scene.resource_estimate().generator_scratch_bytes() > 0,
-            true
-        );
+        assert_eq!(scene.pool_capacity(), expected_pool);
+        assert!(scene.resource_estimate().generator_scratch_bytes() > 0);
     }
     // Steady state of the real presets fits the pool without dropping.
     let mut scene = runtime(ParticleGardenConfig::garden(), &glyphs, 2_000, 60, true);
@@ -402,7 +402,7 @@ fn obstacles_displace_particles_and_collision_iterations_are_bounded() {
     }
     assert!(counts[0] > 0);
     assert!(counts[2] < counts[0], "obstacles must displace: {counts:?}");
-    assert!(MAX_OBSTACLE_RECTANGLES >= 1);
+    assert_eq!(std::hint::black_box(MAX_OBSTACLE_RECTANGLES), 16);
 }
 
 #[test]
