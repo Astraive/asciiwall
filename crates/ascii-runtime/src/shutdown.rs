@@ -15,6 +15,10 @@
 //! [`ResourceLedger`] counts owned native windows, threads, decoders, shared buffers, atlas pages,
 //! and file handles so diagnostic builds and tests can prove that shutdown returns every count to
 //! its captured baseline.
+//!
+//! [`WallpaperOwnership`] (PWR-004) governs the operating system's static wallpaper on exit: a
+//! normal exit destroys only AsciiWall's own surfaces, and restores a prior static wallpaper only
+//! when AsciiWall changed it, the user consented, and the setting still holds what AsciiWall wrote.
 
 use std::{
     fmt,
@@ -705,6 +709,200 @@ pub struct ResourceLeak {
     pub baseline: u64,
     /// The count observed.
     pub current: u64,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Static wallpaper ownership on exit (PWR-004)
+// ---------------------------------------------------------------------------------------------
+
+/// Largest accepted static wallpaper observation, in UTF-8 bytes.
+pub const MAX_WALLPAPER_REVISION_BYTES: usize = 4096;
+
+/// An observation of the operating system's static wallpaper setting (path plus any revision the
+/// platform exposes). Equality means "unchanged since observed".
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct WallpaperRevision(String);
+
+impl WallpaperRevision {
+    /// Validates a bounded observation. An empty string is valid (no wallpaper / solid colour).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WallpaperError::Invalid`] for oversized or control-character text.
+    pub fn new(value: impl Into<String>) -> Result<Self, WallpaperError> {
+        let value = value.into();
+        if value.len() > MAX_WALLPAPER_REVISION_BYTES || value.chars().any(char::is_control) {
+            return Err(WallpaperError::Invalid);
+        }
+        Ok(Self(value))
+    }
+
+    /// The observed value.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Native access to the operating system's static wallpaper setting.
+pub trait StaticWallpaperHost {
+    /// Reads the current static wallpaper setting.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WallpaperError`] when the setting cannot be read.
+    fn observe(&mut self) -> Result<WallpaperRevision, WallpaperError>;
+    /// Writes the static wallpaper setting.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WallpaperError`] when the setting cannot be written.
+    fn write(&mut self, value: &WallpaperRevision) -> Result<(), WallpaperError>;
+}
+
+/// Static wallpaper failures.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WallpaperError {
+    /// The observation is oversized or malformed.
+    Invalid,
+    /// The platform denied access.
+    Denied,
+    /// The setting is unavailable in this session.
+    Unavailable,
+    /// Any other platform failure, with a bounded description.
+    Unknown(String),
+}
+
+impl fmt::Display for WallpaperError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid => formatter.write_str("invalid static wallpaper observation"),
+            Self::Denied => formatter.write_str("static wallpaper access denied"),
+            Self::Unavailable => formatter.write_str("static wallpaper setting unavailable"),
+            Self::Unknown(detail) => write!(formatter, "static wallpaper access failed: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for WallpaperError {}
+
+/// Record of whether AsciiWall changed the OS static wallpaper, and what restoring it may do.
+///
+/// Destroying AsciiWall's own surfaces always reveals whatever background the OS shows; this
+/// record only governs the optional *restore* write. A restore requires all of: AsciiWall itself
+/// changed the setting ([`Self::record_change`]), the user explicitly consented to restoration,
+/// the exit is a normal user exit, and the setting still holds exactly what AsciiWall wrote. A
+/// newer external choice always wins.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct WallpaperOwnership {
+    change: Option<OwnedChange>,
+    restore_consent: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct OwnedChange {
+    prior: WallpaperRevision,
+    written: WallpaperRevision,
+}
+
+/// Why an exit leaves the OS wallpaper setting alone.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum WallpaperKeepReason {
+    /// AsciiWall never changed the setting.
+    NeverChanged,
+    /// The user did not consent to restoration.
+    NoRestoreConsent,
+    /// The setting no longer holds what AsciiWall wrote; the newer choice wins.
+    ExternalChange,
+    /// Logout, shutdown, or controller loss takes the immediate safety path; no restore write.
+    ImmediateSafetyPath,
+    /// The setting could not be observed, so ownership cannot be proven.
+    ObservationUnavailable,
+}
+
+/// What the exit did to the OS wallpaper setting.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WallpaperExitOutcome {
+    /// No write was made.
+    Kept(WallpaperKeepReason),
+    /// The prior wallpaper was restored.
+    Restored(WallpaperRevision),
+}
+
+impl WallpaperOwnership {
+    /// No change recorded and no consent.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records that AsciiWall replaced `prior` with `written`. If a change is already recorded, the
+    /// original prior value is kept so restoration returns to the user's own choice.
+    pub fn record_change(&mut self, prior: WallpaperRevision, written: WallpaperRevision) {
+        let prior = self.change.take().map_or(prior, |change| change.prior);
+        self.change = Some(OwnedChange { prior, written });
+    }
+
+    /// Sets explicit user consent to restore the prior wallpaper on normal exit.
+    pub fn set_restore_consent(&mut self, consent: bool) {
+        self.restore_consent = consent;
+    }
+
+    /// Whether AsciiWall has a recorded change.
+    #[must_use]
+    pub fn changed(&self) -> bool {
+        self.change.is_some()
+    }
+
+    /// Decides the exit action without touching the host when no write could be allowed.
+    fn precheck(&self, mode: ShutdownMode) -> Result<&OwnedChange, WallpaperKeepReason> {
+        let Some(change) = &self.change else {
+            return Err(WallpaperKeepReason::NeverChanged);
+        };
+        if mode != ShutdownMode::Normal {
+            return Err(WallpaperKeepReason::ImmediateSafetyPath);
+        }
+        if !self.restore_consent {
+            return Err(WallpaperKeepReason::NoRestoreConsent);
+        }
+        Ok(change)
+    }
+
+    /// Runs the exit step: observes the setting and restores the prior wallpaper only when every
+    /// ownership condition holds. A setting AsciiWall never changed is never read or written.
+    ///
+    /// The observation and write are two native calls; an external change landing between them
+    /// cannot be excluded by this policy. Forced termination, crashes, and OS shutdown may skip this
+    /// step entirely, so restoration is never guaranteed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's write error. Observation failures keep the setting instead.
+    pub fn finish_on_exit(
+        &mut self,
+        mode: ShutdownMode,
+        host: &mut dyn StaticWallpaperHost,
+    ) -> Result<WallpaperExitOutcome, WallpaperError> {
+        let change = match self.precheck(mode) {
+            Ok(change) => change.clone(),
+            Err(reason) => return Ok(WallpaperExitOutcome::Kept(reason)),
+        };
+        let Ok(observed) = host.observe() else {
+            return Ok(WallpaperExitOutcome::Kept(
+                WallpaperKeepReason::ObservationUnavailable,
+            ));
+        };
+        if observed != change.written {
+            // The user (or another program) chose a newer wallpaper: forget ownership.
+            self.change = None;
+            return Ok(WallpaperExitOutcome::Kept(
+                WallpaperKeepReason::ExternalChange,
+            ));
+        }
+        host.write(&change.prior)?;
+        self.change = None;
+        Ok(WallpaperExitOutcome::Restored(change.prior))
+    }
 }
 
 #[cfg(test)]

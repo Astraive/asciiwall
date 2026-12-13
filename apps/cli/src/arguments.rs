@@ -63,6 +63,8 @@ pub enum Command {
     /// List, search, download and remove library packages.
     #[command(subcommand)]
     Library(LibraryCommand),
+    /// Report the media decode capabilities of this exact build (no input is read).
+    Doctor(DoctorArgs),
 }
 
 impl Command {
@@ -75,8 +77,25 @@ impl Command {
             Self::Benchmark(_) => "benchmark",
             Self::Package(_) => "package",
             Self::Library(_) => "library",
+            Self::Doctor(_) => "doctor",
         }
     }
+}
+
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// Diagnose one symptom (for example unexpected-pause, tray-missing).
+    #[arg(long, value_name = "ID")]
+    pub symptom: Option<String>,
+    /// Redact display names in addition to the default redactions.
+    #[arg(long)]
+    pub redact_display: bool,
+    /// Redact GPU device and driver details in addition to the default redactions.
+    #[arg(long)]
+    pub redact_driver: bool,
+    /// Report the safe-mode startup plan.
+    #[arg(long)]
+    pub safe_mode: bool,
 }
 
 #[derive(Debug, Args)]

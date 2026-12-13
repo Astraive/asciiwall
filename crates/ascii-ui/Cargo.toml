@@ -1,0 +1,17 @@
+[package]
+name = "ascii-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+publish = false
+
+# UI model crate: control descriptors, preview scheduling, comparisons and simulated preview
+# interaction. It deliberately has no `ascii-platform` dependency, so nothing here can request
+# global input observation or OS window geometry.
+[dependencies]
+ascii-config = { path = "../ascii-config" }
+ascii-convert = { path = "../ascii-convert" }
+ascii-core = { path = "../ascii-core" }
+ascii-render = { path = "../ascii-render" }
+ascii-scene = { path = "../ascii-scene" }

@@ -16,7 +16,7 @@ The bounded `ascii-media::parse_ascii_clip` reader validates complete uncompress
 
 The reader accepts adjacent payload ranges and rejects cross-frame payload aliasing, with deterministic tests for both.
 
-The production repertoire preview depends on the [D12 native editor](../plans/desktop-implementation-plan.md#d12-native-editor-vertical-slice) and its [shared-engine preview (UIX-003)](https://github.com/Astraive/asciiwall/issues/164). Neither `crates/ascii-ui` nor `apps/desktop` exists in this branch, so the editor preview/coverage UI does not consume this API yet.
+The production repertoire preview depends on the [D12 native editor](../plans/desktop-implementation-plan.md#d12-native-editor-vertical-slice) and its [shared-engine preview (UIX-003)](https://github.com/Astraive/asciiwall/issues/164). `crates/ascii-ui` now converts preview frames with the measured glyph table (UIX-003) next to the UIX-006 inspector, editor and Displays view models, but `apps/desktop` does not exist, so no editor preview/coverage UI consumes this API yet.
 
 Each glyph is rasterized with pinned `fontdue 0.9.3` (default features disabled; `hashbrown` enabled, SIMD disabled), centered by advance width and positioned at the configured baseline, then clipped to the cell. Space remains a real measured blank mask. Bounds, coverage-weighted centroid, normalized mean coverage, and four gradient-orientation energy bins come from the resulting mask. The immutable table sorts by measured coverage, then font glyph index, then Unicode scalar.
 

@@ -40,7 +40,9 @@ impl SettingLayers {
         self.map_mut(source).remove(key)
     }
 
-    pub(crate) fn values(&self, source: SettingSource) -> &BTreeMap<SettingKey, SettingValue> {
+    /// Returns the requested values held by one layer.
+    #[must_use]
+    pub fn values(&self, source: SettingSource) -> &BTreeMap<SettingKey, SettingValue> {
         match source {
             SettingSource::Package => &self.package,
             SettingSource::Preset => &self.preset,
@@ -379,13 +381,9 @@ pub(crate) fn source_may_set(source: SettingSource, scope: SettingScope) -> bool
     }
 }
 
-fn requested_value(
-    key: &SettingKey,
-    scope: SettingScope,
-    layers: &SettingLayers,
-    default: &SettingValue,
-) -> (SettingValue, Option<SettingSource>) {
-    let sources: &[SettingSource] = match scope {
+/// Layers that can supply a request for `scope`, lowest precedence first.
+pub(crate) const fn sources_for_scope(scope: SettingScope) -> &'static [SettingSource] {
+    match scope {
         SettingScope::P => &[
             SettingSource::Package,
             SettingSource::Preset,
@@ -399,9 +397,17 @@ fn requested_value(
             SettingSource::Session,
         ],
         SettingScope::S => &[SettingSource::Session],
-    };
+    }
+}
+
+fn requested_value(
+    key: &SettingKey,
+    scope: SettingScope,
+    layers: &SettingLayers,
+    default: &SettingValue,
+) -> (SettingValue, Option<SettingSource>) {
     let mut selected = (default.clone(), None);
-    for source in sources {
+    for source in sources_for_scope(scope) {
         if let Some(value) = layers.values(*source).get(key) {
             selected = (value.clone(), Some(*source));
         }

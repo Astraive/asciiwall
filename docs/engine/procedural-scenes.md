@@ -82,7 +82,7 @@ Approved pointer-button tracks are admitted only up to `MAX_APPROVED_BUTTON_EVEN
 
 Live `SceneRuntime::render_ascii_frame` and exact-step `ExportedFrame::render_ascii_frame` produce the renderer's owned `ascii_core::AsciiFrame` contract. They preserve the projected glyph indices and configured sRGBA8 foreground, including alpha, with transparent background and unoccupied cells. Both use the same depth-to-glyph projection as the reusable character grid, including last-particle-wins when stars share a cell. The snapshot checks the immutable glyph-table fingerprint, caller's byte/work budget and cancellation; offline snapshots additionally check the selected export font identity. `ExportContext::execute_frame_with` replays approved pointer-position and button signals without native capture. Neither snapshot advances simulation or writes a media file.
 
-Shared draft-v1 package validation remains open: the local descriptor is generator introspection and does not reject missing/unknown document parameters or incoming edges through an executable registry. The fixture does not establish accepted FNT mapping, and no application integration, native wallpaper/surface, native motion safety, or CFG persistence is claimed.
+Draft-v1 package validation is delivered by the shared registry through `activate_procedural_node` (see the activation section below); the local descriptor remains generator introspection. The fixture does not establish accepted FNT mapping, and no application integration, native wallpaper/surface, native motion safety, or CFG persistence is claimed.
 
 The dedicated integration test exercises deterministic 600-step timelines, near-plane recycling and a 27-case simulation benchmark (Ambient/Warp/Still × 160/240/320 columns × 20/30/60 FPS). The historical results below were measured on Windows 11 x64 build 26300 (`x86_64-pc-windows-msvc`), Rust `1.100.0` (`0ef1bc386`, LLVM `23.1.5`), debug test profile. The historical benchmark used truncated frame intervals, so the 30/60 FPS cases stopped just short of 60 seconds. p50/p95/p99 are `Instant` durations around `SceneRuntime::advance`, in nanoseconds. State bytes are the SCN-001 logical frame-plus-particle estimate, excluding allocator overhead and RSS, not independently measured heap peaks. The revised benchmark compensates frame intervals to reach exactly 60 seconds, checks the step count and logical bounds, and needs fresh recorded results; it does not measure colored snapshots or native presentation.
 
@@ -135,7 +135,7 @@ Live `SceneRuntime::render_ascii_frame` and exact-step `ExportedFrame::render_as
 
 The Wave descriptor identifies implementation version `2` and parameter schema version `1`; v2 adds colored snapshots and deterministic export without changing the measured-coverage character algorithm. Each export retains the producing descriptor. Consumers must preserve its generator ID and implementation version alongside caller-supplied settings and font fingerprints; those fingerprints do not authenticate generator identity.
 
-The configuration and descriptor are local Rust introspection, not draft-v1 schema validation. Native/application integration and accepted FNT-002/FNT-003 glyph mapping remain open. Ripple impulses are not synthesized from pointer/button observations: the wave interface has no approved ripple-effect snapshot contract, so the generator advertises no supported signals and consumes no snapshots. Successor-head scene/export and renderer checks remain unverified; no current performance or downstream acceptance is claimed.
+The configuration and descriptor are local Rust introspection; draft-v1 schema validation is performed by the shared registry through `activate_procedural_node`. Native/application integration and accepted FNT-002/FNT-003 glyph mapping remain open. Ripple impulses are not synthesized from pointer/button observations: the wave interface has no approved ripple-effect snapshot contract, so the generator advertises no supported signals and consumes no snapshots. Successor-head scene/export and renderer checks remain unverified; no current performance or downstream acceptance is claimed.
 
 Ripple integration is blocked on the FX-001 effect executor/pass-order contract and INT-001 qualified event feed. `SceneRuntime` owns one sealed generator, not a character-space effect pipeline. A button snapshot contains button and pressed state, while pointer position is separate; neither associates a position, qualification or scope with an event. A host advance also supplies the same snapshot to every catch-up step. Treating each observed press as a new click would invent host policy, potentially repeat it, and diverge from deterministic bake. The Wave branch's `approved_button_batches_do_not_become_wave_impulses` regression covers fail-closed behavior, not ripple functionality.
 
@@ -185,7 +185,7 @@ Portable configuration is scale `0.01..=100`, speed `0..=10`, and `#RRGGBBAA` co
 
 Live `SceneRuntime::render_ascii_frame` and exact-step `ExportedFrame::render_ascii_frame` snapshot the existing noise grid without advancing simulation. Every output cell retains its grid glyph index, exact configured big-endian sRGBA8 foreground including alpha, and transparent background. The caller supplies frame metadata, byte/work budget and cancellation; glyph-table identity is validated, and export also checks the selected font identity. The renderer integration test presents an exported noise frame and checks texture readback without a window; it requires a wgpu adapter and has not been verified on the successor head.
 
-The descriptor identifies implementation version `3` independently of parameter schema version `1`. An export retains the producing descriptor; consumers must preserve its generator ID and implementation version alongside settings and font fingerprints, which do not authenticate generator identity. Shared registry missing/unknown-key and arity validation, accepted portable font mapping, application exporter integration, native surfaces and native safe-motion evidence remain open.
+The descriptor identifies implementation version `3` independently of parameter schema version `1`. An export retains the producing descriptor; consumers must preserve its generator ID and implementation version alongside settings and font fingerprints, which do not authenticate generator identity. Accepted portable font mapping, application exporter integration, native surfaces and native safe-motion evidence remain open.
 
 #### Fixture provenance and verification
 
@@ -307,6 +307,53 @@ State is one shade byte per cell plus a fixed 32-byte record (`cells + 32` logic
 `SceneRuntime::render_ascii_frame` and `ExportedFrame::render_ascii_frame` snapshot the current or exact exported step: wire cells carry the configured big-endian sRGBA8 foreground, empty cells are fully transparent, and metadata is bound to the glyph table (and the export font identity).
 
 Evidence: `crates/ascii-scene/tests/cube_wireframe.rs` pins regression cell hashes at steps 0, 200, 400 and 600 of a 600-step 48 x 24 timeline per preset (these detect drift; they are not an independent oracle), and covers the aspect-ratio fixture, tiny grids (1 x 1 to 1024 x 64), a near-plane camera, maximum scale, rapid orbit, denied/disabled/reduced-motion pointer paths, export parity with the live run, snapshot color/binding, and resource reservation. The ignored `benchmark_presets_600_step_timelines` test (`cargo test -p ascii-scene --test cube_wireframe benchmark -- --ignored --nocapture`) printed these per-`advance` durations (600 steps, debug test profile, Windows 11 x64, a shared non-isolated host, so indicative only): ambient 80 x 24 p50 62 us / p95 76 us / p99 1.5 ms and 240 x 67 p50 364 us / p95 2.3 ms / p99 3.7 ms; full frame 80 x 24 p50 63 us / p95 72 us / p99 1.5 ms and 240 x 67 p50 380 us / p95 2.3 ms / p99 3.1 ms; still p50 100 ns. Peak state: 1,952 bytes at 80 x 24 and 16,112 bytes at 240 x 67, excluding allocator overhead. Native visual tolerance, scene-registry wiring (CFG/PKG), desktop integration, and macOS/Linux runs are not part of this slice (macOS/Linux deferred by user decision).
+
+### SCN-002..SCN-005 registry activation and release-profile evidence
+
+**Registry activation (requirement 5).** `ascii_scene::activate_procedural_node` (and `activate_from_scene`) is the single boundary between a draft-v1 package scene and the four procedural field generators. It runs the shared `ascii_package::validate_scene` (closed schema: exact parameter names and bounds, no missing or unknown keys, unregistered kinds rejected) and `validate_graph` (source arity: no incoming edges, valid output, bounded node and edge counts) first, and only then converts the already typed node parameters into `MatrixRainConfig`, `StarfieldConfig`, `WaveFieldConfig` or `NoiseFieldConfig` through their bounds-checking constructors. It defines no second schema and allocates no simulation state; failures are `ActivationError::{Package, Graph, UnknownNode, NotProcedural, Config}`. The `noise-field` node accepts only `scale`, `speed` and `color`; terrain contour spacing, seed and parallax stay typed internal controls and are rejected as unknown parameters if smuggled into a document. Evidence: `crates/ascii-scene/tests/activation.rs` (preset round trips, every schema endpoint and just-outside value, missing/unknown/non-numeric/non-finite parameters, terrain smuggling, incoming-edge and dangling-edge rejection, unknown and non-procedural nodes). Editor reset actions and tooltips remain CFG/UI-owned; the generators' local descriptors carry the group, bound and default metadata they consume.
+
+**Measured simulation cost (requirement 6).** Release profile (`cargo test --release -p ascii-scene`), Windows 11 x64 build 26300, Intel Core i7-13650HX, Rust `1.100.0`, `x86_64-pc-windows-msvc`, run on a shared development machine that was concurrently building other lanes, so tails are indicative rather than reference-hardware numbers. Each of the 27 cases per generator (3 presets x 160/240/320 columns x 20/30/60 FPS) advanced exactly 60 simulated seconds; 600-step determinism timelines and pinned cell hashes are asserted in each generator's own test file. p50/p95/p99 are `Instant` durations around `SceneRuntime::advance`, in nanoseconds, with the range taken across the three frame rates (100 ns clock resolution; 0 ns means below resolution, not free). State bytes are the SCN-001 logical reservation (frame plus generator state, excluding allocator overhead and RSS) and were never exceeded in any 60-second run. Harnesses: `matrix_rain::benchmark_nine_dimension_rate_cases_for_each_preset` and `noise_field::benchmark_noise_field_27_sixty_second_timelines` (ignored, `-- --ignored --nocapture`), `waves::benchmark_27_sixty_second_timelines` (ignored) and `starfield::benchmark_27_cases_for_sixty_second_timelines`. Grid rows follow each harness (see the test files). Noise-field terrain is static (zero simulation steps). Native/GPU presentation and macOS/Linux runs are not measured (macOS/Linux deferred by user decision).
+
+| Generator | Preset | Columns | p50 ns | p95 ns | p99 ns | Logical state bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Matrix Rain | ambient | 160 | 800-1,200 | 1,100-1,600 | 1,200-2,400 | 34,564 |
+| Matrix Rain | dense | 160 | 6,400-7,300 | 10,800-12,200 | 11,200-14,400 | 34,564 |
+| Matrix Rain | static | 160 | 0 | 100 | 100 | 34,564 |
+| Matrix Rain | ambient | 240 | 1,400-2,200 | 2,600-2,900 | 3,100-3,300 | 51,844 |
+| Matrix Rain | dense | 240 | 9,900-10,400 | 16,300-18,400 | 17,100-20,700 | 51,844 |
+| Matrix Rain | static | 240 | 0 | 100 | 100 | 51,844 |
+| Matrix Rain | ambient | 320 | 2,400-3,000 | 3,300-4,600 | 3,700-5,400 | 69,124 |
+| Matrix Rain | dense | 320 | 13,900-15,300 | 21,400-23,100 | 24,200-25,300 | 69,124 |
+| Matrix Rain | static | 320 | 0-100 | 100 | 100 | 69,124 |
+| Starfield | ambient | 160 | 8,800-15,000 | 9,700-25,200 | 19,000-172,000 | 88,808 |
+| Starfield | ambient | 240 | 9,600-15,700 | 10,800-17,400 | 22,700-97,900 | 127,208 |
+| Starfield | ambient | 320 | 10,400-16,400 | 12,500-20,400 | 29,700-102,900 | 165,608 |
+| Starfield | warp | 160 | 30,100-55,100 | 34,600-75,300 | 75,500-246,900 | 124,808 |
+| Starfield | warp | 240 | 31,000-55,800 | 50,200-78,000 | 152,400-337,900 | 163,208 |
+| Starfield | warp | 320 | 31,700-56,400 | 48,500-77,700 | 221,900-567,700 | 201,608 |
+| Starfield | still | 160 | 0 | 100 | 100 | 88,808 |
+| Starfield | still | 240 | 0 | 100 | 100 | 127,208 |
+| Starfield | still | 320 | 0 | 100 | 100 | 165,608 |
+| Waves | calm | 160 | 259,300-265,200 | 323,300-339,300 | 404,300-771,100 | 57,602 |
+| Waves | calm | 240 | 362,000-565,000 | 715,900-747,600 | 800,300-1,183,500 | 129,602 |
+| Waves | calm | 320 | 1,023,300-1,066,500 | 1,544,000-1,625,400 | 2,323,500-2,635,500 | 230,402 |
+| Waves | contour | 160 | 163,400-257,700 | 268,600-378,300 | 314,900-789,000 | 57,602 |
+| Waves | contour | 240 | 416,600-586,600 | 657,200-914,600 | 839,100-1,436,600 | 129,602 |
+| Waves | contour | 320 | 1,087,000-1,106,800 | 1,893,600-3,232,600 | 3,438,600-8,668,800 | 230,402 |
+| Waves | still | 160 | 0 | 100 | 100 | 57,602 |
+| Waves | still | 240 | 0 | 100 | 100 | 129,602 |
+| Waves | still | 320 | 0 | 100 | 100 | 230,402 |
+| Noise field | cloud | 160 | 227,700-237,000 | 359,900-562,000 | 2,062,900-2,657,500 | 57,616 |
+| Noise field | cloud | 240 | 530,700-542,000 | 1,380,900-1,515,800 | 4,140,300-5,054,500 | 129,616 |
+| Noise field | cloud | 320 | 978,700-1,302,000 | 2,476,300-2,624,600 | 8,187,400-12,084,800 | 230,416 |
+| Noise field | fine-noise | 160 | 232,700-240,800 | 387,300-446,000 | 2,016,500-2,397,500 | 57,616 |
+| Noise field | fine-noise | 240 | 521,900-691,200 | 1,019,100-1,248,400 | 2,891,300-3,800,500 | 129,616 |
+| Noise field | fine-noise | 320 | 980,200-1,018,200 | 2,525,300-2,691,500 | 8,951,700-12,485,500 | 230,416 |
+| Noise field | terrain | 160 | 0 | 100 | 100 | 57,616 |
+| Noise field | terrain | 240 | 0 | 100 | 100 | 129,616 |
+| Noise field | terrain | 320 | 0 | 100 | 100 | 230,416 |
+
+Resource estimates are reported before activation by each generator's `ResourceEstimate` and are checked against the runtime caps without altering saved artistic values; the starfield effective count additionally honours `scene.max-particles` and reports requested and effective counts separately.
 
 ## Simulation
 

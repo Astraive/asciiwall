@@ -127,6 +127,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Added caller-budgeted, cancellable linear-light artistic adjustments with a single output buffer and quantified edge response against the no-enhancement baseline (`[CNV-004]`).
 
+- Added a toolkit-free registry-driven settings control model (`build_control`/`build_controls`) reporting kind, bounds, unit, default, reset target, requested/effective provenance, irrelevance explanations and export/persistence flags, plus a per-key CFG-006/CFG-009 persistence and rollback matrix ([CFG-004](docs/settings/validation-and-migrations.md), CFG-006, CFG-009).
+- Added `ActivationReadyManifest`, `RoleEvidence` and a bounded magic sniff so a manifest is eligible to install only when observed content agrees with every declared type and role ([PKG-002](docs/package/manifest-schema.md)).
+- Added generated-DAG, byte-bound and control-semantic scene tests, a full-CFG-registry portable-schema zero-drift test, and executable-payload, developer-mode and catalog-field boundary tests ([PKG-003](docs/package/scene-schema.md), [SEC-007](docs/security/plugin-and-shader-policy.md)).
+
 ### Changed
 
 - Hardened portable handoff ownership: live completion tokens own a strong pool handle without slot-to-pool self-pinning; unacknowledged slots stay quarantined while any pool handle remains and until generation invalidation, while dropping the last handle releases pool memory and output permits. Dropped leases reclaim only after acknowledgement; one-slot freshness replacement validates before eviction; Stop now takes priority over repeated revocation; existing transition charges transfer without double counting. CPU handoff, slot writes, raster validation, and pixel callbacks now hold shared work permits, while each live output lease owns its permit directly until lease release/drop even if generation invalidation severs the slot. Focused regressions also race concurrent lease drop with completion acknowledgement and sustain concurrent revocation traffic while Stop is pending. Native OS/GPU transport remains unimplemented and is not claimed.

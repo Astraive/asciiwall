@@ -1,14 +1,17 @@
-//! Offline verification of draft static catalogs (LIBAPP-004).
+//! Offline verification of draft static catalogs (LIBAPP-004) and persisted
+//! trust state (LIBAPP-006).
 //!
-//! This crate is a pure verifier: it holds no network client, clock, filesystem
-//! or persistence. Callers supply bytes, an envelope, a trust store and (for
-//! freshness) the current time. Cryptographic trust ([`verify_catalog`]) and
-//! freshness ([`TrustedCatalog::freshness`]) are separate decisions. Trust-state
-//! persistence belongs to LIBAPP-006 and downloading to LIBAPP-005.
+//! Verification is pure: no network client, clock or filesystem. Callers supply
+//! bytes, an envelope, a trust store and (for freshness) the current time.
+//! Cryptographic trust ([`verify_catalog`]) and freshness
+//! ([`TrustedCatalog::freshness`]) are separate decisions. The only I/O is
+//! [`TrustStateStore`] (atomic trust-state file in a caller-chosen directory,
+//! LIBAPP-006); downloading belongs to LIBAPP-005.
 //! Trust roots, key roles, revocation, rotation and root-anchored catalog
 //! policy ([`verify_catalog_with_root`]) are SEC-008.
 mod catalog;
 mod error;
+mod persist;
 mod trust;
 mod trust_root;
 
@@ -17,6 +20,12 @@ pub use catalog::{
     MAX_CATALOG_JSON_DEPTH, MAX_REMOTE_SIZE, RemoteFile, SourceKind,
 };
 pub use error::{Error, ErrorCode};
+pub use persist::{
+    CatalogStatus, LoadedTrust, MAX_ACCEPTED_CATALOGS, MAX_RECOVERY_REASON_BYTES,
+    MAX_RECOVERY_RECEIPTS, MAX_RECOVERY_WINDOW_SECONDS, MAX_ROOT_CHAIN, MAX_TRUST_STATE_BYTES,
+    MIN_RECOVERY_REASON_BYTES, RecoveryKind, RecoveryReceipt, RecoveryRequest, TRUST_STATE_FILE,
+    TRUST_STATE_SCHEMA_VERSION, TrustStateStore,
+};
 pub use trust::{
     CATALOG_DOMAIN_SEPARATOR, ED25519_SCHEME, Envelope, MAX_ENVELOPE_BYTES, MAX_KEY_ID_BYTES,
     SIGNATURE_BASE64_BYTES, SIGNATURE_BYTES, TrustStore, TrustedCatalog, verify_catalog,
