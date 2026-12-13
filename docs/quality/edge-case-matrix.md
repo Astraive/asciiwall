@@ -340,6 +340,10 @@ Blocked on the importer/extractor/store work (PKG-006, PKG-008). No native deskt
 | EC-073 | P0 | Unreachable hidden expensive nodes | Reject graph before execution |
 | EC-074 | P0 | Many small nodes exceed aggregate budget | Reject or require cheaper preset before allocation |
 | EC-075 | P1 | Observer node missing capability declaration | Reject package semantics |
+
+### QA-115 scenario status (EC-071 to EC-075)
+
+EC-071 through EC-075 are automated and PASS on Windows 11 x64 (headless, CPU-only) via `cargo test -p ascii-package --test scenes_clips -- --nocapture` ([`tests/quality/scenes_clips.rs`](../../tests/quality/scenes_clips.rs)). Each run prints a `QA-115 receipt` line; records are in `tests/evidence/qa-115/`. They exercise the PKG-003 graph validator, capability declaration check and pre-execution resource estimate; no native desktop, GPU, clip-decoder or assistive-technology result is claimed. macOS/Linux variants are deferred by user decision.
 | EC-076 | P0 | Unknown node/shader/script payload | Reject closed stable-v1 format |
 | EC-077 | P0 | Clip magic/version/reserved flags invalid | Reject before reading payload |
 | EC-078 | P0 | Clip offset/length arithmetic overflow | Checked validation rejects |
