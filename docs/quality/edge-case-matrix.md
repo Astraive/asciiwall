@@ -397,6 +397,20 @@ macOS and Linux runs are deferred by user decision. No native, assistive-technol
 | EC-099 | P1 | Large asset added to normal Git history | Contribution policy redirects to pinned artifact storage |
 | EC-100 | P1 | License attribution unclear or missing | Block curated publication pending review |
 
+### QA-120 scenario status (EC-096 to EC-100)
+
+Automated on Windows 11 x64 (headless, CPU-only) via `cargo test -p ascii-library --test catalog_distribution -- --nocapture` ([`tests/quality/catalog_distribution.rs`](../../tests/quality/catalog_distribution.rs)); each run prints a `QA-120 receipt` line and records are in `tests/evidence/qa-120/`. Only throwaway test keys and synthetic fixtures are used.
+
+| ID | Result | What was observed |
+| --- | --- | --- |
+| EC-096 | PASS (core layer) | A resumed transfer whose tail bytes changed fails `RemoteFile::verify_bytes` with `hash_mismatch`; changed length, appended bytes and the bare partial prefix fail with `size_mismatch`; restarting from byte zero with the original verifies. No HTTP downloader or range-resume exists yet (LIBAPP-005), so restart-versus-fail behaviour of a real transfer is not exercised. |
+| EC-097 | PASS (core layer) | A signed catalog claiming a feature set or engine minimum that differs from the real manifest is blocked by `check_manifest_agreement` (`manifest_mismatch`); `evaluate_compatibility` reads only the real package facts and the host, so a false claim neither blocks a compatible package nor unblocks one needing an unknown feature or newer engine. Install-time wiring awaits the downloader. |
+| EC-098 | PASS (static lint) | `scripts/check-workflows.py` rejects synthetic workflows using `pull_request_target`, non-default secrets or write permissions on pull requests, a privileged release workflow triggered by pull requests, and unpinned actions; every real workflow passes. No hosted fork-PR run was performed. |
+| EC-099 | PASS (policy and schema) | The library repository policy and `CONTRIBUTING.md` redirect large media to digest-pinned release artifacts outside Git history; the catalog schema rejects artifacts without a lowercase 64-hex digest, with zero or over-limit size, or on non-HTTPS/userinfo URLs. No automated pull-request size gate exists in this repository. |
+| EC-100 | PASS (core layer) | Export planning blocks unknown redistribution rights, missing license text and `LicenseRef` without text; a catalog entry with an empty license does not verify. No curated-publication CI or human review queue exists in this repository, so "pending review" is enforced only as a block, not a queue. |
+
+No native desktop, GPU or assistive-technology result is claimed. macOS/Linux variants are deferred by user decision.
+
 ## CLI and diagnostics
 
 | ID | Priority | Condition | Required outcome |
