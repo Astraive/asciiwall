@@ -296,13 +296,22 @@ impl<'a> ExportContext<'a> {
         }
         validate_signal_track(generator.descriptor(), self.signal_track)?;
         let events = self.signal_track.events();
-        let particle_count = u64::from(self.parameters.max_particles());
+        let particle_count = u64::from(
+            self.parameters
+                .max_particles()
+                .min(generator.descriptor().limits.max_particles),
+        );
         let work_per_step = if self.parameters.is_static() || generator.is_static() {
             0
         } else {
             // Each exact replay iteration applies a single step, not an interactive catch-up.
-            generator
-                .additional_work_units_per_advance(dimensions, &self.parameters, 1)?
+            let generator_step_work = match generator.exact_export_step_work(dimensions)? {
+                Some(work) => work,
+                None => {
+                    generator.additional_work_units_per_advance(dimensions, &self.parameters, 1)?
+                }
+            };
+            generator_step_work
                 .checked_add(particle_count.max(1))
                 .ok_or(Error::SizeOverflow)?
         };
@@ -310,9 +319,12 @@ impl<'a> ExportContext<'a> {
         let render_passes = 1 + u64::from(advances);
         // Grid, particle and event counts are already bounded. Charge initialization, rendering
         // and both the validation and possible replay of the complete immutable event track.
+        let generator_fixed_work =
+            generator.additional_export_work_units(dimensions, u64::from(advances))?;
         let fixed_work = (dimensions.cell_count() as u64 + particle_count) * render_passes
             + particle_count
-            + 2 * events.len() as u64;
+            + 2 * events.len() as u64
+            + generator_fixed_work;
         validate_export_work(fixed_work, step_index, work_per_step)?;
 
         let mut runtime = SceneRuntime::try_new(self.parameters, dimensions, generator, budget)?;

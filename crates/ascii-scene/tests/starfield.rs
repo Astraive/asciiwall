@@ -313,7 +313,10 @@ fn live_and_offline_frames_deliver_exact_srgba8_and_glyphs() {
             assert_eq!(character, ' ');
         } else {
             assert_eq!(cell.fg_srgba8(), [0x12, 0xa4, 0xe3, 0xb7]);
-            assert_eq!(glyphs.glyphs()[cell.glyph() as usize].character(), character);
+            assert_eq!(
+                glyphs.glyphs()[cell.glyph() as usize].character(),
+                character
+            );
             painted += 1;
         }
     }
@@ -443,8 +446,14 @@ fn deterministic_export_replays_starfield_pointer_and_button_events() {
         )),
     )];
 
-    let pointer_frame =
-        execute_starfield_export(&pointer_track, &glyphs, parameters, dimensions, 600, &budget);
+    let pointer_frame = execute_starfield_export(
+        &pointer_track,
+        &glyphs,
+        parameters,
+        dimensions,
+        600,
+        &budget,
+    );
     let button_frame =
         execute_starfield_export(&button_track, &glyphs, parameters, dimensions, 600, &budget);
     let mut continued_button_frame =
@@ -489,8 +498,14 @@ fn deterministic_export_replays_starfield_pointer_and_button_events() {
             },
         ));
     }
-    let over_limit_frame =
-        execute_starfield_export(&over_limit_track, &glyphs, parameters, dimensions, 600, &budget);
+    let over_limit_frame = execute_starfield_export(
+        &over_limit_track,
+        &glyphs,
+        parameters,
+        dimensions,
+        600,
+        &budget,
+    );
     assert_eq!(over_limit_frame.cells(), pointer_frame.cells());
     assert_eq!(button_frame.step_index(), 600);
 }

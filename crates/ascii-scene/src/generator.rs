@@ -33,6 +33,14 @@ pub(crate) mod sealed {
         ) -> Result<u64, Error> {
             Ok(0)
         }
+
+        /// Exact per-step work when it is tighter than the interactive per-advance bound.
+        fn exact_export_step_work(
+            &self,
+            _dimensions: SceneDimensions,
+        ) -> Result<Option<u64>, Error> {
+            Ok(None)
+        }
     }
 }
 /// Sealed first-party execution contract driven by the bounded `SceneRuntime`.
