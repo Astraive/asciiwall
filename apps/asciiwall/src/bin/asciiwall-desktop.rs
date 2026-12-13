@@ -1206,24 +1206,41 @@ mod desktop {
 
             let mut scene_changed = false;
             if let Some(choice) = controls.take_scene_request() {
-                if !wallpaper_available {
+                if !wallpaper_available || coverage != Coverage::Complete || presentation_pending {
                     controls.scene_selection_result(choice, false);
                 } else {
-                    match switch_scene(
+                    // A transition never inherits transient pointer content. Invalidate the
+                    // per-lease cache after both success and rollback.
+                    overlay = None;
+                    submitted.fill(None);
+                    presentation_pending = true;
+                    let result = switch_scene(
                         choice,
                         scene,
                         context,
                         scene_budget,
                         current_frame,
                         next_frame_id,
-                    ) {
-                        Ok(()) => {
+                        |frame| {
+                            host.present_replacement(leases, Arc::clone(frame))
+                                .map_err(|error| Box::new(error) as Box<dyn Error>)
+                        },
+                    );
+                    match result {
+                        Ok(true) => {
                             scene_changed = true;
                             last_update = None;
                             pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
                             controls.scene_selection_result(choice, true);
                         }
-                        Err(_) => controls.scene_selection_result(choice, false),
+                        Ok(false) | Err(_) => {
+                            controls.scene_selection_result(choice, false);
+                            last_update = None;
+                            // The attempt may have retired leases. Reconcile them before
+                            // any further animation or presentation.
+                            std::thread::sleep(Duration::from_millis(8));
+                            continue;
+                        }
                     }
                 }
             }
@@ -1898,7 +1915,7 @@ mod desktop {
             let notice = wide(if success {
                 ""
             } else {
-                "Scene change failed. The previous scene remains active."
+                "Scene change failed. Previous scene retained; wallpaper may be unavailable."
             });
             unsafe { SetWindowTextW(self.state.scene_notice, notice.as_ptr()) };
         }

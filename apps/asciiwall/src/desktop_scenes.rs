@@ -111,7 +111,7 @@ impl<'a> DesktopScene<'a> {
     }
 }
 
-// Keep the previous runtime and frame alive until both replacement preparations succeed.
+// Keep the previous runtime and frame alive until the native presenter accepts the replacement.
 fn switch_scene<'a>(
     choice: SceneChoice,
     scene: &mut DesktopScene<'a>,
@@ -119,14 +119,18 @@ fn switch_scene<'a>(
     budget: &SceneResourceBudget,
     current_frame: &mut Arc<AsciiFrame>,
     next_frame_id: &mut u64,
-) -> Result<(), Box<dyn Error>> {
+    present: impl FnOnce(&Arc<AsciiFrame>) -> Result<bool, Box<dyn Error>>,
+) -> Result<bool, Box<dyn Error>> {
     let id = next_frame_id.checked_add(1).ok_or(ascii_core::Error::SizeOverflow)?;
     let replacement = DesktopScene::new(choice, context.glyph_table, scene.dimensions(), budget)?;
     let frame = replacement.render(context, id)?;
+    if !present(&frame)? {
+        return Ok(false);
+    }
     *scene = replacement;
     *current_frame = frame;
     *next_frame_id = id;
-    Ok(())
+    Ok(true)
 }
 
 // A complete lease-local frame preserves the chosen scene's colors outside the halo.
