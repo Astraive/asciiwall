@@ -86,6 +86,7 @@ See [.githooks/README.md](.githooks/README.md) and [CONTRIBUTING.md](CONTRIBUTIN
 ## Policies & Governance
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — workflow, PR/commit rules (`type(scope): subject [TICKET-ID]`, no `Co-authored-by` trailers), and review checklist
+- [Ownership and community scope boundaries](CONTRIBUTING.md#ownership-and-community-scope-boundaries) — engine versus artwork repository routes, newcomer paths, and what the project does not promise (no accounts, services, analytics, marketplace, or hosting)
 - [SECURITY.md](SECURITY.md) — private vulnerability reporting via [GitHub Security Advisories](https://github.com/Astraive/asciiwall/security/advisories/new) and security boundaries
 - [SUPPORT.md](SUPPORT.md) — current pre-release boundaries and diagnostic expectations
 - [GOVERNANCE.md](GOVERNANCE.md) — `@NeerajCodz` single-maintainer bootstrap governance and review model
