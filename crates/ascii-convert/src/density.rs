@@ -147,7 +147,7 @@ impl GridSizing {
         if !rows.is_finite() {
             return Err(Error::SizeOverflow);
         }
-        let rounded_rows = (rows + 0.5).floor();
+        let rounded_rows = rows.round();
         if rounded_rows > f64::from(u32::MAX) {
             return Err(Error::SizeOverflow);
         }
@@ -854,7 +854,7 @@ mod tests {
     };
     use crate::color::{LinearRgb, NormalizedRasterResources};
     use crate::font::{GlyphConfig, GlyphRepertoire, build_glyph_table};
-    use crate::sampling::{FitMode, PatchDimensions, SamplingFilter, SamplingOptions};
+    use crate::sampling::{CropRect, FitMode, PatchDimensions, SamplingFilter, SamplingOptions};
     use ascii_core::{
         AlphaMode, Budget, CancellationToken, ColorDescription, ColorPrimaries, Error,
         FrameMetadata, GlyphTableId, PixelFormat, RasterFrameView, RasterOrientation,
@@ -867,6 +867,24 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/support/synthetic_font.rs"
         ));
+    }
+
+    #[test]
+    fn crop_sizing_rounds_values_just_below_half_down() {
+        let sizing = GridSizing::columns(1);
+        let options = |bottom| {
+            SamplingOptions::new(
+                FitMode::CustomCrop(CropRect::new(0.0, 0.0, 1.0, bottom).unwrap()),
+                SamplingFilter::Box,
+                None,
+            )
+        };
+        let below_half = f64::from_bits(0.5_f64.to_bits() - 1);
+        assert!(sizing.resolve_for_sampling(1, 1, 1, 1, options(below_half)).is_err());
+        assert_eq!(
+            sizing.resolve_for_sampling(1, 1, 1, 1, options(0.5)).unwrap().rows(),
+            1
+        );
     }
 
     #[test]
