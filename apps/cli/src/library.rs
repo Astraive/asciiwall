@@ -318,7 +318,7 @@ fn validate_catalog(bytes: &[u8], origin: &ApprovedOrigin) -> Result<Value, CliE
         let ok = field("id").is_some()
             && field("version").is_some()
             && digest.is_some_and(is_sha256)
-            && size.is_some_and(|s| s >= 1 && s <= 1_073_741_824)
+            && size.is_some_and(|s| (1..=1_073_741_824).contains(&s))
             && url
                 .and_then(|u| CatalogUrl::parse(u).ok())
                 .is_some_and(|u| u.origin() == origin);

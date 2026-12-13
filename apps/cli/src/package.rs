@@ -1475,3 +1475,26 @@ pub fn export(
     report.human = format!("exported {} (review confirmed)\n", clip(id));
     Ok(report)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::looks_private;
+
+    #[test]
+    fn privacy_review_flags_local_paths_and_network_locations() {
+        for text in [
+            "C:\\Users\\me\\x.png",
+            "c:/media/x.png",
+            "\\\\server\\share",
+            "/home/me/x",
+            "~/x",
+            "file:///x",
+            "https://example.com/x",
+        ] {
+            assert!(looks_private(text), "{text}");
+        }
+        for text in ["monochrome", "ripple", "package-font", "assets/clip.webm"] {
+            assert!(!looks_private(text), "{text}");
+        }
+    }
+}
