@@ -639,7 +639,12 @@ impl OutputGroup {
         if present.len() > MAX_GROUP_OUTPUTS * 4 {
             return Err(OutputModeError::InvalidOutputCount);
         }
-        ensure_unique(&present.iter().map(OutputDescriptor::monitor).collect::<Vec<_>>())?;
+        ensure_unique(
+            &present
+                .iter()
+                .map(OutputDescriptor::monitor)
+                .collect::<Vec<_>>(),
+        )?;
         let members = self.members();
         let mut found: Vec<(usize, OutputDescriptor)> = Vec::new();
         let mut missing = Vec::new();
@@ -1539,7 +1544,11 @@ impl OutputPacer {
     ) -> Result<usize, OutputModeError> {
         let mut discarded = 0;
         let mut next = Vec::new();
-        for output in plan.outputs.iter().filter(|output| output.content.is_some()) {
+        for output in plan
+            .outputs
+            .iter()
+            .filter(|output| output.content.is_some())
+        {
             let descriptor = present
                 .iter()
                 .find(|descriptor| descriptor.monitor == output.monitor)
