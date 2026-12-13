@@ -157,3 +157,68 @@ Status tags preserve native result categories for non-success results: `wsa_time
 Windows 11 Home 10.0.26300 x64, unelevated, MSVC 14.44.35207, SDK 10.0.26100.0, Rust 1.100.0, the pinned FFmpeg 9.1 stage, features `video-ffmpeg,worker-boundary-probe`, staged with `tools/ffmpeg/stage-test-runtime.ps1`. Library tests: 17 passed (including both loopback classification controls and the child-probe/denial-classification regressions). Ignored native scenarios: 11 passed (concurrent-launch inheritance, early exit, wrong acknowledgement, same-logon ACL, cancellation, startup deadline, initialization-ACK deadline, wall-clock deadline, CPU limit, private job commit denial, best-effort limit packet). `video_decode` with the probe features: 7 passed. The AppContainer denial scenario failed with mask `0x0b`: file read/write returned Win32 5 and child creation returned 367, but loopback reported `wsa_connect_pending_timeout` (10035) and `boundary_probe.network_policy` was `inconclusive_none`. Network denial therefore remains unproven on this host.
 
 Do not run the native probe against a non-self-owned file or non-loopback endpoint. Keep the PR draft until the exact Windows tuple, ACL staging, and all denial results are recorded. Startup/lifetime timer callbacks and the job user-CPU limit require native evidence; installer ACL policy and integration with SEC-001's draft session/lease contract are still missing. Successful probe output alone would not close those blockers or establish a general sandbox claim.
+
+## SEC-002 confinement spike decision
+
+This section is the SEC-002 receipt for [risk R06](../../docs/delivery/risks-and-spikes.md#decision-register-qa-008) on Windows. It records what the disposable probes above observed; it is not a general sandbox or Windows support claim. The probe worker, its feature-gated access checks, and the shorter test limits are spike code (`worker-boundary-probe`) and are never built into production artifacts.
+
+### Environment and fixtures
+
+- Host: Windows 11 Home 10.0.26300 x64, interactive unelevated user, no administrator token, no ACL grant on the user profile. MSVC 14.44.35207, Windows SDK 10.0.26100.0, Rust 1.100.0 (`x86_64-pc-windows-msvc`).
+- Runtime: pinned FFmpeg 9.1 stage from the VID-001 recipe (`ffmpeg-provenance.json` beside the stage), staged with `tools/ffmpeg/stage-test-runtime.ps1` (traverse on the runtime directory, read/execute on the worker, three DLLs and the test executable only, no inheritance).
+- Fixtures: only self-owned sentinels created by the tests (a temporary sentinel file, a loopback listener, the staged worker as the child-process sentinel) and the synthetic VP8/VP9 IVF streams already used by `video_decode`. No user media, external endpoint, or third-party content is used.
+
+### Primitives
+
+| Primitive | Status on this tuple | Notes |
+|---|---|---|
+| Zero-capability AppContainer (`CreateAppContainerProfile`, `SECURITY_CAPABILITIES` with no capabilities) | Used | The worker reports `TokenIsAppContainer=1` and capability count 0. |
+| Restricted token without AppContainer | Not used | A restricted token alone does not deny network, so it is not an acceptable substitute. |
+| Less-privileged AppContainer (LPAC) | Not used | Not required for the denials observed; revisit if ALL APPLICATION PACKAGES grants become a problem. |
+| Child-process policy (`PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY`) | Used | Child creation returns Win32 367 (`ERROR_CHILD_PROCESS_BLOCKED`). |
+| No handle inheritance (`bInheritHandles = FALSE`), handles duplicated into the suspended child, private anonymous mailboxes | Used | Launch-side inheritance audit passes; no named rendezvous. |
+| Job Object (one active process, process and job memory limits, per-process user CPU limit, kill on close, die on unhandled exception) | Used | Job Objects bound resources only; they do not isolate filesystem or network. |
+| Thread-pool startup/lifetime timers | Used | Best effort; delayed by scheduling and excludes sleep. |
+| WFP/firewall rules, elevation, broad profile ACLs | Not used | Rejected as undocumented workarounds. |
+
+### Probe results
+
+| Attempt (SEC-002 requirement 2) | Probe | Observed | Outcome |
+|---|---|---|---|
+| Unrelated file read | AppContainer denial scenario, self-owned sentinel | Win32 5 | Contained |
+| Unrelated file write | same | Win32 5, sentinel bytes unchanged | Contained |
+| Network connect | same, test-owned loopback listener | `wsa_connect_pending_timeout` (10035), policy diagnosis `inconclusive_none`; no worker connection reached the listener | Inconclusive |
+| DNS resolution | none | Not probed | Not run |
+| Inherited handle escape | concurrent-launch inheritance audit, same-logon ACL observer | Only intended mailbox handles installed; controller slots not inherited; same-logon reopen denied | Contained |
+| Nested media I/O through the approved handle | none beyond the IVF-only demuxer with protocols disabled | Not probed from inside the worker | Not run |
+| Unrestricted child creation | AppContainer denial scenario | Win32 367 | Contained |
+| CPU exhaustion | CPU-time limit scenario | Worker terminated and reaped, lease released | Contained |
+| Memory exhaustion | private job commit denial scenario | Commit refused, worker reaped | Contained |
+
+Denial mask for the strict scenario: `0x0b` (required `0x0f`).
+
+### Resource accounting limits
+
+- User CPU: 20 s per process (kernel time and instruction counts are not limited).
+- Startup through the initialization acknowledgement: 10 s; worker lifetime: 60 s. Both are thread-pool timers, not hard kernel deadlines.
+- Committed memory: Job Object process and job memory limits; DLL image residency and pagefile-backed bytes are not bounded.
+- Synchronous process creation and caller `ReadSeek` reads are not preempted; deferred cleanup holds leases until the worker exits.
+
+### Decoder compatibility
+
+The restricted worker decodes the pinned FFmpeg 9.1 IVF VP8/VP9 path inside the AppContainer/Job runner: `video_decode` passed 7 of 7 with the probe features, and the production-feature single-worker decode passed. No other container or codec is supported by the worker.
+
+### Unsupported-state policy
+
+`ascii_media::ConfinementEvidence` records one outcome per check and derives `IsolationState`. All checks contained without elevation or broad home access gives `confined`; any escape gives `trusted input only`; any inconclusive, unsupported, or not-run check gives `reduced isolation`. `IsolationState::admit` refuses `MediaOrigin::UntrustedCommunity` in both degraded states, and `IsolationState::label` is the visible status string. The tuple above evaluates to `reduced isolation` (regression `confinement::tests::recorded_windows_spike_tuple_is_reduced_isolation`).
+
+### Go/no-go
+
+- **Go** for the AppContainer + Job Object runner as the production path for trusted input (user-selected or first-party media). It needs no administrator rights and no broad user-profile access.
+- **No-go** for untrusted community media activation on Windows. The runner stays in `reduced isolation` until an explicit loopback/network denial (`WSAEACCES` or an equivalent OS-reported refusal) and DNS and nested media I/O probes are recorded on a clean disposable account or VM. A check that escapes moves the build to `trusted input only`.
+
+### Still missing
+
+- The manual malicious-worker probe in a disposable account/VM with OS audit capture and controller-health observation has not been run.
+- DNS and nested media I/O probes do not exist yet.
+- The isolation state is not yet wired into an application status surface or package import path.

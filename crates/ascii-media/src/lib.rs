@@ -11,6 +11,7 @@ mod animation;
 mod capabilities;
 mod clip;
 mod clip_reader;
+mod confinement;
 mod decoded_frame;
 mod image;
 mod resources;
@@ -43,6 +44,10 @@ pub use clip::{ClipGlyphTable, ClipGlyphTableError, MAX_CLIP_GLYPH_COUNT, parse_
 pub use clip_reader::{
     AsciiClip, ClipCell, ClipFrame, ClipFrameError, ClipReadError, ClipReadLimits,
     parse_ascii_clip, parse_ascii_clip_with_limits,
+};
+pub use confinement::{
+    ActivationRefused, CheckOutcome, ConfinementCheck, ConfinementEvidence, EnvironmentWorkarounds,
+    IsolationState, MediaOrigin,
 };
 pub use decoded_frame::DecodedFrame;
 pub use image::{DecodeLimits, ReadSeek, decode_animation, decode_image};
