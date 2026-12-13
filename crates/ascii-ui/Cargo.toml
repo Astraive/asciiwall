@@ -1,0 +1,11 @@
+[package]
+name = "ascii-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+ascii-config = { path = "../ascii-config" }
+ascii-core = { path = "../ascii-core" }
