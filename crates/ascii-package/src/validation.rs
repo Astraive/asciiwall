@@ -1,7 +1,7 @@
 use std::{fmt, sync::LazyLock};
 
 use crate::unique_json;
-use crate::{AssetInventory, Manifest, Scene, ValidatedManifest};
+use crate::{AssetInventory, Manifest, Scene, SceneNode, ValidatedManifest};
 
 /// Maximum byte size accepted for an untrusted manifest document.
 pub const MAX_MANIFEST_BYTES: usize = 1_048_576;
@@ -36,24 +36,37 @@ pub fn validate_scene(bytes: &[u8]) -> Result<Scene, Error> {
         location: json_location(&error),
         message: "scene document is not valid unique-key JSON".into(),
     })?;
-    // Scene 1.1 is scene 1.0 plus reviewed extension nodes; a 1.0 document still rejects them.
+    // Scene 1.1 is scene 1.0 plus reviewed extension nodes and scene 1.2 adds one more; an
+    // older document still rejects every later kind.
     let validator = match document
         .get("scene_version")
         .and_then(serde_json::Value::as_str)
     {
+        Some("1.2") => scene_extension_v2_validator()?,
         Some("1.1") => scene_extension_validator()?,
         None | Some("1.0") => scene_validator()?,
         Some(_) => {
             return Err(Error {
                 kind: ErrorKind::UnsupportedSceneVersion,
                 location: "$.scene_version".into(),
-                message: "only scene versions 1.0 and 1.1 are supported".into(),
+                message: "only scene versions 1.0, 1.1 and 1.2 are supported".into(),
             });
         }
     };
     validate_schema(validator, &document, "scene")?;
     let scene: Scene = serde_json::from_value(document)
         .map_err(|_| structural("$", "scene type conversion failed"))?;
+    // Cross-field bound the schema cannot express: the disk must span at least 4M.
+    for (index, node) in scene.nodes.iter().enumerate() {
+        if let SceneNode::EventHorizonV2 { params, .. } = node
+            && params.disk_outer < params.disk_inner + 4.0
+        {
+            return Err(structural(
+                &format!("$.nodes[{index}].params.disk_outer"),
+                "disk_outer must be at least 4 beyond disk_inner",
+            ));
+        }
+    }
     Ok(scene)
 }
 
@@ -200,6 +213,8 @@ static SCENE_VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> =
     LazyLock::new(|| compile_schema(include_str!("../schemas/scene-1.0.json")));
 static SCENE_EXTENSION_VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> =
     LazyLock::new(|| compile_schema(include_str!("../schemas/scene-1.1.json")));
+static SCENE_EXTENSION_V2_VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> =
+    LazyLock::new(|| compile_schema(include_str!("../schemas/scene-1.2.json")));
 
 fn compile_schema(source: &str) -> Result<jsonschema::Validator, String> {
     let schema: serde_json::Value =
@@ -217,6 +232,10 @@ fn scene_validator() -> Result<&'static jsonschema::Validator, Error> {
 
 fn scene_extension_validator() -> Result<&'static jsonschema::Validator, Error> {
     get_validator(&SCENE_EXTENSION_VALIDATOR)
+}
+
+fn scene_extension_v2_validator() -> Result<&'static jsonschema::Validator, Error> {
+    get_validator(&SCENE_EXTENSION_V2_VALIDATOR)
 }
 
 fn get_validator(

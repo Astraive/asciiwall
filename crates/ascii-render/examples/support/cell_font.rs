@@ -13,6 +13,42 @@ fn rect(x0: i16, y0: i16, x1: i16, y1: i16) -> Quad {
 /// Characters provided by [`cell_font`], in glyph order after `.notdef`.
 pub const CELL_FONT_CHARACTERS: &str = " .-=#/\\|+*'~";
 
+/// Characters provided by [`cell_font_v2`]: the v1 set plus a wider density ramp. The v1 font
+/// bytes, and so the Event Horizon v1 preview glyph table, are unchanged.
+#[allow(dead_code)]
+pub const CELL_FONT_V2_CHARACTERS: &str = " .-=#/\\|+*'~:;,_\"^ox%@";
+
+/// Quadrilateral around the segment `(x0, y0)-(x1, y1)` with the given stroke width.
+fn stroke(x0: i16, y0: i16, x1: i16, y1: i16, width: i16) -> Quad {
+    let (dx, dy) = (f64::from(x1 - x0), f64::from(y1 - y0));
+    let length = (dx * dx + dy * dy).sqrt();
+    let (nx, ny) = (
+        -dy / length * f64::from(width) / 2.0,
+        dx / length * f64::from(width) / 2.0,
+    );
+    let point = |x: i16, y: i16, sign: f64| {
+        (
+            (f64::from(x) + sign * nx).round() as i16,
+            (f64::from(y) + sign * ny).round() as i16,
+        )
+    };
+    [
+        point(x0, y0, -1.0),
+        point(x1, y1, -1.0),
+        point(x1, y1, 1.0),
+        point(x0, y0, 1.0),
+    ]
+}
+
+fn ring(x0: i16, y0: i16, x1: i16, y1: i16, width: i16) -> Vec<Quad> {
+    vec![
+        rect(x0, y0, x1, y0 + width),
+        rect(x0, y1 - width, x1, y1),
+        rect(x0, y0, x0 + width, y1),
+        rect(x1 - width, y0, x1, y1),
+    ]
+}
+
 fn glyph_outline(character: char) -> Vec<Quad> {
     match character {
         ' ' => Vec::new(),
@@ -40,15 +76,51 @@ fn glyph_outline(character: char) -> Vec<Quad> {
             [(200, 420), (400, 300), (400, 400), (200, 520)],
             [(400, 300), (570, 440), (570, 540), (400, 400)],
         ],
+        ':' => vec![rect(230, 0, 370, 130), rect(230, 370, 370, 500)],
+        ';' => vec![
+            rect(230, 370, 370, 500),
+            rect(230, 0, 370, 130),
+            stroke(330, 20, 220, -160, 90),
+        ],
+        ',' => vec![rect(230, 0, 370, 130), stroke(330, 20, 220, -160, 90)],
+        '_' => vec![rect(0, -160, 600, -60)],
+        '"' => vec![rect(150, 520, 250, 760), rect(350, 520, 450, 760)],
+        '^' => vec![
+            stroke(80, 420, 300, 740, 110),
+            stroke(300, 740, 520, 420, 110),
+        ],
+        'o' => ring(110, 0, 490, 500, 95),
+        'x' => vec![stroke(100, 0, 500, 500, 110), stroke(100, 500, 500, 0, 110)],
+        '%' => vec![
+            rect(70, 540, 230, 700),
+            rect(370, 0, 530, 160),
+            stroke(60, 0, 540, 700, 90),
+        ],
+        '@' => {
+            let mut quads = ring(40, -40, 560, 720, 90);
+            quads.push(rect(200, 200, 400, 480));
+            quads.push(rect(400, 200, 560, 290));
+            quads
+        }
         _ => vec![rect(100, 0, 500, 700)],
     }
 }
 
 /// Returns the font bytes.
 pub fn cell_font() -> Vec<u8> {
+    font_for(CELL_FONT_CHARACTERS)
+}
+
+/// Returns the font bytes of the extended v2 character set.
+#[allow(dead_code)]
+pub fn cell_font_v2() -> Vec<u8> {
+    font_for(CELL_FONT_V2_CHARACTERS)
+}
+
+fn font_for(characters: &str) -> Vec<u8> {
     let mut glyphs = vec![encode_glyph(&[rect(100, 0, 500, 700)])];
     let mut mappings = Vec::new();
-    for (index, character) in CELL_FONT_CHARACTERS.chars().enumerate() {
+    for (index, character) in characters.chars().enumerate() {
         glyphs.push(encode_glyph(&glyph_outline(character)));
         mappings.push((character as u16, u16::try_from(index + 1).unwrap()));
     }

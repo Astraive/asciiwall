@@ -7,6 +7,7 @@ use crate::cube_wireframe::CubeWireframeGenerator;
 use crate::descriptor::{GENERATOR_DESCRIPTOR, GeneratorDescriptor, ResourceEstimate};
 use crate::determinism::{MAX_NODE_ID_BYTES, RandomStream};
 use crate::event_horizon::EventHorizonGenerator;
+use crate::event_horizon_v2::EventHorizonV2Generator;
 use crate::fire::FireGenerator;
 use crate::matrix_rain::MatrixRainGenerator;
 use crate::noise_field::NoiseFieldGenerator;
@@ -591,6 +592,28 @@ impl SceneRuntime<EventHorizonGenerator<'_>> {
     ) -> Result<AsciiFrame, Error> {
         self.generator
             .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<EventHorizonV2Generator<'_>> {
+    /// Snapshots the ray-traced scene with tone-mapped blackbody colors on opaque black.
+    ///
+    /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
+    /// frame independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+
+    /// Sub-cell samples per axis chosen at preparation after the sample cap.
+    #[must_use]
+    pub const fn samples_per_axis(&self) -> u32 {
+        self.generator.samples_per_axis()
     }
 }
 

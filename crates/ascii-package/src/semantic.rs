@@ -956,6 +956,7 @@ fn motion_sensitive(node: &SceneNode) -> bool {
             | SceneNode::WindowAvoid { .. }
             | SceneNode::Trails { .. }
             | SceneNode::EventHorizon { .. }
+            | SceneNode::EventHorizonV2 { .. }
     )
 }
 fn node_id(node: &SceneNode) -> &str {
@@ -974,7 +975,8 @@ fn node_id(node: &SceneNode) -> &str {
         | SceneNode::WindowAvoid { id, .. }
         | SceneNode::Trails { id, .. }
         | SceneNode::Composite { id, .. }
-        | SceneNode::EventHorizon { id, .. } => id,
+        | SceneNode::EventHorizon { id, .. }
+        | SceneNode::EventHorizonV2 { id, .. } => id,
     }
 }
 

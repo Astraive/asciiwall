@@ -8,6 +8,10 @@ pub const SCENE_REGISTRY_VERSION: &str = "1.0";
 pub const SCENE_EXTENSION_VERSION: &str = "1.1";
 /// Engine feature implied by, and required for, the `event-horizon` extension node.
 pub const EVENT_HORIZON_FEATURE: &str = "scene-event-horizon-v1";
+/// Scene document version that adds `event-horizon-v2` to the scene 1.1 set.
+pub const SCENE_EXTENSION_V2_VERSION: &str = "1.2";
+/// Engine feature implied by, and required for, the `event-horizon-v2` extension node.
+pub const EVENT_HORIZON_V2_FEATURE: &str = "scene-event-horizon-v2";
 
 /// Character-frame port contract used by every v1 built-in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -139,15 +143,23 @@ pub const SCENE_NODE_DESCRIPTORS: [SceneNodeDescriptor; 14] = [
     },
 ];
 
-/// Reviewed extension kinds, accepted only by scene 1.1 documents and feature-gated.
+/// Reviewed extension kinds, each accepted from its scene document version on and feature-gated.
 ///
-/// Scene 1.0 documents keep rejecting these kinds, so v1 readers fail closed.
-pub const SCENE_EXTENSION_DESCRIPTORS: [SceneNodeDescriptor; 1] = [SceneNodeDescriptor {
-    kind: "event-horizon",
-    scene_version: SCENE_EXTENSION_VERSION,
-    required_feature: Some(EVENT_HORIZON_FEATURE),
-    ..SOURCE
-}];
+/// Older scene documents keep rejecting later kinds, so older readers fail closed.
+pub const SCENE_EXTENSION_DESCRIPTORS: [SceneNodeDescriptor; 2] = [
+    SceneNodeDescriptor {
+        kind: "event-horizon",
+        scene_version: SCENE_EXTENSION_VERSION,
+        required_feature: Some(EVENT_HORIZON_FEATURE),
+        ..SOURCE
+    },
+    SceneNodeDescriptor {
+        kind: "event-horizon-v2",
+        scene_version: SCENE_EXTENSION_V2_VERSION,
+        required_feature: Some(EVENT_HORIZON_V2_FEATURE),
+        ..SOURCE
+    },
+];
 
 /// Returns the closed descriptor for a deserialized v1 node.
 #[must_use]
@@ -183,13 +195,17 @@ pub fn parameter_schema(kind: &str) -> Option<&'static serde_json::Value> {
         std::sync::LazyLock::new(|| {
             serde_json::from_str(include_str!("../schemas/scene-1.1.json")).ok()
         });
-    let schema = if SCENE_EXTENSION_DESCRIPTORS
+    static EXTENSION_V2_SCHEMA: std::sync::LazyLock<Option<serde_json::Value>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../schemas/scene-1.2.json")).ok()
+        });
+    let extension = SCENE_EXTENSION_DESCRIPTORS
         .iter()
-        .any(|descriptor| descriptor.kind == kind)
-    {
-        EXTENSION_SCHEMA.as_ref()?
-    } else {
-        SCHEMA.as_ref()?
+        .find(|descriptor| descriptor.kind == kind);
+    let schema = match extension.map(|descriptor| descriptor.scene_version) {
+        Some(SCENE_EXTENSION_V2_VERSION) => EXTENSION_V2_SCHEMA.as_ref()?,
+        Some(_) => EXTENSION_SCHEMA.as_ref()?,
+        None => SCHEMA.as_ref()?,
     };
     let branches = schema
         .pointer("/properties/nodes/items/oneOf")?
@@ -221,6 +237,7 @@ impl SceneNode {
             Self::Trails { .. } => "trails",
             Self::Composite { .. } => "composite",
             Self::EventHorizon { .. } => "event-horizon",
+            Self::EventHorizonV2 { .. } => "event-horizon-v2",
         }
     }
 }
