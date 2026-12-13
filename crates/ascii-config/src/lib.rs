@@ -18,6 +18,7 @@ pub mod interaction;
 mod migrate;
 mod model;
 pub mod playback_scene;
+mod policy;
 mod privacy;
 mod registry;
 mod resolve;
@@ -49,6 +50,10 @@ pub use model::{
     DescriptorError, InvalidationClass, KeyError, Rgba8, RgbaError, SemanticValidator,
     SettingDescriptor, SettingFallback, SettingKey, SettingPhase, SettingScope, SettingType,
     SettingValue, TypeViolation, ValueError, ValueKind, parse_rgba8,
+};
+pub use policy::{
+    POLICY_DESCRIPTOR_COUNT, PolicyCapabilities,
+    policy_constraints as power_visibility_constraints, policy_descriptors,
 };
 pub use privacy::privacy_descriptors;
 pub use registry::{Registry, RegistryError};
