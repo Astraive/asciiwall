@@ -5,6 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Optional manual catalog refresh/download controller. Off by default: core builds carry no
+# catalog request code. Contains policy only; the HTTPS transport is supplied by the host.
+catalog = []
+
 [dependencies]
 ascii-convert = { path = "../ascii-convert" }
 ascii-core = { path = "../ascii-core" }
@@ -20,3 +25,7 @@ icu_normalizer = "=2.4.0"
 [[test]]
 name = "capability_fallbacks"
 path = "../../tests/contracts/capability_fallbacks.rs"
+
+[[test]]
+name = "offline_privacy"
+path = "../../tests/security/offline_privacy.rs"
