@@ -1,4 +1,4 @@
-//! LIBAPP-001: local immutable library index. Trees are committed the way
+//! LIBAPP-001/LIBAPP-002: local immutable library index, variants and pins. Trees are committed the way
 //! `ascii-package` commits them (`packages/<sha256>` plus the receipt), without a
 //! network, account or catalog host anywhere in the test.
 
@@ -14,8 +14,9 @@ use std::{
 };
 
 use ascii_library::{
-    ErrorCode, INDEX_DIR, INDEX_FILE, IndexFault, IndexHook, IndexPhase, InstallOptions, Library,
-    LibraryQuery, Ownership, SortKey, Validity,
+    Dependency, ErrorCode, INDEX_DIR, INDEX_FILE, IndexFault, IndexHook, IndexPhase,
+    InstallOptions, Library, LibraryQuery, Ownership, RemoveOptions, RemoveOutcome, RepairAction,
+    SortKey, Validity,
 };
 use ascii_package::{
     CompatibilitySummary, ImportReceipt, ImportTrust, LibraryRoot, PackageMetadata, RECEIPT_FILE,
@@ -500,4 +501,614 @@ fn atomic_index_ignores_stray_temp_and_stale_lock_is_bounded() {
         impatient.as_mut().err().map(|e| e.code),
         Some(ErrorCode::IndexLocked)
     );
+}
+
+// ---- LIBAPP-002: variants, exact version pins and safe deletion ----
+
+/// Sorted `(relative path, size)` inventory of a directory tree (files only).
+fn inventory(dir: &Path) -> Vec<(String, u64)> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, u64)>) {
+        let Ok(read) = fs::read_dir(dir) else { return };
+        for entry in read.flatten() {
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                walk(base, &path, out);
+            } else {
+                let rel = path.strip_prefix(base).unwrap();
+                out.push((rel.to_string_lossy().replace('\\', "/"), meta.len()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+fn install(
+    library: &mut Library,
+    root: &Path,
+    id: &str,
+    version: &str,
+    seed: &str,
+) -> ImportReceipt {
+    let r = receipt(id, version, seed, "scene", "supported");
+    commit(root, &r);
+    library.install_receipt(r.clone()).unwrap();
+    r
+}
+
+fn overlay_of(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
+fn removed(outcome: RemoveOutcome) -> ascii_library::RemovalReport {
+    match outcome {
+        RemoveOutcome::Removed(report) => *report,
+        RemoveOutcome::Refused { dependencies } => panic!("unexpected refusal: {dependencies:?}"),
+    }
+}
+
+#[test]
+fn lifecycle_versions_coexist_and_pins_keep_their_hash() {
+    let root = scratch("lifecycle-pins");
+    let mut library = open(&root);
+    let v1 = install(&mut library, &root, "org.demo.wall", "1.0.0", "a");
+    let pin = library
+        .assign("desktop:main", "org.demo.wall", "1.0.0", None)
+        .unwrap();
+    assert_eq!(pin.archive_sha256, v1.archive_sha256);
+    let before = inventory(&root.join(&v1.location));
+
+    // A newer version (and a refreshed catalog) arrives: nothing re-pins.
+    let v2 = install(&mut library, &root, "org.demo.wall", "2.0.0", "b");
+    library.refresh_sources().unwrap();
+    library.rebuild().unwrap();
+    assert_eq!(library.len(), 2);
+    assert_ne!(v1.archive_sha256, v2.archive_sha256);
+    let pins = library.assignments().unwrap();
+    assert_eq!(pins, vec![pin.clone()]);
+    assert_eq!(pins[0].version, "1.0.0");
+    assert_eq!(pins[0].archive_sha256, v1.archive_sha256);
+    assert_eq!(inventory(&root.join(&v1.location)), before);
+
+    // The pin survives a reopen and still addresses the exact old version.
+    let reopened = open(&root);
+    assert_eq!(reopened.assignments().unwrap(), vec![pin]);
+    assert!(reopened.get("org.demo.wall", "1.0.0").is_some());
+
+    // A slot may only be pinned to an installed exact version.
+    let mut library = reopened;
+    let err = library
+        .assign("desktop:main", "org.demo.wall", "9.9.9", None)
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::EntryNotFound);
+    assert_eq!(library.assignments().unwrap()[0].version, "1.0.0");
+}
+
+#[test]
+fn lifecycle_variant_edit_changes_overlay_only() {
+    let root = scratch("lifecycle-variant");
+    let mut library = open(&root);
+    let base = install(&mut library, &root, "org.demo.wall", "1.0.0", "a");
+    let entry_before = library.get("org.demo.wall", "1.0.0").unwrap().clone();
+    let tree_before = inventory(&root.join(&base.location));
+    let manifest_before = fs::read(root.join(&base.location).join("manifest.json")).unwrap();
+
+    let variant = library
+        .create_variant(
+            "org.demo.wall",
+            "1.0.0",
+            "my-wall",
+            "My wall",
+            overlay_of(&[("speed", "2")]),
+        )
+        .unwrap();
+    assert_eq!(variant.base_sha256, base.archive_sha256);
+    assert_eq!(variant.provenance.base_source_kind, "scene");
+    assert_eq!(variant.revision, 1);
+
+    let edited = library
+        .update_variant("my-wall", overlay_of(&[("speed", "3")]))
+        .unwrap();
+    assert_eq!((edited.revision, edited.backups.len()), (2, 1));
+    assert_eq!(edited.backups[0].overlay, overlay_of(&[("speed", "2")]));
+    // The variant keeps its exact base; the package itself never changed.
+    assert_eq!(edited.base_sha256, base.archive_sha256);
+    assert_eq!(
+        library.get("org.demo.wall", "1.0.0").unwrap(),
+        &entry_before
+    );
+    assert_eq!(inventory(&root.join(&base.location)), tree_before);
+    assert_eq!(
+        fs::read(root.join(&base.location).join("manifest.json")).unwrap(),
+        manifest_before
+    );
+    library.verify_entry("org.demo.wall", "1.0.0").unwrap();
+
+    // Rollback restores the earlier state and keeps both as backups.
+    let restored = library.restore_variant_backup("my-wall", 1).unwrap();
+    assert_eq!(restored.overlay, overlay_of(&[("speed", "2")]));
+    assert_eq!(restored.backups.len(), 2);
+
+    // A newer package version does not touch the variant or its backups.
+    install(&mut library, &root, "org.demo.wall", "2.0.0", "b");
+    let kept = library.variant("my-wall").unwrap().unwrap();
+    assert_eq!(kept, restored);
+
+    // Variants never overwrite an ID, grant permissions or derive from nothing.
+    assert_eq!(
+        library
+            .create_variant(
+                "org.demo.wall",
+                "1.0.0",
+                "my-wall",
+                "Again",
+                overlay_of(&[])
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::VariantExists
+    );
+    assert_eq!(
+        library
+            .create_variant(
+                "org.demo.wall",
+                "1.0.0",
+                "evil",
+                "Evil",
+                overlay_of(&[("permissions", "network")])
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::VariantInvalid
+    );
+    assert_eq!(
+        library
+            .create_variant("org.demo.wall", "7.0.0", "ghost", "Ghost", overlay_of(&[]))
+            .unwrap_err()
+            .code,
+        ErrorCode::EntryNotFound
+    );
+    // Backups are bounded.
+    for n in 0..20 {
+        library
+            .update_variant("my-wall", overlay_of(&[("speed", &n.to_string())]))
+            .unwrap();
+    }
+    assert!(library.variant("my-wall").unwrap().unwrap().backups.len() <= 8);
+    // A variant must derive from the same exact version it is assigned with.
+    assert_eq!(
+        library
+            .assign("s", "org.demo.wall", "2.0.0", Some("my-wall"))
+            .unwrap_err()
+            .code,
+        ErrorCode::AssignmentInvalid
+    );
+}
+
+#[test]
+fn lifecycle_dependencies_block_removal_until_safe_reassign() {
+    let root = scratch("lifecycle-delete");
+    let originals = scratch("lifecycle-originals");
+    let sentinel = originals.join("my-photo-wall.aw");
+    fs::write(&sentinel, b"user original, never delete").unwrap();
+
+    let mut library = open(&root);
+    let v1 = receipt("org.demo.wall", "1.0.0", "a", "scene", "supported");
+    commit(&root, &v1);
+    library
+        .install_receipt_with(
+            v1.clone(),
+            &InstallOptions {
+                ownership: Ownership::ReferencedOriginal,
+                original_path: Some(sentinel.to_string_lossy().into_owned()),
+                ..InstallOptions::default()
+            },
+        )
+        .unwrap();
+    let v2 = install(&mut library, &root, "org.demo.wall", "2.0.0", "b");
+    let other = install(&mut library, &root, "org.demo.other", "1.0.0", "c");
+    library
+        .create_variant(
+            "org.demo.wall",
+            "1.0.0",
+            "tweak",
+            "Tweak",
+            overlay_of(&[("a", "1")]),
+        )
+        .unwrap();
+    library
+        .assign("desktop:main", "org.demo.wall", "1.0.0", Some("tweak"))
+        .unwrap();
+    library
+        .assign("desktop:second", "org.demo.wall", "1.0.0", None)
+        .unwrap();
+
+    let managed_before = inventory(&root.join("packages"));
+    let originals_before = inventory(&originals);
+    let pins_before = library.assignments().unwrap();
+
+    // Active (assignment) and derived (variant) dependencies refuse, with a list.
+    let refused = library
+        .remove_entry("org.demo.wall", "1.0.0", &RemoveOptions::default())
+        .unwrap();
+    let RemoveOutcome::Refused { dependencies } = refused else {
+        panic!("removal must be refused");
+    };
+    assert!(dependencies.contains(&Dependency::Assignment {
+        slot: "desktop:main".to_owned(),
+        variant: Some("tweak".to_owned())
+    }));
+    assert!(dependencies.contains(&Dependency::Assignment {
+        slot: "desktop:second".to_owned(),
+        variant: None
+    }));
+    assert!(dependencies.contains(&Dependency::Variant {
+        variant: "tweak".to_owned()
+    }));
+    // Even choosing to drop variants cannot silently break the active pins.
+    let still = library
+        .remove_entry(
+            "org.demo.wall",
+            "1.0.0",
+            &RemoveOptions {
+                remove_variants: true,
+                ..RemoveOptions::default()
+            },
+        )
+        .unwrap();
+    assert!(matches!(still, RemoveOutcome::Refused { .. }));
+    assert_eq!(inventory(&root.join("packages")), managed_before);
+    assert_eq!(inventory(&originals), originals_before);
+    assert_eq!(library.assignments().unwrap(), pins_before);
+    assert!(library.get("org.demo.wall", "1.0.0").is_some());
+
+    // Explicit reassign/detach through the owner API unblocks it.
+    library
+        .assign("desktop:main", "org.demo.wall", "2.0.0", None)
+        .unwrap();
+    library.detach("desktop:second").unwrap();
+    assert_eq!(
+        library.dependencies("org.demo.wall", "1.0.0").unwrap(),
+        vec![Dependency::Variant {
+            variant: "tweak".to_owned()
+        }]
+    );
+    // Separate choices: variants are a dependency unless removal is chosen.
+    assert!(matches!(
+        library
+            .remove_entry("org.demo.wall", "1.0.0", &RemoveOptions::default())
+            .unwrap(),
+        RemoveOutcome::Refused { .. }
+    ));
+    let report = removed(
+        library
+            .remove_entry(
+                "org.demo.wall",
+                "1.0.0",
+                &RemoveOptions {
+                    remove_variants: true,
+                    ..RemoveOptions::default()
+                },
+            )
+            .unwrap(),
+    );
+    assert_eq!(report.tree, ascii_library::TreeDisposition::Deleted);
+    assert_eq!(report.variants_removed, ["tweak"]);
+
+    // Only the managed target went away; originals and siblings are intact.
+    assert!(!root.join(&v1.location).exists());
+    assert!(root.join(&v2.location).is_dir());
+    assert!(root.join(&other.location).is_dir());
+    assert_eq!(inventory(&originals), originals_before);
+    assert_eq!(fs::read(&sentinel).unwrap(), b"user original, never delete");
+    assert!(library.get("org.demo.wall", "1.0.0").is_none());
+    assert!(library.variants().unwrap().is_empty());
+    let pins = library.assignments().unwrap();
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].archive_sha256, v2.archive_sha256);
+    // The change is durable and the tree is not resurrected by a reopen.
+    let reopened = open(&root);
+    assert!(reopened.get("org.demo.wall", "1.0.0").is_none());
+    assert!(!reopened.rebuilt_on_open());
+
+    // Keeping the tree is its own choice.
+    let mut library = reopened;
+    library.detach("desktop:main").unwrap();
+    let kept = removed(
+        library
+            .remove_entry(
+                "org.demo.wall",
+                "2.0.0",
+                &RemoveOptions {
+                    delete_managed_tree: false,
+                    ..RemoveOptions::default()
+                },
+            )
+            .unwrap(),
+    );
+    assert_eq!(kept.tree, ascii_library::TreeDisposition::Kept);
+    assert!(root.join(&v2.location).is_dir());
+}
+
+#[test]
+fn lifecycle_activation_owner_query_blocks_removal() {
+    let root = scratch("lifecycle-guard");
+    let mut library = open(&root);
+    let r = install(&mut library, &root, "org.demo.wall", "1.0.0", "a");
+    let hash = r.archive_sha256.clone();
+    let active = Arc::new(AtomicBool::new(true));
+    let flag = Arc::clone(&active);
+    library.set_activation_guard(Some(Arc::new(move |id, version, sha| {
+        if flag.load(Ordering::SeqCst) && id == "org.demo.wall" && version == "1.0.0" && sha == hash
+        {
+            vec!["running on monitor 1".to_owned()]
+        } else {
+            vec![]
+        }
+    })));
+    let RemoveOutcome::Refused { dependencies } = library
+        .remove_entry("org.demo.wall", "1.0.0", &RemoveOptions::default())
+        .unwrap()
+    else {
+        panic!("the activation owner reports it in use");
+    };
+    assert_eq!(
+        dependencies,
+        vec![Dependency::External {
+            reason: "running on monitor 1".to_owned()
+        }]
+    );
+    assert!(root.join(&r.location).is_dir());
+    active.store(false, Ordering::SeqCst);
+    removed(
+        library
+            .remove_entry("org.demo.wall", "1.0.0", &RemoveOptions::default())
+            .unwrap(),
+    );
+    assert!(!root.join(&r.location).exists());
+}
+
+#[test]
+fn lifecycle_refuses_to_delete_through_links() {
+    let root = scratch("lifecycle-links");
+    let outside = scratch("lifecycle-outside");
+    fs::write(outside.join("precious.txt"), b"not ours").unwrap();
+    let mut library = open(&root);
+    let r = install(&mut library, &root, "org.demo.wall", "1.0.0", "a");
+    let link = root.join(&r.location).join("escape");
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(&outside, &link);
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&outside, &link);
+    if made.is_err() {
+        return; // symlinks need a privilege on this host; nothing to test
+    }
+    let err = library
+        .remove_entry("org.demo.wall", "1.0.0", &RemoveOptions::default())
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::UnsafeDeletion);
+    assert!(library.get("org.demo.wall", "1.0.0").is_some());
+    assert_eq!(fs::read(outside.join("precious.txt")).unwrap(), b"not ours");
+    assert!(root.join(&r.location).is_dir());
+}
+
+#[test]
+fn lifecycle_missing_original_is_flagged_with_repair_and_never_refetched() {
+    let root = scratch("lifecycle-missing");
+    let originals = scratch("lifecycle-missing-originals");
+    let original = originals.join("wall.aw");
+    fs::write(&original, b"x").unwrap();
+    let mut library = open(&root);
+    let r = receipt("org.demo.wall", "1.0.0", "a", "scene", "supported");
+    commit(&root, &r);
+    library
+        .install_receipt_with(
+            r.clone(),
+            &InstallOptions {
+                ownership: Ownership::ReferencedOriginal,
+                original_path: Some(original.to_string_lossy().into_owned()),
+                ..InstallOptions::default()
+            },
+        )
+        .unwrap();
+    let managed = install(&mut library, &root, "org.demo.managed", "1.0.0", "b");
+    library
+        .assign("desktop:main", "org.demo.wall", "1.0.0", None)
+        .unwrap();
+    fs::remove_file(&original).unwrap();
+    fs::remove_dir_all(root.join(&managed.location)).unwrap();
+    assert_eq!(library.refresh_sources().unwrap(), 2);
+    let mut missing = library.missing_sources();
+    missing.sort_by(|a, b| a.id.cmp(&b.id));
+    assert_eq!(missing[0].repair, RepairAction::ReimportPackage);
+    assert_eq!(missing[1].repair, RepairAction::RelocateOriginal);
+    // The pin is kept as is; nothing is downloaded or re-created.
+    assert_eq!(library.assignments().unwrap().len(), 1);
+    assert!(!original.exists());
+
+    // Repair is an explicit user action pointing at a file that exists.
+    assert_eq!(
+        library
+            .relocate_original(
+                "org.demo.wall",
+                "1.0.0",
+                &originals.join("nope.aw").to_string_lossy()
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::ReceiptInvalid
+    );
+    let moved = originals.join("moved.aw");
+    fs::write(&moved, b"x").unwrap();
+    let fixed = library
+        .relocate_original("org.demo.wall", "1.0.0", &moved.to_string_lossy())
+        .unwrap();
+    assert!(!fixed.source_missing);
+    assert_eq!(library.missing_sources().len(), 1);
+    // Removing a managed entry whose tree is already gone is a clean record removal.
+    let report = removed(
+        library
+            .remove_entry("org.demo.managed", "1.0.0", &RemoveOptions::default())
+            .unwrap(),
+    );
+    assert_eq!(report.tree, ascii_library::TreeDisposition::Absent);
+}
+
+#[test]
+fn lifecycle_races_delete_vs_apply_never_leave_a_dangling_pin() {
+    for round in 0..8 {
+        let root = scratch("lifecycle-race");
+        let mut setup = open(&root);
+        let r = install(&mut setup, &root, "org.demo.wall", "1.0.0", "a");
+        install(&mut setup, &root, "org.demo.wall", "2.0.0", "b");
+        drop(setup);
+        let barrier = Arc::new(std::sync::Barrier::new(3));
+        let mut handles = Vec::new();
+        {
+            let (root, barrier) = (root.clone(), Arc::clone(&barrier));
+            handles.push(thread::spawn(move || {
+                let mut library = open(&root);
+                barrier.wait();
+                // Apply: either pins the exact version or finds it gone.
+                match library.assign("desktop:main", "org.demo.wall", "1.0.0", None) {
+                    Ok(_) | Err(_) => {}
+                }
+            }));
+        }
+        {
+            let (root, barrier) = (root.clone(), Arc::clone(&barrier));
+            handles.push(thread::spawn(move || {
+                let mut library = open(&root);
+                barrier.wait();
+                let _ = library.remove_entry("org.demo.wall", "1.0.0", &RemoveOptions::default());
+            }));
+        }
+        {
+            let (root, barrier) = (root.clone(), Arc::clone(&barrier));
+            handles.push(thread::spawn(move || {
+                let mut library = open(&root);
+                barrier.wait();
+                // A concurrent import of an unrelated version must survive both.
+                let extra = receipt("org.demo.late", "1.0.0", "c", "scene", "supported");
+                commit(&root, &extra);
+                library.install_receipt(extra).unwrap();
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let library = open(&root);
+        assert!(
+            library.get("org.demo.late", "1.0.0").is_some(),
+            "round {round}: import lost"
+        );
+        let pins = library.assignments().unwrap();
+        let entry = library.get("org.demo.wall", "1.0.0");
+        match (pins.as_slice(), entry) {
+            // Apply won: removal was refused and everything is intact.
+            ([pin], Some(entry)) => {
+                assert_eq!(pin.archive_sha256, entry.archive_sha256);
+                assert!(root.join(&r.location).is_dir());
+            }
+            // Delete won: the pin was never created; only owned data is gone.
+            ([], None) => assert!(!root.join(&r.location).exists()),
+            other => panic!("round {round}: incoherent state {other:?}"),
+        }
+        assert!(library.get("org.demo.wall", "2.0.0").is_some());
+    }
+}
+
+#[test]
+fn lifecycle_races_cancelled_delete_keeps_entries_pins_and_trees() {
+    for failing_write in [1_u32, 2] {
+        let root = scratch("lifecycle-cancel");
+        let mut setup = open(&root);
+        let r = install(&mut setup, &root, "org.demo.wall", "1.0.0", "a");
+        setup
+            .create_variant(
+                "org.demo.wall",
+                "1.0.0",
+                "tweak",
+                "Tweak",
+                overlay_of(&[("a", "1")]),
+            )
+            .unwrap();
+        drop(setup);
+        let seen = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&seen);
+        let armed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&armed);
+        let hook: IndexHook = Arc::new(move |phase| {
+            if phase == IndexPhase::TempWritten
+                && flag.load(Ordering::SeqCst)
+                && counter.fetch_add(1, Ordering::SeqCst) + 1 == failing_write
+            {
+                IndexFault::Fail
+            } else {
+                IndexFault::Continue
+            }
+        });
+        let mut library = Library::open_with(
+            LibraryRoot::open(&root).unwrap(),
+            Some(hook),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        armed.store(true, Ordering::SeqCst);
+        let result = library.remove_entry(
+            "org.demo.wall",
+            "1.0.0",
+            &RemoveOptions {
+                remove_variants: true,
+                ..RemoveOptions::default()
+            },
+        );
+        assert!(result.is_err());
+        // The owned tree is only deleted after both records are durable.
+        assert!(root.join(&r.location).is_dir());
+        let reopened = open(&root);
+        if failing_write == 1 {
+            // Nothing was written: entry and variant both survive.
+            assert!(reopened.get("org.demo.wall", "1.0.0").is_some());
+            assert_eq!(reopened.variants().unwrap().len(), 1);
+        } else {
+            // Index was written, overlay write failed: the variant still exists and the
+            // kept tree lets a rebuild restore the entry.
+            assert_eq!(reopened.variants().unwrap().len(), 1);
+            let mut reopened = reopened;
+            reopened.rebuild().unwrap();
+            assert!(reopened.get("org.demo.wall", "1.0.0").is_some());
+        }
+    }
+}
+
+#[test]
+fn lifecycle_corrupt_overlay_is_refused_not_discarded() {
+    let root = scratch("lifecycle-corrupt");
+    let mut library = open(&root);
+    install(&mut library, &root, "org.demo.wall", "1.0.0", "a");
+    library
+        .assign("desktop:main", "org.demo.wall", "1.0.0", None)
+        .unwrap();
+    let path = root.join(INDEX_DIR).join(ascii_library::OVERLAY_FILE);
+    fs::write(&path, b"{ not json").unwrap();
+    assert_eq!(
+        library.assignments().unwrap_err().code,
+        ErrorCode::OverlayCorrupt
+    );
+    assert_eq!(
+        library
+            .remove_entry("org.demo.wall", "1.0.0", &RemoveOptions::default())
+            .unwrap_err()
+            .code,
+        ErrorCode::OverlayCorrupt
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"{ not json");
+    assert!(library.get("org.demo.wall", "1.0.0").is_some());
 }

@@ -9,6 +9,8 @@
 //! LIBAPP-006); downloading belongs to LIBAPP-005.
 //! The local immutable library index (LIBAPP-001, [`Library`]) is rebuildable
 //! search metadata over committed package trees; see `docs/library/local-index.md`.
+//! Local variants, exact version pins and safe deletion (LIBAPP-002) are
+//! [`Variant`]/[`Assignment`] state next to the index; see `docs/library/local-index.md`.
 //! Trust roots, key roles, revocation, rotation and root-anchored catalog
 //! policy ([`verify_catalog_with_root`]) are SEC-008.
 mod catalog;
@@ -19,6 +21,7 @@ mod index;
 mod persist;
 mod trust;
 mod trust_root;
+mod variants;
 
 pub use catalog::{
     Catalog, CatalogEntry, Freshness, MAX_CATALOG_BYTES, MAX_CATALOG_ENTRIES,
@@ -51,4 +54,10 @@ pub use trust_root::{
     MAX_ROOT_SIGNATURES_BYTES, MAX_TRUST_ROOT_BYTES, MAX_TRUST_ROOT_LIFETIME_SECONDS,
     MAX_TRUSTED_CATALOG_IDS, NONPRODUCTION_NAMESPACE_PREFIX, PRODUCTION_NAMESPACE, RootedCatalog,
     TRUST_ROOT_DOMAIN_SEPARATOR, TRUST_ROOT_FORMAT_VERSION, TrustRoot, verify_catalog_with_root,
+};
+pub use variants::{
+    ActivationGuard, Assignment, Dependency, MAX_ASSIGNMENTS, MAX_OVERLAY_BYTES,
+    MAX_OVERLAY_ENTRIES, MAX_OVERLAY_VALUE_BYTES, MAX_VARIANT_BACKUPS, MAX_VARIANTS, MissingSource,
+    OVERLAY_FILE, OVERLAY_SCHEMA_VERSION, RemovalReport, RemoveOptions, RemoveOutcome,
+    RepairAction, TreeDisposition, Variant, VariantBackup, VariantProvenance,
 };

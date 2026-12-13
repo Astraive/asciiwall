@@ -1,6 +1,6 @@
 # Local library index
 
-Status: implemented in `crates/ascii-library/src/index.rs` (LIBAPP-001). This is the
+Status: implemented in `crates/ascii-library/src/index.rs` (LIBAPP-001) and `variants.rs` (LIBAPP-002). This is the
 draft local index; it does not change the package format.
 
 ## What it is
@@ -72,10 +72,48 @@ activation state and ownership, optionally hides missing sources, and sorts by n
 ID, source kind or last use. `get(id, version)` returns an exact pin; there is no
 "latest" lookup. UI and CLI consume these queries directly.
 
+## Version and variant lifecycle (LIBAPP-002)
+
+Ownership semantics for UI and CLI. Implemented in `crates/ascii-library/src/variants.rs`.
+
+- **Versions coexist.** Each immutable `(id, version, archive hash)` is its own entry and
+  tree. Importing a newer version or refreshing a catalog never changes a pin or running
+  artwork; there is no "latest" lookup.
+- **Pins are exact.** `Library::assign(slot, id, version, variant)` stores the installed
+  ID, version and archive hash for a named slot. Reassigning is the same call; clearing is
+  `detach`. The activation owner (WPH-002) keeps authority over what is running and can
+  register a narrow query with `set_activation_guard` (`(id, version, hash)` to reasons) so
+  the package layer never depends on Apply.
+- **Variants are overlays.** `create_variant` / `update_variant` store bounded key/value
+  overrides plus provenance (base ID, version, hash, source kind/origin, trust) in
+  `<library>/.index/overlay.json`, separate from package bytes. Overlay keys starting with
+  `permission` or `capabilit` are refused: a variant never grants anything. Edits keep up to
+  8 backups per variant (`restore_variant_backup`); package updates, removals of other
+  versions and index rebuilds never prune or migrate them. The overlay is user data: it is
+  never rebuilt, and a corrupt file is refused (`overlay_corrupt`), not discarded.
+- **Safe removal.** `remove_entry(id, version, &RemoveOptions)` checks, under the same lock
+  that guards the change, every assignment (direct or through a variant), every derived
+  variant and the activation owner. With any dependency it changes nothing and returns
+  `Refused { dependencies }`, an actionable list; reassign or detach, then retry. The
+  choices are separate: `delete_managed_tree` (default on) and `remove_variants` (default
+  off; variants still block while a slot uses them). Only the app-owned
+  `packages/<sha256>` tree is deleted, after verifying it holds no link or junction
+  (`unsafe_deletion` otherwise), after the index record is durable, and never when another
+  entry shares it. A referenced original and sibling content are never touched.
+- **Atomicity.** Assign, variant edits, import and removal all take the index lock and
+  re-read index and overlay from disk, so a concurrent Apply and delete either leave the
+  pin with its entry (delete refused) or no pin (assign fails `entry_not_found`). The index
+  is written before the overlay. A failure between them keeps the tree, so a rebuild
+  restores the entry; a crash after the index write but before tree deletion leaves an
+  orphan tree that a rebuild re-indexes.
+- **Missing media.** `missing_sources()` lists entries whose original or managed tree is
+  absent with a repair action (`relocate_original`, or re-import from a file the user
+  supplies). Nothing is downloaded or created automatically, and pins are kept.
+- Migration transforms remain PKG-011; nothing migrates in place.
+
 ## Limitations
 
 - Indexing a receipt for an already rebuilt entry ignores new tags/ownership options;
   use `set_tags`.
-- Removing entries or packages, and blocking deletion of in-use packages, belong to a
-  later ticket. SQLite is not used; revisit only if measured scale warrants it.
-- Evidence is Windows plus portable tests; macOS and Linux runs are deferred.
+- The activation owner's slot model is not implemented here; `Assignment` slots are
+  opaque names. SQLite is not used; revisit only if measured scale warrants it.
