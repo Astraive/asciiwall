@@ -2,6 +2,7 @@
 
 mod bloom;
 mod cell_displacement;
+mod click_reactions;
 mod color_waves;
 pub(crate) mod composite;
 mod density_modulation;
@@ -23,6 +24,13 @@ pub use cell_displacement::{
     CELL_DISPLACEMENT_BYTES_PER_CELL, CELL_DISPLACEMENT_DESCRIPTOR, CELL_DISPLACEMENT_MAX_OFFSET,
     CELL_DISPLACEMENT_PRESETS, CellDisplacementConfig, CellDisplacementDescriptor,
     CellDisplacementPresetDescriptor, apply_cell_displacement, displacement_at,
+};
+pub use click_reactions::{
+    CLICK_REACTIONS_BYTES_PER_CELL, CLICK_REACTIONS_DESCRIPTOR, CLICK_REACTIONS_PRESETS,
+    ClickEvent, ClickMode, ClickReactionStats, ClickReactions, ClickReactionsConfig,
+    ClickReactionsDescriptor, ClickReactionsParams, ClickReactionsPresetDescriptor,
+    MAX_ACTIVE_LIMIT, MAX_BURST_PARTICLES, MAX_GLOBAL_PARTICLES, MIN_BURST_PARTICLES,
+    REDUCED_MOTION_MAX_DURATION_MS, REDUCED_MOTION_MAX_STRENGTH_MILLI,
 };
 pub use color_waves::{
     COLOR_WAVES_BYTES_PER_CELL, COLOR_WAVES_DESCRIPTOR, COLOR_WAVES_MAX_FREQUENCY,

@@ -68,6 +68,19 @@ Do not claim equivalent results when the same visual label operates in different
 - Presets (`PARTICLE_OVERLAY_PRESETS`, tooltips included): `off` (reset value), `sparse` (10/s, 2 s lifetime, alpha 0.25, cap 64) and `reduced-motion` (no particles).
 - Evidence: fixtures on 1x1, 4x4 and 240x68 grids over 600 steps check cap, expiry, bounds, font rebinding and reproducibility. No p95 timing, performance or GPU-tolerance claims are made.
 
+### click-reactions contract (FX-004)
+
+`click-reactions` is a first-party bounded operator at the `character-effect` stage (not a draft-v1 graph node, `CLICK_REACTIONS_DESCRIPTOR.is_graph_node == false`), implemented in `crates/ascii-scene/src/effects/click_reactions.rs`. `ClickReactions::step` runs once per fixed simulation step with the host-coalesced events; `ClickReactions::apply` is a pure function of `(state, input frame, time, reduced-motion flag, Budget)`, so wallpaper, preview and deterministic bake share it.
+
+- Config (registry keys are consumed, not owned): mode `none|ripple|burst|reveal|pulse` (default `none`), `radius_cells` 1..=100 (15), `duration_ms` 50..=5000 (700), `strength` finite 0..=3 (0.6), `max_active` 1..=64 (8), `cooldown_ms` 0..=2000 (60), wheel reaction off by default. Malformed, nonfinite or out-of-range values are rejected before any allocation.
+- Admission: only events the host marked `qualified` with a usable position create an instance; button choice and scope policy stay host-owned and no event is consumed or replayed. At most 32 events are considered per step, creation is rate-limited by the cooldown (simulation time), capped by `max_active` and by a global cap of 256 burst particles; excess events are dropped deterministically and counted, never simulated one by one. Burst particles are derived statelessly from a per-event seed (effect seed mixed with the event counter).
+- Reactions: ripple is a character-space gather on an expanding ring (whole cells move, at most 3 cells); burst draws `*` particles flying outward; reveal restores the immutable input inside an expanding front (placeholder `.` ahead of it); pulse tints foreground colors toward a tint with a smooth attack/decay envelope. Instances expire at `duration_ms`, after which output equals the input exactly.
+- Reduced motion: forces the pulse with duration at most 400 ms and strength at most 0.25 (single rise and fall, no alternation, glyphs unchanged); the flag is read every call and never alters the saved seed or palette.
+- Feeds: an unavailable feed resets state (generation increments) and passes frames through; preview-only synthetic events are accepted without global capture and counted separately. `reset()` discards stale impulses on pause/lock/reattach.
+- Resources: no history or offscreen target; the output frame plus one scratch frame (24 bytes per cell, 0 when idle or mode `none`) is checked against `Budget::max_frame_bytes` before allocation.
+- Presets (`CLICK_REACTIONS_PRESETS`): `off`, `gentle-ripple` (15/700/0.6) and `reduced-motion-pulse` (10/300/0.2), with tooltips.
+- Evidence: exact fixture cell hashes on 4x4, 240x68, 1x1 and 1x9 grids; no p95 timing or GPU claims are made.
+
 ### scanlines contract (FX-009)
 
 `scanlines` is an optional pixel-space operator implemented in `crates/ascii-scene/src/effects/scanlines.rs` (stage `pixel-effect`, after rasterization). It never reads or writes character cells, so cell identity, glyph references and alpha are unaffected; wallpaper, preview and deterministic bake share the same pure function. It is not a glyph-space effect and adds no portable schema node.
