@@ -37,6 +37,9 @@ pub struct Cli {
     /// Windows rejects recognized remote roots/provider flags and reparse points, then pins traversal and file I/O to checked handles; this does not guarantee no network I/O. Unsupported platforms reject offline conversion.
     #[arg(long, global = true)]
     pub offline: bool,
+    /// Use this directory as the local library/data root instead of the platform directories.
+    #[arg(long, global = true, value_name = "DIR")]
+    pub data_root: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -53,6 +56,12 @@ pub enum Command {
     Bake(BakeArgs),
     /// Run an explicitly requested local benchmark and write machine-readable evidence.
     Benchmark(BenchmarkArgs),
+    /// Inspect, validate, pack, import and export wallpaper packages.
+    #[command(subcommand)]
+    Package(PackageCommand),
+    /// List, search, download and remove library packages.
+    #[command(subcommand)]
+    Library(LibraryCommand),
 }
 
 impl Command {
@@ -63,6 +72,8 @@ impl Command {
             Self::Preview(_) => "preview",
             Self::Bake(_) => "bake",
             Self::Benchmark(_) => "benchmark",
+            Self::Package(_) => "package",
+            Self::Library(_) => "library",
         }
     }
 }
@@ -180,6 +191,100 @@ fn parse_refresh_scope(value: &str) -> Result<RefreshScope, String> {
     value
         .parse()
         .map_err(|error: UnknownRefreshScope| error.to_string())
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PackageCommand {
+    /// Bounded metadata inspection; extracts and activates nothing.
+    Inspect {
+        /// Package archive.
+        archive: PathBuf,
+    },
+    /// Full static validation; makes no network request.
+    Validate {
+        /// Package archive.
+        archive: PathBuf,
+    },
+    /// Build an archive from a source directory containing manifest.source.json.
+    Pack {
+        /// Source directory.
+        source: PathBuf,
+        /// Archive to create.
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+        /// Replace an existing archive after a complete successful pack.
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Validate and install an immutable local package; never applies it.
+    Import {
+        /// Package archive.
+        archive: PathBuf,
+    },
+    /// Export an installed package after rights and privacy review.
+    Export {
+        /// Installed package id.
+        id: String,
+        /// Archive to create.
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+        /// Confirm the rights/privacy review result.
+        #[arg(long)]
+        confirm_review: bool,
+        /// Replace an existing archive after a complete successful export.
+        #[arg(long)]
+        overwrite: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LibraryCommand {
+    /// Installed local metadata.
+    List,
+    /// Search installed packages and the cached catalog; never uses the network.
+    Search {
+        /// Search terms; all must match.
+        #[arg(required = true)]
+        terms: Vec<String>,
+    },
+    /// Catalog operations.
+    #[command(subcommand)]
+    Catalog(CatalogCommand),
+    /// Explicit verified download of a cached-catalog entry; does not apply it.
+    Download {
+        /// Package id.
+        id: String,
+        /// Exact package version.
+        #[arg(long)]
+        version: String,
+        /// Permit this network operation.
+        #[arg(long)]
+        allow_network: bool,
+        /// Approved catalog origin, https://host[:port].
+        #[arg(long, value_name = "ORIGIN")]
+        catalog_origin: Option<String>,
+    },
+    /// Remove a managed package after active-reference and dependency checks.
+    Remove {
+        /// Package id.
+        id: String,
+        /// Exact installed version.
+        #[arg(long)]
+        version: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CatalogCommand {
+    /// Explicit network operation: refresh the cached catalog index.
+    Refresh {
+        /// Permit this network operation.
+        #[arg(long)]
+        allow_network: bool,
+        /// Approved catalog origin, https://host[:port].
+        #[arg(long, value_name = "ORIGIN")]
+        catalog_origin: Option<String>,
+    },
 }
 
 #[derive(Debug, Args)]

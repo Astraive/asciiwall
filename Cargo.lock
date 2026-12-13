@@ -136,6 +136,7 @@ name = "ascii-ipc"
 version = "0.1.0"
 dependencies = [
  "ascii-core",
+ "ascii-media",
  "ascii-runtime",
  "getrandom 0.3.4",
  "serde",
@@ -244,14 +245,17 @@ dependencies = [
  "ascii-convert",
  "ascii-core",
  "ascii-media",
+ "ascii-package",
  "ascii-render",
  "ascii-runtime",
  "clap",
  "ctrlc",
+ "flate2",
  "libc",
  "png",
  "pollster 0.3.0",
  "serde_json",
+ "sha2",
  "tempfile",
  "wgpu",
 ]

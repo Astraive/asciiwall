@@ -6,7 +6,9 @@ mod benchmark;
 pub mod convert;
 mod diagnostic;
 pub mod font;
+pub mod library;
 pub mod output;
+pub mod package;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod posix_output;
 mod preview;
@@ -22,7 +24,10 @@ use std::sync::Arc;
 
 use clap::{Parser, error::ErrorKind};
 
-use arguments::{AnsiPalette, Cli, Color, Command, Format, Matcher};
+use arguments::{
+    AnsiPalette, CatalogCommand, Cli, Color, Command, Format, LibraryCommand, Matcher,
+    PackageCommand,
+};
 use diagnostic::{CliError, print_error, print_help};
 
 use ascii_convert::{
@@ -112,6 +117,9 @@ fn run_with_cancellation_to(
 
     let json = cli.json;
     let command_name = cli.command.name();
+    if matches!(cli.command, Command::Package(_) | Command::Library(_)) {
+        return run_service(cli, cancellation, stdout);
+    }
     let result = execute(cli, cancellation, stdout);
     finish_execution(result, |error| {
         report_error(error, json, command_name, stdout)
@@ -124,7 +132,7 @@ fn parse_error_command(args: &[OsString]) -> &'static str {
     let mut arguments = args.iter().skip(1);
     while let Some(argument) = arguments.next() {
         let argument = argument.as_os_str();
-        if argument == OsStr::new("--config") {
+        if argument == OsStr::new("--config") || argument == OsStr::new("--data-root") {
             let Some(value) = arguments.next() else {
                 return "asciiwall";
             };
@@ -134,7 +142,9 @@ fn parse_error_command(args: &[OsString]) -> &'static str {
             }
             continue;
         }
-        if argument.to_string_lossy().starts_with("--config=") {
+        if argument.to_string_lossy().starts_with("--config=")
+            || argument.to_string_lossy().starts_with("--data-root=")
+        {
             continue;
         }
         if argument == OsStr::new("--json")
@@ -152,6 +162,12 @@ fn parse_error_command(args: &[OsString]) -> &'static str {
         }
         if argument == OsStr::new("refresh") {
             return "refresh";
+        }
+        if argument == OsStr::new("package") {
+            return "package";
+        }
+        if argument == OsStr::new("library") {
+            return "library";
         }
         // The root parser has no positional arguments besides its subcommand. A terminator,
         // unknown option, or non-command token therefore leaves the command unparsed.
@@ -314,6 +330,157 @@ fn is_unc_path(path: &Path) -> bool {
     )
 }
 
+fn service_error_command(command: &Command) -> &'static str {
+    match command {
+        Command::Convert(_)
+        | Command::Refresh(_)
+        | Command::Preview(_)
+        | Command::Bake(_)
+        | Command::Benchmark(_) => command.name(),
+        Command::Package(PackageCommand::Inspect { .. }) => "package.inspect",
+        Command::Package(PackageCommand::Validate { .. }) => "package.validate",
+        Command::Package(PackageCommand::Pack { .. }) => "package.pack",
+        Command::Package(PackageCommand::Import { .. }) => "package.import",
+        Command::Package(PackageCommand::Export { .. }) => "package.export",
+        Command::Library(LibraryCommand::List) => "library.list",
+        Command::Library(LibraryCommand::Search { .. }) => "library.search",
+        Command::Library(LibraryCommand::Catalog(CatalogCommand::Refresh { .. })) => {
+            "library.catalog.refresh"
+        }
+        Command::Library(LibraryCommand::Download { .. }) => "library.download",
+        Command::Library(LibraryCommand::Remove { .. }) => "library.remove",
+    }
+}
+
+/// Runs a package or library subcommand through the shared services.
+fn run_service(
+    cli: Cli,
+    cancellation: &Arc<CancellationToken>,
+    stdout: &mut impl Write,
+) -> ExitCode {
+    let json = cli.json;
+    let quiet = cli.quiet;
+    let command_name = service_error_command(&cli.command);
+    match dispatch_service(cli, cancellation) {
+        Ok(report) => {
+            let result = if json {
+                let status = serde_json::json!({
+                    "schema_version": 1,
+                    "command": report.command,
+                    "status": "ok",
+                    "result": report.json,
+                });
+                write_success_status(stdout, &status)
+            } else if quiet {
+                Ok(())
+            } else {
+                write!(
+                    stdout,
+                    "{}",
+                    diagnostic::strip_terminal_controls(&report.human)
+                )
+                .and_then(|()| stdout.flush())
+                .map_err(|_| CliError::io("cannot write command output"))
+            };
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => ExitCode::from(error.exit),
+            }
+        }
+        Err(error) => report_error(&error, json, command_name, stdout),
+    }
+}
+
+fn dispatch_service(
+    cli: Cli,
+    cancellation: &Arc<CancellationToken>,
+) -> Result<package::Report, CliError> {
+    let Cli {
+        offline,
+        data_root,
+        command,
+        ..
+    } = cli;
+    let roots = || package::resolve_roots(data_root.as_deref());
+    match command {
+        Command::Convert(_)
+        | Command::Refresh(_)
+        | Command::Preview(_)
+        | Command::Bake(_)
+        | Command::Benchmark(_) => Err(CliError::usage("unsupported command")),
+        Command::Package(PackageCommand::Inspect { archive }) => {
+            package::inspect(&archive, cancellation)
+        }
+        Command::Package(PackageCommand::Validate { archive }) => {
+            package::validate(&archive, cancellation)
+        }
+        Command::Package(PackageCommand::Pack {
+            source,
+            output,
+            overwrite,
+        }) => package::pack(
+            &package::PackOptions {
+                source: &source,
+                output: &output,
+                overwrite,
+                verify_declared: false,
+            },
+            cancellation,
+        ),
+        Command::Package(PackageCommand::Import { archive }) => {
+            package::import(&roots()?, &archive, cancellation)
+        }
+        Command::Package(PackageCommand::Export {
+            id,
+            output,
+            confirm_review,
+            overwrite,
+        }) => package::export(
+            &roots()?,
+            &id,
+            &output,
+            confirm_review,
+            overwrite,
+            cancellation,
+        ),
+        Command::Library(LibraryCommand::List) => library::list(&roots()?),
+        Command::Library(LibraryCommand::Search { terms }) => library::search(&roots()?, &terms),
+        Command::Library(LibraryCommand::Catalog(CatalogCommand::Refresh {
+            allow_network,
+            catalog_origin,
+        })) => library::refresh(
+            &roots()?,
+            &library::NetworkRequest {
+                offline,
+                allow_network,
+                origin: catalog_origin,
+            },
+            None::<library::NoTransport>,
+            cancellation,
+        ),
+        Command::Library(LibraryCommand::Download {
+            id,
+            version,
+            allow_network,
+            catalog_origin,
+        }) => library::download(
+            &roots()?,
+            &id,
+            &version,
+            &library::NetworkRequest {
+                offline,
+                allow_network,
+                origin: catalog_origin,
+            },
+            None::<library::NoTransport>,
+            cancellation,
+        ),
+        Command::Library(LibraryCommand::Remove { id, version }) => {
+            library::remove(&roots()?, &id, &version)
+        }
+    }
+}
+
 fn execute(
     cli: Cli,
     cancellation: &Arc<CancellationToken>,
@@ -338,6 +505,9 @@ fn execute(
         Command::Bake(request) => {
             return bake::run(&request, json, offline, config.as_deref(), cancellation)
                 .map_err(Into::into);
+        }
+        Command::Package(_) | Command::Library(_) => {
+            return Err(CliError::usage("unsupported command").into());
         }
         Command::Benchmark(request) => {
             return benchmark::run(
