@@ -47,7 +47,7 @@ mod scene_picker_consumer_tests {
         build_glyph_table(
             &font_fixture::desktop_font(),
             &GlyphRepertoire::new(" .+*").unwrap(),
-            &GlyphConfig::new(16.0, 8, 16, 13).unwrap(),
+            &GlyphConfig::new(16.0, 10, 16, 13).unwrap(),
             budget,
             token,
         )
