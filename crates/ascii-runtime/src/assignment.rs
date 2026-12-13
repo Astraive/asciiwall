@@ -60,6 +60,20 @@ pub enum ReasonCode {
     UserStop,
     SecurityStop,
     ForcedStop,
+    /// The candidate's source decoder failed during preparation.
+    DecoderFailed,
+    /// The candidate's font was missing, deleted, or unusable during preparation.
+    FontUnavailable,
+    /// GPU device, atlas, or surface preparation failed or the device was lost.
+    GpuPreparationFailed,
+    /// Preparation plus the retained presentation would exceed the aggregate budget.
+    BudgetExceeded,
+    /// The saved-assignment record could not be durably staged.
+    PersistenceFailed,
+    /// The caller cancelled the Apply before it committed.
+    ApplyCancelled,
+    /// Effective settings changed after the job captured its fingerprint.
+    SettingsChanged,
 }
 
 /// Conditions blocking or reducing active presentation.
@@ -708,6 +722,30 @@ impl<A> AssignmentController<A> {
             self.generation = self.generation.checked_next().unwrap_or(self.generation);
             self.state = AssignmentState::Failed;
             self.reason = Some(ReasonCode::HostUnavailable);
+        }
+        true
+    }
+
+    /// Cancels the current, uncommitted Apply. The outstanding preparation token is cancelled
+    /// and its generation retired, so a late completion is discarded as stale. The previous
+    /// active assignment (if any) is untouched and resumes its blocker-derived state.
+    ///
+    /// Returns false (changing nothing) unless a preparation is current.
+    pub fn cancel_request(&mut self) -> bool {
+        if self.state != AssignmentState::Preparing {
+            return false;
+        }
+        let Some(generation) = self.generation.checked_next() else {
+            return false;
+        };
+        self.cancel_preparation();
+        self.generation = generation;
+        if self.active.is_some() {
+            self.state = state_for(self.blockers);
+            self.reason = reason_for(self.blockers);
+        } else {
+            self.state = AssignmentState::Unloaded;
+            self.reason = reason_for(self.blockers);
         }
         true
     }
