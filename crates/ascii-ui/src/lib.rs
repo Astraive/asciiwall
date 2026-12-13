@@ -14,6 +14,11 @@
 //! resolves settings through `ascii-config`, plans preview quality through `ascii-render`,
 //! converts with `ascii-convert` and feeds preview-local simulated input to `ascii-scene`.
 //!
+//! The native shell (UIX-001) lives in [`shell`] (navigation, focus traversal, local shortcuts,
+//! tray actions, close and relaunch), [`status`] (truthful persistent status), [`first_run`]
+//! (offline first launch), [`errors`] (seven user-facing error categories) and [`progress`]
+//! (cancellable phase-based progress).
+//!
 //! Nothing here renders widgets: a native egui front end binds to these models.
 #![deny(unsafe_code)]
 
@@ -22,11 +27,16 @@ pub mod compare;
 pub mod controls;
 pub mod displays;
 pub mod editor;
+pub mod errors;
+pub mod first_run;
 pub mod library;
 pub mod preview;
+pub mod progress;
 pub mod repertoire;
 pub mod settings;
+pub mod shell;
 pub mod simulation;
+pub mod status;
 
 pub use compare::{
     BasisField, BeforeAfterComparison, CellInspection, ComparisonError, InspectError, MatchScore,
@@ -69,13 +79,19 @@ pub struct Navigation {
 
 impl Default for Navigation {
     fn default() -> Self {
-        Self {
-            current: Page::Library,
-        }
+        Self::new()
     }
 }
 
 impl Navigation {
+    /// Starts on the Library page.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            current: Page::Library,
+        }
+    }
+
     #[must_use]
     pub const fn current(self) -> Page {
         self.current

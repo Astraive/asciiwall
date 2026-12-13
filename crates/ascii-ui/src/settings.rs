@@ -284,6 +284,34 @@ impl Inspector {
             .collect()
     }
 
+    /// Searchable detailed settings: controls whose key or group title contains every
+    /// whitespace-separated term of `query` (case-insensitive; `.`, `-` and `_` in keys match
+    /// spaces). An empty query matches nothing, so the page shows its sections instead.
+    #[must_use]
+    pub fn search(&self, query: &str) -> Vec<&ControlView> {
+        let terms: Vec<String> = query
+            .split_whitespace()
+            .take(8)
+            .map(str::to_lowercase)
+            .collect();
+        if terms.is_empty() {
+            return Vec::new();
+        }
+        self.controls
+            .iter()
+            .filter(|control| {
+                let key = control.key.as_str().to_lowercase();
+                let words = key.replace(['.', '-', '_'], " ");
+                let group = control.group.title().to_lowercase();
+                terms.iter().all(|term| {
+                    key.contains(term.as_str())
+                        || words.contains(term.as_str())
+                        || group.contains(term.as_str())
+                })
+            })
+            .collect()
+    }
+
     /// Controls whose effective value differs from the request.
     pub fn overridden(&self) -> impl Iterator<Item = &ControlView> {
         self.controls
