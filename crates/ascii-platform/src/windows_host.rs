@@ -2099,11 +2099,6 @@ fn map_native(error: native::NativeError) -> WindowsHostError {
     }
 }
 
-// The observer needs the same connectivity predicate without exposing native errors.
-pub(crate) fn has_active_wts_session() -> bool {
-    matches!(native::current_session_active(), Ok(true))
-}
-
 fn query_session() -> Result<(), WindowsHostError> {
     require_active_session(
         native::current_session_active(),
@@ -2196,7 +2191,9 @@ mod tests {
             );
             assert!(terminal);
         }
-        let timeout = Ok(PresentOutcome::Recoverable(RecoverableReason::SurfaceTimeout));
+        let timeout = Ok(PresentOutcome::Recoverable(
+            RecoverableReason::SurfaceTimeout,
+        ));
         check_render_device(&timeout, || panic!("surface timeout is not a device fault")).unwrap();
         assert_eq!(
             require_attachment_frame(timeout),

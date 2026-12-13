@@ -44,8 +44,9 @@ mod desktop {
                 PM_REMOVE, PeekMessageW, RegisterClassExW, SW_HIDE, SW_SHOW, SW_SHOWNA,
                 SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE,
                 WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ENDSESSION, WM_NCCREATE, WM_NCDESTROY,
-                WM_QUERYENDSESSION, WM_SETFOCUS, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
-                WS_EX_NOPARENTNOTIFY, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+                WM_QUERYENDSESSION, WM_SETFOCUS, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
+                WS_EX_APPWINDOW, WS_EX_NOPARENTNOTIFY, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP,
+                WS_VISIBLE,
             },
         },
     };
@@ -1055,7 +1056,9 @@ mod desktop {
     ) -> Result<(), Box<dyn Error>> {
         let result = animate_loop(host, controls, scene, frames, pointer);
         let revoke_result = if let Some(mut active) = pointer.observer.take() {
-            pointer.interaction.set_global_enabled(false, active.now_ms());
+            pointer
+                .interaction
+                .set_global_enabled(false, active.now_ms());
             active.revoke().map_err(observer_error_to_io)
         } else {
             Ok(())
@@ -1123,7 +1126,11 @@ mod desktop {
                     .is_none_or(|last: Instant| last.elapsed() >= DISPLAY_COVERAGE_CHECK_INTERVAL)
             {
                 coverage = cover_connected_displays(
-                    host, controls, leases, &mut covered_topology, &mut attach_retry,
+                    host,
+                    controls,
+                    leases,
+                    &mut covered_topology,
+                    &mut attach_retry,
                 )?;
                 last_topology_check = (coverage == Coverage::Complete).then(Instant::now);
             }
@@ -1145,7 +1152,8 @@ mod desktop {
             );
             let now = Instant::now();
             let mut topology_changed = false;
-            if topology_lifecycle_changed || covered_topology != previous_topology
+            if topology_lifecycle_changed
+                || covered_topology != previous_topology
                 || last_pointer_topology_check.is_none_or(|last: Instant| {
                     now.saturating_duration_since(last) >= DISPLAY_COVERAGE_CHECK_INTERVAL
                 })
@@ -1234,15 +1242,18 @@ mod desktop {
                     pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
                 }
                 let step = pointer.pending_step();
-                let halo = step.output.zip(step.position).and_then(|(monitor, position)| {
-                    leases
-                        .iter()
-                        .any(|lease| lease.display().id() == monitor)
-                        .then(|| OutputHalo {
-                            monitor,
-                            cell: CursorHalo::at(position, scene.dimensions()),
-                        })
-                });
+                let halo = step
+                    .output
+                    .zip(step.position)
+                    .and_then(|(monitor, position)| {
+                        leases
+                            .iter()
+                            .any(|lease| lease.display().id() == monitor)
+                            .then(|| OutputHalo {
+                                monitor,
+                                cell: CursorHalo::at(position, scene.dimensions()),
+                            })
+                    });
                 // The simulation is shared. Applying routed pointer forces to it would move
                 // particles on every monitor; only the lease-local overlay reacts here.
                 let report = scene.advance(elapsed, &ApprovedSnapshots::empty())?;
@@ -1278,7 +1289,9 @@ mod desktop {
                         host,
                         leases,
                         current_frame,
-                        overlay.as_ref().map(|(halo, frame)| (halo.monitor, frame.as_ref())),
+                        overlay
+                            .as_ref()
+                            .map(|(halo, frame)| (halo.monitor, frame.as_ref())),
                         &mut submitted,
                     )?;
                 }
@@ -1459,7 +1472,10 @@ mod desktop {
         }
 
         fn offers_retry(self) -> bool {
-            matches!(self, Self::RecoveryRequired | Self::RetryOnInteractiveDesktop)
+            matches!(
+                self,
+                Self::RecoveryRequired | Self::RetryOnInteractiveDesktop
+            )
         }
 
         fn label(self) -> &'static str {
@@ -1658,7 +1674,10 @@ mod desktop {
         }
 
         fn revoke_pointer_observation(&mut self, stop: ObserverStop) {
-            let message = self.state.notice.observer_stopped(stop, &mut self.state.playback);
+            let message = self
+                .state
+                .notice
+                .observer_stopped(stop, &mut self.state.playback);
             let label = wide(pointer_observation_label(false));
             let notice = wide(message);
             unsafe {
@@ -1762,9 +1781,18 @@ mod desktop {
                 let retry_text = wide(RETRY_CONTROL_LABEL);
                 let status_label = unsafe {
                     CreateWindowExW(
-                        WS_EX_NOPARENTNOTIFY, label_class.as_ptr(), status.as_ptr(),
-                        WS_CHILD | WS_VISIBLE, 16, 16, 420, 24, hwnd, null_mut(),
-                        instance, null_mut(),
+                        WS_EX_NOPARENTNOTIFY,
+                        label_class.as_ptr(),
+                        status.as_ptr(),
+                        WS_CHILD | WS_VISIBLE,
+                        16,
+                        16,
+                        420,
+                        24,
+                        hwnd,
+                        null_mut(),
+                        instance,
+                        null_mut(),
                     )
                 };
                 let privacy_label = unsafe {
@@ -1959,11 +1987,12 @@ mod desktop {
         use super::{
             Coverage, CursorHalo, DISPLAY_COVERAGE_CHECK_INTERVAL, LeaseSubmission,
             MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS, NewOutputAttachRetry, ObserverNoticeState,
-            ObserverStop, ParticleFieldGenerator, PlaybackState, PlaybackStatus, RETRY_CONTROL_LABEL,
-            SCENE_COLUMNS, SCENE_ROWS, SceneDimensions, SceneGlyphs, SceneParameters,
-            SceneResourceBudget, SceneRuntime, detach_all, new_lease_set, observer_stop,
-            observer_suspension_message, playback_elapsed, pointer_observation_label, present_leases,
-            privacy_label_text, reduce_lease_events, replace_leases_from_snapshot, styled_cells,
+            ObserverStop, ParticleFieldGenerator, PlaybackState, PlaybackStatus,
+            RETRY_CONTROL_LABEL, SCENE_COLUMNS, SCENE_ROWS, SceneDimensions, SceneGlyphs,
+            SceneParameters, SceneResourceBudget, SceneRuntime, detach_all, new_lease_set,
+            observer_stop, observer_suspension_message, playback_elapsed,
+            pointer_observation_label, present_leases, privacy_label_text, reduce_lease_events,
+            replace_leases_from_snapshot, styled_cells,
         };
         use ascii_core::{MonitorFallbackMatch, MonitorId, MonitorIdentity};
         use ascii_platform::{
@@ -2408,53 +2437,65 @@ mod desktop {
             let second = registry.attach(fixture_display(2)).unwrap();
             let mut submitted = [None; MAX_WINDOWS_HOST_DISPLAYS];
             let mut calls = Vec::new();
-            assert!(present_leases(
-                &[first, second],
-                1,
-                Some((first.display().id(), 2)),
-                &mut submitted,
-                |lease, overlay| {
-                    calls.push((lease, overlay));
-                    Ok(LeaseSubmission::Current)
-                },
-            )
-            .unwrap());
+            assert!(
+                present_leases(
+                    &[first, second],
+                    1,
+                    Some((first.display().id(), 2)),
+                    &mut submitted,
+                    |lease, overlay| {
+                        calls.push((lease, overlay));
+                        Ok(LeaseSubmission::Current)
+                    },
+                )
+                .unwrap()
+            );
             assert_eq!(calls, [(second, false), (first, true)]);
 
             calls.clear();
-            assert!(!present_leases(
-                &[second, first],
-                1,
-                Some((second.display().id(), 3)),
-                &mut submitted,
-                |lease, overlay| {
-                    calls.push((lease, overlay));
-                    Ok(LeaseSubmission::Deferred)
-                },
-            )
-            .unwrap());
+            assert!(
+                !present_leases(
+                    &[second, first],
+                    1,
+                    Some((second.display().id(), 3)),
+                    &mut submitted,
+                    |lease, overlay| {
+                        calls.push((lease, overlay));
+                        Ok(LeaseSubmission::Deferred)
+                    },
+                )
+                .unwrap()
+            );
             assert_eq!(calls, [(first, false)]);
 
             calls.clear();
-            assert!(present_leases(
-                &[second, first],
-                1,
-                Some((second.display().id(), 3)),
-                &mut submitted,
-                |lease, overlay| {
-                    calls.push((lease, overlay));
-                    Ok(LeaseSubmission::Current)
-                },
-            )
-            .unwrap());
+            assert!(
+                present_leases(
+                    &[second, first],
+                    1,
+                    Some((second.display().id(), 3)),
+                    &mut submitted,
+                    |lease, overlay| {
+                        calls.push((lease, overlay));
+                        Ok(LeaseSubmission::Current)
+                    },
+                )
+                .unwrap()
+            );
             assert_eq!(calls, [(first, false), (second, true)]);
 
             calls.clear();
             assert!(
-                present_leases(&[first, second], 1, None, &mut submitted, |lease, overlay| {
-                    calls.push((lease, overlay));
-                    Ok(LeaseSubmission::Current)
-                })
+                present_leases(
+                    &[first, second],
+                    1,
+                    None,
+                    &mut submitted,
+                    |lease, overlay| {
+                        calls.push((lease, overlay));
+                        Ok(LeaseSubmission::Current)
+                    }
+                )
                 .unwrap()
             );
             assert_eq!(calls, [(second, false)]);
@@ -2463,10 +2504,16 @@ mod desktop {
             let replacement = registry.attach(second.display()).unwrap();
             calls.clear();
             assert!(
-                present_leases(&[first, replacement], 1, None, &mut submitted, |lease, overlay| {
-                    calls.push((lease, overlay));
-                    Ok(LeaseSubmission::Current)
-                })
+                present_leases(
+                    &[first, replacement],
+                    1,
+                    None,
+                    &mut submitted,
+                    |lease, overlay| {
+                        calls.push((lease, overlay));
+                        Ok(LeaseSubmission::Current)
+                    }
+                )
                 .unwrap()
             );
             assert_eq!(calls, [(replacement, false)]);
