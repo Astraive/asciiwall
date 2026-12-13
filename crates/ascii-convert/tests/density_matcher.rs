@@ -1890,23 +1890,28 @@ fn diffusion_charges_row_scratch_and_work_to_whole_conversion_budget() {
             unlimited_raster_resources(),
         )
     };
-    // One source byte and one 64-byte normalized pixel, plus two 3*f64 rows.
-    assert!(convert(&settings, &Budget::new(8_000_000, 65, 16_000_000)).is_ok());
+    // One source byte and one normalized pixel, plus two padded rows of three f64s.
+    let base_bytes = 1 + std::mem::size_of::<ascii_convert::LinearPremultipliedRgba>() as u64;
+    let diffusion_bytes = base_bytes + 2 * 3 * std::mem::size_of::<f64>() as u64;
+    assert!(convert(&settings, &Budget::new(8_000_000, base_bytes, 16_000_000)).is_ok());
     assert_eq!(
-        convert(&diffusion, &Budget::new(8_000_000, 112, 16_000_000)),
+        convert(
+            &diffusion,
+            &Budget::new(8_000_000, diffusion_bytes - 1, 16_000_000)
+        ),
         Err(DensityConversionError::Core(Error::BudgetExceeded(
             BudgetKind::RasterBytes
         )))
     );
-    assert!(convert(&diffusion, &Budget::new(8_000_000, 113, 16_000_000)).is_ok());
+    assert!(convert(&diffusion, &Budget::new(8_000_000, diffusion_bytes, 16_000_000)).is_ok());
     // Baseline six work units plus five cell operations, three clears and six initializations.
     assert_eq!(
-        convert(&diffusion, &Budget::new(8_000_000, 113, 19)),
+        convert(&diffusion, &Budget::new(8_000_000, diffusion_bytes, 19)),
         Err(DensityConversionError::Core(Error::BudgetExceeded(
             BudgetKind::WorkUnits
         )))
     );
-    assert!(convert(&diffusion, &Budget::new(8_000_000, 113, 20)).is_ok());
+    assert!(convert(&diffusion, &Budget::new(8_000_000, diffusion_bytes, 20)).is_ok());
 }
 
 #[test]
