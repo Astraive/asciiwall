@@ -38,14 +38,29 @@ allocates only the output frame; cancellation is polled at bounded sample interv
 is not physical sRGB transfer decoding. Edge halo remains possible; the deterministic edge fixtures
 quantify the response against a no-enhancement baseline on synthetic transitions.
 
-This standalone operation requires callers to supply fitted samples. The current density-conversion
-entrypoints do not invoke it, so they do not yet provide an adjusted fit-to-glyph pipeline.
+Conversion settings carry adjustments through `ConversionSettings::with_adjustments` (validated
+up front; identity settings are stored as "none" and stay bit-exact with the unadjusted path). When
+adjustments are present, density, structural, color-fit and contour conversion run this order:
+normalize once -> fit/crop and area-resample onto a cell-aligned lattice (the least common multiple
+of the matcher's patch dimensions and, for color/structural/contour, the glyph cell, capped at 256
+per axis) -> adjust only the content portion of each lattice sample (letterbox background coverage
+is unmixed before and remixed after, so contain letterboxes stay the configured background) ->
+match glyphs on the adjusted lattice. Matching therefore consumes adjusted samples, and gamma is
+applied after area averaging (a half-covered sample becomes `0.5^(1/gamma)`, not the average of
+adjusted pixels). The conversion result reports `AdjustmentIdentity` (algorithm version plus
+canonical settings) beside the sampling identity.
 
-There is no application cache/decode owner or tint/render boundary in this workspace API.
-Consequently this module can specify that adjustment changes occur after reusable normalized
-source/fitting, but cannot wire cached-source reuse or prove that post-render tint bypasses both
-decode and glyph conversion. Those integration acceptance checks remain open until an owning cache
-and renderer API exists; no cache façade is fabricated here.
+`ConversionPipeline` is the owning cache and invalidation boundary. It keys stages by source key ->
+normalized raster; source + `SamplingIdentity` + lattice + background -> fitted lattice; fitted key +
+`AdjustmentIdentity` -> adjusted lattice; and a SHA-256 match key over source, sampling,
+adjustment and matcher identity -> matched cells. Post-render tint (`PostRenderTint`) is applied to
+output colors and never cached or hashed into earlier keys, so a tint-only change performs no decode,
+fit, adjustment or matching. An adjustment change reuses the normalized and fitted stages and
+re-runs only adjustment and matching; a crop/grid/sampling change refits from the retained
+normalized source; a source change decodes again. Every stage reserves bytes against one retained
+ceiling, failed or cancelled stages publish nothing, and `StageReport`/`PipelineStats` record which
+stages ran. Evidence: `cargo test -p ascii-convert --test artistic_adjustments --test
+conversion_pipeline` (11 and 7 tests).
 
 The IMG-001 `ascii-media` decoder applies display orientation once and returns top-down pixels, as described below. `ascii-convert` accepts these top-down raster inputs and never transforms orientation. The decoder rejects unsupported color metadata rather than converting profiles; `ascii-convert` then performs the linear-light normalization described above. A normalized raster is owned linear-premultiplied RGBA, and raster size, stride, input extent, output allocation size, work, and cancellation are checked before and during normalization.
 

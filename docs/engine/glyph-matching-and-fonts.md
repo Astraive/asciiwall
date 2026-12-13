@@ -190,6 +190,14 @@ source-generated font fixture `tests/support/synthetic_font.rs`
 
 A prior glyph can be retained when the new candidate's improvement is smaller than a hysteresis threshold. Make the threshold sensitive to time and local motion so noise is reduced without freezing legitimate changes. Clear history on scene cuts, seek, source change, font/grid change, and decode discontinuity. A global high penalty may look stable while destroying moving detail; measure both stability and reconstruction quality.
 
+Implemented by `TemporalStructuralConverter` (CNV-010); the metric table and reset/generation rules
+are in [temporal structural conversion](conversion-pipeline.md#temporal-structural-conversion-cnv-010).
+Evidence on Windows 11 x64 MSVC, rustc/Cargo 1.100.0: `cargo test -p ascii-convert --test temporal
+--test temporal_boundaries --test temporal_structural`. Fixture SHA-256:
+`tests/temporal_structural.rs` `88e493ccab6a6fb3359b64da625263de2acf95134d2dab32877b2edb2b1e4ac0`,
+`tests/support/synthetic_font.rs` `4209595b7463f09ba0e602010194e89c5e6a1c4f33cff86ffa6cf558b81a9b4d`.
+macOS/Linux deferred by user decision.
+
 ## Font portability
 
 A package refers to a bundled engine font id or a licensed package font asset. A creator's system-font path is not portable and must never appear in a public package. Export detects missing or nonredistributable fonts and offers replacement or a baked raster output. Retain font licenses and reserved-name constraints where applicable. [S53](../research/source-register.md#s53)
