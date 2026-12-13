@@ -8,10 +8,14 @@ mod descriptor;
 mod determinism;
 mod export;
 mod generator;
+mod matrix_rain;
+mod noise_field;
 mod params;
 mod resource;
 mod simulation;
 mod snapshots;
+mod starfield;
+mod waves;
 
 pub use descriptor::{
     GENERATOR_DESCRIPTOR, GeneratorDescriptor, GeneratorLimits, MotionPolicy, ParameterDefault,
@@ -27,6 +31,14 @@ pub use export::{
     RecordedEventKind,
 };
 pub use generator::{ParticleFieldGenerator, STARFIELD_NODE_ID, SceneGenerator, SceneRuntime};
+pub use matrix_rain::{
+    MATRIX_RAIN_DESCRIPTOR, MATRIX_RAIN_PRESETS, MatrixRainConfig, MatrixRainGenerator,
+    MatrixRainPresetDescriptor,
+};
+pub use noise_field::{
+    NOISE_ALGORITHM, NOISE_FIELD_DESCRIPTOR, NOISE_FIELD_NODE_ID, NOISE_FIELD_PRESETS,
+    NoiseFieldConfig, NoiseFieldGenerator, NoiseFieldPresetDescriptor, TerrainControls,
+};
 pub use params::{
     MAX_CATCH_UP_STEPS, MAX_GRID_CELLS, MAX_GRID_DIMENSION, MAX_PARTICLES,
     MAX_RUNTIME_RESOURCE_BYTES, MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters,
@@ -34,8 +46,16 @@ pub use params::{
 pub use resource::{GeneratorPreparationPermit, SceneResourceBudget};
 pub use simulation::{AdvanceReport, FixedStepContext, SimulationLimits};
 pub use snapshots::{
-    ApprovedSnapshots, BatterySnapshot, NormalizedButtonEvent, NormalizedPoint, NormalizedRect,
-    SignalKind, SnapshotCandidates, SnapshotCapabilities,
+    ApprovedSnapshots, BatterySnapshot, MAX_APPROVED_BUTTON_EVENTS, NormalizedButtonEvent,
+    NormalizedPoint, NormalizedRect, SignalKind, SnapshotCandidates, SnapshotCapabilities,
+};
+pub use starfield::{
+    STARFIELD_DESCRIPTOR, STARFIELD_PRESETS, StarfieldConfig, StarfieldGenerator,
+    StarfieldPresetDescriptor,
+};
+pub use waves::{
+    WAVE_FIELD_DESCRIPTOR, WAVE_FIELD_NODE_ID, WAVE_FIELD_PRESETS, WaveFieldConfig,
+    WaveFieldGenerator, WaveFieldPresetDescriptor,
 };
 
 pub use ascii_core::Error;

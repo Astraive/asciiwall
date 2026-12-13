@@ -90,6 +90,7 @@ dependencies = [
  "pollster 0.3.0",
  "sha2",
  "wgpu",
+ "ascii-scene",
 ]
 
 [[package]]
@@ -110,6 +111,7 @@ dependencies = [
 name = "ascii-scene"
 version = "0.1.0"
 dependencies = [
+ "ascii-convert",
  "ascii-core",
 ]
 

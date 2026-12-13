@@ -31,18 +31,17 @@ Start with the specification orientation, then inspect the planning and architec
 
 ## Current Repository Contents
 
-Only actual tracked documentation, policies, templates, hooks, and validation/configuration scripts live in this repository today:
+The repository contains the Rust workspace alongside the specification and contribution tooling:
 
 | Path | Current Contents |
 | --- | --- |
 | `LICENSE` | MIT License (`Copyright (c) 2026 Astraive`) |
+| `Cargo.toml`, `crates/` | Rust workspace and engine crates |
 | `docs/` | 100 original specification documents, 11 planning entrypoints, GitHub setup guide, and backlog validation/publication guides |
 | `scripts/` | `check-repository.py`, `check-conventions.py`, `check-powershell.ps1`, `validate-backlog.py`, `publish-issues.ps1`, `configure-github.ps1` |
 | `.github/` | Issue forms (`ISSUE_TEMPLATE/`), PR templates, `CODEOWNERS`, `release.yml`, `dependabot.yml`, `project-management/` static registries, CI workflows |
 | `.githooks/` | Read-only `pre-commit` / `commit-msg` hooks and opt-in `install.ps1` ([.githooks/README.md](.githooks/README.md)) |
 | Root files | `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `GOVERNANCE.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, `VERSIONING.md`, `.editorconfig`, `.gitattributes`, `.gitignore` |
-
-> **No fake scaffolds:** Rust crates, `Cargo.toml`, desktop binaries, bundled fonts, and media fixtures are not yet created; planned module layouts in [docs/architecture/repository-structure.md](docs/architecture/repository-structure.md) are introduced only as real implementation milestones execute.
 
 ---
 

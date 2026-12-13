@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 **Repository status:** Early Rust implementation with Windows one-shot image CLI and separate persistent animated desktop GUI. Windows host remains experimental; native transport/device completion is absent and native/manual acceptance is **NOT RUN**. Installer/distributable release, video, catalog, profiling, and complete #23 feature acceptance remain outstanding.
 
 ### Added
+- Added deterministic export for caller-supplied first-party scene generators. Matrix Rain can snapshot a live or exact offline step into the presenter's validated ASCII frame, preserving configured sRGBA8 and the immutable glyph-table binding. Portable registry, native host integration, safe-motion evidence and interaction remain open ([SCN-002](docs/engine/procedural-scenes.md#scn-002-matrix-rain-generator-partial-issue-remains-blocked)).
 
 - Added a bounded, read-only Windows desktop hierarchy probe in `ascii-platform`. The feasibility report records the failed clear-color attempt without promoting Windows support ([WND-001](tests/platform/host-probe.md)).
 - Defined the portable WPH-001 v1.2 capability, event, fallback and surface-lease contract with bounded reconciliation, canonical host health and generation-checked retirement. No production host or platform support claim is added.
@@ -36,6 +37,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added COR-008 storage support for platform-specific roots, a versioned atomic JSON install registry, schema-validated configuration with last-good recovery, importer transaction journaling, bounded redacted diagnostics, and privacy-filtered portable exports, with focused storage transaction tests.
 - Added a process-local `RasterToAsciiConsumer` that receives the bounded handoff, copies into construction-time budgeted scratch outside conversion, validates descriptor-derived raster/frame metadata, and invokes `ascii-convert`; the returned wrapper retains its acknowledged lease/output permit until dropped, including across generation invalidation. This does not add a native mapping, production transport or decoder owner, crash/disconnect recovery, or GPU/device completion.
 - Added the first-party `ascii-scene` SCN-001 contract: validated typed parameters and descriptor limits, a sealed executable generator trait with generic `SceneRuntime`, SplitMix64 node/effect streams, bounded Q16.16 simulation, reusable character buffers, capability-filtered snapshots, deterministic normalized-pointer attraction and recorded-event replay, aggregate resource reservations, and exact-step export with explicit idle fallback. No CFG/PKG schema, application UI, wallpaper, thumbnail, or native consumer is added.
+- Added bounded SCN-002 Matrix Rain streams with validated density, speed, trail length and RGBA; borrowed immutable glyph-table selection; independent deterministic column streams; and a no-update path for zero speed or zero density.
+- Added SCN-003 starfield snapshots from live and deterministic offline fixed-step replay. These produce the renderer's validated ASCII frame with configured sRGBA8, including alpha, and the immutable glyph-table binding. Shared draft-v1 registry validation, accepted FNT mapping, and native integration remain open ([SCN-003](docs/engine/procedural-scenes.md#scn-003-depth-projected-starfield-generator-partial-issue-remains-blocked)).
+- SCN-003 offline starfield export can resume across individually budgeted exact-step calls, including the full 2,000-particle Warp preset at step 600. Resuming preserves recorded input and reuses one reserved runtime without raising the per-call ceiling.
+- Added the partial SCN-004 deterministic wave field with bounded fixed-point phase, validated amplitude, frequency, speed and RGBA, calm/contour/still presets, immutable nearest-coverage glyph matching, and bounded live and deterministic exact-export sRGBA snapshots bound to the glyph table. Ripple effects, portable registry validation, accepted FNT mapping and native/application integration remain open; historical branch evidence does not verify the successor head, and successor checks and current performance remain unverified ([SCN-004](docs/engine/procedural-scenes.md#scn-004-deterministic-wave-field-partial-issue-remains-blocked)).
+- Added the partial SCN-005 v3 seeded value-noise field, cloud/fine-noise/terrain presets, and live and exact-export sRGBA snapshots with immutable glyph binding. The source-branch fixture is historical evidence; successor checks, renderer execution, native integration, and performance acceptance remain unverified ([SCN-005](docs/engine/procedural-scenes.md#scn-005-seeded-noise-field-portable-generator-core-slice-issue-remains-open)).
+
+
 
 ### Changed
 
@@ -62,6 +70,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - [COR-009] Preserve existing Unix output-file permissions during transactional replacement and
   create new outputs with owner-only permissions.
+- Apply time scale once to Matrix Rain and budget exact exports by column updates and actual render passes rather than charging a full live refresh for every offline step ([SCN-002]).
 
 - [COR-009] Keep expanded-input and scratch capacity charged after reservation drop until a fresh
   host-space probe reconciles files that can survive cancellation or errors.

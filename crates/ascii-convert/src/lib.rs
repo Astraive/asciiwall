@@ -17,7 +17,7 @@ pub use color::{
 };
 pub use density::{
     ConversionSettings, DensityConversion, DensityConversionError, GridSizing, convert_density,
-    convert_density_detailed,
+    convert_density_detailed, match_coverage,
 };
 pub use font::{
     GlyphConfig, GlyphRecord, GlyphRepertoire, GlyphTable, build_glyph_table,
