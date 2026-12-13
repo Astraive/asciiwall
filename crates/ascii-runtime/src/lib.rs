@@ -38,6 +38,7 @@
 mod assignment;
 mod buffer_pool;
 pub mod cache;
+pub mod capabilities;
 pub mod clock;
 pub mod metrics;
 pub mod pause;
