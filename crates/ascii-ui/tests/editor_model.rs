@@ -1,5 +1,6 @@
 //! UIX-006 evidence: policy, permission, display and effective-setting inspectors.
 //! UIX-002 evidence: revisioned drafts and output-targeted Apply (`draft_apply`).
+//! UIX-005 evidence: Locate and font repair flows (`source_repair`).
 //!
 //! Run with `cargo test -p ascii-ui --test editor_model -- --nocapture`.
 
@@ -1700,3 +1701,5 @@ mod preview_contract {
 /// output-targeted transactional Apply against the WPH-002 controller.
 #[path = "editor_model/draft_apply.rs"]
 mod draft_apply;
+#[path = "editor_model/source_repair.rs"]
+mod source_repair;
