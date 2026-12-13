@@ -1,0 +1,265 @@
+{
+  "build": {
+    "crate": "ascii-media",
+    "crate_version": "0.1.0",
+    "decoder_features": {
+      "ascii-media": [
+        "clip-zstd (dev only; not used by image decoding)"
+      ],
+      "gif": [
+        "std"
+      ],
+      "image": [
+        "png",
+        "jpeg"
+      ],
+      "png": [],
+      "zune-jpeg": [
+        "std"
+      ]
+    },
+    "dependencies": {
+      "gif": "0.14.0",
+      "image": "0.25.10",
+      "mozjpeg": "0.10.13",
+      "png": "0.18.0",
+      "sha2": "0.10.9",
+      "zune-core": "0.5.0",
+      "zune-jpeg": "0.5.5"
+    },
+    "ffmpeg": "not built",
+    "webp_pixel_decode": "disabled by IMG-002 policy; container classification only"
+  },
+  "harness_limits": {
+    "max_cpu_bytes": 4194304,
+    "max_decoder_bytes": 2097152,
+    "max_dimension": 128,
+    "max_input_bytes": 65536,
+    "raster_budget_bytes": 2097152
+  },
+  "rights": "Original synthetic bytes produced by this repository; no third-party content.",
+  "schema_version": 1,
+  "seeds": [
+    {
+      "bytes": 131,
+      "decode_animation": "budget",
+      "decode_image": "unsupported",
+      "format": "apng",
+      "generated": true,
+      "name": "apng-declared-16m-frames",
+      "provenance": "generated deterministically by tests/corpus_manifest.rs: repo-apng-1x1 with acTL num_frames=16777215",
+      "sha256": "c5a27434050805e2c0c31893a92637966ab11f0290948cd2a0b6fb73334e5b8b"
+    },
+    {
+      "bytes": 131,
+      "decode_animation": "malformed",
+      "decode_image": "unsupported",
+      "format": "apng",
+      "generated": true,
+      "name": "apng-subframe-out-of-canvas",
+      "provenance": "generated deterministically by tests/corpus_manifest.rs: repo-apng-1x1 with fcTL x_offset=5",
+      "sha256": "c2797ea1062211934cf29702f1a5de3161dbf276569a4835fdf3359ae538a4c9"
+    },
+    {
+      "bytes": 6920,
+      "decode_animation": "budget",
+      "decode_image": "unsupported",
+      "format": "gif",
+      "generated": true,
+      "name": "gif-300-tiny-frames",
+      "provenance": "generated deterministically by tests/corpus_manifest.rs: gif 0.14.0 300 zero-delay 1x1 frames",
+      "sha256": "e9a3bf115b1481e1b9320bd70cc6de4acc7baf5a8aef156b815e353c84ab5300"
+    },
+    {
+      "bytes": 43,
+      "decode_animation": "budget",
+      "decode_image": "unsupported",
+      "format": "gif",
+      "generated": true,
+      "name": "gif-huge-logical-screen",
+      "provenance": "generated deterministically by tests/corpus_manifest.rs: gif 0.14.0 65535x65535 screen, one 1x1 frame",
+      "sha256": "361f901b26705c9f41b7d2621cd6445fa305e4b94547808308713d33b0adfa7b"
+    },
+    {
+      "bytes": 683,
+      "decode_animation": "unsupported",
+      "decode_image": "budget",
+      "format": "jpeg",
+      "generated": true,
+      "name": "jpeg-huge-sof-65535",
+      "provenance": "generated deterministically by tests/corpus_manifest.rs: repo-jpeg-2x1 with SOF0 65535 x 65535",
+      "sha256": "4f19111e78a6584298b10b07c0534a88ac89eeec9c871fa8f00063d2ce97ea08"
+    },
+    {
+      "bytes": 4,
+      "decode_animation": "unsupported",
+      "decode_image": "malformed",
+      "format": "jpeg",
+      "generated": false,
+      "name": "jpeg-markers",
+      "provenance": "original minimal marker bytes authored in this repository",
+      "sha256": "32461d5bd1773012acef0ba15636752949bd7c2ce50f9172159d9f56cf0dd9af"
+    },
+    {
+      "bytes": 3154,
+      "decode_animation": "unsupported",
+      "decode_image": "budget",
+      "format": "png",
+      "generated": true,
+      "name": "png-deflate-bomb-1024x1024",
+      "provenance": "generated deterministically by tests/corpus_manifest.rs: png 0.18.0 1024x1024 all-zero grayscale",
+      "sha256": "b9aa9519f3f03b2bf3d5cd2345e0027e787404b80362add3742f58efa79dee48"
+    },
+    {
+      "bytes": 45,
+      "decode_animation": "malformed",
+      "decode_image": "malformed",
+      "format": "png",
+      "generated": true,
+      "name": "png-huge-ihdr-2147483647",
+      "provenance": "generated deterministically by tests/corpus_manifest.rs: IHDR 2^31-1 x 2^31-1 RGBA8",
+      "sha256": "dc5f69d765ada0e647672342d2b9ec4dc28364f6b1b7413e6023298b6f964a7d"
+    },
+    {
+      "bytes": 8,
+      "decode_animation": "malformed",
+      "decode_image": "malformed",
+      "format": "png",
+      "generated": false,
+      "name": "png-signature",
+      "provenance": "original PNG signature-only bytes authored in this repository",
+      "sha256": "4c4b6a3be1314ab86138bef4314dde022e600960d8689a2c8f8631802d20dab6"
+    },
+    {
+      "bytes": 52,
+      "decode_animation": "malformed",
+      "decode_image": "malformed",
+      "format": "png",
+      "generated": true,
+      "name": "png-truncated-idat",
+      "provenance": "generated deterministically by tests/corpus_manifest.rs: repo-png-1x1 cut inside IDAT",
+      "sha256": "c4b29f6630ea694466e72670cbe44b075965cc4eff2ab5af84c748a3e566b58c"
+    },
+    {
+      "bytes": 131,
+      "decode_animation": "ok",
+      "decode_image": "unsupported",
+      "format": "apng",
+      "generated": false,
+      "name": "repo-apng-1x1",
+      "provenance": "original 1x1 APNG generated by repository tests with png 0.18.0",
+      "sha256": "05a878c75d857d40ed5d50fef085c233337f2f531526f179dc0a9dd1b1741ed5"
+    },
+    {
+      "bytes": 35,
+      "decode_animation": "ok",
+      "decode_image": "unsupported",
+      "format": "gif",
+      "generated": false,
+      "name": "repo-gif-1x1",
+      "provenance": "original 1x1 GIF generated by repository tests with gif 0.14.0",
+      "sha256": "b3f33710ac622e7e8ba3c414ee4d9329ef9a233d2f705811484924add38ff253"
+    },
+    {
+      "bytes": 683,
+      "decode_animation": "unsupported",
+      "decode_image": "ok",
+      "format": "jpeg",
+      "generated": false,
+      "name": "repo-jpeg-2x1",
+      "provenance": "original 2x1 JPEG generated by repository tests with mozjpeg 0.10.13",
+      "sha256": "e61856a6e51f8987cab333fd4ccb1576eb314a22abeb50bb5a22fba4ce34041f"
+    },
+    {
+      "bytes": 72,
+      "decode_animation": "unsupported",
+      "decode_image": "ok",
+      "format": "png",
+      "generated": false,
+      "name": "repo-png-1x1",
+      "provenance": "original 1x1 PNG generated by repository tests with image 0.25.10",
+      "sha256": "933e837b65f7007d4ed27364ba24037b769d46cdb80e79fdf7e642a36a7f3278"
+    },
+    {
+      "bytes": 26,
+      "decode_animation": "malformed",
+      "decode_image": "unsupported",
+      "format": "gif",
+      "generated": false,
+      "name": "tiny-gif",
+      "provenance": "original minimal GIF89a byte string authored in this repository",
+      "sha256": "3b7b8a4b411ddf8db9bacc2f3aabf406f8e4c0c087829b336ca331c40adfdff1"
+    },
+    {
+      "bytes": 6,
+      "decode_animation": "malformed",
+      "decode_image": "unsupported",
+      "format": "gif",
+      "generated": false,
+      "name": "truncated-gif",
+      "provenance": "original truncated GIF header authored in this repository",
+      "sha256": "610f5ae4d76e332636a17bd357fd6ce99029316a99d320280d4d77a746bf29e8"
+    },
+    {
+      "bytes": 44,
+      "decode_animation": "malformed",
+      "decode_image": "malformed",
+      "format": "webp",
+      "generated": true,
+      "name": "webp-animated-max-canvas",
+      "provenance": "generated deterministically by tests/corpus_manifest.rs: VP8X animated 2^24-1 square canvas, ANIM only",
+      "sha256": "ffcc8ffe69d0a1cd7794cb3c68d14bafe5a3fccf9b78d94cde5dffa07e75000b"
+    },
+    {
+      "bytes": 54,
+      "decode_animation": "unsupported",
+      "decode_image": "unsupported",
+      "format": "webp",
+      "generated": false,
+      "name": "webp-lossless-rgb-still",
+      "provenance": "original lossless RGB still WebP; the same bytes as the pinned fixture in tests/image_capabilities.rs",
+      "sha256": "c5328c391d6e687347f7700507725d74544f36dadadf4042dcb2bb2d2133bda2"
+    },
+    {
+      "bytes": 64,
+      "decode_animation": "unsupported",
+      "decode_image": "unsupported",
+      "format": "webp",
+      "generated": false,
+      "name": "webp-lossless-rgba-still",
+      "provenance": "original lossless RGBA still WebP; the same bytes as the pinned fixture in tests/image_capabilities.rs",
+      "sha256": "7e0d46bb4497d2c65804e12947b5fb2ac0d621108979fccd14bc8ce91d4e52c9"
+    },
+    {
+      "bytes": 90,
+      "decode_animation": "unsupported",
+      "decode_image": "unsupported",
+      "format": "webp",
+      "generated": false,
+      "name": "webp-lossy-rgb-still",
+      "provenance": "original lossy RGB still WebP; the same bytes as the pinned fixture in tests/image_capabilities.rs",
+      "sha256": "6572694ee1d61d75c576ac2a06814aad5d22bc764dbad28dbf80cf9d4c52a14e"
+    },
+    {
+      "bytes": 124,
+      "decode_animation": "unsupported",
+      "decode_image": "unsupported",
+      "format": "webp",
+      "generated": false,
+      "name": "webp-lossy-rgba-still",
+      "provenance": "original lossy RGBA still WebP; the same bytes as the pinned fixture in tests/image_capabilities.rs",
+      "sha256": "531d0a9bd04a054844397ec748604127c91e45545a8f32aff13331a9591e75e3"
+    },
+    {
+      "bytes": 32,
+      "decode_animation": "malformed",
+      "decode_image": "malformed",
+      "format": "webp",
+      "generated": true,
+      "name": "webp-lossy-still-1x1-header",
+      "provenance": "generated deterministically by tests/corpus_manifest.rs: RIFF VP8 chunk with a 1x1 keyframe header only",
+      "sha256": "e5cf0a14533d248298d2aea024bd2651ffa33713a74c3ede74b4c7360c9cf935"
+    }
+  ],
+  "target": "fuzz/fuzz_targets/image_decode.rs"
+}

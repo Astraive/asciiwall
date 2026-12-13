@@ -151,7 +151,7 @@ fn every_supported_scale_maps_corner_markers_and_round_trips() {
             round_trip(&transform, generation, desktop);
         }
         // Fractional desktop positions survive: rounding happens only at presentation.
-        round_trip(&transform, generation, point(1234.567_8, 321.123_4));
+        round_trip(&transform, generation, point(1_234.567_8, 321.123_4));
     }
 }
 

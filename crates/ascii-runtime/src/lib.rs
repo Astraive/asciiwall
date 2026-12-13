@@ -39,6 +39,7 @@ pub mod apply;
 mod assignment;
 pub mod bake;
 pub mod benchmark;
+pub mod budget_manager;
 mod buffer_pool;
 pub mod cache;
 pub mod cancel;
@@ -46,19 +47,25 @@ pub mod capabilities;
 #[cfg(feature = "catalog")]
 pub mod catalog;
 pub mod clock;
+pub mod diagnostics;
 pub mod invalidation;
 pub mod local_data;
 pub mod metrics;
+pub mod occlusion;
+pub mod output_modes;
 pub mod outputs;
 pub mod pause;
 pub mod power;
 pub mod privacy;
 mod queues;
 mod raster_consumer;
+pub mod recovery;
 pub mod refresh;
+pub mod rules;
 pub mod scheduler;
 pub mod session;
 pub mod shutdown;
+pub mod startup;
 pub mod storage;
 pub mod transition;
 pub mod windows;
@@ -75,15 +82,25 @@ pub use assignment::{
     SwitchTransition,
 };
 pub use pause::{
-    PauseAction, PausePolicyError, PlaybackPositionPolicy, ResumeClock, ResumePlan,
-    SurfaceDisposition, SuspendPolicy, SuspendResourcePolicy, TransitionPolicy, pause_action,
+    PauseAction, PauseCoordinator, PausePolicyError, PauseTransition, PlaybackPositionPolicy,
+    ResumeClock, ResumePlan, SurfaceDisposition, SuspendPolicy, SuspendResourcePolicy,
+    TransitionPolicy, pause_action,
 };
 pub use power::{
-    ArbiterError, EffectiveMode, ObserverDirective, PauseArbiter, PauseDecision, PauseReason,
-    PolicyResponse, PowerResponses, PriorityTier, ReasonDetail, ReasonOrigin, ReasonScope,
-    ReasonSet, SignalOutcome,
+    ArbiterError, BatteryPolicyConfig, BatteryReading, BatterySignal, DecoderDirective,
+    EffectiveBudget, EffectiveMode, FrameRetention, LoopDirective, ObserverDirective, OnBattery,
+    PauseArbiter, PauseDecision, PauseReason, PolicyResponse, PowerPolicy, PowerPolicyError,
+    PowerPolicyStatus, PowerResponses, PowerSync, PriorityTier, ReasonDetail, ReasonOrigin,
+    ReasonScope, ReasonSet, RenderBudget, SampleOutcome, SignalOutcome, SourceMotion, ThermalLevel,
+    ThermalPolicyConfig, ThermalReading, ThermalSignal, UnknownCause, WorkInput, WorkPlan,
+    aggregate_decoder, effective_budget, work_plan,
 };
-pub use session::{SessionEffect, SessionLifecycle, SessionSignal};
+pub use session::{
+    ExitPlan, FeedSet, FrameStep, IpcWriterGrant, LifecycleActions, LifecycleCoordinator,
+    LifecycleEpoch, LifecycleError, LifecyclePolicy, ObserverFeed, RecoveryPolicy, RecoveryStep,
+    ReprobeReport, SessionEffect, SessionKey, SessionLifecycle, SessionSignal, ShellComponent,
+    StopCause, resume_media_position,
+};
 
 pub use buffer_pool::{
     BufferPool, CompletionToken, FillLease, FrameDescriptor, FrameLease, RasterDescriptorMetadata,

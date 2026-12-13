@@ -1,6 +1,9 @@
 use std::sync::LazyLock;
 
-use ascii_config::{Registry, SettingScope, SettingType, SettingValue};
+use ascii_config::{Registry, SemanticValidator, SettingScope, SettingType, SettingValue};
+
+/// Schema pattern that mirrors the CFG `Rgba8` semantic validator.
+const RGBA8_SCHEMA_PATTERN: &str = "^#[0-9a-fA-F]{8}$";
 use serde_json::{Map, Value};
 
 static MANIFEST_SCHEMA: LazyLock<Result<Value, String>> = LazyLock::new(|| {
@@ -100,6 +103,12 @@ fn compare_descriptor(
         (SettingType::Number { min, max }, Some("number")) => {
             property.get("minimum").and_then(Value::as_f64) == Some(*min)
                 && property.get("maximum").and_then(Value::as_f64) == Some(*max)
+        }
+        (SettingType::String { .. }, Some("string"))
+            if descriptor.semantic_validator() == &SemanticValidator::Rgba8 =>
+        {
+            // Exact `#rrggbbaa` colors are expressed by pattern, not length.
+            property.get("pattern").and_then(Value::as_str) == Some(RGBA8_SCHEMA_PATTERN)
         }
         (SettingType::String { max_chars }, Some("string")) => {
             property.get("maxLength").and_then(Value::as_u64) == Some(*max_chars as u64)

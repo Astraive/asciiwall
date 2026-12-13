@@ -1,11 +1,16 @@
 //! Seekable raw and zstd clip frame reader tests. Fixtures are generated in-process from the
 //! literal cell values below, so there are no external assets or fonts.
 
-use ascii_core::{Budget, BudgetKind, Error, GridSize, MalformedReason, UnsupportedReason};
+use ascii_core::{
+    AsciiCell, Budget, BudgetKind, CancellationToken, Error, GridSize, MalformedReason,
+    UnsupportedReason,
+};
 use ascii_media::{
-    CLIP_FLAG_ZSTD, ClipFrameError, ClipReadError, ClipReadFailure, ClipReadLimits, ClipReader,
+    CLIP_FLAG_ZSTD, ClipFrameError, ClipFrameRate, ClipReadError, ClipReadFailure, ClipReadLimits,
+    ClipReader, ClipWriteCodec, ClipWriteError, ClipWriteLimits, ClipWriter, ClipWriterConfig,
     DecodeResources,
 };
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 
 const HEADER: usize = 64;
@@ -702,4 +707,541 @@ fn write_fuzz_seed_corpus() {
     for (name, bytes) in seeds {
         std::fs::write(directory.join(name), bytes).unwrap();
     }
+}
+
+// ---- Writer (VID-009) -------------------------------------------------------------------------
+
+fn config(
+    columns: u32,
+    rows: u32,
+    glyphs: &[char],
+    rate: (u32, u32),
+    frame_count: u64,
+    codec: ClipWriteCodec,
+) -> ClipWriterConfig {
+    ClipWriterConfig {
+        columns,
+        rows,
+        glyphs: glyphs.to_vec(),
+        frame_rate: ClipFrameRate {
+            numerator: rate.0,
+            denominator: rate.1,
+        },
+        frame_count,
+        codec,
+        font_identity: Some("fixture-font".to_owned()),
+        limits: ClipWriteLimits::default(),
+    }
+}
+
+fn to_cells(cells: &[(u32, [u8; 4], [u8; 4])]) -> Vec<AsciiCell> {
+    cells
+        .iter()
+        .map(|(glyph, fg, bg)| AsciiCell::new(*glyph, *fg, *bg))
+        .collect()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A sink that shares its bytes so they stay inspectable after the writer is consumed.
+#[derive(Clone)]
+struct SharedSink {
+    bytes: Arc<std::sync::Mutex<Cursor<Vec<u8>>>>,
+    /// Fail every write once this many bytes have been accepted in total.
+    limit: Option<usize>,
+    /// Accept at most this many bytes per write call (short writes) when set.
+    chunk: Option<usize>,
+    accepted: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl SharedSink {
+    fn new() -> Self {
+        Self {
+            bytes: Arc::new(std::sync::Mutex::new(Cursor::new(Vec::new()))),
+            limit: None,
+            chunk: None,
+            accepted: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }
+    }
+
+    fn contents(&self) -> Vec<u8> {
+        self.bytes.lock().unwrap().get_ref().clone()
+    }
+}
+
+impl Write for SharedSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use std::sync::atomic::Ordering;
+        let mut take = self.chunk.map_or(buf.len(), |chunk| chunk.min(buf.len()));
+        if let Some(limit) = self.limit {
+            let used = self.accepted.load(Ordering::SeqCst);
+            if used >= limit {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "disk full",
+                ));
+            }
+            take = take.min(limit - used);
+        }
+        self.accepted.fetch_add(take, Ordering::SeqCst);
+        self.bytes.lock().unwrap().write(&buf[..take])
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Read for SharedSink {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.bytes.lock().unwrap().read(buf)
+    }
+}
+
+impl Seek for SharedSink {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        self.bytes.lock().unwrap().seek(position)
+    }
+}
+
+fn independent_two_frame_clip(zstd: bool, rate_pts: [(i64, u64); 2]) -> Vec<u8> {
+    let specs = [
+        frame(rate_pts[0].0, rate_pts[0].1, cells_a(), zstd),
+        frame(rate_pts[1].0, rate_pts[1].1, cells_b(), zstd),
+    ];
+    build(
+        2,
+        2,
+        &['A', 'B', 'C'],
+        &specs,
+        if zstd { CLIP_FLAG_ZSTD } else { 0 },
+    )
+    .0
+}
+
+#[test]
+fn writer_golden() {
+    // 2 fps: frame 0 at 0 us, frame 1 at 500000 us, each 500000 us long.
+    let expected = independent_two_frame_clip(false, [(0, 500_000), (500_000, 500_000)]);
+    let frames = [to_cells(&cells_a()), to_cells(&cells_b())];
+    let sink = SharedSink::new();
+    let mut writer = ClipWriter::new(
+        sink.clone(),
+        config(2, 2, &['A', 'B', 'C'], (2, 1), 2, ClipWriteCodec::Raw),
+    )
+    .unwrap();
+    for frame in &frames {
+        writer.push_cells(frame).unwrap();
+    }
+    let receipt = writer.finish().unwrap();
+    let bytes = sink.contents();
+    assert_eq!(
+        bytes, expected,
+        "writer output equals the independent builder"
+    );
+    assert_eq!(receipt.total_bytes, bytes.len() as u64);
+    assert_eq!(receipt.frame_count, 2);
+    assert_eq!(
+        receipt
+            .sha256
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+        sha256_hex(&bytes)
+    );
+    assert_eq!(receipt.font_identity.as_deref(), Some("fixture-font"));
+    assert_eq!(receipt.glyphs, vec!['A', 'B', 'C']);
+
+    // Literal header bytes, independent of both writer and test builder.
+    assert_eq!(&bytes[..8], b"ASCIICL1");
+    assert_eq!(&bytes[8..16], &[1, 0, 0, 0, 64, 0, 0, 0]);
+    assert_eq!(&bytes[16..28], &[2, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]);
+    assert_eq!(&bytes[28..36], &[1, 0, 0, 0, 0x40, 0x42, 0x0f, 0]);
+    assert_eq!(&bytes[36..44], &[2, 0, 0, 0, 0, 0, 0, 0]);
+    // Three one-byte glyphs: 3 * (2 + 1) = 9 table bytes; index starts at 64 + 9 = 73.
+    assert_eq!(&bytes[44..52], &64u64.to_le_bytes());
+    assert_eq!(&bytes[52..60], &73u64.to_le_bytes());
+    assert_eq!(&bytes[60..64], &[0, 0, 0, 0]);
+    // First index entry: pts 0, duration 500000, payload at 73 + 80 = 153, 48 raw bytes, codec 0.
+    let entry = &bytes[73..113];
+    assert_eq!(&entry[0..8], &0i64.to_le_bytes());
+    assert_eq!(&entry[8..16], &500_000u64.to_le_bytes());
+    assert_eq!(&entry[16..24], &153u64.to_le_bytes());
+    assert_eq!(&entry[24..32], &[48, 0, 0, 0, 48, 0, 0, 0]);
+    assert_eq!(&entry[32..36], &[0, 0, 0, 0]);
+    assert_eq!(&entry[36..40], &crc32(&bytes[153..201]).to_le_bytes());
+    assert_eq!(bytes.len(), 153 + 96);
+
+    // A fresh reader validates every frame, timestamps included.
+    let rate = ClipFrameRate {
+        numerator: 2,
+        denominator: 1,
+    };
+    receipt
+        .verify_with_reader(&bytes, &ClipReadLimits::default(), rate)
+        .unwrap();
+
+    // Zstd clip is declared, deterministic, and equals the independent builder byte for byte.
+    let zstd_expected = independent_two_frame_clip(true, [(0, 500_000), (500_000, 500_000)]);
+    let zsink = SharedSink::new();
+    let mut writer = ClipWriter::new(
+        zsink.clone(),
+        config(2, 2, &['A', 'B', 'C'], (2, 1), 2, ClipWriteCodec::Zstd),
+    )
+    .unwrap();
+    for frame in &frames {
+        writer.push_cells(frame).unwrap();
+    }
+    let zreceipt = writer.finish().unwrap();
+    let zbytes = zsink.contents();
+    assert_eq!(zbytes, zstd_expected);
+    assert_eq!(&zbytes[10..12], &[1, 0]);
+    assert_eq!(zbytes[73 + 32], 1, "codec=1 frame");
+    zreceipt
+        .verify_with_reader(&zbytes, &ClipReadLimits::default(), rate)
+        .unwrap();
+    // Same inputs, same bytes: deterministic.
+    let again = SharedSink::new();
+    let mut writer = ClipWriter::new(
+        again.clone(),
+        config(2, 2, &['A', 'B', 'C'], (2, 1), 2, ClipWriteCodec::Raw),
+    )
+    .unwrap();
+    for frame in &frames {
+        writer.push_cells(frame).unwrap();
+    }
+    writer.finish().unwrap();
+    assert_eq!(again.contents(), bytes);
+}
+
+#[test]
+fn rational_writer() {
+    // Exact reference: pts_i = round_half_up(i * 1e6 * 1001 / 30000), independently by integers.
+    let rate = ClipFrameRate::NTSC_30;
+    let frame_count = 65_536u64;
+    let mut sum = 0u64;
+    for index in 0..frame_count {
+        let pts = rate.pts_us(index).unwrap();
+        let exact_times_30000 = u128::from(index) * 1_000_000 * 1001;
+        let distance = (i128::from(pts) * 30_000) - exact_times_30000 as i128;
+        assert!(
+            distance.unsigned_abs() * 2 <= 30_000,
+            "frame {index} pts {pts} drifted from the exact rational"
+        );
+        sum += rate.duration_us(index).unwrap();
+        assert_eq!(
+            sum as i64,
+            rate.pts_us(index + 1).unwrap(),
+            "no cumulative drift"
+        );
+        assert!((33_366..=33_367).contains(&rate.duration_us(index).unwrap()));
+    }
+    // Hour-scale spot checks against hand-computed exact values.
+    assert_eq!(rate.pts_us(30_000).unwrap(), 1_001_000_000);
+    assert_eq!(rate.pts_us(1).unwrap(), 33_367); // 33366.67 rounds up
+    assert_eq!(rate.pts_us(3).unwrap(), 100_100);
+
+    // The writer emits those timestamps for a long clip and the reader agrees on every frame.
+    let glyphs = ['A'];
+    let sink = SharedSink::new();
+    let mut writer = ClipWriter::new(
+        sink.clone(),
+        config(
+            1,
+            1,
+            &glyphs,
+            (30_000, 1001),
+            frame_count,
+            ClipWriteCodec::Raw,
+        ),
+    )
+    .unwrap();
+    let cell = [AsciiCell::new(0, [1, 2, 3, 255], [0, 0, 0, 255])];
+    for _ in 0..frame_count {
+        writer.push_cells(&cell).unwrap();
+    }
+    let receipt = writer.finish().unwrap();
+    receipt
+        .verify_with_reader(&sink.contents(), &ClipReadLimits::default(), rate)
+        .unwrap();
+
+    // Unrepresentable rates and counts fail before any byte is written.
+    let refused = |rate: (u32, u32), count: u64| {
+        let sink = SharedSink::new();
+        let result = ClipWriter::new(
+            sink.clone(),
+            config(1, 1, &glyphs, rate, count, ClipWriteCodec::Raw),
+        );
+        assert!(sink.contents().is_empty(), "nothing written for {rate:?}");
+        result.err().unwrap()
+    };
+    assert!(matches!(
+        refused((0, 1), 1),
+        ClipWriteError::InvalidFrameRate { .. }
+    ));
+    assert!(matches!(
+        refused((30, 0), 1),
+        ClipWriteError::InvalidFrameRate { .. }
+    ));
+    // 3,000,000 fps gives sub-microsecond intervals: a zero duration.
+    assert!(matches!(
+        refused((3_000_000, 1), 4),
+        ClipWriteError::UnrepresentableRate { .. }
+    ));
+    // 1 frame per 4.29e9 seconds over 65,536 frames overflows the i64 microsecond range.
+    assert!(matches!(
+        refused((1, u32::MAX), 65_536),
+        ClipWriteError::TimestampOverflow { .. }
+    ));
+    assert!(matches!(
+        refused((30, 1), 65_537),
+        ClipWriteError::FrameCountLimitExceeded { .. }
+    ));
+    // The widest representable single-frame timeline still works: 1 frame, 1/u32::MAX fps.
+    assert!(
+        ClipFrameRate {
+            numerator: 1,
+            denominator: u32::MAX
+        }
+        .pts_us(1)
+        .is_ok()
+    );
+    assert!(
+        ClipFrameRate {
+            numerator: 1,
+            denominator: u32::MAX
+        }
+        .pts_us(65_536)
+        .is_err()
+    );
+}
+
+struct Held {
+    resources: DecodeResources,
+}
+
+fn limits_with(resources: &DecodeResources, token: &Arc<CancellationToken>) -> ClipWriteLimits {
+    ClipWriteLimits {
+        max_working_bytes: 1 << 20,
+        resources: resources.clone(),
+        cancellation: Arc::clone(token),
+    }
+}
+
+#[test]
+fn writer_failures() {
+    let glyphs = ['A', 'B'];
+    let good = vec![AsciiCell::new(1, [1, 1, 1, 1], [2, 2, 2, 2]); 4];
+    let held = Held {
+        resources: DecodeResources::new(4, 1 << 20),
+    };
+    let token = Arc::new(CancellationToken::new());
+    let make = |sink: SharedSink, frames: u64, codec| {
+        let mut cfg = config(2, 2, &glyphs, (24, 1), frames, codec);
+        cfg.limits = limits_with(&held.resources, &token);
+        ClipWriter::new(sink, cfg)
+    };
+
+    // Invalid glyph during streaming: refused before a byte of that frame is written, then the
+    // writer is still usable and the clip completes only with valid frames.
+    let sink = SharedSink::new();
+    let mut writer = make(sink.clone(), 2, ClipWriteCodec::Raw).unwrap();
+    writer.push_cells(&good).unwrap();
+    let before = sink.accepted.load(std::sync::atomic::Ordering::SeqCst);
+    let mut bad = good.clone();
+    bad[3] = AsciiCell::new(2, [0; 4], [0; 4]);
+    assert_eq!(
+        writer.push_cells(&bad),
+        Err(ClipWriteError::GlyphIndexOutOfRange {
+            frame: 1,
+            cell: 3,
+            glyph: 2,
+            glyph_count: 2
+        })
+    );
+    assert_eq!(
+        sink.accepted.load(std::sync::atomic::Ordering::SeqCst),
+        before
+    );
+    assert!(matches!(
+        writer.push_cells(&good[..3]),
+        Err(ClipWriteError::FrameShapeMismatch {
+            expected: 4,
+            actual: 3
+        })
+    ));
+    // Finishing early yields no receipt.
+    assert_eq!(
+        writer.finish().unwrap_err(),
+        ClipWriteError::IncompleteClip {
+            declared: 2,
+            written: 1
+        }
+    );
+    assert_eq!(held.resources.cpu_bytes_in_use(), 0, "reservation released");
+
+    // Too many frames.
+    let mut writer = make(SharedSink::new(), 1, ClipWriteCodec::Raw).unwrap();
+    writer.push_cells(&good).unwrap();
+    assert_eq!(
+        writer.push_cells(&good),
+        Err(ClipWriteError::TooManyFrames { declared: 1 })
+    );
+    writer.finish().unwrap();
+    assert_eq!(held.resources.cpu_bytes_in_use(), 0);
+
+    // Disk full midway through a frame poisons the writer; no receipt.
+    let mut sink = SharedSink::new();
+    sink.limit = Some(64 + 6 + 40 * 2 + 48 + 10);
+    let mut writer = make(sink.clone(), 2, ClipWriteCodec::Raw).unwrap();
+    writer.push_cells(&good).unwrap();
+    let error = writer.push_cells(&good).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ClipWriteError::Io {
+                kind: std::io::ErrorKind::StorageFull,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(writer.push_cells(&good), Err(ClipWriteError::Failed));
+    assert_eq!(writer.finish().unwrap_err(), ClipWriteError::Failed);
+    assert_eq!(held.resources.cpu_bytes_in_use(), 0);
+
+    // Disk full while writing the header/index region fails construction.
+    let mut sink = SharedSink::new();
+    sink.limit = Some(30);
+    assert!(matches!(
+        make(sink, 2, ClipWriteCodec::Raw),
+        Err(ClipWriteError::Io { .. })
+    ));
+    assert_eq!(held.resources.cpu_bytes_in_use(), 0);
+
+    // Disk full during the final index write: no receipt.
+    let mut sink = SharedSink::new();
+    sink.limit = Some(64 + 6 + 40 + 48);
+    // Header, table, index reservation and payload exhaust the budget, so the final index
+    // write is refused.
+    let mut writer = make(sink.clone(), 1, ClipWriteCodec::Raw).unwrap();
+    writer.push_cells(&good).unwrap();
+    let error = writer.finish().unwrap_err();
+    assert!(matches!(error, ClipWriteError::Io { .. }), "{error:?}");
+
+    // Short writes are retried by write_all and still produce a valid clip.
+    let mut sink = SharedSink::new();
+    sink.chunk = Some(7);
+    let mut writer = make(sink.clone(), 2, ClipWriteCodec::Raw).unwrap();
+    writer.push_cells(&good).unwrap();
+    writer.push_cells(&good).unwrap();
+    let receipt = writer.finish().unwrap();
+    receipt
+        .verify_with_reader(
+            &sink.contents(),
+            &ClipReadLimits::default(),
+            ClipFrameRate {
+                numerator: 24,
+                denominator: 1,
+            },
+        )
+        .unwrap();
+
+    // A write that accepts zero bytes is a hard error, not a silent truncation.
+    struct Zero;
+    impl Write for Zero {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Ok(0)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Read for Zero {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Ok(0)
+        }
+    }
+    impl Seek for Zero {
+        fn seek(&mut self, _: SeekFrom) -> std::io::Result<u64> {
+            Ok(0)
+        }
+    }
+    let mut cfg = config(2, 2, &glyphs, (24, 1), 1, ClipWriteCodec::Raw);
+    cfg.limits = limits_with(&held.resources, &token);
+    assert!(matches!(
+        ClipWriter::new(Zero, cfg),
+        Err(ClipWriteError::Io {
+            kind: std::io::ErrorKind::WriteZero,
+            ..
+        })
+    ));
+    assert_eq!(held.resources.cpu_bytes_in_use(), 0);
+
+    // Cancellation between frames: no receipt, reservation released.
+    let sink = SharedSink::new();
+    let mut writer = make(sink, 3, ClipWriteCodec::Raw).unwrap();
+    assert!(
+        held.resources.cpu_bytes_in_use() > 0,
+        "scratch is reserved while writing"
+    );
+    writer.push_cells(&good).unwrap();
+    token.cancel();
+    assert_eq!(writer.push_cells(&good), Err(ClipWriteError::Cancelled));
+    assert_eq!(writer.finish().unwrap_err(), ClipWriteError::Failed);
+    assert_eq!(held.resources.cpu_bytes_in_use(), 0);
+    // A cancelled token refuses new writers too.
+    assert!(matches!(
+        make(SharedSink::new(), 1, ClipWriteCodec::Raw),
+        Err(ClipWriteError::Cancelled)
+    ));
+
+    // Budget refusal: the working limit and the shared ledger both bound reservations.
+    let fresh = Arc::new(CancellationToken::new());
+    let mut cfg = config(2, 2, &glyphs, (24, 1), 1, ClipWriteCodec::Raw);
+    cfg.limits = ClipWriteLimits {
+        max_working_bytes: 16,
+        resources: held.resources.clone(),
+        cancellation: Arc::clone(&fresh),
+    };
+    assert!(matches!(
+        ClipWriter::new(SharedSink::new(), cfg),
+        Err(ClipWriteError::BudgetExceeded)
+    ));
+    let tiny = DecodeResources::new(1, 16);
+    let mut cfg = config(2, 2, &glyphs, (24, 1), 1, ClipWriteCodec::Raw);
+    cfg.limits = ClipWriteLimits {
+        max_working_bytes: 1 << 20,
+        resources: tiny.clone(),
+        cancellation: fresh,
+    };
+    assert!(matches!(
+        ClipWriter::new(SharedSink::new(), cfg),
+        Err(ClipWriteError::BudgetExceeded)
+    ));
+    assert_eq!(tiny.cpu_bytes_in_use(), 0);
+
+    // Configuration validation.
+    let bad_glyph = config(2, 2, &['\u{7}'], (24, 1), 1, ClipWriteCodec::Raw);
+    assert!(matches!(
+        ClipWriter::new(SharedSink::new(), bad_glyph),
+        Err(ClipWriteError::UnsupportedGlyph { index: 0, .. })
+    ));
+    let zero = config(0, 2, &glyphs, (24, 1), 1, ClipWriteCodec::Raw);
+    assert!(matches!(
+        ClipWriter::new(SharedSink::new(), zero),
+        Err(ClipWriteError::InvalidDimensions { .. })
+    ));
+    let mut bad_font = config(2, 2, &glyphs, (24, 1), 1, ClipWriteCodec::Raw);
+    bad_font.font_identity = Some("a\nb".to_owned());
+    assert!(matches!(
+        ClipWriter::new(SharedSink::new(), bad_font),
+        Err(ClipWriteError::InvalidFontIdentity)
+    ));
 }

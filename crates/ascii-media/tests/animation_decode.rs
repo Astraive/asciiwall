@@ -1393,3 +1393,420 @@ fn fuzz_corpus_apng_and_gif_seeds_decode_as_animations() {
         assert_eq!(resources.active_decodes(), 0);
     }
 }
+
+/// Deterministic reference compositor and golden checks for the GIF/APNG canvas model.
+mod canvas_semantics {
+    use super::*;
+
+    const W: usize = 4;
+    const H: usize = 3;
+    const BACKGROUND: [u8; 4] = [20, 30, 40, 255];
+    // Global palette: index 0 is the logical-screen background; index 3 is the transparent index.
+    const PALETTE: [[u8; 3]; 4] = [[20, 30, 40], [255, 0, 0], [0, 255, 0], [0, 0, 255]];
+    const TRANSPARENT: u8 = 3;
+
+    #[derive(Clone, Copy)]
+    struct Rect {
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+    }
+
+    struct Step {
+        rect: Rect,
+        indices: Vec<u8>,
+        dispose: gif::DisposalMethod,
+    }
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self, bound: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from((self.0 >> 33) % bound as u64).unwrap()
+        }
+    }
+
+    fn plan(seed: u64, frames: usize) -> Vec<Step> {
+        let mut rng = Lcg(seed);
+        (0..frames)
+            .map(|index| {
+                let x = rng.next(W);
+                let y = rng.next(H);
+                let w = 1 + rng.next(W - x);
+                let h = 1 + rng.next(H - y);
+                let indices = (0..w * h)
+                    .map(|_| u8::try_from(rng.next(4)).unwrap())
+                    .collect();
+                // The first frame never restores to "previous": there is no previous canvas.
+                let dispose = match if index == 0 { rng.next(3) } else { rng.next(4) } {
+                    0 => gif::DisposalMethod::Keep,
+                    1 => gif::DisposalMethod::Any,
+                    2 => gif::DisposalMethod::Background,
+                    _ => gif::DisposalMethod::Previous,
+                };
+                Step {
+                    rect: Rect { x, y, w, h },
+                    indices,
+                    dispose,
+                }
+            })
+            .collect()
+    }
+
+    fn encode(steps: &[Step]) -> Vec<u8> {
+        let palette: Vec<u8> = PALETTE.iter().flatten().copied().collect();
+        let mut encoded = Vec::new();
+        {
+            let mut encoder =
+                gif::Encoder::new(&mut encoded, W as u16, H as u16, &palette).unwrap();
+            for step in steps {
+                let mut frame = gif::Frame::from_indexed_pixels(
+                    step.rect.w as u16,
+                    step.rect.h as u16,
+                    step.indices.clone(),
+                    Some(TRANSPARENT),
+                );
+                frame.left = step.rect.x as u16;
+                frame.top = step.rect.y as u16;
+                frame.dispose = step.dispose;
+                frame.delay = 5;
+                encoder.write_frame(&frame).unwrap();
+            }
+        }
+        encoded
+    }
+
+    /// Independent model: what every composed canvas must contain, per GIF89a disposal rules.
+    fn reference(steps: &[Step]) -> Vec<Vec<u8>> {
+        let mut canvas = BACKGROUND.repeat(W * H);
+        let mut out = Vec::new();
+        for step in steps {
+            let before = canvas.clone();
+            for row in 0..step.rect.h {
+                for column in 0..step.rect.w {
+                    let index = step.indices[row * step.rect.w + column];
+                    if index == TRANSPARENT {
+                        continue;
+                    }
+                    let at = ((step.rect.y + row) * W + step.rect.x + column) * 4;
+                    let [r, g, b] = PALETTE[usize::from(index)];
+                    canvas[at..at + 4].copy_from_slice(&[r, g, b, 255]);
+                }
+            }
+            out.push(canvas.clone());
+            match step.dispose {
+                gif::DisposalMethod::Keep | gif::DisposalMethod::Any => {}
+                gif::DisposalMethod::Background => {
+                    for row in 0..step.rect.h {
+                        for column in 0..step.rect.w {
+                            let at = ((step.rect.y + row) * W + step.rect.x + column) * 4;
+                            canvas[at..at + 4].copy_from_slice(&BACKGROUND);
+                        }
+                    }
+                }
+                gif::DisposalMethod::Previous => canvas = before,
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_composed_gif_canvas_pixel_matches_the_reference_model() {
+        for seed in 0..64_u64 {
+            let steps = plan(seed, 6);
+            let encoded = encode(&steps);
+            let expected = reference(&steps);
+            let resources = DecodeResources::new(1, 1 << 20);
+            let animation = decode_animation(
+                &mut Cursor::new(&encoded),
+                &limits(resources.clone()),
+                &CancellationToken::new(),
+            )
+            .unwrap_or_else(|error| panic!("seed {seed}: {error:?}"));
+            assert_eq!(animation.frames().len(), expected.len(), "seed {seed}");
+            for (index, (frame, canvas)) in animation.frames().iter().zip(&expected).enumerate() {
+                assert_eq!(
+                    (frame.image().width(), frame.image().height()),
+                    (W as u32, H as u32)
+                );
+                assert_eq!(
+                    frame.image().pixels(),
+                    canvas.as_slice(),
+                    "seed {seed} frame {index}"
+                );
+            }
+            // Retained history is one canvas per published frame plus bounded scratch.
+            let canvas_bytes = W * H * 4;
+            assert!(resources.cpu_bytes_in_use() >= (expected.len() * canvas_bytes) as u64);
+            drop(animation);
+            assert_eq!(resources.cpu_bytes_in_use(), 0, "seed {seed}");
+            assert_eq!(resources.active_decodes(), 0);
+        }
+    }
+
+    #[test]
+    fn retained_history_cannot_exceed_the_decode_resource_cap() {
+        let steps = plan(7, 6);
+        let encoded = encode(&steps);
+        // Room for the canvas and previous-restore scratch but not six retained frames.
+        let resources = DecodeResources::new(1, (W * H * 4 * 3) as u64);
+        let result = decode_animation(
+            &mut Cursor::new(&encoded),
+            &limits(resources.clone()),
+            &CancellationToken::new(),
+        );
+        assert!(
+            matches!(result, Err(Error::BudgetExceeded(_))),
+            "{result:?}"
+        );
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+    }
+}
+
+/// Timeline normalization, loop semantics and preview/export frame selection.
+mod normalized_timeline {
+    use super::*;
+
+    fn gif_with_delays(delays: &[u16], repeat: Option<gif::Repeat>) -> Vec<u8> {
+        let palette = [0, 0, 0, 255, 255, 255];
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = gif::Encoder::new(&mut encoded, 1, 1, &palette).unwrap();
+            if let Some(repeat) = repeat {
+                encoder.set_repeat(repeat).unwrap();
+            }
+            for (index, delay) in delays.iter().enumerate() {
+                let mut frame =
+                    gif::Frame::from_indexed_pixels(1, 1, vec![(index % 2) as u8], None);
+                frame.delay = *delay;
+                encoder.write_frame(&frame).unwrap();
+            }
+        }
+        encoded
+    }
+
+    fn decode(
+        encoded: &[u8],
+        resources: &DecodeResources,
+    ) -> Result<ascii_media::Animation, Error> {
+        decode_animation(
+            &mut Cursor::new(encoded),
+            &limits(resources.clone()),
+            &CancellationToken::new(),
+        )
+    }
+
+    #[test]
+    fn zero_and_short_durations_are_floored_and_the_timeline_is_positive() {
+        let resources = DecodeResources::new(1, 1 << 20);
+        let animation = decode(
+            &gif_with_delays(&[0, 0, 1, 2, 0], Some(gif::Repeat::Infinite)),
+            &resources,
+        )
+        .unwrap();
+        let mut expected_start = Duration::ZERO;
+        for (frame, centiseconds) in animation.frames().iter().zip([0_u64, 0, 1, 2, 0]) {
+            assert_eq!(frame.presentation_time(), expected_start);
+            assert!(frame.duration() >= ascii_media::MIN_FRAME_DURATION);
+            assert_eq!(
+                frame.duration(),
+                Duration::from_millis(centiseconds * 10).max(ascii_media::MIN_FRAME_DURATION)
+            );
+            expected_start += frame.duration();
+        }
+        assert_eq!(animation.loop_duration(), expected_start);
+        assert!(animation.loop_duration() > Duration::ZERO);
+        assert_eq!(animation.loops(), AnimationLoops::Infinite);
+    }
+
+    #[test]
+    fn selection_is_total_wraps_when_infinite_and_holds_when_finite() {
+        let resources = DecodeResources::new(1, 1 << 20);
+        let infinite = decode(
+            &gif_with_delays(&[3, 1, 2], Some(gif::Repeat::Infinite)),
+            &resources,
+        )
+        .unwrap();
+        let total = infinite.loop_duration();
+        for loop_index in [0_u32, 1, 7, 1_000_000] {
+            for (index, frame) in infinite.frames().iter().enumerate() {
+                let at = total * loop_index + frame.presentation_time();
+                assert!(std::ptr::eq(
+                    infinite.frame_at(at),
+                    &infinite.frames()[index]
+                ));
+            }
+        }
+        // Absurd elapsed times neither panic nor spin.
+        assert!(std::ptr::eq(
+            infinite.frame_at(Duration::MAX),
+            infinite.frame_at(Duration::from_nanos(
+                u64::try_from(Duration::MAX.as_nanos() % total.as_nanos()).unwrap()
+            )),
+        ));
+
+        // `Repeat::Finite(1)` means one repetition after the first play: two plays total.
+        let finite = decode(
+            &gif_with_delays(&[3, 1, 2], Some(gif::Repeat::Finite(1))),
+            &resources,
+        )
+        .unwrap();
+        assert_eq!(finite.loops(), AnimationLoops::Finite(2));
+        let end = finite.loop_duration() * 2;
+        let last = finite.frames().last().unwrap();
+        for elapsed in [end, end + Duration::from_millis(1), Duration::MAX] {
+            assert!(std::ptr::eq(finite.frame_at(elapsed), last));
+        }
+        assert!(std::ptr::eq(
+            finite.frame_at(end - Duration::from_millis(1)),
+            last
+        ));
+        assert!(std::ptr::eq(
+            finite.frame_at(finite.loop_duration()),
+            &finite.frames()[0]
+        ));
+    }
+
+    #[test]
+    fn preview_and_export_select_identical_composed_frames() {
+        let resources = DecodeResources::new(1, 1 << 20);
+        let animation = decode(
+            &gif_with_delays(&[0, 7, 1, 13, 2], Some(gif::Repeat::Finite(2))),
+            &resources,
+        )
+        .unwrap();
+        // Preview samples a wall clock at an irregular 16.6 ms cadence; export steps frame
+        // indices at 30 fps. Both go through `frame_at`; each must equal an independent
+        // lookup over the normalized interval table.
+        let by_intervals = |elapsed: Duration| {
+            let end = animation.loop_duration() * 3;
+            if elapsed >= end {
+                return animation.frames().len() - 1;
+            }
+            let offset = Duration::from_nanos(
+                u64::try_from(elapsed.as_nanos() % animation.loop_duration().as_nanos()).unwrap(),
+            );
+            animation
+                .frames()
+                .iter()
+                .position(|frame| {
+                    offset >= frame.presentation_time()
+                        && offset < frame.presentation_time() + frame.duration()
+                })
+                .unwrap()
+        };
+        let horizon = animation.loop_duration() * 4;
+        let mut preview = Duration::ZERO;
+        while preview < horizon {
+            let picked = animation.frame_at(preview);
+            assert!(std::ptr::eq(
+                picked,
+                &animation.frames()[by_intervals(preview)]
+            ));
+            preview += Duration::from_micros(16_600);
+        }
+        let mut export_index = 0_u32;
+        loop {
+            let elapsed = Duration::from_nanos(u64::from(export_index) * 1_000_000_000 / 30);
+            if elapsed >= horizon {
+                break;
+            }
+            assert!(std::ptr::eq(
+                animation.frame_at(elapsed),
+                &animation.frames()[by_intervals(elapsed)]
+            ));
+            export_index += 1;
+        }
+    }
+
+    #[test]
+    fn accumulated_duration_over_the_cap_is_rejected_without_retaining_canvases() {
+        // 140 frames at the 65.535 s GIF maximum exceed the 24 h loop bound.
+        let resources = DecodeResources::new(1, 1 << 20);
+        let encoded = gif_with_delays(&[u16::MAX; 140], None);
+        let result = decode(&encoded, &resources);
+        assert!(
+            matches!(result, Err(Error::BudgetExceeded(_))),
+            "{result:?}"
+        );
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+        // 131 frames stay inside the cap and decode on the same resources afterwards.
+        let ok = decode(&gif_with_delays(&[u16::MAX; 131], None), &resources).unwrap();
+        assert!(ok.loop_duration() <= ascii_media::MAX_ANIMATION_DURATION);
+        assert_eq!(ok.loops(), AnimationLoops::Finite(1));
+    }
+}
+
+/// Malformed/oversized work is rejected, cancellation is honoured, and nothing leaks.
+mod bounds_and_cancel {
+    use super::*;
+
+    fn decode_with(
+        encoded: &[u8],
+        resources: &DecodeResources,
+        cancel: &CancellationToken,
+    ) -> Result<ascii_media::Animation, Error> {
+        decode_animation(
+            &mut Cursor::new(encoded),
+            &limits(resources.clone()),
+            cancel,
+        )
+    }
+
+    #[test]
+    fn every_truncation_of_an_animation_fails_without_leaks_and_recovers() {
+        let resources = DecodeResources::new(1, 1 << 20);
+        let valid = partial_disposal_gif(Some(gif::Repeat::Finite(1)));
+        for length in 0..valid.len() - 1 {
+            let result = decode_with(&valid[..length], &resources, &CancellationToken::new());
+            assert!(
+                result.is_err(),
+                "truncation at {length} produced a successful animation"
+            );
+            assert_eq!(resources.cpu_bytes_in_use(), 0, "length {length}");
+            assert_eq!(resources.active_decodes(), 0);
+        }
+        let ok = decode_with(&valid, &resources, &CancellationToken::new()).unwrap();
+        assert_eq!(ok.frames().len(), 4);
+    }
+
+    #[test]
+    fn precancelled_jobs_never_admit_or_publish() {
+        let resources = DecodeResources::new(1, 1 << 20);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let valid = partial_disposal_gif(None);
+        let result = decode_with(&valid, &resources, &cancel);
+        assert!(matches!(result, Err(Error::Cancelled)));
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+        assert!(decode_with(&valid, &resources, &CancellationToken::new()).is_ok());
+    }
+
+    #[test]
+    fn out_of_canvas_rectangles_are_rejected_for_gif_and_apng() {
+        let resources = DecodeResources::new(1, 1 << 20);
+        // A 2x1 GIF whose second frame starts at x=2 (outside the logical screen).
+        let palette = [0, 0, 0, 255, 0, 0];
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = gif::Encoder::new(&mut encoded, 2, 1, &palette).unwrap();
+            encoder
+                .write_frame(&gif::Frame::from_indexed_pixels(2, 1, vec![1, 1], None))
+                .unwrap();
+            let mut frame = gif::Frame::from_indexed_pixels(1, 1, vec![1], None);
+            frame.left = 2;
+            encoder.write_frame(&frame).unwrap();
+        }
+        let result = decode_with(&encoded, &resources, &CancellationToken::new());
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(resources.cpu_bytes_in_use(), 0);
+        assert_eq!(resources.active_decodes(), 0);
+    }
+}

@@ -756,3 +756,34 @@ fn manifest_agreement_blocks_mismatched_downloaded_manifest() {
         assert_eq!(error.location, location);
     }
 }
+
+/// SEC-007: a catalog is data-only and can never switch on developer mode or carry
+/// executable extension fields; the document is closed at every level.
+#[test]
+fn catalog_cannot_carry_developer_mode_or_executable_extension_fields() {
+    let document = good();
+    for (anchor, injected) in [
+        // Catalog level.
+        (
+            "\"catalog_version\"",
+            "\"developer_mode\":true,\"catalog_version\"",
+        ),
+        ("\"sequence\"", "\"allow_scripts\":true,\"sequence\""),
+        // Entry level.
+        ("\"version\":", "\"developer-mode\":true,\"version\":"),
+        ("\"name\":", "\"wasm\":\"AGFzbQ==\",\"name\":"),
+        // Remote file level.
+        ("\"sha256\":", "\"command\":\"run\",\"sha256\":"),
+    ] {
+        let tampered = document.replacen(anchor, injected, 1);
+        assert_ne!(tampered, document, "{anchor} must exist in the fixture");
+        assert_eq!(
+            reject_signed(&tampered),
+            ErrorCode::JsonMalformed,
+            "{injected}"
+        );
+    }
+}
+
+#[path = "catalog_trust_state/mod.rs"]
+mod trust_state;
