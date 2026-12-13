@@ -79,11 +79,17 @@ fn hash_chars(frame: &[char]) -> u64 {
     })
 }
 
+/// No cell can ever exceed the heat injected at the source row: `fuel * FIRE_HEAT_MAX`.
+fn heat_ceiling(config: FireConfig) -> u16 {
+    ((u64::from(config.fuel_q16()) * u64::from(FIRE_HEAT_MAX)) >> 16) as u16
+}
+
 /// Independent double-buffered model of the documented rule (not the generator's in-place loop).
+#[allow(clippy::needless_range_loop)]
 fn reference_heat(cols: usize, rows: usize, config: FireConfig, seed: u32, steps: u64) -> Vec<u16> {
     let max = u32::from(FIRE_HEAT_MAX);
-    let target = (u64::from(config.fuel_q16()) * u64::from(max) >> 16) as u32;
-    let cooling = (u64::from(config.cooling_q16()) * 4_096 >> 16) as u32;
+    let target = ((u64::from(config.fuel_q16()) * u64::from(max)) >> 16) as u32;
+    let cooling = ((u64::from(config.cooling_q16()) * 4_096) >> 16) as u32;
     let extra = if config.fuel_q16() == 0 {
         u32::from(FIRE_FUEL_ZERO_DECAY)
     } else {
@@ -114,7 +120,7 @@ fn reference_heat(cols: usize, rows: usize, config: FireConfig, seed: u32, steps
                 let bits = streams[y].next_u64();
                 let mut offset = 0_i64;
                 if ((bits & 0xffff) as u32) < config.turbulence_q16() {
-                    offset = (((bits >> 32) & 0xffff) * 3 >> 16) as i64 - 1;
+                    offset = ((((bits >> 32) & 0xffff) * 3) >> 16) as i64 - 1;
                 }
                 if (((bits >> 16) & 0xffff) as u32) < config.gust_q16().unsigned_abs() {
                     offset += i64::from(config.gust_q16().signum());
@@ -134,7 +140,8 @@ fn reference_heat(cols: usize, rows: usize, config: FireConfig, seed: u32, steps
             grid[rows - 1][x] = if config.fuel_q16() == 0 {
                 old[rows - 1][x].saturating_sub(u32::from(FIRE_FUEL_ZERO_DECAY))
             } else {
-                (u64::from(target) * (32_768 + (((bits >> 48) as u32) >> 1)) as u64 >> 16) as u32
+                ((u64::from(target) * u64::from(32_768 + (((bits >> 48) as u32) >> 1))) >> 16)
+                    as u32
             };
         }
     }
@@ -167,7 +174,8 @@ fn descriptor_presets_and_parameters_are_documented_and_pinned() {
     assert_eq!(FIRE_DESCRIPTOR.id, "builtin.fire");
     assert_eq!(FIRE_DESCRIPTOR.version, 1);
     assert!(FIRE_DESCRIPTOR.supported_signals.is_empty());
-    assert!(FIRE_DESCRIPTOR.deterministic_export);
+    let exports = FIRE_DESCRIPTOR.deterministic_export;
+    assert!(exports);
     let names: Vec<_> = FIRE_DESCRIPTOR.parameters.iter().map(|p| p.name).collect();
     assert_eq!(names, ["cooling", "turbulence", "fuel", "gust"]);
     for parameter in FIRE_DESCRIPTOR.parameters {
@@ -270,7 +278,10 @@ fn every_preset_and_boundary_replays_600_steps_in_range_and_matches_the_referenc
         if !config.is_still() {
             for _ in 0..600 {
                 step(&mut scene, 1);
-                assert!(scene.heat().iter().all(|h| *h <= FIRE_HEAT_MAX), "{name}");
+                assert!(
+                    scene.heat().iter().all(|h| *h <= heat_ceiling(config)),
+                    "{name}"
+                );
             }
         }
         assert_eq!(scene.simulation_step_count(), expected_steps, "{name}");
@@ -375,7 +386,7 @@ fn sixty_second_runs_never_exceed_declared_state_or_heat_limits() {
                     .unwrap();
                 assert!(report.simulation_steps() <= 8);
                 assert!(scene.state_bytes() <= declared_state, "{name}");
-                assert!(scene.heat().iter().all(|h| *h <= FIRE_HEAT_MAX));
+                assert!(scene.heat().iter().all(|h| *h <= heat_ceiling(config)));
             }
             assert_eq!(scene.frame_storage_capacity(), before_capacity);
             assert_eq!(scene.frame().len(), dims.cell_count());
@@ -616,7 +627,12 @@ fn benchmark_nine_dimension_rate_cases_for_each_preset() {
                     samples.push(started.elapsed().as_nanos());
                     assert!(report.simulation_steps() <= 8);
                     peak = peak.max(scene.state_bytes());
-                    assert!(scene.heat().iter().all(|h| *h <= FIRE_HEAT_MAX));
+                    assert!(
+                        scene
+                            .heat()
+                            .iter()
+                            .all(|h| *h <= heat_ceiling(preset.config))
+                    );
                 }
                 assert!(peak <= estimate.generator_scratch_bytes());
                 samples.sort_unstable();

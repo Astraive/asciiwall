@@ -270,11 +270,11 @@ impl FireConfig {
     }
 
     fn cooling_step(self) -> u32 {
-        (u64::from(self.cooling_q16) * u64::from(FIRE_COOLING_STEP_MAX) >> 16) as u32
+        ((u64::from(self.cooling_q16) * u64::from(FIRE_COOLING_STEP_MAX)) >> 16) as u32
     }
 
     fn fuel_target(self) -> u32 {
-        (u64::from(self.fuel_q16) * u64::from(FIRE_HEAT_MAX) >> 16) as u32
+        ((u64::from(self.fuel_q16) * u64::from(FIRE_HEAT_MAX)) >> 16) as u32
     }
 }
 
@@ -419,7 +419,7 @@ impl<'a> FireGenerator<'a> {
                 let pick = ((bits >> 32) & 0xffff) as u32;
                 let mut offset = 0_i32;
                 if flicker < turbulence {
-                    offset = (pick * 3 >> 16) as i32 - 1;
+                    offset = ((pick * 3) >> 16) as i32 - 1;
                 }
                 if wind < gust_chance {
                     offset += gust.signum();
@@ -444,7 +444,7 @@ impl<'a> FireGenerator<'a> {
                 cell.saturating_sub(FIRE_FUEL_ZERO_DECAY)
             } else {
                 let scale = 32_768 + (((bits >> 48) as u32) >> 1);
-                (u64::from(target) * u64::from(scale) >> 16) as u16
+                ((u64::from(target) * u64::from(scale)) >> 16) as u16
             };
         }
     }
@@ -752,7 +752,9 @@ mod tests {
         generator.heat.fill(FIRE_HEAT_MAX);
         for _ in 0..50 {
             generator.step_once();
-            assert!(generator.heat.iter().all(|h| *h <= FIRE_HEAT_MAX));
         }
+        // Debug overflow checks held, and the saturated start was flushed by the bounded source.
+        let ceiling = generator.config.fuel_target();
+        assert!(generator.heat.iter().all(|h| u32::from(*h) <= ceiling));
     }
 }
