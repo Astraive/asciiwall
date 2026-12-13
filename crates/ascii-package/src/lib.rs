@@ -1,5 +1,6 @@
 //! Shared draft v1 package contracts. Structural validation is deliberately
 //! separate from archive, graph, compatibility, and capability semantics.
+mod archive;
 mod manifest;
 mod manifest_semantics;
 mod scene_registry;
@@ -8,6 +9,12 @@ mod settings;
 mod unique_json;
 mod validation;
 
+pub use archive::{
+    ArchiveError, ArchiveErrorCode, ArchivePlan, CompressionMethod, EntryKind, InspectedEntry,
+    MANIFEST_PATH, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES, MAX_ASSET_BYTES, MAX_EXPANDED_BYTES,
+    MAX_FONT_BYTES, MAX_PATH_CHARS, MAX_PATH_COMPONENTS, MAX_PREVIEW_BYTES, PathError,
+    inspect_archive, validate_portable_path,
+};
 pub use manifest::*;
 pub use scene_registry::{
     SCENE_NODE_DESCRIPTORS, SCENE_REGISTRY_VERSION, SceneArity, SceneNodeDescriptor, ScenePortType,
