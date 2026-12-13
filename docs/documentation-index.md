@@ -163,6 +163,7 @@ Findings, feasibility, prior art, assumptions, and 62 primary-source references.
 - [Assumptions, uncertainty, and remaining research](research/assumptions-and-open-questions.md)
 - [Feasibility and capability matrix](research/feasibility-matrix.md)
 - [Prior art and differentiation](research/prior-art-and-differentiation.md)
+- [Optional local load and audio signals](research/optional-local-signals.md)
 - [Research findings and revised engineering direction](research/research-summary.md)
 - [Research source register](research/source-register.md)
 
