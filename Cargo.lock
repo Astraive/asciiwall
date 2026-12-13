@@ -212,6 +212,7 @@ version = "0.1.0"
 dependencies = [
  "ascii-convert",
  "ascii-core",
+ "ascii-package",
  "ascii-scene",
  "png",
  "pollster 0.3.0",
