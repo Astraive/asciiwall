@@ -37,6 +37,7 @@ These rules are checked by `cargo test --test engine_boundaries` (`tests/contrac
 
 - The internal dependency graph must match the table above. `ascii-core` has no dependencies, and no crate depends on a platform host or UI crate (`ascii-platform`, `ascii-ui`). A new crate must be added to the table and the contract before it lands.
 - `ascii-scene` may additionally depend on `ascii-package` (scene graph validation) and `ascii-config` (registered setting scopes); neither reaches a host or UI crate.
+- `ascii-package` may additionally depend on `ascii-media` (restricted-worker resource validation and install, PKG-007).
 - Every `ascii-core` source is scanned for filesystem, process, environment, thread and network I/O, FFI and native handles, platform `cfg` gates, and UI/GPU/codec crates; `unsafe` code is forbidden at the crate root. Media fixtures under `assets/`, `fixtures/` and `crates/` stay at or below 512 KiB, so large artwork lives outside the engine tree.
 - `python scripts/feature-subsets.py audit` checks the named feature subsets (core-only, image, video, native-host, catalog, profiling) with `cargo tree`; see [feature subsets](../development.md#named-feature-subsets).
 - `ascii-core`, `ascii-convert`, `ascii-scene`, and `ascii-render` never call `process::exit`, read process environment or arguments, or open dialogs. `ascii-media` is exempt only because it owns the isolated video worker child process.

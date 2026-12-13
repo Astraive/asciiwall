@@ -76,7 +76,8 @@ fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
         "ascii-render" => &["ascii-core", "ascii-convert", "ascii-media"],
         "ascii-runtime" => &["ascii-core", "ascii-convert"],
         "ascii-ipc" => &["ascii-core", "ascii-runtime"],
-        "ascii-package" => &["ascii-config", "ascii-core"],
+        // Package validation and install stream resources through the restricted media workers (PKG-007).
+        "ascii-package" => &["ascii-config", "ascii-core", "ascii-media"],
         "ascii-library" => &["ascii-package"],
         // Controls read validated settings and local identities, and the preview reuses the
         // shared conversion, render-plan and scene engines. Host facts are mapped in by the
