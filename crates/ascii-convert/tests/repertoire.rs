@@ -448,14 +448,8 @@ fn preview_reuses_matcher_masks_and_distinguishes_space_missing_and_invisible() 
     let font = complete_repertoire_font(None);
     let repertoire = GlyphRepertoire::new("A \u{2580}\u{2801}").expect("mixed preview repertoire");
     let cancellation = CancellationToken::new();
-    let table = build_glyph_table(
-        &font,
-        &repertoire,
-        &config(),
-        &budget(),
-        &cancellation,
-    )
-    .expect("matcher table");
+    let table = build_glyph_table(&font, &repertoire, &config(), &budget(), &cancellation)
+        .expect("matcher table");
     for character in ['A', '\u{2580}', '\u{2801}'] {
         let preview = build_glyph_preview(&font, character, &config(), &budget(), &cancellation)
             .expect("available glyph preview");
@@ -524,7 +518,11 @@ fn sparse_braille_preview_reports_loss_at_subpixel_size() {
     let visible = build_glyph_preview(&font, character, &config(), &budget, &cancellation)
         .expect("normal-size preview");
     assert_eq!(visible.status(), GlyphPreviewStatus::Available);
-    assert!(visible.mean_coverage().is_some_and(|coverage| coverage > 0.0));
+    assert!(
+        visible
+            .mean_coverage()
+            .is_some_and(|coverage| coverage > 0.0)
+    );
 
     let table = build_glyph_table(&font, &repertoire, &tiny, &budget, &cancellation)
         .expect("subpixel matcher table");
