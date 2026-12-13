@@ -43,6 +43,8 @@ Measure static versus animated versus paused under controlled brightness, power 
 
 An unchanged static wallpaper should become event-driven; test that decode/conversion counters stop. A paused video should not continue decoding invisibly. Hidden/fullscreen behavior needs realistic window/capability conditions.
 
+Portable idle evidence lives in `crates/ascii-runtime/tests/idle_work.rs` (`cargo test -p ascii-runtime --test idle_work`) and the native measurement procedure is defined in `benches/specs/idle-energy.json`. The portable tests count scheduler work requests on a simulated clock (static idle, paused video, 144 Hz render cap, unknown window data); they do not measure CPU, wakeups, GPU residency or power. Native integrated/discrete GPU runs and power measurements have not been executed; their results must be reported as unavailable until collected, never as zero.
+
 ## Benchmark procedure
 
 Warm caches separately from cold runs; perform at least five repeated trials; use fixed seeds and a documented warmup/frame count; record thermal state and outliers; keep screenshots/cell outputs for quality comparisons. A performance improvement that noticeably destroys visual fidelity is not equivalent work.
