@@ -215,7 +215,7 @@ All successor-head checks, including scene/export snapshot and renderer tests, a
 
 **Previews.** `cargo run --release -p ascii-render --example event_horizon_preview -- --out <dir> [--scene scene.json]` exports each preset (or the first `event-horizon` node of a validated scene document) at step 600, 60 Hz, as 200 × 56 wide and 68 × 120 portrait frames to `.txt`, true-color `.ansi` and `.png`, printing SHA-256 digests. Its glyph table comes from a cell font generated from constants in `crates/ascii-render/examples/support/cell_font.rs`, so shipped previews rasterize no system or third-party font; `--font` is for local comparison only.
 
-**Evidence.** {{EVIDENCE}}
+**Evidence.** `crates/ascii-scene/tests/event_horizon.rs` pins per-preset character and colored-frame hashes after 600 steps on the synthetic fixture font, checks seed determinism, identical frames at 20/30/60 presentation fps, still/reduced-motion immobility, live versus exact-step export parity, colored-frame table binding, budget and cancellation errors, rejection of recorded signal tracks, bounded 1 x 1 to 1,024 x 64 / 64 x 1,024 / 256 x 256 grids and the declared reservation at 65,536 cells. `crates/ascii-package/tests/scene_extensions.rs` covers the scene 1.1 contract. The ignored `benchmark_27_sixty_second_timelines` (release, Windows development machine shared with concurrent builds; not a reference-hardware measurement) measured per-advance p50 of 0.12-0.18 ms for `calm` and 0.19-0.29 ms for `intense` at 160-320 x 48 cells, and 0.1 microseconds for `still`; p95/p99 tails of 1-10 ms were dominated by host contention. Logical state was 93,280 / 139,360 / 185,440 bytes. macOS and Linux runs are not yet recorded.
 
 ## Simulation
 
