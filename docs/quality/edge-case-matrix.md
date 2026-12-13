@@ -294,6 +294,10 @@ Manual procedures are in [`tests/platform/desktop_lifecycle.md`](../../tests/pla
 
 Manual procedures are in [`tests/platform/displays_resources.md`](../../tests/platform/displays_resources.md). EC-051 through EC-055 are all NOT RUN: each needs a named reviewer and specific multi-display or multi-GPU Windows hardware, and no native result, reviewer receipt or acceptance is claimed. `not-run` receipts are in `tests/evidence/qa-111/`. macOS/Linux variants are deferred by user decision.
 
+### QA-112 scenario status (EC-056 to EC-060)
+
+Manual procedures are in [`tests/platform/displays_resources.md`](../../tests/platform/displays_resources.md). EC-056 through EC-060 are all NOT RUN: each needs a named reviewer and specific Windows hardware (mirrored outputs, a 4K span with a missing monitor, a battery host, a fullscreen workflow, many-source memory pressure), and no native result, reviewer receipt or acceptance is claimed. `not-run` receipts are in `tests/evidence/qa-112/`. macOS/Linux variants are deferred by user decision.
+
 ## Archives and packages
 
 | ID | Priority | Condition | Required outcome |
