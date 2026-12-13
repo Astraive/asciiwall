@@ -1,8 +1,15 @@
 //! First-party bounded character-frame effect operators.
 
+mod glitch;
 mod glyph_color;
 pub mod trails;
 
+pub use glitch::{
+    GLITCH_BYTES_PER_CELL, GLITCH_DESCRIPTOR, GLITCH_GLYPHS, GLITCH_PRESETS, GlitchBurst,
+    GlitchConfig, GlitchDescriptor, GlitchPresetDescriptor, INTERVAL_MAX_MS, INTERVAL_MIN_MS,
+    MAX_AFFECTED_CELLS, MAX_BURST_MS, MAX_DISPLACEMENT_CELLS, active_burst, apply_glitch,
+    burst_for_slot, burst_len_ms,
+};
 pub use glyph_color::{
     GLYPH_COLOR_BYTES_PER_CELL, GLYPH_COLOR_DESCRIPTOR, GLYPH_COLOR_PRESETS, GlyphColorConfig,
     GlyphColorDescriptor, GlyphColorPresetDescriptor, apply_glyph_color,
