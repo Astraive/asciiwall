@@ -31,6 +31,13 @@ impl Registry {
                         ));
                     }
                 }
+                SemanticValidator::CustomGlyphRepertoire | SemanticValidator::FontIdentifier => {
+                    if !matches!(&descriptor.value_type, SettingType::String { .. }) {
+                        return Err(RegistryError::IncompatibleSemanticHook(
+                            descriptor.key.clone(),
+                        ));
+                    }
+                }
                 SemanticValidator::LessThan(other) | SemanticValidator::GreaterThan(other) => {
                     let Some(other_descriptor) = by_key.get(other) else {
                         return Err(RegistryError::MissingSemanticKey(

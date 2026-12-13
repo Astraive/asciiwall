@@ -1,16 +1,16 @@
 //! Bounded, revisioned settings authority for AsciiWall.
 //!
 //! The crate owns descriptor metadata, layer authority, validation, schema
-//! migration, and the only supported persisted writer. Domain descriptors are
-//! supplied by their assigned CFG tickets; this foundation intentionally does
-//! not invent settings or defaults. Applications should construct their
-//! platform-specific `settings.toml` path and prepare resources only from a
-//! validated immutable [`SettingsSnapshot`].
+//! migration, and the only supported persisted writer. Assigned domain modules
+//! contribute source-owned descriptors and semantic helpers. Applications
+//! should construct their platform-specific `settings.toml` path and prepare
+//! resources only from a validated immutable [`SettingsSnapshot`].
 #![deny(unsafe_code)]
 
 mod controller;
 mod document;
 mod error;
+mod grid_font;
 mod migrate;
 mod model;
 mod registry;
@@ -29,6 +29,10 @@ pub use document::{
     CURRENT_SCHEMA_VERSION, DocumentError, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, MAX_SETTING_ENTRIES,
 };
 pub use error::ConfigError;
+pub use grid_font::{
+    FontFaceError, GlyphRepertoireError, GridFontDescriptorError, GridMetrics, GridResolutionError,
+    ResolvedGrid, grid_font_descriptors, normalize_custom_glyphs, resolve_grid, validate_font_face,
+};
 pub use model::{
     DescriptorError, InvalidationClass, KeyError, SemanticValidator, SettingDescriptor, SettingKey,
     SettingPhase, SettingScope, SettingType, SettingValue, TypeViolation, ValueError, ValueKind,
