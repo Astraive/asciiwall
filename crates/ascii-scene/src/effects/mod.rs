@@ -3,6 +3,7 @@
 mod bloom;
 mod cell_displacement;
 pub(crate) mod composite;
+mod density_modulation;
 mod glitch;
 mod glyph_color;
 mod glyph_substitution;
@@ -24,6 +25,12 @@ pub use cell_displacement::{
 pub use composite::{
     COMPOSITE_PRESETS, COMPOSITE_RESET, CompositePresetDescriptor, GLYPH_COVERAGE_THRESHOLD,
     OPACITY_ONE_Q8, composite_cell, composite_frames, opacity_to_q8,
+};
+pub use density_modulation::{
+    DENSITY_DEFAULT_RAMP, DENSITY_MODULATION_BYTES_PER_CELL, DENSITY_MODULATION_DESCRIPTOR,
+    DENSITY_MODULATION_PRESETS, DENSITY_TABLE_MAX_GLYPHS, DensityModulationConfig,
+    DensityModulationDescriptor, DensityModulationPresetDescriptor, DensityTable,
+    apply_density_modulation,
 };
 pub use glitch::{
     GLITCH_BYTES_PER_CELL, GLITCH_DESCRIPTOR, GLITCH_GLYPHS, GLITCH_PRESETS, GlitchBurst,

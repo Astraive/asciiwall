@@ -83,13 +83,16 @@ pub use effects::{
     displacement_at, opacity_to_q8,
 };
 pub use effects::{
+    DENSITY_DEFAULT_RAMP, DENSITY_MODULATION_BYTES_PER_CELL, DENSITY_MODULATION_DESCRIPTOR,
+    DENSITY_MODULATION_PRESETS, DENSITY_TABLE_MAX_GLYPHS, DensityModulationConfig,
+    DensityModulationDescriptor, DensityModulationPresetDescriptor, DensityTable,
     GLYPH_SUBSTITUTION_BYTES_PER_CELL, GLYPH_SUBSTITUTION_DESCRIPTOR, GLYPH_SUBSTITUTION_PRESETS,
     GlyphSubstitutionConfig, GlyphSubstitutionDescriptor, GlyphSubstitutionLookup,
     GlyphSubstitutionPresetDescriptor, MAX_REPLACEMENT_GLYPHS, NOISE_STEPS_PER_SECOND, NoiseRecord,
     PIXEL_NOISE_BYTES_PER_CELL, PIXEL_NOISE_DESCRIPTOR, PIXEL_NOISE_MAX_STRENGTH_MILLI,
     PIXEL_NOISE_PRESETS, PixelNoiseConfig, PixelNoiseDescriptor, PixelNoisePresetDescriptor,
-    SUBSTITUTION_STEPS_PER_SECOND, ScreenshotNoise, apply_glyph_substitution, apply_pixel_noise,
-    noise_step, screenshot_noise, substitution_step,
+    SUBSTITUTION_STEPS_PER_SECOND, ScreenshotNoise, apply_density_modulation,
+    apply_glyph_substitution, apply_pixel_noise, noise_step, screenshot_noise, substitution_step,
 };
 pub use event_horizon::{
     EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,
