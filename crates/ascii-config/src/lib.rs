@@ -26,6 +26,7 @@ mod resolve;
 mod startup;
 mod startup_settings;
 mod store;
+mod ui;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows_acl;
@@ -69,3 +70,8 @@ pub use resolve::{
 pub use startup::{RestoreFailureState, RestoreGateError, RestorePolicy, RestorePolicyError};
 pub use startup_settings::{restore_policy, startup_recovery_diagnostics_descriptors};
 pub use store::{PersistStage, StoreError, StoreOperation};
+pub use ui::{
+    CloseBehavior, LanguageFallback, LanguageResolution, SystemPreference,
+    accessibility_preference_active, close_behavior, multi_output_apply_needs_confirmation,
+    resolve_language, ui_descriptors,
+};

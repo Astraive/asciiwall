@@ -495,6 +495,14 @@ fn validate_semantics(
                     });
                 }
             }
+            SemanticValidator::LocaleTag => {
+                if !matches!(value, SettingValue::Text(text) if crate::ui::valid_locale_tag(text)) {
+                    return Err(ResolveError::SemanticViolation {
+                        key: descriptor.key.clone(),
+                        related: None,
+                    });
+                }
+            }
             SemanticValidator::LessThan(other)
             | SemanticValidator::GreaterThan(other)
             | SemanticValidator::AtLeastOnePositive(other)
