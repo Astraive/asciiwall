@@ -11,6 +11,7 @@ mod controller;
 mod document;
 mod error;
 mod grid_font;
+pub mod interaction;
 mod migrate;
 mod model;
 mod registry;
@@ -33,6 +34,7 @@ pub use grid_font::{
     FontFaceError, GlyphRepertoireError, GridFontDescriptorError, GridMetrics, GridResolutionError,
     ResolvedGrid, grid_font_descriptors, normalize_custom_glyphs, resolve_grid, validate_font_face,
 };
+pub use interaction::descriptors as interaction_descriptors;
 pub use model::{
     DescriptorError, InvalidationClass, KeyError, SemanticValidator, SettingDescriptor, SettingKey,
     SettingPhase, SettingScope, SettingType, SettingValue, TypeViolation, ValueError, ValueKind,
