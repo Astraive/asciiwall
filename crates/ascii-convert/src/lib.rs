@@ -7,6 +7,7 @@ mod contour;
 mod density;
 mod dither;
 mod font;
+mod font_portability;
 mod font_preflight;
 mod glyphs;
 mod palette;
@@ -42,6 +43,12 @@ pub use font::{
     GlyphConfig, GlyphPreview, GlyphPreviewStatus, GlyphRecord, GlyphRepertoire,
     GlyphRepertoirePreset, GlyphTable, build_glyph_preview, build_glyph_table,
     is_supported_single_cell_scalar, measure_cell_width,
+};
+pub use font_portability::{
+    ExportAlternative, ExportIssue, ExportIssueKind, FontChangeMode, FontChangePlan,
+    FontDependency, FontLicense, FontProfile, FontSource, PortableFontReceipt, ReceiptEntry,
+    RedistributionPermission, ReplacementRejection, STYLISTIC_REUSE_LABEL, plan_font_change,
+    plan_portable_export, validate_replacement,
 };
 pub use glyphs::{
     Centroid, EdgeOrientation, GlyphBounds, GlyphCellClassification, GlyphMetrics,
