@@ -39,7 +39,10 @@ mod assignment;
 mod buffer_pool;
 pub mod cache;
 pub mod capabilities;
+#[cfg(feature = "catalog")]
+pub mod catalog;
 pub mod clock;
+pub mod local_data;
 pub mod metrics;
 pub mod pause;
 pub mod power;

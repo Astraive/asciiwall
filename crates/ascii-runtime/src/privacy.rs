@@ -285,6 +285,35 @@ pub enum CoreOperation {
     Settings,
     /// Export.
     Export,
+    /// Preview before apply.
+    Preview,
+    /// Wallpaper assignment.
+    Apply,
+    /// Scene/variant editing.
+    Edit,
+    /// Baking frames to a local clip.
+    Bake,
+    /// Package/media inspection.
+    Inspect,
+    /// Search of the local library.
+    LocalSearch,
+}
+
+impl CoreOperation {
+    /// Every operation that must complete with all network access denied.
+    pub const ALL: [CoreOperation; 11] = [
+        Self::Import,
+        Self::Convert,
+        Self::Preview,
+        Self::Apply,
+        Self::Playback,
+        Self::Edit,
+        Self::Bake,
+        Self::Export,
+        Self::Inspect,
+        Self::LocalSearch,
+        Self::Settings,
+    ];
 }
 
 /// Network-capable URL schemes that core operations must refuse.
