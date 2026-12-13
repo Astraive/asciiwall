@@ -19,9 +19,14 @@
 //! (offline first launch), [`errors`] (seven user-facing error categories) and [`progress`]
 //! (cancellable phase-based progress).
 //!
+//! Localization and accessibility text (ACC-003) live in [`locale`] (keyed, parameterized,
+//! plural/number/date-aware messages, `ui.language` resolution, safe user names) and
+//! [`accessibility`] (announcements, wrapping at narrow/200-percent layouts, focus order).
+//!
 //! Nothing here renders widgets: a native egui front end binds to these models.
 #![deny(unsafe_code)]
 
+pub mod accessibility;
 pub mod capability;
 pub mod compare;
 pub mod controls;
@@ -30,6 +35,7 @@ pub mod editor;
 pub mod errors;
 pub mod first_run;
 pub mod library;
+pub mod locale;
 pub mod preview;
 pub mod progress;
 pub mod repertoire;
