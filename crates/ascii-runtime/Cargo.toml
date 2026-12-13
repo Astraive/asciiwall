@@ -47,3 +47,7 @@ path = "../../tests/quality/video_clocks_ec021_025.rs"
 [[test]]
 name = "settings_transactions_ec086_090"
 path = "../../tests/quality/settings_transactions_ec086_090.rs"
+
+[[test]]
+name = "ux_accessibility"
+path = "../../tests/quality/ux_accessibility.rs"
