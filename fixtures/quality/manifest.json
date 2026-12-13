@@ -1,0 +1,139 @@
+{
+  "schema": "asciiwall.quality-corpus/1",
+  "corpus_version": "cnv-012-corpus-v1",
+  "corpus_digest_sha256": "91b2691c6ab5acaaf7f68fd1777932a2a5a2e8b532d92599d3a6c3be33c3f060",
+  "digest_definition": "SHA-256 over corpus version, id, width, height, format byte, then raw bytes (sequences: id, cut frame, then every frame)",
+  "geometry": {
+    "width_px": 128,
+    "height_px": 96,
+    "cell_px": [
+      8,
+      12
+    ],
+    "grid": [
+      16,
+      8
+    ],
+    "crop": "none",
+    "fit": "contain (identity)",
+    "palette": "foreground white, background black"
+  },
+  "license": {
+    "spdx": "CC0-1.0",
+    "origin": "generated in-process from source constants by crates/ascii-convert/tests/quality_evaluation.rs",
+    "third_party_content": false
+  },
+  "static_fixtures": [
+    {
+      "id": "synthetic-ramp-horizontal",
+      "sha256": "8cc5e17e21b1cdd42a85503e34be3a29689ab293b059a936bcfb3f6461250a34",
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "synthetic-ramp-vertical",
+      "sha256": "0506b2a635d41bf9e224eab9cc36b23119a6382ec9b4ee3832d9eab7f864cc9d",
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "synthetic-checkerboard",
+      "sha256": "0ee7db8d5df3f89124e771c1bf42e03e8720d5b394e5d33b755947fda44517c8",
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "synthetic-diagonals",
+      "sha256": "0ad36710676920209cbd654d3888a8d3b125e675329e62ee15e089a0977bc609",
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "synthetic-edges",
+      "sha256": "a6b2867809566c816deaa3c5eb91894acafc6eba5b49289d0b16da7b5c9d2532",
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "synthetic-circles",
+      "sha256": "eb7a329a7fe6126ab1f4daed5e461a2c281f3623aa3bc68a5c8cd6aae46398cf",
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "synthetic-text-like",
+      "sha256": "79571699066da49e3d2aea643f7572fb9403dfe70b9f1343bf4f24498a5e6e6b",
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "synthetic-solid-mid",
+      "sha256": "148f996be287ad24b0294c3aa402c33638b9d74d3507980e7bb6286e8b7d2bbc",
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "synthetic-solid-black",
+      "sha256": "a3096bed1018aa6c418a4d775b32563c875f2a914c6a93ca5ea5dd3a960e3349",
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "synthetic-low-contrast",
+      "sha256": "2803baa942bf6547992cd62a9bc861891ee90310afcb94c972ed5e5e7574c71c",
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "synthetic-portrait-crop",
+      "sha256": "b2def32222ceda8d15757ede6119ddfc3b2b8b5d1d5fcfaa89c229090b3bf3a0",
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "synthetic-alpha-boundary",
+      "sha256": "c877be5ac53eef874aad76516a9c477397768c4791cc4377cbb0937cdf7ec9e2",
+      "license": "CC0-1.0 (generated)"
+    }
+  ],
+  "video_sequences": [
+    {
+      "id": "video-slow-pan",
+      "sha256": "4fc18e9865cf9916d75768bd3673362ae4ee74235f727bd8f5cc38a71ef731c6",
+      "frames": 8,
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "video-fast-motion",
+      "sha256": "75d5e231f4315d52d1b33f6efa70cdf668148d037ad9b8419293dcb053d0938f",
+      "frames": 8,
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "video-hard-cut",
+      "sha256": "f414a1b1c11efb4eb693e360c31c4c2712b8f6f32685ebcbc1fea872efeedbfd",
+      "frames": 8,
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "video-fade",
+      "sha256": "342f1bb1573a70562ade18d5de0f12ca42861e3251f2ae5671f14090ac095e40",
+      "frames": 8,
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "video-camera-noise",
+      "sha256": "cdf9154c1647b5b39c25b9317273a8cff2fe90073b6f64d58d3979288ec003cd",
+      "frames": 8,
+      "license": "CC0-1.0 (generated)"
+    },
+    {
+      "id": "video-compression-artifacts",
+      "sha256": "dded4a4d2bf2497e29711e17b9c7904f30f484895984e746f7c75c1828d34ea0",
+      "frames": 8,
+      "license": "CC0-1.0 (generated)"
+    }
+  ],
+  "rights_cleared_photographs": {
+    "status": "not-collected",
+    "required_categories": [
+      "faces",
+      "foliage",
+      "buildings",
+      "night",
+      "low-contrast",
+      "portrait crop",
+      "wide crop"
+    ],
+    "note": "No rights-cleared photograph or real video has been added. Each addition needs source, author, license, redistribution permission and SHA-256 recorded here before commit; see tests/fixtures/README.md."
+  }
+}
