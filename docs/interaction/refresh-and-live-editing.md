@@ -44,4 +44,12 @@ Portable runtime support lives in `ascii-runtime::refresh` and `ascii-runtime::i
 - Host health is separate from refresh. Shell restart and surface loss reattach the host; GPU loss recreates the device; neither reloads the source or changes the assignment or settings. Failures per incident and incidents per window are bounded, and the result is an explicit `RecoveryState::Exhausted` that only a user `reattach-desktop` retries, with one attempt per request. Redraw during recovery returns `HostUnavailable` rather than reattaching. Requests carrying a stale settings revision return `RevisionConflict` with no side effects; refresh never writes settings. Persistent edits still go through `ascii-config` `SettingsController::apply_batch(expected_revision, ..)`, so a stale editor cannot overwrite a newer CLI change, and drafts and slider previews are never persisted by refresh.
 - `asciiwall refresh --scope <scope>` parses the scopes. It returns an explicit unavailable-controller error because no controller control channel exists yet.
 
+Contract-run tuple: Windows 11 Home x64 10.0.26300.10248, `rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo test -p ascii-runtime --test refresh_scopes` (18 passed). The tests use no media or font fixtures. Source SHA-256 at the run:
+
+- `refresh.rs`: `dcc4cd6ae8688621ce3477c23295b3ef39c4d8010944512371b0e5dc7b431e45`
+- `invalidation.rs`: `f662f04b810eb8e42da81748b47dfae4d904f39cc7afa700402b8fba54844071`
+- `tests/refresh_scopes.rs`: `08660bdc68a8ce2d5d39574fed644ce7d3f11b2795046995df6cedae4c145aff`
+
+These record a portable unit run only. They are not native GPU or shell evidence.
+
 Known limitations: the desktop host (`asciiwall-desktop`) is not yet wired to `RefreshController`, and no native GPU-loss or Explorer-restart evidence was recorded for this change. The tests use instrumented fakes, not a named OS/GPU/driver tuple. macOS and Linux hosts are deferred by user decision.
