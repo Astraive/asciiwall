@@ -325,6 +325,71 @@ fn click_ripple_joint_feed_statuses_respect_each_declaration() {
 }
 
 #[test]
+fn unused_manifest_requirements_gate_activation_and_respect_observation_policy() {
+    use ascii_package::{Capability, SceneFeedState, SceneFeeds, ScenePolicy, SceneSemanticError};
+
+    let mut manifest: ascii_package::Manifest =
+        serde_json::from_str(include_str!("fixtures/manifest.json")).unwrap();
+    manifest.capabilities.optional.clear();
+    let scene = validate_scene(
+        br##"{"scene_version":"1.0","seed":1,"nodes":[{"id":"solid","kind":"solid","params":{"color":"#00000000"}}],"edges":[],"output":"solid","controls":[]}"##,
+    )
+    .unwrap();
+    assert!(validate_graph(&scene).is_ok());
+    manifest.capabilities.required = vec![Capability::WindowRectangles];
+    assert!(matches!(
+        ascii_package::validate_scene_capabilities(
+            &scene, &manifest, &SceneFeeds::default(), &ScenePolicy::default()
+        ),
+        Err(SceneSemanticError::MissingRequiredCapability {
+            capability: Capability::WindowRectangles,
+            status,
+            position_status: None,
+            blocked_by_policy: false,
+        }) if status.state == SceneFeedState::Unknown && status.reason.as_str() == "not-reported"
+    ));
+
+    let mut feeds = SceneFeeds::default();
+    let policy = ScenePolicy {
+        observation_disabled: true,
+        ..Default::default()
+    };
+    for capability in [
+        Capability::LocalClock,
+        Capability::PointerPosition,
+        Capability::PointerButtons,
+        Capability::WindowRectangles,
+        Capability::WindowState,
+    ] {
+        feeds.capabilities.insert(
+            capability,
+            feed_status(SceneFeedState::Supported, true, "available"),
+        );
+        manifest.capabilities.required = vec![capability];
+        let available = ascii_package::validate_scene_capabilities(
+            &scene, &manifest, &feeds, &ScenePolicy::default()
+        ).unwrap();
+        assert!(available.feed_decisions[&capability].effective_available);
+        let result = ascii_package::validate_scene_capabilities(&scene, &manifest, &feeds, &policy);
+        if capability == Capability::LocalClock {
+            let plan = result.unwrap();
+            let decision = &plan.feed_decisions[&capability];
+            assert!(decision.effective_available);
+            assert!(!decision.blocked_by_policy);
+        } else {
+            assert!(matches!(
+                result,
+                Err(SceneSemanticError::MissingRequiredCapability {
+                    capability: missing,
+                    blocked_by_policy: true,
+                    ..
+                }) if missing == capability
+            ));
+        }
+    }
+}
+
+#[test]
 fn optional_and_required_capabilities_preserve_every_feed_state_and_reason() {
     let mut optional: ascii_package::Manifest =
         serde_json::from_str(include_str!("fixtures/manifest.json")).unwrap();
