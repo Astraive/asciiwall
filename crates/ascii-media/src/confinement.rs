@@ -162,11 +162,7 @@ impl ConfinementEvidence {
     /// Derives the fail-closed isolation state for this evidence.
     #[must_use]
     pub fn isolation_state(&self) -> IsolationState {
-        if self
-            .outcomes
-            .iter()
-            .any(|outcome| *outcome == CheckOutcome::Escaped)
-        {
+        if self.outcomes.contains(&CheckOutcome::Escaped) {
             IsolationState::TrustedInputOnly
         } else if self.workarounds.any()
             || self
