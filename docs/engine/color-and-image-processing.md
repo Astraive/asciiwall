@@ -179,6 +179,8 @@ range tag. APNG and GIF output is straight-alpha RGBA; PNG orientation is applie
 complete APNG canvas after frame composition. Embedded ICC, uncalibrated/unknown EXIF color space,
 non-sRGB PNG `gAMA`/`cHRM`, and unsupported transfer/HDR metadata fail with typed color-description
 errors; no ICC or HDR conversion accuracy is claimed.
+Duplicate EXIF ColorSpace tags are malformed, even when their values agree, so conflicting
+descriptions cannot be silently labeled sRGB.
 
 `ascii-media::decode_animation` shares a normalized APNG/GIF timeline with deterministic
 `Animation::frame_at` selection. It applies a 10 ms minimum delay, bounds each loop to 24 hours and
