@@ -24,8 +24,19 @@ impl Registry {
         for descriptor in by_key.values() {
             match &descriptor.semantic_validator {
                 SemanticValidator::None => {}
-                SemanticValidator::MustBeTrue => {
+                SemanticValidator::MustBeTrue | SemanticValidator::MustBeFalse => {
                     if !matches!(&descriptor.value_type, SettingType::Boolean) {
+                        return Err(RegistryError::IncompatibleSemanticHook(
+                            descriptor.key.clone(),
+                        ));
+                    }
+                }
+                SemanticValidator::UnavailableFallback(fallback) => {
+                    if descriptor
+                        .value_type
+                        .validates(&fallback.as_setting_value())
+                        .is_err()
+                    {
                         return Err(RegistryError::IncompatibleSemanticHook(
                             descriptor.key.clone(),
                         ));
