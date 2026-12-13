@@ -7,6 +7,7 @@
 //! resources only from a validated immutable [`SettingsSnapshot`].
 #![deny(unsafe_code)]
 
+mod control_model;
 mod controller;
 mod conversion;
 mod display;
@@ -36,6 +37,10 @@ mod windows_acl;
 #[cfg(test)]
 mod property_tests;
 
+pub use control_model::{
+    ControlAvailability, ControlContext, ControlKind, ControlNote, IrrelevantReason, ResetTarget,
+    SettingControl, SourceRepresentation, build_control, build_controls, unit_for,
+};
 pub use controller::{ControllerStatus, SettingChange, SettingsController, SettingsSnapshot};
 pub use conversion::descriptors as conversion_descriptors;
 pub use display::{display_descriptors, effective_manual_scale};
