@@ -2598,7 +2598,6 @@ fn parse_tiff_metadata(tiff: &[u8]) -> Result<ExifMetadata, Error> {
             0xffff => SourceProfile::Uncalibrated,
             value => SourceProfile::Other(value),
         });
-        break;
     }
     Ok(metadata)
 }

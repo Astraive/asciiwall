@@ -280,6 +280,46 @@ fn codec_matrix_baseline_jpeg_and_signature_not_suffix() {
 }
 
 #[test]
+fn duplicate_exif_color_space_is_rejected_for_png_and_jpeg() {
+    // TIFF little-endian IFD0 points to an Exif IFD containing two ColorSpace tags.
+    let tiff = |first: u16, second: u16| {
+        let mut bytes = vec![
+            b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0,
+            0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0,
+            2, 0,
+        ];
+        for value in [first, second] {
+            bytes.extend_from_slice(&[1, 0xa0, 3, 0, 1, 0, 0, 0]);
+            bytes.extend_from_slice(&value.to_le_bytes());
+            bytes.extend_from_slice(&[0, 0]);
+        }
+        bytes.extend_from_slice(&[0; 4]);
+        bytes
+    };
+    let png = png(1, 1, image::ColorType::Rgb8, &[10, 20, 30]);
+    let jpeg = jpeg(1, 1, &[10, 20, 30]);
+    for (first, second) in [(1, 1), (1, u16::MAX), (u16::MAX, 1)] {
+        let exif = tiff(first, second);
+        let tagged_png = png_with_chunk_after_ihdr(&png, *b"eXIf", &exif);
+        let mut payload = b"Exif\0\0".to_vec();
+        payload.extend_from_slice(&exif);
+        let mut tagged_jpeg = jpeg[..2].to_vec();
+        tagged_jpeg.extend_from_slice(&[0xff, 0xe1]);
+        tagged_jpeg.extend_from_slice(&u16::try_from(payload.len() + 2).unwrap().to_be_bytes());
+        tagged_jpeg.extend_from_slice(&payload);
+        tagged_jpeg.extend_from_slice(&jpeg[2..]);
+        for image in [&tagged_png, &tagged_jpeg] {
+            assert!(matches!(
+                decode(image),
+                Err(ascii_core::Error::Malformed(
+                    ascii_core::MalformedReason::InvalidEncodedData
+                ))
+            ));
+        }
+    }
+}
+
+#[test]
 fn codec_matrix_png_orientation_checks_oriented_dimensions() {
     // Synthetic 3x2 grayscale image, TIFF IFD0 orientation 6 (rotate clockwise).
     let mut bytes = Vec::new();
