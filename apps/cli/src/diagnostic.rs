@@ -5,7 +5,7 @@ use std::io::{self, Write};
 #[derive(Debug)]
 pub struct CliError {
     pub exit: u8,
-    pub code: &'static str,
+    pub code: Cow<'static, str>,
     pub category: &'static str,
     pub message: Cow<'static, str>,
     /// Optional deterministic `result` object reported with a failed JSON status.
@@ -43,7 +43,7 @@ impl CliError {
     pub fn capability_detail(message: String, result: Option<serde_json::Value>) -> Self {
         Self {
             exit: 4,
-            code: "cli.capability-unavailable",
+            code: Cow::Borrowed("cli.capability-unavailable"),
             category: "capability",
             message: Cow::Owned(message),
             result,
@@ -58,14 +58,48 @@ impl CliError {
         Self::new(11, "cli.resource-limit", "resource-limit", message)
     }
 
-    fn new(exit: u8, code: &'static str, category: &'static str, message: &'static str) -> Self {
+    /// Package conflict (exit 12): identity, version or active-reference conflicts.
+    pub fn conflict(
+        code: impl Into<Cow<'static, str>>,
+        message: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        Self::dynamic(12, code, "conflict", message)
+    }
+
+    /// Integrity failure (exit 13): hash, size or digest verification failed.
+    pub fn integrity(
+        code: impl Into<Cow<'static, str>>,
+        message: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        Self::dynamic(13, code, "integrity", message)
+    }
+
+    /// Explicit optional network operation failed (exit 14).
+    pub fn network(
+        code: impl Into<Cow<'static, str>>,
+        message: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        Self::dynamic(14, code, "network", message)
+    }
+
+    /// Error with a caller-computed stable code and message.
+    pub fn dynamic(
+        exit: u8,
+        code: impl Into<Cow<'static, str>>,
+        category: &'static str,
+        message: impl Into<Cow<'static, str>>,
+    ) -> Self {
         Self {
             exit,
-            code,
+            code: code.into(),
             category,
-            message: Cow::Borrowed(message),
+            message: message.into(),
             result: None,
         }
+    }
+
+    fn new(exit: u8, code: &'static str, category: &'static str, message: &'static str) -> Self {
+        Self::dynamic(exit, code, category, message)
     }
 }
 

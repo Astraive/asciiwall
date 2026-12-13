@@ -414,6 +414,14 @@ fn archive_extension_or_executable(path: &str) -> Option<ArchiveErrorCode> {
     }
 }
 
+/// Magic-number sniff for nested-archive and executable content.
+///
+/// Extractors must apply this to the first bytes of actual inflated output, because
+/// [`inspect_archive`] can only sniff Stored data.
+pub fn sniff_forbidden_content(head: &[u8]) -> Option<ArchiveErrorCode> {
+    magic_is_archive_or_executable(head)
+}
+
 fn magic_is_archive_or_executable(head: &[u8]) -> Option<ArchiveErrorCode> {
     let starts = |m: &[u8]| head.starts_with(m);
     if starts(b"PK\x03\x04")

@@ -15,7 +15,10 @@ ascii-core = { path = "../../crates/ascii-core" }
 ascii-convert = { path = "../../crates/ascii-convert" }
 ascii-media = { path = "../../crates/ascii-media" }
 ascii-render = { path = "../../crates/ascii-render" }
-ascii-runtime = { path = "../../crates/ascii-runtime" }
+ascii-package = { path = "../../crates/ascii-package" }
+ascii-runtime = { path = "../../crates/ascii-runtime", features = ["catalog"] }
+flate2 = "=1.1.11"
+sha2 = "=0.10.9"
 pollster = "=0.3.0"
 wgpu = { version = "=0.19.4", features = ["wgsl"] }
 clap = { version = "=4.5.50", features = ["derive"] }
