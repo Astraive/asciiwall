@@ -1,8 +1,8 @@
 //! Portable interaction reaction requests (not observation consent or adapters).
 
 use crate::{
-    InvalidationClass, SemanticValidator, SettingDescriptor, SettingKey, SettingPhase, SettingScope,
-    SettingType, SettingValue,
+    InvalidationClass, SemanticValidator, SettingDescriptor, SettingKey, SettingPhase,
+    SettingScope, SettingType, SettingValue,
 };
 
 fn descriptor(
@@ -33,21 +33,138 @@ pub fn descriptors() -> [SettingDescriptor; 15] {
     use InvalidationClass::{Runtime, Uniform};
     use SettingType::{Enum, Integer, Number};
     [
-        descriptor("interaction.pointer.mode", SettingValue::text("none"), Enum { values: ["none", "attract", "repel", "parallax", "reveal"].into_iter().map(Into::into).collect() }, "pointer-position", Runtime),
-        descriptor("interaction.pointer.radius-cells", SettingValue::Number(10.0), Number { min: 0.5, max: 100.0 }, "pointer-position", Uniform),
-        descriptor("interaction.pointer.strength", SettingValue::Number(0.5), Number { min: 0.0, max: 5.0 }, "pointer-position", Uniform),
-        descriptor("interaction.pointer.smoothing-ms", SettingValue::Integer(80), Integer { min: 0, max: 1000 }, "pointer-position", Runtime),
-        descriptor("interaction.pointer.max-offset-cells", SettingValue::Number(4.0), Number { min: 0.0, max: 32.0 }, "pointer-position", Uniform),
-        descriptor("interaction.click.mode", SettingValue::text("none"), Enum { values: ["none", "ripple", "burst", "reveal", "pulse"].into_iter().map(Into::into).collect() }, "pointer-buttons", Runtime),
-        descriptor("interaction.click.radius-cells", SettingValue::Number(15.0), Number { min: 1.0, max: 100.0 }, "pointer-buttons", Uniform),
-        descriptor("interaction.click.duration-ms", SettingValue::Integer(700), Integer { min: 50, max: 5000 }, "pointer-buttons", Runtime),
-        descriptor("interaction.click.strength", SettingValue::Number(0.6), Number { min: 0.0, max: 3.0 }, "pointer-buttons", Uniform),
-        descriptor("interaction.click.max-active", SettingValue::Integer(8), Integer { min: 1, max: 64 }, "pointer-buttons", Runtime),
-        descriptor("interaction.click.cooldown-ms", SettingValue::Integer(60), Integer { min: 0, max: 2000 }, "pointer-buttons", Runtime),
-        descriptor("interaction.window.mode", SettingValue::text("none"), Enum { values: ["none", "avoid", "wake", "edge-glow"].into_iter().map(Into::into).collect() }, "window-rectangles", Runtime),
-        descriptor("interaction.window.margin-cells", SettingValue::Number(2.0), Number { min: 0.0, max: 32.0 }, "window-rectangles", Uniform),
-        descriptor("interaction.window.strength", SettingValue::Number(0.5), Number { min: 0.0, max: 5.0 }, "window-rectangles", Uniform),
-        descriptor("interaction.window.decay-ms", SettingValue::Integer(250), Integer { min: 0, max: 3000 }, "window-rectangles", Runtime),
+        descriptor(
+            "interaction.pointer.mode",
+            SettingValue::text("none"),
+            Enum {
+                values: ["none", "attract", "repel", "parallax", "reveal"]
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
+            },
+            "pointer-position",
+            Runtime,
+        ),
+        descriptor(
+            "interaction.pointer.radius-cells",
+            SettingValue::Number(10.0),
+            Number {
+                min: 0.5,
+                max: 100.0,
+            },
+            "pointer-position",
+            Uniform,
+        ),
+        descriptor(
+            "interaction.pointer.strength",
+            SettingValue::Number(0.5),
+            Number { min: 0.0, max: 5.0 },
+            "pointer-position",
+            Uniform,
+        ),
+        descriptor(
+            "interaction.pointer.smoothing-ms",
+            SettingValue::Integer(80),
+            Integer { min: 0, max: 1000 },
+            "pointer-position",
+            Runtime,
+        ),
+        descriptor(
+            "interaction.pointer.max-offset-cells",
+            SettingValue::Number(4.0),
+            Number {
+                min: 0.0,
+                max: 32.0,
+            },
+            "pointer-position",
+            Uniform,
+        ),
+        descriptor(
+            "interaction.click.mode",
+            SettingValue::text("none"),
+            Enum {
+                values: ["none", "ripple", "burst", "reveal", "pulse"]
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
+            },
+            "pointer-buttons",
+            Runtime,
+        ),
+        descriptor(
+            "interaction.click.radius-cells",
+            SettingValue::Number(15.0),
+            Number {
+                min: 1.0,
+                max: 100.0,
+            },
+            "pointer-buttons",
+            Uniform,
+        ),
+        descriptor(
+            "interaction.click.duration-ms",
+            SettingValue::Integer(700),
+            Integer { min: 50, max: 5000 },
+            "pointer-buttons",
+            Runtime,
+        ),
+        descriptor(
+            "interaction.click.strength",
+            SettingValue::Number(0.6),
+            Number { min: 0.0, max: 3.0 },
+            "pointer-buttons",
+            Uniform,
+        ),
+        descriptor(
+            "interaction.click.max-active",
+            SettingValue::Integer(8),
+            Integer { min: 1, max: 64 },
+            "pointer-buttons",
+            Runtime,
+        ),
+        descriptor(
+            "interaction.click.cooldown-ms",
+            SettingValue::Integer(60),
+            Integer { min: 0, max: 2000 },
+            "pointer-buttons",
+            Runtime,
+        ),
+        descriptor(
+            "interaction.window.mode",
+            SettingValue::text("none"),
+            Enum {
+                values: ["none", "avoid", "wake", "edge-glow"]
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
+            },
+            "window-rectangles",
+            Runtime,
+        ),
+        descriptor(
+            "interaction.window.margin-cells",
+            SettingValue::Number(2.0),
+            Number {
+                min: 0.0,
+                max: 32.0,
+            },
+            "window-rectangles",
+            Uniform,
+        ),
+        descriptor(
+            "interaction.window.strength",
+            SettingValue::Number(0.5),
+            Number { min: 0.0, max: 5.0 },
+            "window-rectangles",
+            Uniform,
+        ),
+        descriptor(
+            "interaction.window.decay-ms",
+            SettingValue::Integer(250),
+            Integer { min: 0, max: 3000 },
+            "window-rectangles",
+            Runtime,
+        ),
     ]
 }
 
@@ -55,8 +172,8 @@ pub fn descriptors() -> [SettingDescriptor; 15] {
 mod tests {
     use super::descriptors;
     use crate::{
-        resolve_settings, ConstraintReason, Constraints, EffectiveConstraint, Registry,
-        SettingKey, SettingLayers, SettingScope, SettingSource, SettingValue,
+        ConstraintReason, Constraints, EffectiveConstraint, Registry, SettingKey, SettingLayers,
+        SettingScope, SettingSource, SettingValue, resolve_settings,
     };
 
     fn package_resolution(
@@ -83,7 +200,8 @@ mod tests {
     }
 
     #[test]
-    fn package_requests_resolve_and_capability_denial_preserves_pointer_click_and_window_requests() {
+    fn package_requests_resolve_and_capability_denial_preserves_pointer_click_and_window_requests()
+    {
         let descriptors = descriptors();
         assert_eq!(descriptors.len(), 15);
         assert!(descriptors.iter().all(|d| d.scope() == SettingScope::P));
@@ -126,18 +244,102 @@ mod tests {
     fn registry_resolution_accepts_numeric_boundaries_and_rejects_invalid_types_and_ranges() {
         let registry = Registry::new(descriptors()).expect("valid interaction registry");
         for (name, lower, upper, below, above, wrong_type) in [
-            ("interaction.pointer.radius-cells", SettingValue::Number(0.5), SettingValue::Number(100.0), SettingValue::Number(0.49), SettingValue::Number(100.01), SettingValue::Integer(10)),
-            ("interaction.pointer.strength", SettingValue::Number(0.0), SettingValue::Number(5.0), SettingValue::Number(-0.01), SettingValue::Number(5.01), SettingValue::Integer(1)),
-            ("interaction.pointer.smoothing-ms", SettingValue::Integer(0), SettingValue::Integer(1000), SettingValue::Integer(-1), SettingValue::Integer(1001), SettingValue::Number(80.0)),
-            ("interaction.pointer.max-offset-cells", SettingValue::Number(0.0), SettingValue::Number(32.0), SettingValue::Number(-0.01), SettingValue::Number(32.01), SettingValue::Integer(4)),
-            ("interaction.click.radius-cells", SettingValue::Number(1.0), SettingValue::Number(100.0), SettingValue::Number(0.99), SettingValue::Number(100.01), SettingValue::Integer(15)),
-            ("interaction.click.duration-ms", SettingValue::Integer(50), SettingValue::Integer(5000), SettingValue::Integer(49), SettingValue::Integer(5001), SettingValue::Number(700.0)),
-            ("interaction.click.strength", SettingValue::Number(0.0), SettingValue::Number(3.0), SettingValue::Number(-0.01), SettingValue::Number(3.01), SettingValue::Integer(1)),
-            ("interaction.click.max-active", SettingValue::Integer(1), SettingValue::Integer(64), SettingValue::Integer(0), SettingValue::Integer(65), SettingValue::Number(8.0)),
-            ("interaction.click.cooldown-ms", SettingValue::Integer(0), SettingValue::Integer(2000), SettingValue::Integer(-1), SettingValue::Integer(2001), SettingValue::Number(60.0)),
-            ("interaction.window.margin-cells", SettingValue::Number(0.0), SettingValue::Number(32.0), SettingValue::Number(-0.01), SettingValue::Number(32.01), SettingValue::Integer(2)),
-            ("interaction.window.strength", SettingValue::Number(0.0), SettingValue::Number(5.0), SettingValue::Number(-0.01), SettingValue::Number(5.01), SettingValue::Integer(1)),
-            ("interaction.window.decay-ms", SettingValue::Integer(0), SettingValue::Integer(3000), SettingValue::Integer(-1), SettingValue::Integer(3001), SettingValue::Number(250.0)),
+            (
+                "interaction.pointer.radius-cells",
+                SettingValue::Number(0.5),
+                SettingValue::Number(100.0),
+                SettingValue::Number(0.49),
+                SettingValue::Number(100.01),
+                SettingValue::Integer(10),
+            ),
+            (
+                "interaction.pointer.strength",
+                SettingValue::Number(0.0),
+                SettingValue::Number(5.0),
+                SettingValue::Number(-0.01),
+                SettingValue::Number(5.01),
+                SettingValue::Integer(1),
+            ),
+            (
+                "interaction.pointer.smoothing-ms",
+                SettingValue::Integer(0),
+                SettingValue::Integer(1000),
+                SettingValue::Integer(-1),
+                SettingValue::Integer(1001),
+                SettingValue::Number(80.0),
+            ),
+            (
+                "interaction.pointer.max-offset-cells",
+                SettingValue::Number(0.0),
+                SettingValue::Number(32.0),
+                SettingValue::Number(-0.01),
+                SettingValue::Number(32.01),
+                SettingValue::Integer(4),
+            ),
+            (
+                "interaction.click.radius-cells",
+                SettingValue::Number(1.0),
+                SettingValue::Number(100.0),
+                SettingValue::Number(0.99),
+                SettingValue::Number(100.01),
+                SettingValue::Integer(15),
+            ),
+            (
+                "interaction.click.duration-ms",
+                SettingValue::Integer(50),
+                SettingValue::Integer(5000),
+                SettingValue::Integer(49),
+                SettingValue::Integer(5001),
+                SettingValue::Number(700.0),
+            ),
+            (
+                "interaction.click.strength",
+                SettingValue::Number(0.0),
+                SettingValue::Number(3.0),
+                SettingValue::Number(-0.01),
+                SettingValue::Number(3.01),
+                SettingValue::Integer(1),
+            ),
+            (
+                "interaction.click.max-active",
+                SettingValue::Integer(1),
+                SettingValue::Integer(64),
+                SettingValue::Integer(0),
+                SettingValue::Integer(65),
+                SettingValue::Number(8.0),
+            ),
+            (
+                "interaction.click.cooldown-ms",
+                SettingValue::Integer(0),
+                SettingValue::Integer(2000),
+                SettingValue::Integer(-1),
+                SettingValue::Integer(2001),
+                SettingValue::Number(60.0),
+            ),
+            (
+                "interaction.window.margin-cells",
+                SettingValue::Number(0.0),
+                SettingValue::Number(32.0),
+                SettingValue::Number(-0.01),
+                SettingValue::Number(32.01),
+                SettingValue::Integer(2),
+            ),
+            (
+                "interaction.window.strength",
+                SettingValue::Number(0.0),
+                SettingValue::Number(5.0),
+                SettingValue::Number(-0.01),
+                SettingValue::Number(5.01),
+                SettingValue::Integer(1),
+            ),
+            (
+                "interaction.window.decay-ms",
+                SettingValue::Integer(0),
+                SettingValue::Integer(3000),
+                SettingValue::Integer(-1),
+                SettingValue::Integer(3001),
+                SettingValue::Number(250.0),
+            ),
         ] {
             assert_package_value(&registry, name, lower);
             assert_package_value(&registry, name, upper);
