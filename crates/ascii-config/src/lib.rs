@@ -9,6 +9,7 @@
 
 mod controller;
 mod conversion;
+mod display;
 mod document;
 mod effects;
 mod error;
@@ -31,6 +32,7 @@ mod property_tests;
 
 pub use controller::{ControllerStatus, SettingChange, SettingsController, SettingsSnapshot};
 pub use conversion::descriptors as conversion_descriptors;
+pub use display::{display_descriptors, effective_manual_scale};
 pub use document::{
     CURRENT_SCHEMA_VERSION, DocumentError, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, MAX_SETTING_ENTRIES,
 };
