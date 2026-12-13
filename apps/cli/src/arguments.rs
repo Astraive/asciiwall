@@ -27,8 +27,10 @@ pub struct Cli {
     /// Request additional diagnostics on stderr.
     #[arg(long, global = true)]
     pub verbose: bool,
-    /// Read application settings from this path; the settings registry is unavailable in this build.
-    /// A valid `convert` invocation using `--config` returns a capability error (exit 4).
+    /// Read application settings (settings.toml) from this path, read-only, validated against the
+    /// shared settings registry. For `convert`, an explicit flag wins over a saved value, which
+    /// wins over the built-in default; `--offline` wins over a saved network preference. Only
+    /// `convert` accepts `--config`.
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
     /// Disable diagnostic color; explicit ANSI artwork is unaffected.

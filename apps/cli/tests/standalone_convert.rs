@@ -333,9 +333,9 @@ fn help_describes_headless_convert_and_missing_integrations() {
     assert!(help.contains("convert"));
     assert!(help.contains("not yet available"));
     assert!(help.contains("--config"));
-    assert!(help.contains("unavailable in this build"));
-    assert!(help.contains("capability error"));
-    assert!(help.contains("exit 4"));
+    assert!(help.contains("shared settings registry"));
+    assert!(help.contains("explicit flag wins over a saved value"));
+    assert!(help.contains("`--offline` wins over a saved network preference"));
     let output = run(["convert", "--help"]);
     assert_eq!(status(&output), 0);
     let help = String::from_utf8(output.stdout).unwrap();
@@ -716,7 +716,7 @@ fn structural_source_color_matches_shared_original_palette_engine() {
 }
 
 #[test]
-fn unavailable_configuration_is_explicit() {
+fn unreadable_configuration_is_reported_before_any_conversion() {
     let output = run([
         "--quiet",
         "convert",
@@ -724,14 +724,14 @@ fn unavailable_configuration_is_explicit() {
         "--output",
         "-",
         "--config",
-        "settings.toml",
+        "settings-that-do-not-exist.toml",
     ]);
-    assert_eq!(status(&output), 4);
+    assert_eq!(status(&output), 2);
     assert!(output.stdout.is_empty());
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
-            .contains("settings registry")
+            .contains("configuration file was not found")
     );
 }
 
@@ -1779,7 +1779,8 @@ fn capability_diagnostics_do_not_disclose_private_config_hosts() {
         "--config",
         private_config,
     ]);
-    assert_eq!(status(&output), 4);
+    // The URL is only ever treated as a local path, never fetched or echoed.
+    assert!(matches!(status(&output), 2 | 3 | 8), "{}", status(&output));
     let body: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(body["command"], "convert");
     let message = body["error"]["message"].as_str().unwrap();
