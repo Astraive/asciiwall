@@ -784,3 +784,6 @@ fn catalog_cannot_carry_developer_mode_or_executable_extension_fields() {
         );
     }
 }
+
+#[path = "catalog_trust_state/mod.rs"]
+mod trust_state;

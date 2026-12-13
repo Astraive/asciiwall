@@ -44,6 +44,11 @@ pub enum ErrorCode {
     HashMismatch,
     MetadataNotFresh,
     NotInCatalog,
+    TrustStateCorrupt,
+    TrustStateVersion,
+    TrustStateIo,
+    TrustStateConflict,
+    RecoveryInvalid,
 }
 
 impl ErrorCode {
@@ -91,6 +96,11 @@ impl ErrorCode {
             Self::HashMismatch => "hash_mismatch",
             Self::MetadataNotFresh => "metadata_not_fresh",
             Self::NotInCatalog => "not_in_catalog",
+            Self::TrustStateCorrupt => "trust_state_corrupt",
+            Self::TrustStateVersion => "trust_state_version",
+            Self::TrustStateIo => "trust_state_io",
+            Self::TrustStateConflict => "trust_state_conflict",
+            Self::RecoveryInvalid => "recovery_invalid",
         }
     }
 }
