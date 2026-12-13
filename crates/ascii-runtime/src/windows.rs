@@ -10,8 +10,8 @@
 //! # Generations and races
 //!
 //! Native window identifiers (for example `HWND` values) are reused after a window is destroyed.
-//! Adapters therefore pair each handle with an object generation that advances every time the
-//! handle is observed as a new window. Every move, state change and remove validates that
+//! Adapters therefore report an opaque token paired with an object generation that advances every
+//! time the token is observed as a new window (the platform observer's `WindowIdentity`). Every move, state change and remove validates that
 //! generation, so a delayed event for a destroyed window cannot update the window that reused its
 //! handle. Removed generations leave a bounded tombstone so a late create or snapshot entry cannot
 //! resurrect them. A snapshot taken before an already-applied newer event keeps the newer value.
@@ -41,7 +41,10 @@ use ascii_core::{Generation, MonitorId};
 /// Maximum number of outputs a single window may report membership for.
 pub const MAX_WINDOW_OUTPUTS: usize = 16;
 
-/// Session-local native window identifier; it may be reused after the window is destroyed.
+/// Adapter-local opaque window token (not an OS handle); it may be reused after destruction.
+///
+/// Together with [`WindowKey::generation`] it carries the same semantics as the platform
+/// observer's `WindowIdentity`: the generation must change whenever the value is reused.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct WindowHandle(u64);
 
