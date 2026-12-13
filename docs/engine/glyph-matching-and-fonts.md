@@ -12,12 +12,11 @@ Font lookup is direct and substitution is disabled. A missing cmap entry returns
 
 `build_glyph_preview` rasterizes one supported scalar through the same glyph-table path and returns row-major 8-bit coverage plus its mean. Its state is `Available`, `Unavailable`, `Invisible`, or `MultiCell`; space remains `Available` with its real blank mask, and unavailable/multi-cell glyphs have no mask. No fallback/tofu mask is synthesized.
 
-The bounded `ascii-media::parse_ascii_clip` reader validates complete uncompressed v1 clips, including glyph entries through the shared strict-scalar predicate, frame index, payload ranges, CRC-32, glyph references, and decoded-memory bounds. Optional codecs remain rejected until enabled by v1 flags.
+The bounded `ascii-media::parse_ascii_clip` reader validates complete uncompressed v1 clips, including glyph entries through the shared strict-scalar predicate, frame index, payload ranges, CRC-32, glyph references, and decoded-memory bounds. Optional codecs remain rejected until enabled by v1 flags. The [`ascii-render` text/ANSI exporter](pre-rendering-and-export.md#terminal-safety) rechecks every glyph with that same predicate and uses tables built with the measured advance check.
 
 The reader accepts adjacent payload ranges and rejects cross-frame payload aliasing, with deterministic tests for both.
 
-The production repertoire preview depends on the [D12 native editor](../plans/desktop-implementation-plan.md#d12-native-editor-vertical-slice) and its [shared-engine preview (UIX-003)](https://github.com/Astraive/asciiwall/issues/164). Neither `crates/ascii-ui` nor `apps/desktop` exists in this branch. Text/ANSI export is separate in [VID-010 PR #399](https://github.com/Astraive/asciiwall/pull/399).
-
+The production repertoire preview depends on the [D12 native editor](../plans/desktop-implementation-plan.md#d12-native-editor-vertical-slice) and its [shared-engine preview (UIX-003)](https://github.com/Astraive/asciiwall/issues/164). Neither `crates/ascii-ui` nor `apps/desktop` exists in this branch, so the editor preview/coverage UI does not consume this API yet.
 
 Each glyph is rasterized with pinned `fontdue 0.9.3` (default features disabled; `hashbrown` enabled, SIMD disabled), centered by advance width and positioned at the configured baseline, then clipped to the cell. Space remains a real measured blank mask. Bounds, coverage-weighted centroid, normalized mean coverage, and four gradient-orientation energy bins come from the resulting mask. The immutable table sorts by measured coverage, then font glyph index, then Unicode scalar.
 
@@ -41,7 +40,6 @@ Version one enforces that repertoire at construction: C0/C1 controls, bidi forma
 
 - Executable smoke: a temporary offline path-dependent binary asserted actual `A` preview-mask equality, blank space preservation, and `C` unavailable status. Output: `preview smoke passed: A=Available coverage=Some(0.21764706), space=Available, C=Unavailable`.
 - Historical fixture/config evidence for the recorded 10-test run (source-generated, rights-cleared, no downloaded assets): `crates/ascii-convert/tests/support/repertoire_font.rs` SHA-256 `5a9e260b31c2f43eacb758d1bedf2fcb1e5c16289ebabf9faeb3bfe637731868`; `crates/ascii-convert/tests/repertoire.rs` SHA-256 `ff80d09fa511f84a84fa662843382424f530facee9257788662488c1414b2228`.
-
 
 ## Density matching
 
