@@ -6,6 +6,14 @@ Maintain explicit transforms between OS-desktop coordinates, output-local logica
 
 Support negative origins, mixed DPI, rotation, portrait monitors, mirrored outputs, and fractional scale. A cursor crossing displays must not jump due to double-applied scaling. Keep physical pixel rounding at presentation boundaries and use floating-point scene coordinates for interaction.
 
+## Windows adapter boundary
+
+The Windows adapter accepts complete, bounded output descriptors and converts them into shared `ascii-core` topology/transform types. IDs must be nonzero and unique; explicit scale percentages from 50% through 500% are represented directly, while invalid scales, geometry, generations, ambiguous mappings, and over-budget input fail closed. Negative virtual-desktop origins and rotation are preserved.
+
+Native capture requires one caller-owned output HWND, its current core `MonitorIdentity`, and prepared character-grid dimensions per active HMONITOR. It verifies that each identity's fallback geometry matches current `GetMonitorInfoW` bounds and reuses the caller's `MonitorId` verbatim, so desktop-point routing selects the same ID as host events. Both the calling thread and HWND must be per-monitor-aware. `GetDpiForWindow` is queried and range-checked only as per-monitor scale evidence; its DPI is not stored as `OutputScale`. Because monitor bounds and per-monitor-aware HWND surfaces are both in physical pixels, the native `OutputScale` remains 100% (1:1), with no DPI multiplier. Full target device paths are retained privately for exact duplicate checks and two-read equality; paths, labels, HWNDs, and raw DPI are never returned or logged. No-HWND scale/identity guessing is unsupported. The current `WindowsHost` does not expose these surface HWNDs, so this capture API is not wired into PRJ-001.
+
+Native clone targets that share a source GDI name are grouped as one logical desktop source/HMONITOR, with one caller HWND and one core `MonitorIdentity`; every active target path is still privately captured and compared across the two bounded reads. Windows performs clone fan-out and target rotation, so the adapter does not fabricate per-target surfaces or IDs. A one-source clone topology is represented with the core `PerDisplay` mode; the core `Mirror` mode still requires at least two independent source outputs and is rejected for that one-source shape. The portable core mirror contract is tested from synthetic descriptors. Physical multi-monitor calibration, marker visibility, and native desktop acceptance remain unverified.
+
 ## Assignment modes
 
 | Mode | Semantics |
@@ -37,4 +45,20 @@ Coverage uses the union of relevant rectangles, not the sum of their areas. Tran
 
 ## Test patterns
 
-Use deterministic calibration scenes: numbered cell grid, corner markers, cursor crosshair, monitor-label overlay in diagnostics only, and a shared moving phase line. Test 100/125/150/200 percent scale, a monitor left of primary, portrait rotation, hotplug during Apply, laptop-lid closure, and mirrored outputs. These are test designs; no physical-monitor validation has been performed for this document set.
+Use `ascii_scene::render_calibration` from `ascii-scene` for deterministic diagnostic patterns: numbered cells, corner markers, a phase line, optional pointer crosshair, and opt-in `CalibrationDiagnostics.monitor_label` (non-ASCII/control characters are replaced with `?`). Normalized pointer coordinates select equal-sized cell intervals; the inclusive maximum selects the last cell, while corner markers take priority over the crosshair. The renderer only produces character storage; it is not evidence of native desktop presentation. Headless tests cover bounded descriptor validation, topology transforms, and deterministic marker rendering, but do not exercise Windows display capture or prove marker visibility.
+
+### Native acceptance gates
+
+The Windows capture path requires per-monitor-aware caller-owned HWNDs and current `MonitorIdentity` values; the current `WindowsHost` does not expose its HWNDs. PR #387 adds a host with public physical `DisplayInfo` identities, but keeps each owned surface HWND private and does not call `enumerate_active_windows_topology`, so it does not yet provide the inputs needed by this adapter. Do not claim native monitor calibration until that integration point exists.
+
+**Physical calibration procedure (requires that adapter/host integration):**
+
+1. On a named Windows machine, record the Windows build, GPU, connected display arrangement, each display's Windows scale and orientation, and whether any outputs are cloned. Include at least one display left of primary and a mixed-scale arrangement; do not record device paths, HWND values, or raw DPI.
+2. Run the host on a per-monitor-aware UI thread. Enumerate the full topology, keep one valid output HWND and its current `MonitorIdentity` per active source HMONITOR, and capture a topology snapshot. Confirm each identity fallback's signed physical bounds match `GetMonitorInfoW`; native output scale must remain 100% because both desktop points and surfaces are physical pixels. For clones, use the single source HMONITOR/HWND and do not treat targets as independent surfaces.
+3. Render the calibration pattern into each output surface using that output's prepared grid. Advance the phase line, then route a pointer crosshair from desktop coordinates through the captured transform. Visually confirm A/B/C/D at the four physical surface corners, row-major cell numbering and phase orientation, and that the crosshair follows the pointer on the intended display without a scale jump at display boundaries. The optional label must use an approved non-sensitive label, not a hardware path.
+4. Repeat with Windows display orientation set to portrait and back to landscape. Windows already presents native monitor bounds in the selected orientation, so the native descriptor must keep `OutputRotation::None` rather than rotate the physical surface a second time; confirm the captured bounds swap width/height as appropriate and markers remain upright. Repeat after a display reorder/hotplug: refresh the generation, reject stale snapshots, and recapture before continuing. For clones, verify the one source's fan-out visibly reaches the cloned physical panels.
+5. Save screenshots or equivalent visual evidence with the recorded configuration and note which output/rotation each image proves. A successful capture/API result, a synthetic descriptor test, or a character buffer alone does not pass this gate.
+
+Do not perform this procedure without a connected physical display session and explicit interactive acceptance. No physical multi-monitor calibration or native desktop acceptance has been recorded.
+
+The separate Windows desktop-host visibility attempt in [host-probe evidence](../../tests/platform/host-probe.md) reported no visible background change; it did not pass below-icon visibility. That result is distinct from monitor topology/calibration. Visible placement, focus/non-activation, icon interaction, and hotplug recovery require their own user-session evidence; do not infer them from synthetic tests, a successful surface attach/present, or a calibration render. No physical multi-monitor calibration or native desktop acceptance has been recorded.

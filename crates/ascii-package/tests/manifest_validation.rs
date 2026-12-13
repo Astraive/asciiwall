@@ -500,13 +500,16 @@ fn implicit_manifest_file_cannot_collide_with_inventory_entries() {
 
     for path in ["manifest.json", "manifest.json/child.json"] {
         let mut manifest: serde_json::Value = serde_json::from_slice(BASIC).unwrap();
-        manifest["assets"].as_array_mut().unwrap().push(serde_json::json!({
-            "path": path,
-            "media_type": "application/json",
-            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "size": 0,
-            "license": "CC0-1.0"
-        }));
+        manifest["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "path": path,
+                "media_type": "application/json",
+                "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "size": 0,
+                "license": "CC0-1.0"
+            }));
         let bytes = serde_json::to_vec(&manifest).unwrap();
         let inventory = inventory_for(&bytes);
         assert!(inventory.duplicate_paths.is_empty());

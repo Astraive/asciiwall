@@ -1,0 +1,22 @@
+name: Library release
+
+# Separate trusted workflow for wallpaper catalog/library packages (pinned packer,
+# rights-approved assets, package validation, signed static catalog). It shares no
+# credentials, caches or artifact channels with the application release workflows.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  library-release:
+    name: Library release (not yet implemented)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: library-release
+    steps:
+      - name: Report pending implementation
+        run: |
+          echo "Library packing, rights review, and catalog signing are owned by later tickets." >&2
+          exit 1

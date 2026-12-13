@@ -1,18 +1,23 @@
 //! Bounded, revisioned settings authority for AsciiWall.
 //!
 //! The crate owns descriptor metadata, layer authority, validation, schema
-//! migration, and the only supported persisted writer. Domain descriptors are
-//! supplied by their assigned CFG tickets; this foundation intentionally does
-//! not invent settings or defaults. Applications should construct their
-//! platform-specific `settings.toml` path and prepare resources only from a
-//! validated immutable [`SettingsSnapshot`].
+//! migration, and the only supported persisted writer. Assigned domain modules
+//! contribute source-owned descriptors and semantic helpers. Applications
+//! should construct their platform-specific `settings.toml` path and prepare
+//! resources only from a validated immutable [`SettingsSnapshot`].
 #![deny(unsafe_code)]
 
 mod controller;
+mod conversion;
 mod document;
+mod effects;
 mod error;
+mod grid_font;
+pub mod interaction;
 mod migrate;
 mod model;
+pub mod playback_scene;
+mod privacy;
 mod registry;
 mod resolve;
 mod startup;
@@ -25,14 +30,25 @@ mod windows_acl;
 mod property_tests;
 
 pub use controller::{ControllerStatus, SettingChange, SettingsController, SettingsSnapshot};
+pub use conversion::descriptors as conversion_descriptors;
 pub use document::{
     CURRENT_SCHEMA_VERSION, DocumentError, MAX_CONFIG_BYTES, MAX_NESTING_DEPTH, MAX_SETTING_ENTRIES,
 };
-pub use error::ConfigError;
-pub use model::{
-    DescriptorError, InvalidationClass, KeyError, SemanticValidator, SettingDescriptor, SettingKey,
-    SettingPhase, SettingScope, SettingType, SettingValue, TypeViolation, ValueError, ValueKind,
+pub use effects::{
+    descriptors as effects_descriptors, policy_constraints as effects_policy_constraints,
 };
+pub use error::ConfigError;
+pub use grid_font::{
+    FontFaceError, GlyphRepertoireError, GridFontDescriptorError, GridMetrics, GridResolutionError,
+    ResolvedGrid, grid_font_descriptors, normalize_custom_glyphs, resolve_grid, validate_font_face,
+};
+pub use interaction::descriptors as interaction_descriptors;
+pub use model::{
+    DescriptorError, InvalidationClass, KeyError, Rgba8, RgbaError, SemanticValidator,
+    SettingDescriptor, SettingFallback, SettingKey, SettingPhase, SettingScope, SettingType,
+    SettingValue, TypeViolation, ValueError, ValueKind, parse_rgba8,
+};
+pub use privacy::privacy_descriptors;
 pub use registry::{Registry, RegistryError};
 pub use resolve::{
     ConstraintReason, Constraints, EffectiveConstraint, EffectiveSettings, ResolveError,
