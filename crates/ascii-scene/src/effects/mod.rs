@@ -13,6 +13,7 @@ mod pixel_noise;
 mod scanlines;
 pub mod trails;
 mod vignette;
+mod window_reactions;
 
 pub use bloom::{
     BLOOM_BYTES_PER_PIXEL, BLOOM_DESCRIPTOR, BLOOM_PRESETS, BLOOM_THRESHOLD, BloomCapability,
@@ -76,4 +77,14 @@ pub use vignette::{
     MAX_VIGNETTE_DIMENSION, MAX_VIGNETTE_PIXELS, VIGNETTE_BYTES_PER_PIXEL, VIGNETTE_DESCRIPTOR,
     VIGNETTE_GENTLE_STRENGTH, VIGNETTE_INNER_RADIUS, VIGNETTE_PRESETS, VignetteConfig,
     VignetteDescriptor, VignettePresetDescriptor, apply_vignette, apply_vignette_in_place,
+};
+pub use window_reactions::{
+    LifecycleKind, WINDOW_REACTIONS_DESCRIPTOR, WINDOW_REACTIONS_FORCE_CLAMP,
+    WINDOW_REACTIONS_MAX_BYTES_PER_CELL, WINDOW_REACTIONS_MAX_COORDINATE,
+    WINDOW_REACTIONS_MAX_DECAY_MS, WINDOW_REACTIONS_MAX_EVENTS_PER_STEP,
+    WINDOW_REACTIONS_MAX_MARGIN_CELLS, WINDOW_REACTIONS_MAX_RIPPLES,
+    WINDOW_REACTIONS_MAX_STRENGTH_MILLI, WINDOW_REACTIONS_MAX_WINDOWS, WINDOW_REACTIONS_PRESETS,
+    WindowFeed, WindowLifecycleEvent, WindowMode, WindowObstacle, WindowReactions,
+    WindowReactionsConfig, WindowReactionsDescriptor, WindowReactionsPresetDescriptor,
+    WindowReactionsStats, WindowRect, WindowStepInput,
 };
