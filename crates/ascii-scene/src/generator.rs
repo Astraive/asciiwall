@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use ascii_core::{AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, MalformedReason};
 
+use crate::cube_wireframe::CubeWireframeGenerator;
 use crate::descriptor::{GENERATOR_DESCRIPTOR, GeneratorDescriptor, ResourceEstimate};
 use crate::determinism::{MAX_NODE_ID_BYTES, RandomStream};
 use crate::event_horizon::EventHorizonGenerator;
@@ -496,6 +497,22 @@ impl SceneRuntime<SolidGenerator<'_>> {
 
 impl SceneRuntime<WaveFieldGenerator<'_>> {
     /// Snapshots the current measured-coverage field with its configured sRGBA foreground.
+    ///
+    /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
+    /// frame independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<CubeWireframeGenerator<'_>> {
+    /// Snapshots the current wireframe with the configured sRGBA foreground on wire cells.
     ///
     /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
     /// frame independently of the reusable character grid; simulation is not advanced.

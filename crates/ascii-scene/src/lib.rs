@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod calibration;
+mod cube_wireframe;
 mod descriptor;
 mod determinism;
 mod event_horizon;
@@ -21,6 +22,11 @@ mod starfield;
 mod waves;
 
 pub use calibration::{CalibrationDiagnostics, render_calibration};
+
+pub use cube_wireframe::{
+    CUBE_WIREFRAME_DESCRIPTOR, CUBE_WIREFRAME_NODE_ID, CUBE_WIREFRAME_PRESETS, CubeWireframeConfig,
+    CubeWireframeControls, CubeWireframeGenerator, CubeWireframePresetDescriptor,
+};
 
 pub use descriptor::{
     GENERATOR_DESCRIPTOR, GeneratorDescriptor, GeneratorLimits, MotionPolicy, ParameterDefault,
