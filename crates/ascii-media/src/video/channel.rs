@@ -77,7 +77,7 @@ impl Reservations {
     ) -> Result<(), Error> {
         let mut data = [0; BOOTSTRAP_BYTES];
         data[..16].copy_from_slice(&challenge.to_le_bytes());
-        for (handle, word) in handles.into_iter().zip(data[16..].chunks_exact_mut(8)) {
+        for (handle, word) in handles.into_iter().zip(data[16..].as_chunks_mut::<8>().0) {
             word.copy_from_slice(&handle.to_le_bytes());
         }
         for &candidate in &self.0 {
@@ -214,8 +214,8 @@ impl Channel {
         }
         let data = selected.ok_or(UNAVAILABLE)?;
         let mut handles = [0; 6];
-        for (handle, word) in handles.iter_mut().zip(data[16..].chunks_exact(8)) {
-            *handle = usize::from_le_bytes(word.try_into().map_err(|_| UNAVAILABLE)?);
+        for (handle, word) in handles.iter_mut().zip(data[16..].as_chunks::<8>().0) {
+            *handle = usize::from_le_bytes(*word);
         }
         Ok(Self {
             rx: Receiver::new(Mailbox::child(&handles[..3], FILE_MAP_READ)?),

@@ -229,8 +229,10 @@ fn run_boundary_access_probe(mut pipe: impl Read) -> Result<([u8; 24], bool), Er
     bytes.resize(units * 2, 0);
     pipe.read_exact(&mut bytes).map_err(|_| UNAVAILABLE)?;
     let wide: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|unit| u16::from_le_bytes(*unit))
         .collect();
     if wide.contains(&0) {
         return Err(UNAVAILABLE);
@@ -382,7 +384,7 @@ fn probe_loopback_connect_with_timeout(port: u16, timeout: TIMEVAL) -> (u8, u32)
         }
 
         let address = SOCKADDR_IN {
-            sin_family: AF_INET as u16,
+            sin_family: AF_INET,
             sin_port: port.to_be(),
             sin_addr: IN_ADDR {
                 S_un: IN_ADDR_0 {
@@ -1095,11 +1097,11 @@ unsafe extern "C" fn get_buffer(
         return BAD_DATA;
     }
     #[cfg(feature = "worker-boundary-probe")]
-    if let Some(probe) = &io.probe {
-        if let Err(error) = probe.enter() {
-            io.fail(error);
-            return av::AVERROR(libc::ENOMEM);
-        }
+    if let Some(probe) = &io.probe
+        && let Err(error) = probe.enter()
+    {
+        io.fail(error);
+        return av::AVERROR(libc::ENOMEM);
     }
     unsafe { av::avcodec_default_get_buffer2(context, frame, flags) }
 }
@@ -1350,7 +1352,7 @@ mod tests {
             0
         );
         let mut address = SOCKADDR_IN {
-            sin_family: AF_INET as u16,
+            sin_family: AF_INET,
             sin_port: 0,
             sin_addr: IN_ADDR {
                 S_un: IN_ADDR_0 {

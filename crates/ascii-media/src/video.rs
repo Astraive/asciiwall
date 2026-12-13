@@ -44,7 +44,7 @@ mod process;
 mod windows_sandbox;
 mod worker;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "worker-boundary-probe"))]
 mod tests;
 
 #[doc(hidden)]

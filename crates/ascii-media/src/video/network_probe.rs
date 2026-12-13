@@ -40,7 +40,7 @@ pub(super) fn observe(attempted_connect: bool) -> [u8; BYTES] {
         NOT_ATTEMPTED
     };
     let mut bytes = [0; BYTES];
-    for (slot, (status, value)) in bytes.chunks_exact_mut(RECORD_BYTES).zip([
+    for (slot, (status, value)) in bytes.as_chunks_mut::<RECORD_BYTES>().0.iter_mut().zip([
         app_container,
         capabilities,
         (win32, if win32 == 0 { isolation as u32 } else { 0 }),
@@ -116,7 +116,7 @@ fn token_policy() -> [(u32, u32); 2] {
 pub(super) fn report(bytes: &[u8; BYTES]) {
     use super::process::diagnostic;
 
-    for (index, slot) in bytes.chunks_exact(RECORD_BYTES).enumerate() {
+    for (index, slot) in bytes.as_chunks::<RECORD_BYTES>().0.iter().enumerate() {
         let status = u32::from_le_bytes(slot[..4].try_into().unwrap());
         let value = u32::from_le_bytes(slot[4..].try_into().unwrap());
         let stage = match index {

@@ -452,7 +452,7 @@ pub(super) struct Worker {
     // Drops last, so parent-side IPC handles close before leases can be released.
     reaper: Reaper,
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "worker-boundary-probe"))]
 #[derive(Clone, Copy)]
 pub(super) enum CodecProbeMode {
     StallCodec,
@@ -495,6 +495,10 @@ impl Worker {
     }
 
     #[cfg(all(test, feature = "worker-boundary-probe"))]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "test-only probe launch mirrors the native launch inputs"
+    )]
     pub(super) fn launch_probe(
         snapshot: &Snapshot,
         memory_limit: usize,
