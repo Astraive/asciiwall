@@ -124,6 +124,15 @@ pub use effects::{
     WindowReactionsConfig, WindowReactionsDescriptor, WindowReactionsPresetDescriptor,
     WindowReactionsStats, WindowRect, WindowStepInput,
 };
+pub use effects::{
+    MAX_CATCHUP_TICKS, POINTER_REACTIONS_BYTES_PER_CELL, POINTER_REACTIONS_DESCRIPTOR,
+    POINTER_REACTIONS_MAX_OFFSET, POINTER_REACTIONS_MAX_RADIUS, POINTER_REACTIONS_MAX_REVEAL_MS,
+    POINTER_REACTIONS_MAX_SIM_HZ, POINTER_REACTIONS_MAX_SMOOTHING_MS,
+    POINTER_REACTIONS_MAX_STRENGTH, POINTER_REACTIONS_MIN_RADIUS, POINTER_REACTIONS_PRESETS,
+    POINTER_REACTIONS_REVEAL_MASK_BYTES_PER_CELL, PointerReactionMode, PointerReactionState,
+    PointerReactionsConfig, PointerReactionsDescriptor, PointerReactionsParams,
+    PointerReactionsPresetDescriptor, PointerReactionsStats, ReactionSample,
+};
 pub use event_horizon::{
     EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR, EVENT_HORIZON_NODE_ID,
     EVENT_HORIZON_PRESETS, EventHorizonConfig, EventHorizonGenerator, EventHorizonPresetDescriptor,

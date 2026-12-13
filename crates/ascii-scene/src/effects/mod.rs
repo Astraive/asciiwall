@@ -11,6 +11,7 @@ mod glyph_color;
 mod glyph_substitution;
 mod particle_overlay;
 mod pixel_noise;
+mod pointer_reactions;
 mod scanlines;
 pub mod trails;
 mod vignette;
@@ -75,6 +76,15 @@ pub use pixel_noise::{
     NOISE_STEPS_PER_SECOND, NoiseRecord, PIXEL_NOISE_BYTES_PER_CELL, PIXEL_NOISE_DESCRIPTOR,
     PIXEL_NOISE_MAX_STRENGTH_MILLI, PIXEL_NOISE_PRESETS, PixelNoiseConfig, PixelNoiseDescriptor,
     PixelNoisePresetDescriptor, ScreenshotNoise, apply_pixel_noise, noise_step, screenshot_noise,
+};
+pub use pointer_reactions::{
+    MAX_CATCHUP_TICKS, POINTER_REACTIONS_BYTES_PER_CELL, POINTER_REACTIONS_DESCRIPTOR,
+    POINTER_REACTIONS_MAX_OFFSET, POINTER_REACTIONS_MAX_RADIUS, POINTER_REACTIONS_MAX_REVEAL_MS,
+    POINTER_REACTIONS_MAX_SIM_HZ, POINTER_REACTIONS_MAX_SMOOTHING_MS,
+    POINTER_REACTIONS_MAX_STRENGTH, POINTER_REACTIONS_MIN_RADIUS, POINTER_REACTIONS_PRESETS,
+    POINTER_REACTIONS_REVEAL_MASK_BYTES_PER_CELL, PointerReactionMode, PointerReactionState,
+    PointerReactionsConfig, PointerReactionsDescriptor, PointerReactionsParams,
+    PointerReactionsPresetDescriptor, PointerReactionsStats, ReactionSample,
 };
 pub use scanlines::{
     SCANLINES_DESCRIPTOR, SCANLINES_MAX_DPI_SCALE_PERCENT, SCANLINES_MAX_STRENGTH,
