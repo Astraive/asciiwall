@@ -61,3 +61,7 @@ path = "../../tests/quality/ux_accessibility.rs"
 name = "catalog_distribution_ec091_095"
 path = "../../tests/quality/catalog_distribution_ec091_095.rs"
 required-features = ["catalog"]
+
+[[test]]
+name = "runtime_soak"
+path = "../../tests/soak/runtime_soak.rs"
