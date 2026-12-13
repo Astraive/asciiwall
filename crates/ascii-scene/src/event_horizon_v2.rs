@@ -2059,4 +2059,131 @@ mod tests {
         }
         assert_eq!(tone(3 * ONE_Q12), ONE_Q12);
     }
+
+    fn camera(table: &DeflectionTable, spin: f64) -> Camera<'_> {
+        let inclination = degrees_to_radians(6.0);
+        let (inner, outer) = (6.0, 20.0);
+        let mut flux_peak: f64 = 0.0;
+        for step in 1..=256 {
+            flux_peak = flux_peak.max(disk_flux(
+                inner + (outer - inner) * f64::from(step) / 256.0,
+                inner,
+            ));
+        }
+        Camera {
+            table,
+            sin_inclination: sin_small(inclination),
+            cos_inclination: cos_small(inclination),
+            inner,
+            outer,
+            fade_start: outer - (outer - inner) * 0.3,
+            flux_peak,
+            temperature: 6_000.0,
+            beaming: 1.0,
+            brightness: PEAK_LUMINANCE,
+            spin,
+            lens_distance: 0.0,
+            star_cell: 1.0,
+            star_radius: 0.1,
+            star_threshold: 0,
+            ring_width: 0.4,
+            seed: 0,
+        }
+    }
+
+    fn disk(hit: Hit) -> Option<(usize, f64, f64, f64)> {
+        match hit {
+            Hit::Disk {
+                order,
+                r,
+                luminance,
+                temperature,
+                ..
+            } => Some((order, r, luminance, temperature)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_shadow_is_solid_above_the_near_disk() {
+        let table = deflection_table().unwrap();
+        let camera = camera(table, 1.0);
+        // Every ray inside the critical curve on the upper half (no near disk in front) falls in.
+        for step in 0..=40 {
+            let x = CRITICAL_IMPACT * (f64::from(step) / 20.0 - 1.0);
+            for fraction in [0.1, 0.5, 0.9, 0.97] {
+                let limit = CRITICAL_IMPACT * fraction;
+                if x.abs() >= limit {
+                    continue;
+                }
+                let y = (limit * limit - x * x).sqrt();
+                assert!(matches!(camera.trace(x, y), Hit::Shadow), "{x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_near_disk_passes_in_front_of_the_lower_shadow() {
+        let table = deflection_table().unwrap();
+        let camera = camera(table, 1.0);
+        let (order, r, ..) = disk(camera.trace(0.0, -1.2)).expect("near band");
+        assert_eq!(order, 0);
+        assert!((6.0..=20.0).contains(&r), "{r}");
+    }
+
+    #[test]
+    fn the_far_disk_is_lensed_into_an_arch_and_a_secondary_image_lies_below() {
+        let table = deflection_table().unwrap();
+        let camera = camera(table, 1.0);
+        // Straight above the shadow: the far side of the disk, bent over the top.
+        let (order, r, ..) = disk(camera.trace(0.0, CRITICAL_IMPACT + 2.0)).expect("arch");
+        assert_eq!(order, 0);
+        assert!(r > 6.0, "{r}");
+        // Below the shadow, beyond the near band: the underside, wrapped once (order 1).
+        let (order, ..) = disk(camera.trace(0.0, -(CRITICAL_IMPACT + 2.0))).expect("secondary");
+        assert_eq!(order, 1);
+        // The thin photon ring hugs the critical curve and nothing else.
+        assert!(camera.photon_ring(CRITICAL_IMPACT + 0.05, 0.0).is_some());
+        assert!(camera.photon_ring(CRITICAL_IMPACT + 0.5, 0.0).is_none());
+        assert!(camera.photon_ring(CRITICAL_IMPACT - 0.05, 0.0).is_none());
+    }
+
+    #[test]
+    fn the_approaching_side_is_brighter_and_bluer() {
+        let table = deflection_table().unwrap();
+        for spin in [1.0, -1.0] {
+            let camera = camera(table, spin);
+            let (_, _, left, left_t) = disk(camera.trace(-9.0, -0.4)).unwrap();
+            let (_, _, right, right_t) = disk(camera.trace(9.0, -0.4)).unwrap();
+            // Counterclockwise seen from above: the left side moves toward the observer.
+            if spin > 0.0 {
+                assert!(left > 2.0 * right && left_t > right_t, "{left} {right}");
+            } else {
+                assert!(right > 2.0 * left && right_t > left_t, "{left} {right}");
+            }
+        }
+        // Without beaming only gravitational redshift remains: both sides match.
+        let mut camera = camera(table, 1.0);
+        camera.beaming = 0.0;
+        let (_, _, left, _) = disk(camera.trace(-9.0, -0.4)).unwrap();
+        let (_, _, right, _) = disk(camera.trace(9.0, -0.4)).unwrap();
+        assert!(
+            (left - right).abs() < 1.0e-9 * left.max(1.0),
+            "{left} {right}"
+        );
+    }
+
+    #[test]
+    fn novikov_thorne_flux_vanishes_at_the_inner_edge_and_peaks_outside_it() {
+        assert_eq!(disk_flux(6.0, 6.0), 0.0);
+        let peak = (61..400)
+            .map(|step| f64::from(step) / 10.0)
+            .fold((0.0, 0.0), |best, r| {
+                let flux = disk_flux(r, 6.0);
+                if flux > best.1 { (r, flux) } else { best }
+            });
+        // The Page-Thorne a = 0 emissivity peaks near r = 9.55 M.
+        assert!((peak.0 - 9.55).abs() < 0.3, "{peak:?}");
+        assert!(disk_flux(30.0, 6.0) < peak.1 * 0.2);
+    }
 }
