@@ -2,17 +2,17 @@
 mod support;
 
 use ascii_convert::{
-    ColorFitError, ColorFitStrategy, ConversionSettings, EncodedSrgb, GlyphConfig, GlyphRepertoire,
-    GlyphTable, GradientStop, GridSizing, LinearRgb, MAX_GRADIENT_STOPS, MAX_PALETTE_COLORS,
-    MAX_PALETTE_PAIR_RESOLUTION_WORK_UNITS, MAX_PALETTE_RESOLUTION_WORK_UNITS,
-    NormalizedRasterResources, OutputEncoding, Palette, PaletteDefinition, PaletteDistanceSpace,
-    PaletteError, PaletteKind, build_glyph_table,
+    ColorFitError, ColorFitStrategy, ConversionSettings, DitherMode, EncodedSrgb,
+    ErrorDiffusionKernel, GlyphConfig, GlyphRepertoire, GlyphTable, GradientStop, GridSizing,
+    LinearRgb, MAX_GRADIENT_STOPS, MAX_PALETTE_COLORS, MAX_PALETTE_PAIR_RESOLUTION_WORK_UNITS,
+    MAX_PALETTE_RESOLUTION_WORK_UNITS, NormalizedRasterResources, OrderedPattern, OutputEncoding,
+    Palette, PaletteDefinition, PaletteDistanceSpace, PaletteError, PaletteKind, build_glyph_table,
     convert_density_detailed as convert_density_detailed_with_resources, decode_srgb,
     encode_output, estimate_color_fit_work, fit_color_patch,
 };
 use ascii_core::{
     AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, Error, FrameMetadata,
-    GlyphTableId, GridSize, PixelFormat, RasterFrameView, RasterOrientation,
+    GlyphTableId, GridSize, MalformedReason, PixelFormat, RasterFrameView, RasterOrientation,
 };
 use sha2::{Digest, Sha256};
 use support::synthetic_font::synthetic_font;
@@ -1004,6 +1004,60 @@ fn assert_palette_member(
 }
 
 #[test]
+fn fitted_color_requires_dither_off_without_losing_output_metadata() {
+    let table = conversion_table();
+    let pixels = [96, 144, 220].repeat(8 * 12);
+    let original = palette(PaletteDefinition::Original, PaletteDistanceSpace::LinearRgb);
+    let cancellation = CancellationToken::new();
+    let configured = conversion_settings(
+        &table,
+        &cancellation,
+        &original,
+        ColorFitStrategy::TwoColorLeastSquares,
+        8,
+        12,
+    );
+    let convert = |settings: &ConversionSettings<'_>| {
+        convert_density_detailed(
+            rgb_raster(&pixels, 8, 12),
+            &table,
+            settings,
+            &budget(LARGE_BUDGET),
+        )
+    };
+    let default = convert(&configured).expect("default fitted conversion succeeds");
+    let off = convert(&configured.with_dither(DitherMode::Off))
+        .expect("explicitly disabled dithering preserves fitted conversion");
+    assert_eq!(default.frame(), off.frame());
+    assert_eq!(
+        default.palette_cache_identity(),
+        off.palette_cache_identity()
+    );
+    assert_eq!(default.color_fit_strategy(), off.color_fit_strategy());
+    assert_eq!(
+        off.dither_cache_identity(),
+        DitherMode::Off.cache_identity()
+    );
+
+    for mode in [
+        DitherMode::Ordered {
+            pattern: OrderedPattern::Bayer8,
+            seed: 23,
+        },
+        DitherMode::ErrorDiffusion {
+            kernel: ErrorDiffusionKernel::FloydSteinberg,
+        },
+    ] {
+        assert_eq!(
+            convert(&configured.with_dither(mode)).expect_err("incompatible domains must fail"),
+            ascii_convert::DensityConversionError::Core(Error::Malformed(
+                MalformedReason::InvalidConfiguration
+            ))
+        );
+    }
+}
+
+#[test]
 fn reconstruction_candidate_scoring_uses_each_color_solution_in_conversion() {
     let table = conversion_table();
     let mut pixels = Vec::new();
@@ -1521,13 +1575,13 @@ fn synthetic_color_fit_fixture_configuration_hash_is_stable() {
         ]
     );
     // This pins the shared fixture source provenance, not generated font behavior. Structural
-    // matching adds source-built orientation glyphs to the fixture.
+    // matching adds source-built orientation glyphs; the CLI adds its default-repertoire font.
     assert_eq!(
         fixture_hash,
         [
-            0xb7, 0x7d, 0xc0, 0x5d, 0xea, 0x83, 0x7a, 0x4a, 0xbc, 0xc0, 0x3f, 0x20, 0xd6, 0x41,
-            0x22, 0x90, 0x64, 0x0d, 0x22, 0xa7, 0x88, 0x5d, 0xaf, 0x8a, 0x17, 0x83, 0xd7, 0xda,
-            0x5a, 0xb8, 0x47, 0x6b,
+            0x42, 0x09, 0x59, 0x5b, 0x74, 0x63, 0xf0, 0x9b, 0xa0, 0xe6, 0x02, 0x01, 0x01, 0x94,
+            0xe8, 0x9c, 0x5e, 0x6a, 0x1c, 0x4f, 0x33, 0xcf, 0xf8, 0x6f, 0xfa, 0x6c, 0xf5, 0x58,
+            0xb8, 0x1a, 0x9b, 0x4d,
         ]
     );
 }

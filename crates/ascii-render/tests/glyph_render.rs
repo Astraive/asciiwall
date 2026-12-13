@@ -5,9 +5,10 @@ mod synthetic_font;
 use std::{sync::Arc, time::Instant};
 
 use ascii_convert::{
-    ColorFitStrategy, ConversionSettings, EncodedSrgb, GlyphConfig, GlyphRepertoire, GlyphTable,
-    GridSizing, LinearRgb, NormalizedRasterResources, Palette, PaletteDefinition,
-    PaletteDistanceSpace, build_glyph_table, convert_density_detailed, decode_srgb,
+    ColorFitStrategy, ConversionSettings, DitherMode, EncodedSrgb, ErrorDiffusionKernel,
+    GlyphConfig, GlyphRepertoire, GlyphTable, GridSizing, LinearRgb, NormalizedRasterResources,
+    OrderedPattern, Palette, PaletteDefinition, PaletteDistanceSpace, build_glyph_table,
+    convert_density_detailed, decode_srgb,
 };
 use ascii_core::{
     AlphaMode, AsciiCell, AsciiFrame, Budget, CancellationToken, ColorDescription, FrameMetadata,
@@ -391,6 +392,75 @@ fn fitted_density_png_decodes_resolved_foreground_and_background() {
 }
 
 #[test]
+#[ignore = "requires a real offscreen wgpu adapter"]
+fn dithered_density_png_decodes_selected_glyphs_and_colors() {
+    let (table, budget, token) = fixtures();
+    let pixels = [128; 16 * 12 * 3];
+    let settings = ConversionSettings::new(
+        GridSizing::fixed_pixel_surface(16, 12),
+        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 1, 1, 0, 0),
+        &token,
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .unwrap();
+    let (device, queue) = native_device();
+    let mut exporter = Renderer::new(
+        device,
+        queue,
+        table.clone(),
+        budget,
+        token.clone(),
+        DeviceStatus::new(),
+    );
+    for mode in [
+        DitherMode::Ordered {
+            pattern: OrderedPattern::Bayer8,
+            seed: 23,
+        },
+        DitherMode::ErrorDiffusion {
+            kernel: ErrorDiffusionKernel::FloydSteinberg,
+        },
+    ] {
+        let converted = convert_density_detailed(
+            RasterFrameView::new(
+                16,
+                12,
+                16 * 3,
+                PixelFormat::rgb8(),
+                ColorDescription::srgb(AlphaMode::Opaque),
+                RasterOrientation::TopDown,
+                &pixels,
+            ),
+            &table,
+            &settings.with_dither(mode),
+            &budget,
+            &NormalizedRasterResources::new(budget.max_raster_bytes()),
+        )
+        .expect("dithered density conversion succeeds");
+        let frame = converted.frame();
+        for cell in frame.cells() {
+            assert_eq!(cell.fg_srgba8(), [255, 255, 255, 255]);
+            assert_eq!(cell.bg_srgba8(), [0, 0, 0, 255]);
+        }
+        let mut encoded = Vec::new();
+        exporter
+            .write_png(frame, &mut encoded)
+            .expect("PNG export succeeds");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(encoded))
+            .read_info()
+            .expect("PNG header decodes");
+        let mut decoded = [0; 16 * 12 * 4];
+        let info = reader.next_frame(&mut decoded).expect("PNG pixels decode");
+        reader.finish().expect("PNG stream is complete");
+        assert_eq!((info.width, info.height), (16, 12));
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(info.bit_depth, png::BitDepth::Eight);
+        compare_golden(frame, &table, &decoded, 16 * 4);
+    }
+}
+
+#[test]
 #[ignore = "requires a real wgpu adapter; record backend/driver/OS and fixture identity"]
 fn pinned_golden_and_static_invalidation() {
     let (device, queue) = native_device();
@@ -771,6 +841,28 @@ fn source_font_masks_render_without_crossing_glyph_table_identity() {
         let (pixels, stride) = read_pixels(&device, &queue, &output);
         compare_golden(&frame, &table, &pixels, stride);
     }
+    let default_font = synthetic_font::default_repertoire_font();
+    let default_repertoire = GlyphRepertoire::new(" .:-=+*#%@").unwrap();
+    let default_table = Arc::new(
+        build_glyph_table(&default_font, &default_repertoire, &config, &budget, &token)
+            .expect("default CLI repertoire font builds"),
+    );
+    assert_eq!(default_table.glyphs().len(), 10);
+    let default_frame = frame(&default_table, size, &budget, &token);
+    let mut default_renderer = Renderer::new(
+        device.clone(),
+        queue.clone(),
+        default_table.clone(),
+        budget,
+        token.clone(),
+        DeviceStatus::new(),
+    );
+    assert_eq!(
+        default_renderer.present(&default_frame, &target),
+        Ok(PresentOutcome::Presented { suboptimal: false })
+    );
+    let (pixels, stride) = read_pixels(&device, &queue, &output);
+    compare_golden(&default_frame, &default_table, &pixels, stride);
 }
 
 #[test]

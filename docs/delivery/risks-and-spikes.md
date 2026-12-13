@@ -34,7 +34,7 @@ Status values: `OPEN` (no evidence), `PASS` (receipt linked), `FALLBACK-APPLIED`
 | R03 | Wayland lacks required protocol | Which compositors expose the needed protocols (capability discovery)? | none recorded | Explicit limited mode; no privileged workaround | OPEN | LNX-003 | 3 |
 | R04 | Qt/GNOME presentation copies too expensive | Offscreen vs glyph-buffer bridge: does the shell stay responsive within budget? | none recorded | Stalled shell bridge: keep experimental | OPEN | LNX-004, LNX-005, LNX-007 | 2 |
 | R05 | FFmpeg wrapper/native ABI mismatch | Does minimal decode/seek/drain work on each target with the chosen wrapper? | none recorded | Locked working family; replace wrapper behind abstraction | OPEN | REL-010, VID-002 | 1 |
-| R06 | Codec/parser attack | Do restricted workers deny unrelated file/network access; does fuzzing find escapes? | none recorded | Failed confinement: trusted-input-only build | OPEN | SEC-002 (Windows), SEC-003 (macOS), SEC-004 (Linux), SEC-005 | 1 |
+| R06 | Codec/parser attack | Do restricted workers deny unrelated file/network access; does fuzzing find escapes? | Windows (SEC-002, [receipt](../../tests/platform/windows-worker-confinement.md#sec-002-confinement-spike-decision)): file read/write and child creation denied, CPU/commit limits terminate the worker, loopback denial inconclusive, DNS and nested media I/O not run; Windows runs in reduced isolation with untrusted community media disabled. macOS/Linux: none recorded | Failed confinement: trusted-input-only build | OPEN | SEC-002 (Windows), SEC-003 (macOS), SEC-004 (Linux), SEC-005 | 1 |
 | R07 | Structural matcher too slow | Same-quality CPU profile at several shortlist sizes: is FPS/battery acceptable? | none recorded | Evidence-based lower density/candidate count; GPU compute only after evidence; never weaken boundaries | OPEN | CNV-007, CNV-008, CNV-012 | 2 |
 | R08 | Temporal stabilization smears motion | Do fast-motion/hard-cut fixtures show acceptable smear with the default penalty? | none recorded | Tunable penalty and reliable history reset | OPEN | CNV-010, CNV-012 | 3 |
 | R09 | Multi-monitor/GPU lifetime errors | Does hotplug/scale/GPU-loss stress leave stale leases or leaks? | none recorded | No stale leases or leaked resources; otherwise block the feature | OPEN | RND-003, MON-003, PERF-006 | 2 |
@@ -66,7 +66,7 @@ These are fixed in advance so a failed spike changes scope, not safety:
 | FFmpeg binding/build family | REL-010, VID-001, VID-002 | OPEN |
 | Plasma/GNOME presenter path | LNX-005, LNX-007 | OPEN |
 | Hardware decode benefit | PERF-004, VID-002 | OPEN |
-| Sandbox primitives per OS/distribution | SEC-002, SEC-003, SEC-004 | OPEN |
+| Sandbox primitives per OS/distribution | SEC-002 (Windows primitives recorded in the [receipt](../../tests/platform/windows-worker-confinement.md#sec-002-confinement-spike-decision)), SEC-003, SEC-004 | OPEN |
 | Catalog key operation and rotation | SEC-008, REL-001 | OPEN |
 
 ### Spike receipt template

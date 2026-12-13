@@ -1,8 +1,8 @@
 use std::{
     mem::size_of,
     sync::{
-        Arc, Barrier,
-        atomic::{AtomicBool, Ordering},
+        Arc, Barrier, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -926,4 +926,178 @@ fn fixed_bounds_and_aggregate_permits_are_enforced_and_released() {
     assert_eq!(budget.snapshot().memory, MemoryUsage::new(5, 5));
     drop(new_scene);
     assert_eq!(budget.snapshot().memory, MemoryUsage::default());
+}
+
+#[test]
+fn frame_flood_with_stop_then_producer_crash_reclaims_slots_only_after_completion_or_invalidation()
+{
+    const PRODUCER_CRASH: &str = "simulated producer crash during fill";
+    const CONSUMER_CRASH: &str = "simulated consumer crash with an outstanding lease";
+    const FLOOD: u64 = 256;
+
+    let resources = ResourceBudget::new(ResourceLimits::new(4, 1, 3, u64::MAX, u64::MAX));
+    let pool = BufferPool::new(&resources, 1, 4, 3).unwrap();
+    let frames = Arc::new(FrameQueue::new(&resources, 1).unwrap());
+    let controls = ControlQueue::new(&resources, 1).unwrap();
+    let limits = budget();
+    let cancellation = CancellationToken::new();
+
+    // A consumer lease whose external (native/GPU) work has not completed yet.
+    let pending_descriptor = publish(&pool, 0);
+    let mut pending = pool
+        .consume(&pending_descriptor, &limits, &cancellation)
+        .unwrap();
+    let pending_token = pending.completion_token().unwrap();
+
+    // A consumer that crashes mid-use: its lease and token unwind without acknowledgement.
+    let abandoned_descriptor = publish(&pool, 1);
+    let consumer_crash = std::thread::spawn({
+        let pool = pool.clone();
+        move || {
+            let mut lease = pool
+                .consume(&abandoned_descriptor, &budget(), &CancellationToken::new())
+                .unwrap();
+            let _token = lease.completion_token().unwrap();
+            std::panic::panic_any(CONSUMER_CRASH);
+        }
+    })
+    .join()
+    .unwrap_err();
+    assert_eq!(consumer_crash.downcast_ref::<&str>(), Some(&CONSUMER_CRASH));
+    assert_eq!(
+        pool.slot_state(abandoned_descriptor.slot_id).unwrap(),
+        SlotState::Consumed,
+        "dropping an unacknowledged lease quarantines its slot"
+    );
+
+    // Saturate ordinary controls so urgent signals must bypass the bounded FIFO.
+    controls.try_send(ControlEvent::Refresh).unwrap();
+    assert_eq!(
+        controls.try_send(ControlEvent::AssignmentChanged { generation: 2 }),
+        Err(RuntimeError::QueueFull)
+    );
+
+    let flood_midpoint = Arc::new(Barrier::new(2));
+    let first_evicted = Arc::new(Mutex::new(None));
+    let published = Arc::new(AtomicU64::new(0));
+    let producer = std::thread::spawn({
+        let pool = pool.clone();
+        let frames = Arc::clone(&frames);
+        let flood_midpoint = Arc::clone(&flood_midpoint);
+        let first_evicted = Arc::clone(&first_evicted);
+        let published = Arc::clone(&published);
+        move || {
+            let limits = budget();
+            let cancellation = CancellationToken::new();
+            for timestamp in 2..2 + FLOOD {
+                if timestamp == 2 + FLOOD / 2 {
+                    flood_midpoint.wait();
+                }
+                let mut fill = pool.begin_fill().unwrap();
+                fill.write(&[timestamp as u8, 2, 3]).unwrap();
+                let descriptor = fill
+                    .publish(metadata(timestamp), &limits, &cancellation)
+                    .unwrap();
+                assert_ne!(descriptor.slot_id, pending_descriptor.slot_id);
+                assert_ne!(descriptor.slot_id, abandoned_descriptor.slot_id);
+                if let Some(evicted) = frames.push_latest(descriptor) {
+                    assert!(pool.discard(&evicted).unwrap());
+                    assert_eq!(pool.reclaim_released(), 1);
+                    first_evicted.lock().unwrap().get_or_insert(evicted);
+                }
+                assert!(frames.len() <= 1);
+                published.fetch_add(1, Ordering::Release);
+            }
+            // Crash after writing partial bytes into a fresh slot, before publication.
+            let mut fill = pool.begin_fill().unwrap();
+            fill.write(&[0xEE]).unwrap();
+            std::panic::panic_any(PRODUCER_CRASH);
+        }
+    });
+
+    // Stop and revocation are issued while frames are still flooding and are not blocked by them.
+    flood_midpoint.wait();
+    controls.try_send(ControlEvent::Stop).unwrap();
+    controls.try_send(ControlEvent::RevokePermissions).unwrap();
+    assert_eq!(controls.try_recv(), Some(ControlEvent::Stop));
+    assert_eq!(controls.try_recv(), Some(ControlEvent::RevokePermissions));
+    assert_eq!(controls.try_recv(), Some(ControlEvent::Refresh));
+    assert_eq!(controls.try_recv(), None);
+
+    let producer_crash = producer.join().unwrap_err();
+    assert_eq!(producer_crash.downcast_ref::<&str>(), Some(&PRODUCER_CRASH));
+    assert_eq!(published.load(Ordering::Acquire), FLOOD);
+
+    // Fixed bounds held through the flood and crash: one queued frame, both leased slots still
+    // quarantined, and the crashed fill returned to Free without exposing partial bytes.
+    assert_eq!(frames.len(), 1);
+    let states: Vec<_> = (0..4).map(|slot| pool.slot_state(slot).unwrap()).collect();
+    assert_eq!(
+        states.iter().filter(|&&s| s == SlotState::Consumed).count(),
+        2
+    );
+    assert_eq!(
+        states
+            .iter()
+            .filter(|&&s| s == SlotState::Published)
+            .count(),
+        1
+    );
+    assert_eq!(states.iter().filter(|&&s| s == SlotState::Free).count(), 1);
+    assert_eq!(resources.snapshot().outputs, 2);
+
+    // Stale and tampered descriptors are rejected before any bytes are exposed.
+    let stale = first_evicted.lock().unwrap().take().unwrap();
+    assert!(matches!(
+        pool.consume(&stale, &limits, &cancellation),
+        Err(RuntimeError::InvalidState | RuntimeError::InvalidDescriptor)
+    ));
+    let latest = frames.try_recv().unwrap();
+    assert_eq!(latest.media_timestamp_ns, 1 + FLOOD);
+    let shifted = FrameDescriptor {
+        mapped_offset: latest.mapped_offset + 1,
+        ..latest
+    };
+    assert_eq!(
+        pool.consume(&shifted, &limits, &cancellation).unwrap_err(),
+        RuntimeError::MappingBounds
+    );
+
+    // The pending lease cannot be reclaimed until its external work is acknowledged.
+    assert_eq!(pending.release(), Err(RuntimeError::CompletionPending));
+    assert_eq!(pool.reclaim_released(), 0);
+    assert_eq!(
+        pool.slot_state(pending_descriptor.slot_id).unwrap(),
+        SlotState::Consumed
+    );
+    let latest_lease = pool.consume(&latest, &limits, &cancellation).unwrap();
+    assert_eq!(resources.snapshot().outputs, 3);
+    pending_token.acknowledge();
+    pending.release().unwrap();
+    assert_eq!(pool.reclaim_released(), 1);
+    assert_eq!(
+        pool.slot_state(pending_descriptor.slot_id).unwrap(),
+        SlotState::Free
+    );
+    assert_eq!(resources.snapshot().outputs, 2);
+
+    // The transport owner retires the crashed producer's mapping generation. Only then are the
+    // abandoned consumer slot and the outstanding latest lease reclaimed.
+    assert_eq!(
+        pool.slot_state(abandoned_descriptor.slot_id).unwrap(),
+        SlotState::Consumed
+    );
+    assert_eq!(pool.invalidate_generation(2).unwrap(), 2);
+    assert!((0..4).all(|slot| pool.slot_state(slot).unwrap() == SlotState::Free));
+    assert_eq!(resources.snapshot().outputs, 0);
+    assert_eq!(
+        latest_lease.with_pixels(|_| ()).unwrap_err(),
+        RuntimeError::StaleLease
+    );
+    assert_eq!(
+        pool.consume(&latest, &limits, &cancellation).unwrap_err(),
+        RuntimeError::StaleGeneration
+    );
+    drop(latest_lease);
+    assert!((0..4).all(|slot| pool.slot_state(slot).unwrap() == SlotState::Free));
 }

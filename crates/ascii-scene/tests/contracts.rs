@@ -782,3 +782,26 @@ fn aggregate_budget_rejects_the_next_runtime_without_leaking_a_reservation() {
         first.resource_estimate().total_bytes()
     );
 }
+
+#[test]
+fn six_hundred_step_tracks_replay_at_all_rates_and_seed_extremes() {
+    let dimensions = SceneDimensions::new(32, 16).unwrap();
+    let budget = SceneResourceBudget::default();
+    let snapshots = ApprovedSnapshots::empty();
+
+    for hz in [15_u16, 60, 120] {
+        let interval = Duration::from_nanos(1_000_000_000_u64.div_ceil(u64::from(hz)));
+        for seed in [0, 1, u32::MAX] {
+            let parameters = SceneParameters::new(seed, 1.0, 64, hz, true).unwrap();
+            let mut first = runtime(parameters, dimensions, &budget);
+            let mut second = runtime(parameters, dimensions, &budget);
+            for _ in 0..600 {
+                first.advance(interval, &snapshots).unwrap();
+                second.advance(interval, &snapshots).unwrap();
+            }
+            assert_eq!(first.simulation_step_count(), 600, "hz {hz} seed {seed}");
+            assert_eq!(second.simulation_step_count(), 600);
+            assert_eq!(first.frame(), second.frame(), "hz {hz} seed {seed}");
+        }
+    }
+}

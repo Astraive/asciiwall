@@ -1,14 +1,15 @@
 #[allow(dead_code)]
 mod support;
 
+use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 
 use ascii_convert::{
     ColorNormalizationError, ColorNormalizationWarning, ConversionSettings, CropRect,
-    DensityConversionError, FitMode, FitTransform, GlyphConfig, GlyphRepertoire, GlyphTable,
-    GridSizing, LinearRgb, PatchDimensions, SamplingFilter, SamplingOptions,
-    UnsupportedColorReason, build_glyph_table, convert_density, convert_density_detailed,
-    preflight_sampling,
+    DensityConversionError, DitherMode, ErrorDiffusionKernel, FitMode, FitTransform, GlyphConfig,
+    GlyphRepertoire, GlyphTable, GridSizing, LinearRgb, OrderedPattern, PatchDimensions,
+    SamplingFilter, SamplingOptions, UnsupportedColorReason, build_glyph_table, convert_density,
+    convert_density_detailed, preflight_sampling,
 };
 use ascii_core::{
     AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, Error, FrameMetadata,
@@ -1862,5 +1863,772 @@ fn box_and_nearest_filters_compare_area_coverage_on_synthetic_patterns() {
                 "{name} did not expose box/nearest aliasing"
             );
         }
+    }
+}
+
+#[test]
+fn diffusion_charges_row_scratch_and_work_to_whole_conversion_budget() {
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let settings = settings(
+        &table,
+        &cancellation,
+        GridSizing::fixed_pixel_surface(8, 12),
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .with_sampling(SamplingOptions::new(
+        FitMode::Contain,
+        SamplingFilter::Nearest,
+        None,
+    ));
+    let diffusion = settings.with_dither(DitherMode::ErrorDiffusion {
+        kernel: ErrorDiffusionKernel::FloydSteinberg,
+    });
+    let convert = |settings: &ConversionSettings<'_>, budget: &Budget| {
+        convert_density_detailed(
+            raster(&[128], 1, 1, 1),
+            &table,
+            settings,
+            budget,
+            unlimited_raster_resources(),
+        )
+    };
+    // One source byte and one normalized pixel, plus two padded rows of three f64s.
+    let base_bytes = 1 + std::mem::size_of::<ascii_convert::LinearPremultipliedRgba>() as u64;
+    let diffusion_bytes = base_bytes + 2 * 3 * std::mem::size_of::<f64>() as u64;
+    assert!(convert(&settings, &Budget::new(8_000_000, base_bytes, 16_000_000)).is_ok());
+    assert_eq!(
+        convert(
+            &diffusion,
+            &Budget::new(8_000_000, diffusion_bytes - 1, 16_000_000)
+        ),
+        Err(DensityConversionError::Core(Error::BudgetExceeded(
+            BudgetKind::RasterBytes
+        )))
+    );
+    assert!(
+        convert(
+            &diffusion,
+            &Budget::new(8_000_000, diffusion_bytes, 16_000_000)
+        )
+        .is_ok()
+    );
+    // Baseline six work units plus five cell operations, three clears and six initializations.
+    assert_eq!(
+        convert(&diffusion, &Budget::new(8_000_000, diffusion_bytes, 19)),
+        Err(DensityConversionError::Core(Error::BudgetExceeded(
+            BudgetKind::WorkUnits
+        )))
+    );
+    assert!(convert(&diffusion, &Budget::new(8_000_000, diffusion_bytes, 20)).is_ok());
+}
+
+#[test]
+fn ordered_dither_uses_distinct_uneven_coverage_levels() {
+    let make_table = |repertoire: &str, narrow_b| {
+        build_glyph_table(
+            &synthetic_font(narrow_b),
+            &GlyphRepertoire::new(repertoire).unwrap(),
+            &GlyphConfig::new(8.0, CELL_WIDTH, CELL_HEIGHT, 9).unwrap(),
+            &budget(),
+            &CancellationToken::new(),
+        )
+        .unwrap()
+    };
+    let unique = make_table(" A", false);
+    let duplicated = make_table(" AB", false);
+    let uneven = make_table(" AB", true);
+    let equal_only = make_table("AB", false);
+    let cancellation = CancellationToken::new();
+    let mode = DitherMode::Ordered {
+        pattern: OrderedPattern::Bayer8,
+        seed: 23,
+    };
+    let convert = |table: &GlyphTable, sample: u8| {
+        let pixels = vec![sample; 64 * 96];
+        let settings = settings(
+            table,
+            &cancellation,
+            GridSizing::fixed_pixel_surface(64, 96),
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+        )
+        .with_dither(mode);
+        let frame = convert_density_detailed(
+            linear_gray_raster(&pixels, 64, 96, 64),
+            table,
+            &settings,
+            &budget(),
+            unlimited_raster_resources(),
+        )
+        .expect("ordered conversion succeeds");
+        frame
+            .frame()
+            .cells()
+            .iter()
+            .map(|cell| table.glyphs()[cell.glyph() as usize].mean_coverage())
+            .collect::<Vec<_>>()
+    };
+    // Independent recursive Bayer construction: each low-order coordinate bit chooses a
+    // quadrant of [[0, 3], [2, 1]], contributing the next high-order rank digit. Seed 23
+    // has the fixed SplitMix64 phase (6, 2); pinning it catches phase and matrix drift.
+    let spatial_oracle = |low: f32, high: f32, target: f64| {
+        let (low64, high64) = (f64::from(low), f64::from(high));
+        (0..8)
+            .flat_map(|row| {
+                (0..8).map(move |column| {
+                    let x = (column + 6) & 7;
+                    let y = (row + 2) & 7;
+                    let mut rank = 0;
+                    for bit in 0..3 {
+                        let quadrant = match ((x >> bit) & 1, (y >> bit) & 1) {
+                            (0, 0) => 0,
+                            (1, 0) => 3,
+                            (0, 1) => 2,
+                            _ => 1,
+                        };
+                        rank = 4 * rank + quadrant;
+                    }
+                    if target - low64 > (f64::from(rank) + 0.5) / 64.0 * (high64 - low64) {
+                        high
+                    } else {
+                        low
+                    }
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut levels: Vec<f32> = uneven.glyphs().iter().map(|g| g.mean_coverage()).collect();
+    levels.sort_by(f32::total_cmp);
+    levels.dedup();
+    assert_eq!(
+        levels.len(),
+        3,
+        "fixture has three distinct coverage levels"
+    );
+    for pair in levels.windows(2) {
+        let low = f64::from(pair[0]);
+        let high = f64::from(pair[1]);
+        let sample = (((low + high) * 0.5 * 255.0).round()) as u8;
+        let target = f64::from(f32::from(sample) / 255.0);
+        assert!(
+            low < target && target < high,
+            "fixture must straddle the gap"
+        );
+        let expected_high = (0..64)
+            .filter(|rank| target - low > (f64::from(*rank) + 0.5) / 64.0 * (high - low))
+            .count();
+        assert!(expected_high > 0 && expected_high < 64);
+        let result = convert(&uneven, sample);
+        assert_eq!(
+            result,
+            spatial_oracle(pair[0], pair[1], target),
+            "Bayer phase and spatial ranks"
+        );
+        assert_eq!(
+            result
+                .iter()
+                .filter(|&&coverage| coverage == pair[1])
+                .count(),
+            expected_high
+        );
+        assert!(
+            result
+                .iter()
+                .all(|&coverage| coverage == pair[0] || coverage == pair[1])
+        );
+        assert_eq!(result, convert(&uneven, sample));
+    }
+    let high = f64::from(
+        unique
+            .glyphs()
+            .iter()
+            .map(|g| g.mean_coverage())
+            .fold(0.0_f32, f32::max),
+    );
+    let sample = (high * 0.5 * 255.0).round() as u8;
+    let unique_result = convert(&unique, sample);
+    let target = f64::from(f32::from(sample) / 255.0);
+    assert_eq!(unique_result, spatial_oracle(0.0, high as f32, target));
+    assert_eq!(
+        unique_result,
+        convert(&duplicated, sample),
+        "duplicates must not alter phase or coverage"
+    );
+    assert!(unique_result.contains(&0.0));
+    assert!(unique_result.iter().any(|&coverage| coverage > 0.0));
+    let equal_result = convert(&equal_only, sample);
+    assert!(
+        equal_result
+            .iter()
+            .all(|coverage| *coverage == equal_result[0])
+    );
+
+    let mut previous = Sha256::new();
+    previous.update(b"ascii-convert-dither-v1\0");
+    previous.update([1, 0]);
+    previous.update(23_u64.to_le_bytes());
+    assert_ne!(
+        mode.cache_identity().as_bytes(),
+        &<[u8; 32]>::from(previous.finalize())
+    );
+}
+
+#[test]
+fn dither_modes_have_stable_cache_identity_and_deterministic_frames() {
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let pixels = vec![128; 32 * 36];
+    let make = |mode| {
+        let configured = settings(
+            &table,
+            &cancellation,
+            GridSizing::fixed_pixel_surface(32, 36),
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+        )
+        .with_dither(mode);
+        convert_density_detailed(
+            linear_gray_raster(&pixels, 32, 36, 32),
+            &table,
+            &configured,
+            &budget(),
+            unlimited_raster_resources(),
+        )
+        .expect("synthetic dither conversion succeeds")
+    };
+    let ordered = DitherMode::Ordered {
+        pattern: OrderedPattern::Bayer8,
+        seed: 17,
+    };
+    let first = make(ordered);
+    let repeated = make(ordered);
+    let other_seed = make(DitherMode::Ordered {
+        pattern: OrderedPattern::Bayer8,
+        seed: 18,
+    });
+    let diffusion = make(DitherMode::ErrorDiffusion {
+        kernel: ErrorDiffusionKernel::FloydSteinberg,
+    });
+    let off = make(DitherMode::Off);
+
+    assert_eq!(ordered.cache_identity(), first.dither_cache_identity());
+    assert_eq!(
+        DitherMode::Off.cache_identity(),
+        off.dither_cache_identity()
+    );
+    assert_eq!(
+        DitherMode::ErrorDiffusion {
+            kernel: ErrorDiffusionKernel::FloydSteinberg,
+        }
+        .cache_identity(),
+        diffusion.dither_cache_identity()
+    );
+    assert_ne!(DitherMode::Off.cache_identity(), ordered.cache_identity());
+
+    assert_eq!(first.frame(), repeated.frame());
+    assert_ne!(
+        first.dither_cache_identity(),
+        other_seed.dither_cache_identity()
+    );
+    assert_ne!(
+        first.dither_cache_identity(),
+        diffusion.dither_cache_identity()
+    );
+    assert_eq!(
+        first.dither_cache_identity(),
+        repeated.dither_cache_identity()
+    );
+    assert_eq!(first.frame().size(), GridSize::new(4, 3));
+}
+
+#[test]
+fn dither_glyphs_are_invariant_under_contrast_reversal() {
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let cell_values: [u8; 12] = [
+        0, 0, 255, 0, //
+        255, 255, 0, 255, //
+        0, 255, 255, 0,
+    ];
+    let mut pixels = vec![0; 32 * 36];
+    let mut complemented = vec![0; 32 * 36];
+    for row in 0..3 {
+        for column in 0..4 {
+            let value = cell_values[row * 4 + column];
+            for y in row * 12..(row + 1) * 12 {
+                for x in column * 8..(column + 1) * 8 {
+                    pixels[y * 32 + x] = value;
+                    complemented[y * 32 + x] = 255 - value;
+                }
+            }
+        }
+    }
+    let modes = [
+        DitherMode::Off,
+        DitherMode::Ordered {
+            pattern: OrderedPattern::Bayer8,
+            seed: 17,
+        },
+        DitherMode::ErrorDiffusion {
+            kernel: ErrorDiffusionKernel::FloydSteinberg,
+        },
+    ];
+
+    for mode in modes {
+        let convert = |pixels: &[u8], foreground, background| {
+            let configured = settings(
+                &table,
+                &cancellation,
+                GridSizing::fixed_pixel_surface(32, 36),
+                foreground,
+                background,
+            )
+            .with_dither(mode);
+            convert_density_detailed(
+                linear_gray_raster(pixels, 32, 36, 32),
+                &table,
+                &configured,
+                &budget(),
+                unlimited_raster_resources(),
+            )
+            .expect("contrast-reversed endpoints convert with dither")
+        };
+        let white_on_black = convert(&pixels, LinearRgb::WHITE, LinearRgb::BLACK);
+        let black_on_white = convert(&complemented, LinearRgb::BLACK, LinearRgb::WHITE);
+        let expected_glyphs = white_on_black
+            .frame()
+            .cells()
+            .iter()
+            .map(|cell| cell.glyph())
+            .collect::<Vec<_>>();
+        let actual_glyphs = black_on_white
+            .frame()
+            .cells()
+            .iter()
+            .map(|cell| cell.glyph())
+            .collect::<Vec<_>>();
+
+        assert_eq!(actual_glyphs, expected_glyphs, "mode: {mode:?}");
+        assert_eq!(actual_glyphs.len(), 12);
+    }
+}
+
+#[test]
+fn dither_cancellation_fails_without_publishing_a_frame() {
+    let table = build_table();
+    let pixels = [128; CELL_WIDTH as usize * CELL_HEIGHT as usize];
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+    let configured = settings(
+        &table,
+        &cancellation,
+        GridSizing::fixed_pixel_surface(CELL_WIDTH, CELL_HEIGHT),
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .with_dither(DitherMode::ErrorDiffusion {
+        kernel: ErrorDiffusionKernel::FloydSteinberg,
+    });
+    assert!(matches!(
+        convert_density_detailed(
+            linear_gray_raster(&pixels, CELL_WIDTH, CELL_HEIGHT, CELL_WIDTH as usize),
+            &table,
+            &configured,
+            &budget(),
+            unlimited_raster_resources(),
+        ),
+        Err(DensityConversionError::Core(Error::Cancelled))
+    ));
+}
+
+#[test]
+fn synthetic_motion_and_scene_change_metrics_match_retained_evidence() {
+    #[derive(Debug, PartialEq)]
+    struct Metrics {
+        mode: DitherMode,
+        gradient_tone_mae: f64,
+        moving_changed_glyphs: u32,
+        moving_flicker_fraction: f64,
+        gradient_changed_glyphs_vs_off: u32,
+        scene_cut_tone_mae: f64,
+        scene_changed_glyphs_vs_off: u32,
+        scene_transition_changed_glyphs: u32,
+        scene_cut_carryover_frames: u32,
+    }
+
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let make_image = |shift: usize, scene_change: bool| {
+        let mut image = vec![0; 32 * 36];
+        for y in 0..36 {
+            for x in 0..32 {
+                image[y * 32 + x] = if scene_change {
+                    if (x / 8 + y / 12).is_multiple_of(2) {
+                        96_u8
+                    } else {
+                        160_u8
+                    }
+                } else {
+                    u8::try_from((x + shift).min(31) * 255 / 31)
+                        .expect("linear gradient sample fits u8")
+                };
+            }
+        }
+        image
+    };
+    let frame = |pixels: &[u8], mode| {
+        let configured = settings(
+            &table,
+            &cancellation,
+            GridSizing::fixed_pixel_surface(32, 36),
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+        )
+        .with_dither(mode);
+        convert_density_detailed(
+            linear_gray_raster(pixels, 32, 36, 32),
+            &table,
+            &configured,
+            &budget(),
+            unlimited_raster_resources(),
+        )
+        .expect("synthetic frame converts")
+    };
+    let first_gradient = make_image(0, false);
+    let moving_gradient = make_image(1, false);
+    let changed_scene = make_image(0, true);
+    let modes = [
+        DitherMode::Off,
+        DitherMode::Ordered {
+            pattern: OrderedPattern::Bayer8,
+            seed: 23,
+        },
+        DitherMode::ErrorDiffusion {
+            kernel: ErrorDiffusionKernel::FloydSteinberg,
+        },
+    ];
+    let cell_width = usize::try_from(CELL_WIDTH).expect("cell width fits");
+    let cell_height = usize::try_from(CELL_HEIGHT).expect("cell height fits");
+    let tone_mae = |converted: &ascii_convert::DensityConversion, pixels: &[u8]| {
+        converted
+            .frame()
+            .cells()
+            .iter()
+            .enumerate()
+            .map(|(index, cell)| {
+                let row = index / 4;
+                let column = index % 4;
+                let mut target = 0.0;
+                for y in row * cell_height..(row + 1) * cell_height {
+                    for x in column * cell_width..(column + 1) * cell_width {
+                        target += f64::from(pixels[y * 32 + x]) / 255.0;
+                    }
+                }
+                target /= f64::from(CELL_WIDTH * CELL_HEIGHT);
+                let glyph_index = usize::try_from(cell.glyph()).expect("fixture glyph index fits");
+                let selected = f64::from(table.glyphs()[glyph_index].mean_coverage());
+                (target - selected).abs()
+            })
+            .sum::<f64>()
+            / 12.0
+    };
+    let changed_glyphs = |left: &ascii_convert::DensityConversion,
+                          right: &ascii_convert::DensityConversion| {
+        u32::try_from(
+            left.frame()
+                .cells()
+                .iter()
+                .zip(right.frame().cells())
+                .filter(|(left, right)| left.glyph() != right.glyph())
+                .count(),
+        )
+        .expect("synthetic grid changed-cell count fits u32")
+    };
+    let mut fixture_hash = Sha256::new();
+    fixture_hash.update(b"CNV-006-fixture-v1\0");
+    fixture_hash.update(32_u32.to_le_bytes());
+    fixture_hash.update(36_u32.to_le_bytes());
+    for image in [&first_gradient, &moving_gradient, &changed_scene] {
+        fixture_hash.update(image);
+    }
+    let fixture_hash = format!("{:x}", fixture_hash.finalize());
+    let config_hash = format!(
+        "{:x}",
+        Sha256::digest(
+            b"CNV-006-config-v1;grid=4x3;cell=8x12;filter=box;transfer=linear;alpha=opaque;foreground=white;background=black;ordered=bayer8:seed=23;diffusion=floyd-steinberg:ltr;scene-cut=linear-checker96-160"
+        )
+    );
+
+    let off_gradient = frame(&first_gradient, DitherMode::Off);
+    let off_scene = frame(&changed_scene, DitherMode::Off);
+    let mut metrics = Vec::new();
+    for mode in modes {
+        let first = frame(&first_gradient, mode);
+        let moving = frame(&moving_gradient, mode);
+        let changed = frame(&changed_scene, mode);
+        let settled = frame(&changed_scene, mode);
+        assert_eq!(changed.frame(), settled.frame());
+        let changed_glyph_count = changed_glyphs(&first, &moving);
+        metrics.push(Metrics {
+            mode,
+            gradient_tone_mae: tone_mae(&first, &first_gradient),
+            moving_changed_glyphs: changed_glyph_count,
+            moving_flicker_fraction: f64::from(changed_glyph_count) / 12.0,
+            gradient_changed_glyphs_vs_off: changed_glyphs(&first, &off_gradient),
+            scene_cut_tone_mae: tone_mae(&changed, &changed_scene),
+            scene_changed_glyphs_vs_off: changed_glyphs(&changed, &off_scene),
+            scene_transition_changed_glyphs: changed_glyphs(&first, &changed),
+            scene_cut_carryover_frames: u32::from(changed.frame() != settled.frame()),
+        });
+    }
+    assert_eq!(
+        fixture_hash,
+        "73c009fc5946e391fcca501e89a4cfe96aba7bb385eef19422302eb9609aca33"
+    );
+    assert_eq!(
+        config_hash,
+        "9192795ae357a250499087e804163084cc222b03e0f17ab8c99369c8159a57c0"
+    );
+    // Ordered v2 values were measured on the pinned Windows fixture at 05a7e7d.
+    let expected = [
+        Metrics {
+            mode: DitherMode::Off,
+            gradient_tone_mae: 0.32316176396082397,
+            moving_changed_glyphs: 3,
+            moving_flicker_fraction: 0.25,
+            gradient_changed_glyphs_vs_off: 0,
+            scene_cut_tone_mae: 0.26862744998698074,
+            scene_changed_glyphs_vs_off: 0,
+            scene_transition_changed_glyphs: 3,
+            scene_cut_carryover_frames: 0,
+        },
+        Metrics {
+            mode: DitherMode::Ordered {
+                pattern: OrderedPattern::Bayer8,
+                seed: 23,
+            },
+            gradient_tone_mae: 0.32495914974730744,
+            moving_changed_glyphs: 0,
+            moving_flicker_fraction: 0.0,
+            gradient_changed_glyphs_vs_off: 2,
+            scene_cut_tone_mae: 0.26862744998698074,
+            scene_changed_glyphs_vs_off: 0,
+            scene_transition_changed_glyphs: 1,
+            scene_cut_carryover_frames: 0,
+        },
+        Metrics {
+            mode: DitherMode::ErrorDiffusion {
+                kernel: ErrorDiffusionKernel::FloydSteinberg,
+            },
+            gradient_tone_mae: 0.3249591497473075,
+            moving_changed_glyphs: 1,
+            moving_flicker_fraction: 0.08333333333333333,
+            gradient_changed_glyphs_vs_off: 2,
+            scene_cut_tone_mae: 0.26862744998698074,
+            scene_changed_glyphs_vs_off: 0,
+            scene_transition_changed_glyphs: 1,
+            scene_cut_carryover_frames: 0,
+        },
+    ];
+    assert_eq!(metrics.as_slice(), expected.as_slice());
+    println!("CNV-006 evidence fixture_sha256={fixture_hash} config_sha256={config_hash}");
+    for metric in &metrics {
+        println!("CNV-006 evidence metrics={metric:?}");
+    }
+}
+
+#[test]
+fn moving_sequence_and_cut_compare_with_independent_off_oracle() {
+    // Cell-constant linear samples make the reference box average exactly the byte value / 255.
+    // The seven motion frames revisit earlier positions, then the cut is held for three frames.
+    let shifts = [0_usize, 1, 2, 3, 2, 1, 0];
+    let mut images = Vec::new();
+    for shift in shifts {
+        images.push(
+            (0..36)
+                .flat_map(|y| {
+                    (0..32).map(move |x| (20 + (x / 8 * 24 + shift * 9 + y / 12 * 7) % 200) as u8)
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    let cut: Vec<u8> = (0..36)
+        .flat_map(|y| (0..32).map(move |x| if (x / 8 + y / 12) % 2 == 0 { 35 } else { 220 }))
+        .collect();
+    images.extend([cut.clone(), cut.clone(), cut]);
+
+    let mut hash = Sha256::new();
+    hash.update(b"CNV-006-sequence-v1\0");
+    for image in &images {
+        hash.update(image);
+    }
+    let fixture_hash = format!("{:x}", hash.finalize());
+    let settings_hash = format!(
+        "{:x}",
+        Sha256::digest(b"CNV-006-sequence-settings-v1;gray8=linear;surface=32x36;cell=8x12;box;white-on-black;ordered=bayer8:23;diffusion=floyd-steinberg:ltr;shifts=0,1,2,3,2,1,0;cut=checker35,220x3")
+    );
+    assert_eq!(
+        fixture_hash,
+        "00a2ab47285238b7bf5ed77cf89389a44ff41972716bcc5dad03ad99417f1ba3"
+    );
+    assert_eq!(
+        settings_hash,
+        "196620745f151380e8f6c451bbc40f62354b060918d5871d0619f66ad8af1e8c"
+    );
+
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    // Independent scalar nearest-coverage oracle for the undithered baseline. It uses the
+    // fixture's constant cell values rather than the production sampler or matcher.
+    let oracle = |image: &[u8]| -> Vec<u32> {
+        (0..12)
+            .map(|index| {
+                let sample = image[(index / 4) * 12 * 32 + (index % 4) * 8];
+                let target = f64::from(f32::from(sample) / 255.0);
+                let (position, _) = table
+                    .glyphs()
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| {
+                        let da = (f64::from(a.mean_coverage()) - target).abs();
+                        let db = (f64::from(b.mean_coverage()) - target).abs();
+                        da.total_cmp(&db)
+                            .then_with(|| a.glyph_index().cmp(&b.glyph_index()))
+                            .then_with(|| (a.character() as u32).cmp(&(b.character() as u32)))
+                    })
+                    .expect("fixture contains glyphs");
+                position as u32
+            })
+            .collect()
+    };
+    let convert = |image: &[u8], mode| {
+        let configured = settings(
+            &table,
+            &cancellation,
+            GridSizing::fixed_pixel_surface(32, 36),
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+        )
+        .with_dither(mode);
+        convert_density_detailed(
+            linear_gray_raster(image, 32, 36, 32),
+            &table,
+            &configured,
+            &budget(),
+            unlimited_raster_resources(),
+        )
+        .expect("sequence frame converts")
+        .frame()
+        .cells()
+        .iter()
+        .map(|cell| cell.glyph())
+        .collect::<Vec<_>>()
+    };
+    let baseline: Vec<Vec<u32>> = images.iter().map(|image| oracle(image)).collect();
+    let modes = [
+        DitherMode::Off,
+        DitherMode::Ordered {
+            pattern: OrderedPattern::Bayer8,
+            seed: 23,
+        },
+        DitherMode::ErrorDiffusion {
+            kernel: ErrorDiffusionKernel::FloydSteinberg,
+        },
+    ];
+    println!(
+        "CNV-006 sequence fixture_sha256={fixture_hash} settings_sha256={settings_hash} glyph_table_fingerprint_sha256={:x}",
+        Sha256::digest(table.fingerprint())
+    );
+    for mode in modes {
+        let frames: Vec<Vec<u32>> = images.iter().map(|image| convert(image, mode)).collect();
+        if mode == DitherMode::Off {
+            assert_eq!(
+                frames, baseline,
+                "undithered output must match scalar oracle"
+            );
+        }
+        // Changed-glyph rate is a temporal activity proxy, not a perceptual flicker score.
+        let changes = |a: &[u32], b: &[u32]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+        let motion_changes: usize = frames[..7]
+            .windows(2)
+            .map(|pair| changes(&pair[0], &pair[1]))
+            .sum();
+        let baseline_changes: usize = baseline[..7]
+            .windows(2)
+            .map(|pair| changes(&pair[0], &pair[1]))
+            .sum();
+        let reversals: usize = frames[..7]
+            .windows(3)
+            .map(|three| {
+                three[0]
+                    .iter()
+                    .zip(&three[1])
+                    .zip(&three[2])
+                    .filter(|((a, b), c)| a == c && a != b)
+                    .count()
+            })
+            .sum();
+        let tone_mae = images
+            .iter()
+            .zip(&frames)
+            .map(|(image, frame)| {
+                frame
+                    .iter()
+                    .enumerate()
+                    .map(|(index, glyph)| {
+                        let target =
+                            f64::from(image[(index / 4) * 12 * 32 + (index % 4) * 8]) / 255.0;
+                        (target - f64::from(table.glyphs()[*glyph as usize].mean_coverage())).abs()
+                    })
+                    .sum::<f64>()
+            })
+            .sum::<f64>()
+            / (images.len() * 12) as f64;
+        let delta_vs_off: usize = frames
+            .iter()
+            .zip(&baseline)
+            .map(|(a, b)| changes(a, b))
+            .sum();
+        let isolated_cut = convert(&images[7], mode);
+        let cut_mismatches: Vec<usize> = frames[7..]
+            .iter()
+            .map(|frame| changes(frame, &isolated_cut))
+            .collect();
+        assert_eq!(
+            cut_mismatches,
+            [0, 0, 0],
+            "cut must not inherit prior frames"
+        );
+        assert_eq!(
+            frames[0], frames[6],
+            "revisited source must retain its phase"
+        );
+        assert_eq!(
+            frames[1], frames[5],
+            "revisited source must retain its phase"
+        );
+        assert_eq!(
+            frames[2], frames[4],
+            "revisited source must retain its phase"
+        );
+        if mode
+            == (DitherMode::Ordered {
+                pattern: OrderedPattern::Bayer8,
+                seed: 23,
+            })
+        {
+            assert_eq!(tone_mae, 0.18552287553552707);
+            assert_eq!(
+                (motion_changes, baseline_changes, reversals, delta_vs_off),
+                (4, 4, 0, 8)
+            );
+            assert_eq!(changes(&frames[6], &frames[7]), 2);
+        }
+        println!(
+            "CNV-006 sequence mode={mode:?} tone_mae={tone_mae} motion_changes={motion_changes}/72 off_motion_changes={baseline_changes}/72 reversal_cells={reversals}/60 delta_vs_off={delta_vs_off}/120 cut_transition_changes={} cut_mismatches={cut_mismatches:?}",
+            changes(&frames[6], &frames[7])
+        );
     }
 }

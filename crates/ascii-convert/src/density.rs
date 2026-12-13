@@ -18,6 +18,7 @@ use crate::color::{
     OutputEncoding, encode_output, normalize_raster,
 };
 use crate::color_fit::{ColorFitError, ColorFitStrategy, estimate_color_fit_work, fit_color_patch};
+use crate::dither::{DitherCacheIdentity, DitherMode, DitherState, cache_identity, estimate_work};
 use crate::font::GlyphTable;
 use crate::palette::{Palette, PaletteError, PaletteKind};
 #[cfg(test)]
@@ -188,7 +189,8 @@ impl GridSizing {
     }
 }
 
-/// Validated identity, sizing, sampling, reconstruction, cancellation, and luminance-polarity settings.
+/// Validated identity, sizing, sampling, reconstruction, dither, cancellation, and luminance-polarity
+/// settings.
 #[derive(Clone, Copy, Debug)]
 pub struct ConversionSettings<'a> {
     sizing: GridSizing,
@@ -199,6 +201,7 @@ pub struct ConversionSettings<'a> {
     color_fit: Option<(&'a Palette, ColorFitStrategy)>,
     sampling: SamplingOptions,
     reconstruction_weights: ReconstructionWeights,
+    dither: DitherMode,
 }
 
 impl<'a> ConversionSettings<'a> {
@@ -228,6 +231,7 @@ impl<'a> ConversionSettings<'a> {
             background,
             color_fit: None,
             sampling: SamplingOptions::default(),
+            dither: DitherMode::Off,
             reconstruction_weights: ReconstructionWeights::new(0.70, 0.20, 0.05, 0.05)?,
         })
     }
@@ -268,6 +272,20 @@ impl<'a> ConversionSettings<'a> {
     #[must_use]
     pub const fn reconstruction_weights(self) -> ReconstructionWeights {
         self.reconstruction_weights
+    }
+
+    /// Selects deterministic density-coverage quantization. Dithering is not applied to
+    /// candidate-specific color fitting or structural reranking; such combinations are rejected.
+    #[must_use]
+    pub const fn with_dither(mut self, dither: DitherMode) -> Self {
+        self.dither = dither;
+        self
+    }
+
+    /// Returns the configured density-coverage quantization policy.
+    #[must_use]
+    pub const fn dither(self) -> DitherMode {
+        self.dither
     }
 
     /// Returns the fit, filter, and optional retained patch policy.
@@ -399,6 +417,7 @@ pub struct DensityConversion {
     transform: FitTransform,
     patches: Option<QualityPatches>,
     sampling_identity: SamplingIdentity,
+    dither_cache_identity: DitherCacheIdentity,
     normalization_warning: Option<ColorNormalizationWarning>,
     palette_kind: Option<PaletteKind>,
     palette_cache_identity: Option<[u8; 32]>,
@@ -429,6 +448,12 @@ impl DensityConversion {
     #[must_use]
     pub const fn sampling_identity(&self) -> SamplingIdentity {
         self.sampling_identity
+    }
+
+    /// Returns the stable cache identity of mode, kernel/pattern, and ordered phase seed.
+    #[must_use]
+    pub const fn dither_cache_identity(&self) -> DitherCacheIdentity {
+        self.dither_cache_identity
     }
 
     /// Returns any warning emitted when unknown input color metadata was assumed to be sRGB.
@@ -523,6 +548,9 @@ pub fn convert_structural(
     budget: &Budget,
 ) -> Result<AsciiFrame, Error> {
     let settings = *settings;
+    if settings.dither != DitherMode::Off {
+        return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+    }
     if settings.cancellation.is_cancelled() {
         return Err(Error::Cancelled);
     }
@@ -779,7 +807,7 @@ fn prepare_density_sampling(
     )?;
     let grid_budget = validate_grid_budget(size, budget, settings.cancellation)?;
     let glyph_count_u64 = u64::try_from(glyph_records.len()).map_err(|_| Error::SizeOverflow)?;
-    let (matching_work, color_samples_per_cell, palette_storage_bytes) =
+    let (mut matching_work, color_samples_per_cell, palette_storage_bytes) =
         if let Some((palette, strategy)) = settings.color_fit {
             let sample_count = u64::from(glyphs.cell_width())
                 .checked_mul(u64::from(glyphs.cell_height()))
@@ -814,6 +842,27 @@ fn prepare_density_sampling(
                 0,
             )
         };
+    let dither_work = estimate_work(
+        settings.dither,
+        usize::try_from(size.columns()).map_err(|_| Error::SizeOverflow)?,
+        usize::try_from(size.rows()).map_err(|_| Error::SizeOverflow)?,
+    )?;
+    if dither_work > crate::dither::MAX_DITHER_WORK_UNITS {
+        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits).into());
+    }
+    matching_work = matching_work
+        .checked_add(dither_work)
+        .ok_or(Error::SizeOverflow)?;
+    let dither_scratch_bytes = if matches!(settings.dither, DitherMode::ErrorDiffusion { .. }) {
+        u64::from(size.columns())
+            .checked_add(2)
+            .and_then(|width| {
+                width.checked_mul(2 * u64::try_from(core::mem::size_of::<f64>()).ok()?)
+            })
+            .ok_or(Error::SizeOverflow)?
+    } else {
+        0
+    };
     let frame_validation_work = grid_budget.work_units();
     let bytes_per_pixel = match preflight_bytes_per_pixel {
         Some(bytes_per_pixel) => bytes_per_pixel,
@@ -830,8 +879,8 @@ fn prepare_density_sampling(
         frame_validation_work,
         color_samples_per_cell,
         palette_storage_bytes,
-        0,
-        || Ok(0),
+        dither_scratch_bytes,
+        || Ok(dither_scratch_bytes),
         budget,
     )?;
     Ok((sampling, grid_budget, glyph_count, color_samples_per_cell))
@@ -878,10 +927,20 @@ fn convert_density_detailed_impl(
     #[cfg(test)] sample_cancel_poll: Option<&SampleCancellationPoll<'_>>,
 ) -> Result<DensityConversion, DensityConversionError> {
     let settings = *settings;
+    if settings.color_fit.is_some() && settings.dither != DitherMode::Off {
+        return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
+    }
     let (sampling, grid_budget, glyph_count, color_samples_per_cell) =
         prepare_density_sampling(&input, glyphs, settings, budget)?;
     let size = sampling.preflight().grid_size();
     let glyph_records = glyphs.glyphs();
+    let mut dither = DitherState::new(
+        settings.dither,
+        usize::try_from(size.columns()).map_err(|_| Error::SizeOverflow)?,
+        usize::try_from(size.rows()).map_err(|_| Error::SizeOverflow)?,
+        budget,
+        settings.cancellation,
+    )?;
 
     let normalized = normalize_raster(input, budget, settings.cancellation, resources)?;
     let normalization_warning = normalized.warning();
@@ -1014,9 +1073,34 @@ fn convert_density_detailed_impl(
             } else {
                 let target_coverage =
                     ((target_luminance - background_luminance) / luminance_span).clamp(0.0, 1.0);
-                let glyph = best_glyph(glyph_records.iter(), target_coverage, || {
-                    settings.cancellation.is_cancelled()
-                })?;
+                let target_coverage = dither.adjusted(
+                    usize::try_from(row).map_err(|_| Error::SizeOverflow)?,
+                    usize::try_from(column).map_err(|_| Error::SizeOverflow)?,
+                    target_coverage,
+                )?;
+                let glyph = if let Some(threshold) = dither.ordered_threshold(
+                    usize::try_from(row).map_err(|_| Error::SizeOverflow)?,
+                    usize::try_from(column).map_err(|_| Error::SizeOverflow)?,
+                ) {
+                    ordered_glyph(glyph_records.iter(), target_coverage, threshold, || {
+                        settings.cancellation.is_cancelled()
+                    })?
+                } else {
+                    best_glyph(glyph_records.iter(), target_coverage, || {
+                        settings.cancellation.is_cancelled()
+                    })?
+                };
+                let selected_coverage = glyph_records
+                    .get(usize::try_from(glyph).map_err(|_| Error::SizeOverflow)?)
+                    .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?
+                    .mean_coverage();
+                dither.record(
+                    usize::try_from(row).map_err(|_| Error::SizeOverflow)?,
+                    usize::try_from(column).map_err(|_| Error::SizeOverflow)?,
+                    target_coverage,
+                    f64::from(selected_coverage),
+                    settings.cancellation,
+                )?;
                 cells.push(AsciiCell::new(glyph, foreground, background));
             }
         }
@@ -1046,6 +1130,7 @@ fn convert_density_detailed_impl(
         transform: sampling.transform(),
         patches,
         sampling_identity: sampling.identity(),
+        dither_cache_identity: cache_identity(settings.dither),
         normalization_warning,
         palette_kind,
         palette_cache_identity,
@@ -1119,6 +1204,54 @@ fn best_glyph<'a>(
     let (table_position, _, _, _) =
         best.ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
     u32::try_from(table_position).map_err(|_| Error::SizeOverflow)
+}
+
+fn ordered_glyph<'a>(
+    glyphs: impl Iterator<Item = &'a crate::font::GlyphRecord>,
+    target: f64,
+    threshold: f64,
+    mut is_cancelled: impl FnMut() -> bool,
+) -> Result<u32, Error> {
+    type Candidate = (usize, f64, u16, u32);
+    let mut lower: Option<Candidate> = None;
+    let mut upper: Option<Candidate> = None;
+    for (position, glyph) in glyphs.enumerate() {
+        if position.is_multiple_of(CANCELLATION_GLYPH_INTERVAL) && is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let coverage = f64::from(glyph.mean_coverage());
+        if !coverage.is_finite() || !(0.0..=1.0).contains(&coverage) {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        let key = (glyph.glyph_index(), glyph.character() as u32);
+        let candidate = (position, coverage, key.0, key.1);
+        if coverage <= target
+            && lower.is_none_or(|(_, value, glyph, scalar)| {
+                coverage > value || (coverage == value && key < (glyph, scalar))
+            })
+        {
+            lower = Some(candidate);
+        }
+        if coverage >= target
+            && upper.is_none_or(|(_, value, glyph, scalar)| {
+                coverage < value || (coverage == value && key < (glyph, scalar))
+            })
+        {
+            upper = Some(candidate);
+        }
+    }
+    let selected = match (lower, upper) {
+        (Some(low), Some(high)) => {
+            if target - low.1 > threshold * (high.1 - low.1) {
+                high
+            } else {
+                low
+            }
+        }
+        (Some(candidate), None) | (None, Some(candidate)) => candidate,
+        (None, None) => return Err(Error::Malformed(MalformedReason::InvalidConfiguration)),
+    };
+    u32::try_from(selected.0).map_err(|_| Error::SizeOverflow)
 }
 
 #[cfg(test)]
