@@ -46,6 +46,7 @@ pub mod capabilities;
 #[cfg(feature = "catalog")]
 pub mod catalog;
 pub mod clock;
+pub mod diagnostics;
 pub mod invalidation;
 pub mod local_data;
 pub mod metrics;
@@ -56,6 +57,7 @@ pub mod power;
 pub mod privacy;
 mod queues;
 mod raster_consumer;
+pub mod recovery;
 pub mod refresh;
 pub mod rules;
 pub mod scheduler;

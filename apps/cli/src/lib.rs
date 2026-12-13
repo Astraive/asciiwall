@@ -5,6 +5,7 @@ mod bake;
 mod benchmark;
 pub mod convert;
 mod diagnostic;
+mod diagnostic_report;
 mod doctor;
 pub mod font;
 pub mod library;
@@ -120,7 +121,7 @@ fn run_with_cancellation_to(
     let command_name = cli.command.name();
     if matches!(
         cli.command,
-        Command::Package(_) | Command::Library(_) | Command::Doctor
+        Command::Package(_) | Command::Library(_) | Command::Doctor(_)
     ) {
         return run_service(cli, cancellation, stdout);
     }
@@ -356,7 +357,7 @@ fn service_error_command(command: &Command) -> &'static str {
         }
         Command::Library(LibraryCommand::Download { .. }) => "library.download",
         Command::Library(LibraryCommand::Remove { .. }) => "library.remove",
-        Command::Doctor => "doctor",
+        Command::Doctor(_) => "doctor",
     }
 }
 
@@ -416,7 +417,7 @@ fn dispatch_service(
         | Command::Preview(_)
         | Command::Bake(_)
         | Command::Benchmark(_) => Err(CliError::usage("unsupported command")),
-        Command::Doctor => Ok(doctor::report()),
+        Command::Doctor(request) => doctor::report(&request),
         Command::Package(PackageCommand::Inspect { archive }) => {
             package::inspect(&archive, cancellation)
         }
@@ -515,7 +516,7 @@ fn execute(
             return bake::run(&request, json, offline, config.as_deref(), cancellation)
                 .map_err(Into::into);
         }
-        Command::Package(_) | Command::Library(_) | Command::Doctor => {
+        Command::Package(_) | Command::Library(_) | Command::Doctor(_) => {
             return Err(CliError::usage("unsupported command").into());
         }
         Command::Benchmark(request) => {
