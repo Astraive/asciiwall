@@ -2161,11 +2161,7 @@ fn every_effect_setting_persists_reopens_resets_and_rejects_stale_revisions() {
         let resolved = written.effective().get_str(name).unwrap();
         assert_eq!(resolved.requested(), &requested, "{name}");
         assert_eq!(resolved.effective(), &requested, "{name}");
-        assert_eq!(
-            resolved.source(),
-            Some(SettingSource::Application),
-            "{name}"
-        );
+        assert_eq!(resolved.source(), Some(SettingSource::Assignment), "{name}");
 
         let mut layered = SettingLayers::default();
         layered.set(SettingSource::Package, setting_key.clone(), default.clone());
@@ -2180,7 +2176,7 @@ fn every_effect_setting_persists_reopens_resets_and_rejects_stale_revisions() {
         assert_eq!(before_reset.effective(), &requested, "{name}");
         assert_eq!(
             before_reset.source(),
-            Some(SettingSource::Application),
+            Some(SettingSource::Assignment),
             "{name}"
         );
 
@@ -2336,11 +2332,7 @@ fn synthetic_v1_migration_preserves_every_effect_override_and_absence() {
         );
         let resolved = snapshot.effective().get_str(name).unwrap();
         assert_eq!(resolved.requested(), &requested, "{name}");
-        assert_eq!(
-            resolved.source(),
-            Some(SettingSource::Application),
-            "{name}"
-        );
+        assert_eq!(resolved.source(), Some(SettingSource::Assignment), "{name}");
     }
 
     let directory = TestDirectory::new();
