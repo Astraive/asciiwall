@@ -40,7 +40,9 @@ Implemented as pure models in `crates/ascii-ui/src/access_policy.rs`, exercised 
 - Control state cues (text plus a distinct shape marker, thicker outlines in high contrast, disabled help always visible) so status and focus are never colour-only; contrast combines with light, dark and system themes and never touches artwork settings.
 - UI scale is `accessibility.ui-scale` times the monitor factor and has no input to the wallpaper grid; tests show grid and all other effective settings are identical across UI scales. A layout planner keeps Apply and Cancel pinned (row, then stacked, then overflow menu) at 200 percent and narrow widths, or returns an error rather than clipping.
 
-Not verified: native widget rendering, OS preference probes, real assistive-technology (screen reader) behavior, high-contrast rendering on a named host, and the mixed-DPI monitor walkthrough with video or state receipts. The `tests/platform/accessibility.md` walkthrough is a not-run procedure. macOS and Linux are deferred by user decision.
+Desktop binding: the `asciiwall-desktop` Settings, Editor and Gallery windows apply this policy natively. OS high contrast and client-area animation (reduced motion) are probed, size is `accessibility.ui-scale` times the per-monitor DPI with relayout on `WM_DPICHANGED`, and Gallery thumbnails are still by default. See "Desktop pages" in `docs/ui/information-architecture.md`; covered by `desktop_ui::native_tests::page_relayouts_at_200_percent_without_overlap_or_clipping` and `desktop_ui::tests::environment_follows_explicit_high_contrast_system_theme_and_ui_scale`.
+
+Not verified: real assistive-technology (screen reader) behavior, high-contrast rendering on a named host, and the mixed-DPI monitor walkthrough with video or state receipts. The `tests/platform/accessibility.md` walkthrough is a not-run procedure. macOS and Linux are deferred by user decision.
 
 ## Implementation status (ACC-001)
 
@@ -51,7 +53,9 @@ Implemented as a pure model in `crates/ascii-ui/src/accessibility/model.rs`, exe
 - `FocusManager` models the modal lifecycle: Tab is confined to the top modal only while it is open, nested modals unwind one level per dismissal, and focus returns to the invoker. Dismissal always works at runtime; a modal declared without Escape/Cancel, a focus-restore target or a parent is a validation issue.
 - Helpers for announcements: `exposes_private_text`/`safe_announcement`, `sample_rectangle_description` (generic rectangles) and `neutral_denial_message` (no pressure to grant).
 
-Not verified: this checks model completeness only. The egui/accesskit tree is not bound to it, no keyboard-only native run, screen-reader transcript or visible-focus capture exists, and the "Native keyboard-only" and "AT transcript" acceptance items remain open (see `tests/platform/accessibility.md`). macOS and Linux are deferred by user decision.
+Desktop binding: the `asciiwall-desktop` pages validate every plan with this model before showing it. They create standard Win32 controls in model focus order, and `desktop_ui::native_tests::settings_window_tab_order_names_and_roles_match_the_model` reads the tab order and the MSAA name and role back through `AccessibleObjectFromWindow`.
+
+Not verified: no keyboard-only native run by a person, screen-reader transcript or visible-focus capture exists, and the "Native keyboard-only" and "AT transcript" acceptance items remain open (see `tests/platform/accessibility.md`). macOS and Linux are deferred by user decision.
 
 ## Implementation status (ACC-004)
 

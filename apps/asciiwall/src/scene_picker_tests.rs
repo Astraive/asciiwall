@@ -274,4 +274,23 @@ mod scene_picker_consumer_tests {
         drop(scene);
         assert_eq!(resources.reserved_bytes(), 0);
     }
+
+    #[test]
+    fn gallery_stills_are_rendered_by_the_real_scenes_and_every_scene_is_listed() {
+        use super::super::{SCENE_PACKAGES, scene_title, ui_context};
+        use std::sync::Arc;
+
+        let budget = Budget::new(512 * 1024, 32 * 1024 * 1024, 1_000_000_000);
+        let token = CancellationToken::new();
+        let context = ui_context(std::path::Path::new("settings.toml"), Arc::new(table(&budget, &token)), budget);
+        assert_eq!(context.scenes.len(), SCENE_PACKAGES.len());
+        assert_eq!(context.current_scene, "scene.particles");
+        for (choice, package) in SCENE_PACKAGES {
+            let still = context.thumbnails.still(package, 48, 12, Duration::from_millis(1500)).unwrap();
+            assert_eq!((still.columns, still.rows), (48, 12), "{package}");
+            assert!(still.characters.iter().all(|c| " .+*".contains(*c)), "{package} uses the wallpaper repertoire");
+            assert!(still.has_content(), "{} renders visible glyphs", scene_title(choice));
+        }
+        assert!(context.thumbnails.still("scene.unknown", 48, 12, Duration::ZERO).is_err());
+    }
 }

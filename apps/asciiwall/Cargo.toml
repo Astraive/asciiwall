@@ -19,6 +19,7 @@ name = "asciiwall-setup"
 path = "src/bin/asciiwall-setup.rs"
 
 [target.'cfg(windows)'.dependencies]
+ascii-config = { path = "../../crates/ascii-config" }
 ascii-convert = { path = "../../crates/ascii-convert" }
 ascii-core = { path = "../../crates/ascii-core" }
 ascii-ipc = { path = "../../crates/ascii-ipc" }
@@ -29,10 +30,12 @@ ascii-platform = { path = "../../crates/ascii-platform" }
 ascii-render = { path = "../../crates/ascii-render" }
 ascii-runtime = { path = "../../crates/ascii-runtime" }
 ascii-scene = { path = "../../crates/ascii-scene" }
+ascii-ui = { path = "../../crates/ascii-ui" }
 pollster = "=0.4.0"
 serde_json = "=1.0.149"
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
@@ -40,7 +43,9 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_UI_Accessibility",
     "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
@@ -48,5 +53,6 @@ windows-sys = { version = "=0.61.2", features = [
 
 [target.'cfg(windows)'.dev-dependencies]
 crc32fast = "=1.5.5"
+tempfile = "=3.23.0"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 sha2 = "=0.10.9"
