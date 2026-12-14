@@ -4,8 +4,8 @@
 //! by the test; no personal media or third-party data is used. Each executed scenario prints one
 //! `QA-118 receipt` line carrying the SHA-256 of its exact fixture description/bytes and the
 //! observed outcome, so a run can be turned into an evidence record with `scripts/evidence.py`.
-//! EC-088 has no owning interface yet (no preset inheritance resolver exists), so it is an
-//! ignored placeholder and its receipt is `not-run`.
+//! EC-088 runs against the persisted preset store and inheritance resolver (`ascii_config`
+//! `PresetStore`, `decode_presets`, `PresetLibrary`).
 //! Run: `cargo test -p ascii-runtime --test settings_transactions_ec086_090 -- --nocapture`.
 
 use std::fmt::Write as _;
@@ -249,13 +249,144 @@ fn ec_087_stale_cli_ui_revision_conflicts_rather_than_losing_the_update() {
     );
 }
 
-/// EC-088 (P1): preset inheritance cycle/depth overflow must be rejected before settings
-/// resolution. No preset inheritance resolver exists in the workspace (`SettingSource::Preset`
-/// is a flat layer), so this scenario is not run and no pass is claimed.
+/// A preset file entry with one valid portable value.
+fn preset_entry(id: &str, parent: Option<&str>, gamma: f64) -> String {
+    let parent = parent.map_or_else(String::new, |parent| format!("parent = \"{parent}\"\n"));
+    format!(
+        "[[preset]]\nid = \"{id}\"\nname = \"{id}\"\nversion = 1\n{parent}[preset.portable]\n\"conversion.gamma\" = {gamma:?}\n\n"
+    )
+}
+
+fn preset_file(entries: &[String]) -> String {
+    format!("schema_version = 1\n\n{}", entries.concat())
+}
+
+/// EC-088 (P1): preset inheritance cycles and depth overflow are rejected before settings
+/// resolution, through the persisted preset store, bulk loading and incremental edits. The
+/// rejected file is never rewritten and the resolved settings stay what they were.
 #[test]
-#[ignore = "EC-088 not run: no preset inheritance resolver exists to exercise"]
 fn ec_088_preset_inheritance_cycle_or_depth_overflow_is_rejected_before_resolution() {
-    unimplemented!("no preset inheritance interface to invoke");
+    use ascii_config::{
+        Constraints, MAX_INHERITANCE_DEPTH, Preset, PresetError, PresetFileError, PresetLibrary,
+        PresetStore, SettingLayers, SettingSource, decode_presets, resolve_settings,
+    };
+    let registry = controller_registry();
+    assert_eq!(MAX_INHERITANCE_DEPTH, 4);
+
+    // A chain of exactly four presets resolves; child values override ancestors.
+    let chain4 = preset_file(&[
+        preset_entry("p1", None, 1.1),
+        preset_entry("p2", Some("p1"), 1.2),
+        preset_entry("p3", Some("p2"), 1.3),
+        preset_entry("p4", Some("p3"), 1.4),
+    ]);
+    let library = decode_presets(&registry, chain4.as_bytes()).expect("depth 4 accepted");
+    assert_eq!(library.chain("p4").unwrap(), ["p1", "p2", "p3", "p4"]);
+    let mut layers = SettingLayers::default();
+    library.apply_to_layers("p4", &mut layers).unwrap();
+    let resolved = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+    let baseline_gamma = resolved
+        .get(&gamma())
+        .map(|value| value.effective().clone());
+    assert_eq!(baseline_gamma, Some(number(1.4)));
+
+    // A fifth level, a two-preset cycle and a self-cycle are rejected by the file loader.
+    // Each bad file also carries an unknown setting key: the graph error wins, proving the
+    // graph is checked before any value is validated or resolved.
+    let bad_value = "[[preset]]\nid = \"zz\"\nname = \"zz\"\nversion = 1\n[preset.portable]\n\"unknown.key\" = 1.0\n";
+    let depth5 = preset_file(&[
+        preset_entry("p1", None, 1.1),
+        preset_entry("p2", Some("p1"), 1.2),
+        preset_entry("p3", Some("p2"), 1.3),
+        preset_entry("p4", Some("p3"), 1.4),
+        preset_entry("p5", Some("p4"), 1.5),
+        bad_value.to_owned(),
+    ]);
+    let cycle2 = preset_file(&[
+        preset_entry("a", Some("b"), 1.1),
+        preset_entry("b", Some("a"), 1.2),
+        bad_value.to_owned(),
+    ]);
+    let self_cycle = preset_file(&[preset_entry("s", Some("s"), 1.1), bad_value.to_owned()]);
+    let mut outcomes = Vec::new();
+    for (name, text, expected) in [
+        ("depth-5", &depth5, "preset.inheritance_too_deep"),
+        ("cycle-a-b", &cycle2, "preset.inheritance_cycle"),
+        ("self-cycle", &self_cycle, "preset.inheritance_cycle"),
+    ] {
+        let error = decode_presets(&registry, text.as_bytes()).expect_err(name);
+        assert_eq!(error.code(), expected, "{name}: {error:?}");
+        outcomes.push(format!("{name}={}", error.code()));
+    }
+    // Without the graph defect, the same unknown key is a value error.
+    let only_bad_value = preset_file(&[bad_value.to_owned()]);
+    assert_eq!(
+        decode_presets(&registry, only_bad_value.as_bytes())
+            .unwrap_err()
+            .code(),
+        "preset.invalid_value"
+    );
+
+    // The persisted store refuses the file and leaves it byte-for-byte untouched.
+    let directory = TempDir::new();
+    let store = PresetStore::in_dir(directory.path());
+    fs::write(store.path(), cycle2.as_bytes()).unwrap();
+    assert!(matches!(
+        store.load(&registry),
+        Err(PresetFileError::Preset(PresetError::Cycle(_)))
+    ));
+    assert_eq!(fs::read(store.path()).unwrap(), cycle2.as_bytes());
+    // A valid library round-trips through the store.
+    store.save(&library).unwrap();
+    let reloaded = store.load(&registry).unwrap();
+    assert_eq!(
+        reloaded.flatten("p4").unwrap(),
+        library.flatten("p4").unwrap()
+    );
+
+    // Incremental edits: re-parenting the root onto its descendant (cycle) or adding a fifth
+    // level (depth) is rejected and the library is unchanged.
+    let mut editable = library.clone();
+    let mut cyclic = Preset::new("p1", "p1", 2).unwrap().with_parent("p4");
+    cyclic.set_portable(gamma(), number(2.0));
+    assert!(matches!(
+        editable.insert(&registry, cyclic),
+        Err(PresetError::Cycle(_))
+    ));
+    let deep = Preset::new("p5", "p5", 1).unwrap().with_parent("p4");
+    assert!(matches!(
+        editable.insert(&registry, deep),
+        Err(PresetError::TooDeep(_))
+    ));
+    assert_eq!(editable.len(), 4);
+    assert_eq!(editable.chain("p4").unwrap(), library.chain("p4").unwrap());
+    assert!(matches!(
+        PresetLibrary::check_graph(&[Preset::new("x", "x", 1).unwrap().with_parent("x")]),
+        Err(PresetError::Cycle(_))
+    ));
+
+    // Resolution never ran on the rejected graphs: the applied layers still resolve to the
+    // valid chain's value.
+    let after = resolve_settings(&registry, &layers, &Constraints::default()).unwrap();
+    assert_eq!(
+        after.get(&gamma()).map(|value| value.effective().clone()),
+        baseline_gamma
+    );
+    assert!(layers.values(SettingSource::Preset).contains_key(&gamma()));
+
+    receipt(
+        "EC-088",
+        &sha256(&[
+            chain4.as_bytes(),
+            depth5.as_bytes(),
+            cycle2.as_bytes(),
+            self_cycle.as_bytes(),
+        ]),
+        &format!(
+            "graph-rejected-before-value-validation-and-resolution:{};store-file-untouched;edit-cycle-and-depth-rejected;depth-4-resolves",
+            outcomes.join(",")
+        ),
+    );
 }
 
 fn windows_storage(base: &Path) -> Storage {
