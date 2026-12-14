@@ -88,20 +88,21 @@ mod desktop {
             Controls::SetScrollInfo,
             Input::KeyboardAndMouse::{GetFocus, SetFocus},
             WindowsAndMessaging::{
-                AdjustWindowRectEx, BN_CLICKED, BN_SETFOCUS, BS_NOTIFY, BS_PUSHBUTTON,
-                CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-                GWLP_USERDATA, GetClientRect, GetNextDlgTabItem, GetScrollInfo, GetWindowLongPtrW,
-                GetWindowRect, IDNO, IDYES, IsDialogMessageW, IsIconic, MB_ICONERROR,
-                MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW,
-                PM_REMOVE, PeekMessageW, RegisterClassExW, SB_HORZ, SB_VERT, SCROLLINFO, SIF_ALL,
-                SIF_PAGE, SIF_POS, SIF_RANGE, SW_HIDE, SW_SHOW, SW_SHOWNA, SWP_NOACTIVATE,
-                SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-                TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE,
-                WM_DPICHANGED, WM_ENDSESSION, WM_EXITSIZEMOVE, WM_HSCROLL, WM_MOUSEWHEEL,
-                WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION, WM_SETFOCUS, WM_SETTINGCHANGE,
-                WM_SIZE, WM_VSCROLL, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
-                WS_EX_NOPARENTNOTIFY, WS_HSCROLL, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP,
-                WS_VISIBLE, WS_VSCROLL,
+                AdjustWindowRectEx, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BN_SETFOCUS,
+                BS_AUTOCHECKBOX, BS_NOTIFY, BS_PUSHBUTTON, CREATESTRUCTW, CreateWindowExW,
+                DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect,
+                GetNextDlgTabItem, GetScrollInfo, GetWindowLongPtrW, GetWindowRect, IDNO, IDYES,
+                IsDialogMessageW, IsIconic, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING,
+                MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW, PM_REMOVE, PeekMessageW, RegisterClassExW,
+                SB_HORZ, SB_VERT, SCROLLINFO, SIF_ALL, SIF_PAGE, SIF_POS, SIF_RANGE, SW_HIDE,
+                SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER,
+                SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+                ShowWindow, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
+                WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_EXITSIZEMOVE, WM_HSCROLL,
+                WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION, WM_SETFOCUS,
+                WM_SETTINGCHANGE, WM_SIZE, WM_VSCROLL, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
+                WS_EX_APPWINDOW, WS_EX_NOPARENTNOTIFY, WS_HSCROLL, WS_MINIMIZEBOX, WS_SYSMENU,
+                WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
             },
         },
     };
@@ -129,6 +130,8 @@ mod desktop {
     const WAVE_CONTROL_ID: u16 = 1009;
     const NOISE_CONTROL_ID: u16 = 1010;
     const EVENT_HORIZON_CONTROL_ID: u16 = 1011;
+    const KEEP_RUNNING_CONTROL_ID: u16 = 1012;
+    const KEEP_RUNNING_LABEL: &str = "Keep running in the background when closed";
     const RETRY_CONTROL_LABEL: &str = "Retry wallpaper";
     const DISPLAY_COVERAGE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
     // Follow the host's bounded ceiling when a display has not published its first lease.
@@ -168,20 +171,33 @@ mod desktop {
 
         // SEC-001: one authenticated controller endpoint per user, logon session and integrity
         // level. It also makes the desktop single-instance and lets `asciiwall` discover it.
+        // UIX-001: persisted shell preferences (last scene, close behaviour, first run).
+        let mut desktop_shell = super::desktop_shell::DesktopShell::load(
+            super::shell_state::ShellStateFile::in_data_root(&location.roots.data),
+        );
         let packages: Vec<String> = SCENE_PACKAGES
             .iter()
             .map(|(_, package)| (*package).to_owned())
             .collect();
+        let restored_scene = desktop_shell.startup_scene(options.safe_mode, |package| {
+            scene_from_package(package).is_some()
+        });
+        let mut initial_scene =
+            scene_from_package(&restored_scene).unwrap_or(SceneChoice::Particles);
         let mut control = match super::desktop_control::DesktopControl::start(
             &packages,
-            scene_package(SceneChoice::Particles),
+            scene_package(initial_scene),
         ) {
             Ok(control) => control,
             Err(super::desktop_control::StartError::AlreadyRunning) => {
-                show_info(
-                    "AsciiWall Desktop is already running for this user. Use its window, or run \
-                     `asciiwall quit`, to stop it.",
-                );
+                // UIX-001: a relaunch always reopens the running instance's controls, with or
+                // without a notification-area icon.
+                if !super::tray::reopen_running_controls() {
+                    show_info(
+                        "AsciiWall Desktop is already running for this user. Use its window, or \
+                         run `asciiwall quit`, to stop it.",
+                    );
+                }
                 return Ok(());
             }
         };
@@ -226,6 +242,9 @@ mod desktop {
             // Safe mode loads no wallpaper; this prompt is the controller.
             match safe_mode_prompt(&why) {
                 SafeModeChoice::StartWallpaper => {
+                    // Never restore the scene that may have caused the crash loop.
+                    initial_scene = SceneChoice::Particles;
+                    control.scene_applied(scene_package(initial_scene));
                     guard.user_repaired();
                     guard.decide(LaunchRequest::Normal, Some(&assignment), policy);
                     crashes.repair();
@@ -271,6 +290,8 @@ mod desktop {
             restore,
             &storage_summary,
             &mut control,
+            &mut desktop_shell,
+            initial_scene,
             &mut || {
                 attached = true;
                 guard.record_success();
@@ -354,6 +375,8 @@ mod desktop {
         restore: StaticWallpaperConsent,
         storage_summary: &str,
         control: &mut super::desktop_control::DesktopControl,
+        desktop_shell: &mut super::desktop_shell::DesktopShell,
+        initial_scene: SceneChoice,
         on_attached: &mut dyn FnMut(),
     ) -> Result<(), Box<dyn Error>> {
         // WND-002: capture the user's static wallpaper before any surface attaches, and only
@@ -385,12 +408,8 @@ mod desktop {
         let scene_glyphs = SceneGlyphs::from_table(&glyph_table)?;
         let scene_dimensions = SceneDimensions::new(SCENE_COLUMNS, SCENE_ROWS)?;
         let scene_budget = SceneResourceBudget::new(MAX_SCENE_RUNTIME_BYTES);
-        let mut scene = DesktopScene::new(
-            SceneChoice::Particles,
-            &glyph_table,
-            scene_dimensions,
-            &scene_budget,
-        )?;
+        let mut scene =
+            DesktopScene::new(initial_scene, &glyph_table, scene_dimensions, &scene_budget)?;
         // Application -> assignment cancellation hierarchy (COR-006). The renderer and the native
         // host share the assignment token, so shutdown cancels both before detaching surfaces.
         let root_scope = CancelScope::application();
@@ -413,7 +432,30 @@ mod desktop {
         )))?;
         // The host attached its surfaces: the restore reached steady state.
         on_attached();
-        let mut controls = ControlWindow::new(storage_summary)?;
+        let keep_running =
+            desktop_shell.close_preference() == super::shell_state::ClosePreference::KeepRunning;
+        let mut controls = ControlWindow::new(
+            storage_summary,
+            scene_display_name(initial_scene),
+            keep_running,
+        )?;
+        // UIX-001: the notification-area icon, driven by the shell model's tray menu.
+        let tray = super::tray::NotifyIcon::add(controls.hwnd(), "AsciiWall");
+        desktop_shell.set_tray_available(tray.is_some());
+        if let Some(notice) = desktop_shell.first_run_notice() {
+            // Offline first run: explain local operation once, without any prompt.
+            if !tray
+                .as_ref()
+                .is_some_and(|tray| tray.notify("AsciiWall runs on this computer", notice))
+            {
+                controls.set_notice("AsciiWall runs locally: no account, network or downloads.");
+            }
+        }
+        let mut shell = ShellRuntime {
+            desktop: desktop_shell,
+            tray,
+            initial: initial_scene,
+        };
         let mut frames = DesktopFrameState {
             context: frame_context,
             next_frame_id,
@@ -434,7 +476,10 @@ mod desktop {
             &scene_budget,
             &mut pointer,
             control,
+            &mut shell,
         );
+        // Remove the notification-area icon while its window still exists.
+        drop(shell.tray.take());
         let mode = super::shutdown::desktop_shutdown_mode(controls.is_session_ending());
         let shutdown_result = super::shutdown::run_desktop_shutdown(
             mode,
@@ -1344,6 +1389,7 @@ mod desktop {
         io::Error::other(format!("Windows observer operation failed: {error:?}"))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn animate<'a>(
         host: &mut WindowsHost,
         controls: &mut ControlWindow,
@@ -1352,6 +1398,7 @@ mod desktop {
         scene_budget: &SceneResourceBudget,
         pointer: &mut PointerRuntime,
         control: &mut super::desktop_control::DesktopControl,
+        shell: &mut ShellRuntime<'_>,
     ) -> Result<(), Box<dyn Error>> {
         // Observer revocation and surface detach run in the shutdown sequence after this returns.
         animate_loop(
@@ -1362,7 +1409,106 @@ mod desktop {
             scene_budget,
             pointer,
             control,
+            shell,
         )
+    }
+
+    /// UIX-001 shell state the UI loop drives: preferences, tray icon and the initial scene.
+    struct ShellRuntime<'a> {
+        desktop: &'a mut super::desktop_shell::DesktopShell,
+        tray: Option<super::tray::NotifyIcon>,
+        initial: SceneChoice,
+    }
+
+    /// What the loop must do after the shell handled this iteration's window events.
+    #[derive(Debug, Default)]
+    struct ShellOutcome {
+        quit: bool,
+        refreshes: Vec<RefreshScope>,
+    }
+
+    /// Runs the shell controller for the window events recorded since the last iteration.
+    fn handle_shell_events(
+        controls: &mut ControlWindow,
+        shell: &mut ShellRuntime<'_>,
+        status: &super::desktop_shell::HostStatus,
+    ) -> ShellOutcome {
+        use ascii_ui::shell::{ShellCommand, TrayAction};
+        let events = controls.take_shell_events();
+        let mut commands = Vec::new();
+        if events.taskbar_recreated
+            && let Some(tray) = shell.tray.as_mut()
+        {
+            tray.readd();
+        }
+        if let Some(keep_running) = events.keep_running {
+            let preference = if keep_running {
+                super::shell_state::ClosePreference::KeepRunning
+            } else {
+                super::shell_state::ClosePreference::Quit
+            };
+            if shell.desktop.set_close_preference(preference).is_err() {
+                controls.set_notice("The close preference could not be saved.");
+            }
+        }
+        if events.show_requested {
+            commands.extend(shell.desktop.relaunched());
+        }
+        match events.tray {
+            Some(super::tray::TrayEvent::Activate) => {
+                commands.extend(shell.desktop.tray_action(TrayAction::Open, status));
+            }
+            Some(super::tray::TrayEvent::Menu { x, y }) => {
+                if let Some(items) = shell.desktop.tray_menu(status) {
+                    let entries = super::tray::menu_entries(&items);
+                    let command = super::tray::show_menu(controls.hwnd(), &entries, x, y);
+                    if let Some(action) = super::tray::action_for_command(&items, command) {
+                        commands.extend(shell.desktop.tray_action(action, status));
+                    }
+                }
+            }
+            Some(super::tray::TrayEvent::Ignored) | None => {}
+        }
+        if events.close_requested {
+            let close = shell.desktop.close();
+            if let Some(explanation) = close.explanation.as_deref()
+                && !close.commands.contains(&ShellCommand::Quit)
+                && !shell
+                    .tray
+                    .as_ref()
+                    .is_some_and(|tray| tray.notify("AsciiWall is still running", explanation))
+            {
+                controls.set_notice("Still running in the background; start AsciiWall to reopen.");
+            }
+            commands.extend(close.commands);
+        }
+        let mut outcome = ShellOutcome::default();
+        for command in commands {
+            match command {
+                ShellCommand::ShowControls => controls.show(),
+                ShellCommand::HideControls => controls.hide(shell.desktop.hide_mode()),
+                ShellCommand::SetUserPaused(paused) => controls.set_paused(paused),
+                ShellCommand::RefreshRepair => {
+                    outcome
+                        .refreshes
+                        .extend([RefreshScope::ReattachDesktop, RefreshScope::Redraw]);
+                }
+                ShellCommand::Quit => {
+                    controls.quit();
+                    outcome.quit = true;
+                }
+                // No local playlist, editor, recovery or progress task exists in this host, and
+                // the shell model never offers them here.
+                ShellCommand::NextPlaylistEntry
+                | ShellCommand::Editor(_)
+                | ShellCommand::Recover(_)
+                | ShellCommand::Progress(_) => {}
+            }
+        }
+        if let Some(tray) = shell.tray.as_mut() {
+            tray.set_tooltip(&super::desktop_shell::tooltip_text(status));
+        }
+        outcome
     }
 
     /// The live displays the controller publishes: the host's outputs and their coverage.
@@ -1419,6 +1565,7 @@ mod desktop {
         Ok(removed)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn animate_loop<'a>(
         host: &mut WindowsHost,
         controls: &mut ControlWindow,
@@ -1427,6 +1574,7 @@ mod desktop {
         scene_budget: &SceneResourceBudget,
         pointer_runtime: &mut PointerRuntime,
         control: &mut super::desktop_control::DesktopControl,
+        shell: &mut ShellRuntime<'_>,
     ) -> Result<(), Box<dyn Error>> {
         let DesktopFrameState {
             context,
@@ -1451,21 +1599,36 @@ mod desktop {
         let mut overlay: Option<(OutputHalo, Arc<AsciiFrame>)> = None;
         let mut submitted = [None; MAX_WINDOWS_HOST_DISPLAYS];
         let mut presentation_pending = false;
-        let mut current_choice = SceneChoice::Particles;
+        let mut current_choice = shell.initial;
         let mut excluded: Vec<MonitorId> = Vec::new();
         let mut last_ui_paused = controls.is_paused();
         let mut last_report: Option<Instant> = None;
+        // Host truth the tray reads; refreshed every iteration once coverage is known.
+        let mut host_status = super::desktop_shell::HostStatus {
+            live: false,
+            user_paused: controls.is_paused(),
+            scene: scene_display_name(current_choice).to_owned(),
+            output: None,
+        };
+        // The scene on screen was persisted (and a first run completed) once it went live.
+        let mut live_scene_recorded = false;
         while !controls.is_stopped() {
             controls.pump_messages();
             if controls.is_stopped() {
                 break;
             }
+            // UIX-001: close behaviour, tray menu and relaunch requests.
+            let shell_outcome = handle_shell_events(controls, shell, &host_status);
+            if shell_outcome.quit || controls.is_stopped() {
+                break;
+            }
             // SEC-001/QA-001: execute what authenticated CLI clients asked for.
-            let directives = control.poll();
+            let mut directives = control.poll();
             if directives.quit {
                 controls.request_stop();
                 break;
             }
+            directives.refreshes.extend(shell_outcome.refreshes);
             for refresh in &directives.refreshes {
                 match refresh {
                     RefreshScope::Redraw => {
@@ -1558,6 +1721,21 @@ mod desktop {
                 wallpaper_available,
                 controls.is_paused(),
             ))?;
+            host_status = super::desktop_shell::HostStatus {
+                live: wallpaper_available,
+                user_paused: controls.is_paused(),
+                scene: scene_display_name(current_choice).to_owned(),
+                output: live
+                    .iter()
+                    .find(|display| display.covered)
+                    .map(|display| display.monitor),
+            };
+            if wallpaper_available && !live_scene_recorded {
+                // The first live assignment of this run: a first run is complete, and the scene
+                // on screen is what the next launch restores.
+                live_scene_recorded = true;
+                let _ = shell.desktop.scene_applied(scene_package(current_choice));
+            }
 
             let topology_lifecycle_changed = topology_refresh_required(
                 leases_changed,
@@ -1706,6 +1884,12 @@ mod desktop {
                             current_choice = choice;
                             control.scene_applied(scene_package(choice));
                             controls.scene_selection_result(choice, true);
+                            // UIX-001: the next launch restores the scene the user applied.
+                            if shell.desktop.scene_applied(scene_package(choice)).is_err() {
+                                controls.set_notice(
+                                    "Scene applied, but it could not be saved for next launch.",
+                                );
+                            }
                         }
                         Ok(false) | Err(_) => {
                             if from_client {
@@ -2022,8 +2206,22 @@ mod desktop {
         height: 0,
     };
 
+    /// UIX-001 requests the window procedure records for the UI loop's shell controller.
+    #[derive(Debug, Default)]
+    struct ShellEvents {
+        /// The user closed the window (title bar, Alt+F4, taskbar): the close behaviour decides.
+        close_requested: bool,
+        /// A second launch asked this instance to reopen its controls.
+        show_requested: bool,
+        /// Explorer restarted: the notification-area icon must be added again.
+        taskbar_recreated: bool,
+        tray: Option<super::tray::TrayEvent>,
+        /// The keep-running preference was toggled to this value.
+        keep_running: Option<bool>,
+    }
+
     struct ControlWindowState {
-        controls: [ControlPlacement; 15],
+        controls: [ControlPlacement; 16],
         scroll_x: i32,
         scroll_y: i32,
         playback: PlaybackState,
@@ -2038,6 +2236,12 @@ mod desktop {
         /// REL-003: data root, media/cache usage against limits and free space.
         storage_text: Vec<u16>,
         notice: ObserverNoticeState,
+        keep_running_box: HWND,
+        initial_scene_label: Vec<u16>,
+        events: ShellEvents,
+        /// Registered `AsciiWall.Desktop.ShowControls` and `TaskbarCreated` messages (0: none).
+        show_message: u32,
+        taskbar_created: u32,
         alive: bool,
     }
 
@@ -2049,7 +2253,7 @@ mod desktop {
 
     impl WindowClass {
         fn new() -> io::Result<Self> {
-            let name = wide("AsciiWall.Desktop.Controls");
+            let name = wide(super::tray::CONTROLS_CLASS);
             let instance = unsafe { GetModuleHandleW(null()) };
             if instance.is_null() {
                 return Err(io::Error::last_os_error());
@@ -2345,6 +2549,12 @@ mod desktop {
             .unwrap_or("unknown")
     }
 
+    fn scene_display_name(choice: SceneChoice) -> &'static str {
+        scene_label(choice)
+            .strip_prefix("Current scene: ")
+            .unwrap_or("Unknown")
+    }
+
     fn scene_label(choice: SceneChoice) -> &'static str {
         match choice {
             SceneChoice::Particles => "Current scene: Particles",
@@ -2357,10 +2567,10 @@ mod desktop {
     }
 
     impl ControlWindow {
-        fn new(storage_summary: &str) -> io::Result<Self> {
+        fn new(storage_summary: &str, initial_scene: &str, keep_running: bool) -> io::Result<Self> {
             let class = WindowClass::new()?;
             let mut state = Box::new(ControlWindowState {
-                controls: [EMPTY_CONTROL; 15],
+                controls: [EMPTY_CONTROL; 16],
                 scroll_x: 0,
                 scroll_y: 0,
                 playback: PlaybackState::default(),
@@ -2374,6 +2584,11 @@ mod desktop {
                 scene_notice: null_mut(),
                 storage_text: wide(storage_summary),
                 notice: ObserverNoticeState::default(),
+                keep_running_box: null_mut(),
+                initial_scene_label: wide(&format!("Current scene: {initial_scene}")),
+                events: ShellEvents::default(),
+                show_message: super::tray::show_controls_message(),
+                taskbar_created: super::tray::taskbar_created_message(),
                 alive: false,
             });
             let title = wide("AsciiWall Desktop");
@@ -2408,6 +2623,12 @@ mod desktop {
             unsafe {
                 fit_control_window(hwnd);
                 layout_controls(hwnd, &mut *state);
+                SendMessageW(
+                    state.keep_running_box,
+                    BM_SETCHECK,
+                    usize::from(keep_running),
+                    0,
+                );
                 ShowWindow(hwnd, SW_SHOW);
             }
             Ok(Self {
@@ -2420,6 +2641,59 @@ mod desktop {
 
         fn is_paused(&self) -> bool {
             self.state.playback.paused
+        }
+
+        fn hwnd(&self) -> HWND {
+            self.hwnd
+        }
+
+        fn take_shell_events(&mut self) -> ShellEvents {
+            std::mem::take(&mut self.state.events)
+        }
+
+        /// Shows, restores and focuses the controls (tray Open, relaunch).
+        fn show(&mut self) {
+            if !self.state.alive {
+                return;
+            }
+            unsafe {
+                ShowWindow(
+                    self.hwnd,
+                    if IsIconic(self.hwnd) != 0 {
+                        SW_RESTORE
+                    } else {
+                        SW_SHOW
+                    },
+                );
+                SetForegroundWindow(self.hwnd);
+            }
+        }
+
+        /// Hides the controls while the wallpaper keeps running.
+        fn hide(&mut self, mode: super::desktop_shell::HideMode) {
+            if !self.state.alive {
+                return;
+            }
+            let command = match mode {
+                super::desktop_shell::HideMode::ToTray => SW_HIDE,
+                super::desktop_shell::HideMode::Minimise => SW_MINIMIZE,
+            };
+            unsafe { ShowWindow(self.hwnd, command) };
+        }
+
+        /// Stops the wallpaper and closes the controls (tray Quit, close with the quit
+        /// preference).
+        fn quit(&mut self) {
+            self.state.playback.request_stop();
+            if self.state.alive {
+                unsafe { DestroyWindow(self.hwnd) };
+            }
+        }
+
+        /// Shows a one-line notice under the scene buttons.
+        fn set_notice(&mut self, text: &str) {
+            let notice = wide(text);
+            unsafe { SetWindowTextW(self.state.scene_notice, notice.as_ptr()) };
         }
 
         fn is_stopped(&self) -> bool {
@@ -2703,12 +2977,28 @@ mod desktop {
                         null_mut(),
                     )
                 };
-                let current_scene = wide(scene_label(SceneChoice::Particles));
+                let keep_running_text = wide(KEEP_RUNNING_LABEL);
+                let keep_running_box = unsafe {
+                    CreateWindowExW(
+                        WS_EX_NOPARENTNOTIFY,
+                        button_class.as_ptr(),
+                        keep_running_text.as_ptr(),
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_AUTOCHECKBOX | BS_NOTIFY) as u32,
+                        186,
+                        204,
+                        250,
+                        32,
+                        hwnd,
+                        KEEP_RUNNING_CONTROL_ID as usize as _,
+                        instance,
+                        null_mut(),
+                    )
+                };
                 let scene_label = unsafe {
                     CreateWindowExW(
                         WS_EX_NOPARENTNOTIFY,
                         label_class.as_ptr(),
-                        current_scene.as_ptr(),
+                        (*state_pointer).initial_scene_label.as_ptr(),
                         WS_CHILD | WS_VISIBLE,
                         16,
                         244,
@@ -2795,6 +3085,7 @@ mod desktop {
                     || scene_label.is_null()
                     || scene_notice.is_null()
                     || storage_label.is_null()
+                    || keep_running_box.is_null()
                     || !scene_buttons_created
                 {
                     return -1;
@@ -2807,6 +3098,7 @@ mod desktop {
                     (*state_pointer).privacy_label = privacy_label;
                     (*state_pointer).scene_label = scene_label;
                     (*state_pointer).scene_notice = scene_notice;
+                    (*state_pointer).keep_running_box = keep_running_box;
                     (*state_pointer).controls = [
                         ControlPlacement {
                             hwnd: status_label,
@@ -2911,6 +3203,13 @@ mod desktop {
                             x: 366,
                             y: 272,
                             width: 66,
+                            height: 32,
+                        },
+                        ControlPlacement {
+                            hwnd: keep_running_box,
+                            x: 186,
+                            y: 204,
+                            width: 250,
                             height: 32,
                         },
                     ];
@@ -3024,13 +3323,42 @@ mod desktop {
                         unsafe { DestroyWindow(hwnd) };
                         0
                     }
+                    KEEP_RUNNING_CONTROL_ID => {
+                        unsafe {
+                            let state = &mut *state_pointer;
+                            let checked = SendMessageW(state.keep_running_box, BM_GETCHECK, 0, 0)
+                                == windows_sys::Win32::UI::Controls::BST_CHECKED as isize;
+                            state.events.keep_running = Some(checked);
+                        }
+                        0
+                    }
                     _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
                 }
             }
+            // UIX-001: the UI loop applies the persisted close behaviour (hide to the tray, or
+            // stop and exit); the window is never destroyed here.
             WM_CLOSE => {
-                unsafe { (*state_pointer).playback.request_stop() };
-                unsafe { DestroyWindow(hwnd) };
+                unsafe { (*state_pointer).events.close_requested = true };
                 0
+            }
+            super::tray::TRAY_CALLBACK_MESSAGE => {
+                unsafe {
+                    (*state_pointer).events.tray =
+                        Some(super::tray::decode_callback(wparam, lparam));
+                }
+                0
+            }
+            registered
+                if registered != 0 && registered == unsafe { (*state_pointer).show_message } =>
+            {
+                unsafe { (*state_pointer).events.show_requested = true };
+                0
+            }
+            registered
+                if registered != 0 && registered == unsafe { (*state_pointer).taskbar_created } =>
+            {
+                unsafe { (*state_pointer).events.taskbar_recreated = true };
+                unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
             }
             WM_DESTROY => {
                 unsafe { (*state_pointer).playback.request_stop() };

@@ -18,6 +18,13 @@ pub(crate) const TRAY_CALLBACK_MESSAGE: u32 =
 pub(crate) const TRAY_ICON_ID: u32 = 1;
 /// Bytes of the tooltip buffer including the terminator (`NOTIFYICONDATAW::szTip`).
 const TIP_CHARS: usize = 128;
+/// Characters of a notification title and body including the terminator.
+const INFO_TITLE_CHARS: usize = 64;
+const INFO_CHARS: usize = 256;
+/// Window class of the desktop controls, used by a second launch to find this instance.
+pub(crate) const CONTROLS_CLASS: &str = "AsciiWall.Desktop.Controls";
+/// Registered message a second launch posts to reopen the running instance's controls.
+pub(crate) const SHOW_CONTROLS_MESSAGE: &str = "AsciiWall.Desktop.ShowControls";
 
 /// Popup-menu command identifier of each tray action. Zero means the menu was dismissed.
 pub(crate) const fn command_id(action: TrayAction) -> usize {
@@ -64,13 +71,21 @@ pub(crate) fn menu_entries(items: &[TrayItem]) -> Vec<MenuEntry> {
 
 /// The icon tooltip: bounded to the shell buffer, control characters removed.
 pub(crate) fn tooltip(text: &str) -> Vec<u16> {
-    let mut wide: Vec<u16> = text
-        .chars()
-        .filter(|character| !character.is_control())
-        .collect::<String>()
-        .encode_utf16()
-        .collect();
-    wide.truncate(TIP_CHARS - 1);
+    bounded_wide(text, TIP_CHARS)
+}
+
+/// UTF-16 text bounded to `chars` including the terminator, control characters removed and
+/// never split inside a surrogate pair.
+pub(crate) fn bounded_wide(text: &str, chars: usize) -> Vec<u16> {
+    let mut wide = Vec::new();
+    for character in text.chars().filter(|character| !character.is_control()) {
+        let mut buffer = [0_u16; 2];
+        let encoded = character.encode_utf16(&mut buffer);
+        if wide.len() + encoded.len() > chars - 1 {
+            break;
+        }
+        wide.extend_from_slice(encoded);
+    }
     wide.push(0);
     wide
 }
@@ -110,7 +125,9 @@ pub(crate) fn decode_callback(wparam: usize, lparam: isize) -> TrayEvent {
 }
 
 #[cfg(windows)]
-pub(crate) use native::{NotifyIcon, show_menu, taskbar_created_message};
+pub(crate) use native::{
+    NotifyIcon, reopen_running_controls, show_controls_message, show_menu, taskbar_created_message,
+};
 
 #[cfg(windows)]
 mod native {
@@ -118,16 +135,21 @@ mod native {
 
     use windows_sys::Win32::Foundation::{HWND, POINT};
     use windows_sys::Win32::UI::Shell::{
-        NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-        NIM_SETVERSION, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+        NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD,
+        NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
+        Shell_NotifyIconW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, IDI_APPLICATION, LoadIconW,
-        MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterWindowMessageW,
-        SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+        ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW,
+        GetCursorPos, HICON, IDI_APPLICATION, LoadIconW, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+        PostMessageW, RegisterWindowMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
     };
 
-    use super::{MenuEntry, TRAY_CALLBACK_MESSAGE, TRAY_ICON_ID, tooltip};
+    use super::{
+        CONTROLS_CLASS, INFO_CHARS, INFO_TITLE_CHARS, MenuEntry, SHOW_CONTROLS_MESSAGE,
+        TRAY_CALLBACK_MESSAGE, TRAY_ICON_ID, bounded_wide, tooltip,
+    };
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -188,6 +210,21 @@ mod native {
             self.added
         }
 
+        /// Shows a quiet notification from the icon (first run, background explanation).
+        pub(crate) fn notify(&self, title: &str, text: &str) -> bool {
+            if !self.added {
+                return false;
+            }
+            let mut data = self.data();
+            data.uFlags = NIF_INFO;
+            let title = bounded_wide(title, INFO_TITLE_CHARS);
+            let text = bounded_wide(text, INFO_CHARS);
+            data.szInfoTitle[..title.len()].copy_from_slice(&title);
+            data.szInfo[..text.len()].copy_from_slice(&text);
+            data.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+            unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 }
+        }
+
         /// Updates the tooltip when it changed.
         pub(crate) fn set_tooltip(&mut self, text: &str) {
             let tip = tooltip(text);
@@ -208,6 +245,31 @@ mod native {
                 unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
                 self.added = false;
             }
+        }
+    }
+
+    /// The registered show-controls message; zero if registration failed.
+    pub(crate) fn show_controls_message() -> u32 {
+        let name = wide(SHOW_CONTROLS_MESSAGE);
+        unsafe { RegisterWindowMessageW(name.as_ptr()) }
+    }
+
+    /// A second launch: asks the running instance in this session to reopen its controls. The
+    /// message only shows that window; it carries no data. Returns whether it was delivered.
+    pub(crate) fn reopen_running_controls() -> bool {
+        let message = show_controls_message();
+        if message == 0 {
+            return false;
+        }
+        let class = wide(CONTROLS_CLASS);
+        let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+        if hwnd.is_null() {
+            return false;
+        }
+        unsafe {
+            // Let the running instance bring its controls to the foreground.
+            AllowSetForegroundWindow(ASFW_ANY);
+            PostMessageW(hwnd, message, 0, 0) != 0
         }
     }
 
@@ -345,6 +407,17 @@ mod tray_tests {
             enabled: true,
         }];
         assert_eq!(menu_entries(&items)[0].label, "Open A&&B");
+    }
+
+    #[test]
+    fn notification_text_never_splits_a_surrogate_pair() {
+        // 62 ASCII characters leave one slot before the terminator: the emoji (two units) is
+        // dropped whole instead of leaving half a pair.
+        let text = format!("{}\u{1F30C}", "a".repeat(62));
+        let wide = bounded_wide(&text, INFO_TITLE_CHARS);
+        assert_eq!(wide.len(), 63);
+        assert!(String::from_utf16(&wide[..62]).is_ok());
+        assert_eq!(bounded_wide("", 4), [0]);
     }
 
     #[test]
