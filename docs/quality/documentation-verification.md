@@ -39,6 +39,12 @@ No Rust application build, native Windows/macOS/Linux wallpaper run, GPU/power b
 
 The native-platform, security, accessibility, and release tests in this pack must be executed during implementation before the product can claim those capabilities. External documentation can change after the research date; internal link verification does not guarantee permanent availability of every external source URL.
 
+## Provenance maintenance (QA-007)
+
+`python scripts/check-provenance.py` re-checks the traceability baseline against the repository: at least the 100 baseline indexed source documents (later reviewed additions are allowed, removals are not), 40 acyclic work units, 62 sources (S01..S62, each with URL, source type, 2026-11-11 snapshot and used-for scope), 120 unique EC scenarios, 172 unique settings of which 80 are portable visuals, 36 recipe briefs, strict parsing of every embedded JSON block (the nine original examples must remain), and the status boundaries stated in this report. The generated [source provenance ledger](../research/source-provenance-ledger.md) records each source's factual strength and the documents that consume it; the script fails if the ledger is stale.
+
+These are document-consistency checks only. Counts are traceability baselines, not mandated ticket counts, and passing them is not native, security, performance or accessibility evidence. At a release refresh that changes upstream API, version, security or licensing facts, keep the expired snapshot note, update the listed consumers, and link any native claim to actual evidence from the named host. Source facts are never inferred to mean AsciiWall support, and project issues are never read as prevalence statistics.
+
 ## Reading the evidence correctly
 
 A schema-valid package example can still fail semantic, archive, rights, platform, or resource checks in a real application. A reference byte-layout calculation is not proof that an unimplemented decoder is memory-safe. The documentation checks establish a consistent, navigable specification baseline; the implementation plans and acceptance gates define the next evidence required.
