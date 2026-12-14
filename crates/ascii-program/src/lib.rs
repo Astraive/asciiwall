@@ -18,9 +18,11 @@
 //! engine-owned operations.
 
 mod bind;
+pub mod color;
 mod decode;
 pub mod encode;
 mod error;
+pub mod fixed;
 pub mod ir;
 pub mod limits;
 pub mod opcodes;
