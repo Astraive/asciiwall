@@ -42,6 +42,10 @@ Migration cannot invent missing source media, reconstruct editable glyphs from b
 
 Scene `1.2` adds the `event-horizon-v2` node and the feature `scene-event-horizon-v2` (SCN-013). It is a new node kind, not a reinterpretation: a scene 1.1 package with `event-horizon` keeps rendering the v1 generator byte-for-byte, and a 1.1 document can be raised to 1.2 without changing its nodes. Moving a package to v2 is an explicit new package version: change `scene_version` to `1.2`, replace the node with `event-horizon-v2` and its thirteen parameters (there is no exact parameter mapping; v1's `disk_extent` in shadow radii and its two colours give way to `disk_inner`/`disk_outer` in gravitational radii and a blackbody `temperature`), declare `scene-event-horizon-v2` in `engine.features_required`, and regenerate previews and receipts. A host that supports only scene 1.1 or lacks the v2 feature reports `scene-version-unsupported` and/or `feature-unknown` and offers only the static fallback with consent; it never runs v1 in place of v2.
 
+### Scene 1.2 to 1.3 (responsive layout)
+
+Scene `1.3` (MON-004) adds only an optional top-level `layout` object (`fit`, `anchor`, ordered media-query `breakpoints` with numeric `<node-id>.<param>` overrides), and needs no engine feature. A 1.2 document is raised to 1.3 by changing `scene_version` alone and then renders byte-for-byte as before. Layout is opt-in on top of that. Older hosts report `scene-version-unsupported` for 1.3 and never drop `layout` silently, so a package that must still install on them keeps shipping a 1.2 variant. Field rules are in [scene schema](scene-schema.md#scene-13-declarative-responsive-layout-mon-004).
+
 ## Version conflict and rollback
 
 Same ID/version/hash is the same package. Same ID/version/different hash is an integrity/provenance conflict. Different versions coexist until the user removes them. Assignments pin an exact installed version/hash; a catalog refresh never silently changes running artwork.
@@ -50,7 +54,7 @@ Rolling back the engine may make a package or config unsupported. Read-only insp
 
 ### Implementation status (PKG-011)
 
-`ascii_package::migrate_installed` implements this policy for the draft format. The registry (`MigrationRegistry::draft()`) lists supported versions per independent axis (package format `1.0`; scenes `1.0` to `1.2`; no clip version, since the draft defines none) and defines **no historical transforms**. The only pathway is the identity derivation of a supported installed package into a new local variant:
+`ascii_package::migrate_installed` implements this policy for the draft format. The registry (`MigrationRegistry::draft()`) lists supported versions per independent axis (package format `1.0`; scenes `1.0` to `1.3`; no clip version, since the draft defines none) and defines **no historical transforms**. The only pathway is the identity derivation of a supported installed package into a new local variant:
 
 - the base tree is only read, after `verify_installed`; the variant gets version `<base>-migrated.<base-sha12>`, a manifest `provenance` with the exact base id, version, archive SHA-256 and a change note, and is installed through the normal importer, so it appears only after full validation;
 - assets and license files keep their bytes and hashes; the receipt lists unchanged and changed files and the derived license inventory;

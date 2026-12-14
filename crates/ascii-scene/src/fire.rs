@@ -23,11 +23,17 @@ use crate::params::{
 use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
 use crate::snapshots::ApprovedSnapshots;
+use crate::viewport::{Layout, Length};
 
 /// Declared responsive placement of this scene's subject (MON-004).
 pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::COVER_BOTTOM;
 
 const Q16_ONE: u32 = 65_536;
+/// Cell aspect (width / height) the heat kernel was tuned for: one column of lateral spread
+/// per row of rise on a 1:2 terminal cell (MON-004).
+const FIRE_REFERENCE_CELL_ASPECT: f64 = 0.5;
+/// Rows per `vmin` the cooling rate was tuned for; hosted grids keep that flame height.
+const FIRE_REFERENCE_ROWS_PER_VMIN: f64 = 40.0;
 /// Declared inclusive heat range of every cell: `0..=FIRE_HEAT_MAX`.
 pub const FIRE_HEAT_MAX: u16 = u16::MAX;
 /// Cells colder than this render as the blank glyph with a transparent foreground.
@@ -301,6 +307,10 @@ pub struct FireGenerator<'a> {
     rows: usize,
     blank_index: Option<u32>,
     static_motion: bool,
+    /// Lateral kernel reach in Q16 columns; `Q16_ONE` is the legacy one-column kernel.
+    lateral_q16: u32,
+    /// Cooling multiplier in Q16; `Q16_ONE` is the legacy per-row loss.
+    loss_scale_q16: u32,
 }
 
 impl<'a> FireGenerator<'a> {
@@ -317,6 +327,8 @@ impl<'a> FireGenerator<'a> {
             rows: 0,
             blank_index: None,
             static_motion: config.still,
+            lateral_q16: Q16_ONE,
+            loss_scale_q16: Q16_ONE,
         }
     }
 
@@ -384,7 +396,8 @@ impl<'a> FireGenerator<'a> {
     /// Deterministic analytic flame column used as the start of the still frame.
     fn seed_steady_profile(&mut self) {
         let target = self.config.fuel_target();
-        let cooling = self.config.cooling_step();
+        let cooling =
+            ((u64::from(self.config.cooling_step()) * u64::from(self.loss_scale_q16)) >> 16) as u32;
         for y in 0..self.rows {
             let depth = (self.rows - 1 - y) as u32;
             let heat = target.saturating_sub(depth.saturating_mul(cooling)) as u16;
@@ -392,7 +405,28 @@ impl<'a> FireGenerator<'a> {
         }
     }
 
+    /// Hosted grids reach `REFERENCE / aspect` columns sideways per row and cool per physical
+    /// length, so flame width/height proportions and height in `vmin` never depend on the cell
+    /// aspect or row count. Legacy grids keep the exact one-column integer kernel.
+    fn configure_geometry(&mut self, dimensions: SceneDimensions) {
+        let layout = Layout::for_table(dimensions, self.glyph_table);
+        if !layout.is_hosted() {
+            self.lateral_q16 = Q16_ONE;
+            self.loss_scale_q16 = Q16_ONE;
+            return;
+        }
+        let lateral = (FIRE_REFERENCE_CELL_ASPECT / layout.cell_aspect()).clamp(0.125, 4.0);
+        let reference_cell = layout.resolve(Length::Vmin(100.0)) / FIRE_REFERENCE_ROWS_PER_VMIN;
+        let loss = (layout.cell_height_px() / reference_cell).clamp(1.0 / 64.0, 64.0);
+        self.lateral_q16 = (lateral * f64::from(Q16_ONE)).round() as u32;
+        self.loss_scale_q16 = (loss * f64::from(Q16_ONE)).round() as u32;
+    }
+
     fn step_once(&mut self) {
+        if self.lateral_q16 != Q16_ONE || self.loss_scale_q16 != Q16_ONE {
+            self.step_once_scaled();
+            return;
+        }
         let columns = self.columns;
         let rows = self.rows;
         let fuel = self.config.fuel_q16;
@@ -437,6 +471,74 @@ impl<'a> FireGenerator<'a> {
                     + u32::from(near[right])
                     + u32::from(far[source]);
                 *cell = (sum / 4).saturating_sub(loss) as u16;
+            }
+        }
+        let target = self.config.fuel_target();
+        let bottom = &mut self.heat[(rows - 1) * columns..];
+        for cell in bottom {
+            let bits = self.ignition.next_u64();
+            *cell = if fuel == 0 {
+                cell.saturating_sub(FIRE_FUEL_ZERO_DECAY)
+            } else {
+                let scale = 32_768 + (((bits >> 48) as u32) >> 1);
+                ((u64::from(target) * u64::from(scale)) >> 16) as u16
+            };
+        }
+    }
+
+    /// The hosted kernel: fractional lateral reach with linear interpolation, scaled cooling.
+    fn step_once_scaled(&mut self) {
+        let columns = self.columns;
+        let rows = self.rows;
+        let fuel = self.config.fuel_q16;
+        let extra = if fuel == 0 {
+            u32::from(FIRE_FUEL_ZERO_DECAY)
+        } else {
+            0
+        };
+        let loss = ((u64::from(self.config.cooling_step() + extra)
+            * u64::from(self.loss_scale_q16))
+            >> 16) as u32;
+        let turbulence = self.config.turbulence_q16;
+        let gust = self.config.gust_q16;
+        let gust_chance = gust.unsigned_abs();
+        let reach = i64::from(self.lateral_q16);
+        let last = (columns as i64 - 1) << 16;
+        let sample = |row: &[u16], position_q16: i64| -> u64 {
+            let position = position_q16.clamp(0, last);
+            let index = (position >> 16) as usize;
+            let fraction = (position & 0xffff) as u64;
+            let next = (index + 1).min(columns - 1);
+            (u64::from(row[index]) * (65_536 - fraction) + u64::from(row[next]) * fraction) >> 16
+        };
+        for y in 0..rows - 1 {
+            let (upper, lower) = self.heat.split_at_mut((y + 1) * columns);
+            let current = &mut upper[y * columns..];
+            let near = &lower[..columns];
+            let far = if y + 2 < rows {
+                &lower[columns..2 * columns]
+            } else {
+                near
+            };
+            let stream = &mut self.row_streams[y];
+            for (x, cell) in current.iter_mut().enumerate() {
+                let bits = stream.next_u64();
+                let flicker = (bits & 0xffff) as u32;
+                let wind = ((bits >> 16) & 0xffff) as u32;
+                let pick = ((bits >> 32) & 0xffff) as u32;
+                let mut offset = 0_i64;
+                if flicker < turbulence {
+                    offset = ((pick * 3) >> 16) as i64 - 1;
+                }
+                if wind < gust_chance {
+                    offset += i64::from(gust.signum());
+                }
+                let source = ((x as i64) << 16) - offset.clamp(-1, 1) * reach;
+                let sum = sample(near, source - reach)
+                    + sample(near, source)
+                    + sample(near, source + reach)
+                    + sample(far, source);
+                *cell = (sum / 4).saturating_sub(u64::from(loss)) as u16;
             }
         }
         let target = self.config.fuel_target();
@@ -606,6 +708,7 @@ impl SceneGenerator for FireGenerator<'_> {
         self.columns = dimensions.columns() as usize;
         self.rows = dimensions.rows() as usize;
         self.blank_index = self.find_blank();
+        self.configure_geometry(dimensions);
         self.heat.clear();
         self.heat
             .try_reserve_exact(dimensions.cell_count())

@@ -16,7 +16,10 @@ use crate::params::{
 };
 use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
-use crate::snapshots::{ApprovedSnapshots, MAX_APPROVED_BUTTON_EVENTS, SignalKind};
+use crate::snapshots::{
+    ApprovedSnapshots, MAX_APPROVED_BUTTON_EVENTS, NormalizedPoint, SignalKind,
+};
+use crate::viewport::Layout;
 
 /// Declared responsive placement of this scene's subject (MON-004).
 pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::COVER_CENTER;
@@ -243,6 +246,105 @@ pub struct StarfieldGenerator<'a> {
     particles: Vec<StarParticle>,
     random: RandomStream,
     depth_remainder: u64,
+    /// Vanishing-point offset from the layout centre in Q16 cells; eases toward the pointer.
+    vanish_q16: (i64, i64),
+}
+
+/// Perspective projection into one grid, in Q16 cell units.
+///
+/// Hosted viewports use one isotropic focal length in physical pixels (the cover frame's unit),
+/// converted to cells per axis, so a star's projected spread is equal on both axes on every
+/// screen. Without a host viewport the legacy cell-space projection is kept bit-for-bit.
+#[derive(Clone, Copy, Debug)]
+struct Projection {
+    columns: i64,
+    rows: i64,
+    center_x_q16: i64,
+    center_y_q16: i64,
+    focal_x_q16: i64,
+    focal_y_q16: i64,
+    /// Visible half extents of `x / z` and `y / z` in Q16 (spawn range).
+    extent_x_q16: i64,
+    extent_y_q16: i64,
+    hosted: bool,
+}
+
+impl Projection {
+    fn for_table(dimensions: SceneDimensions, table: &GlyphTable, vanish_q16: (i64, i64)) -> Self {
+        Self::new(
+            dimensions,
+            &Layout::for_table(dimensions, table),
+            vanish_q16,
+        )
+    }
+
+    fn new(dimensions: SceneDimensions, layout: &Layout, vanish_q16: (i64, i64)) -> Self {
+        let columns = i64::from(dimensions.columns());
+        let rows = i64::from(dimensions.rows());
+        if !layout.is_hosted() {
+            let focal = columns.min(rows) * (Q16 / 2);
+            return Self {
+                columns,
+                rows,
+                center_x_q16: columns * Q16 / 2 + vanish_q16.0,
+                center_y_q16: rows * Q16 / 2 + vanish_q16.1,
+                focal_x_q16: focal,
+                focal_y_q16: focal,
+                extent_x_q16: Q16,
+                extent_y_q16: Q16,
+                hosted: false,
+            };
+        }
+        let frame = LAYOUT.frame(layout);
+        let (origin_x, origin_y) = frame.origin_px();
+        let (cell_w, cell_h) = (layout.cell_width_px(), layout.cell_height_px());
+        let q16 = Q16 as f64;
+        let (x0, y0, x1, y1) = frame.visible();
+        let extent = |low: f64, high: f64| {
+            ((low.abs().max(high.abs()) * q16).round() as i64).clamp(1, 64 * Q16)
+        };
+        Self {
+            columns,
+            rows,
+            center_x_q16: (origin_x / cell_w * q16).round() as i64 + vanish_q16.0,
+            center_y_q16: (origin_y / cell_h * q16).round() as i64 + vanish_q16.1,
+            focal_x_q16: ((frame.unit_px() / cell_w * q16).round() as i64).max(1),
+            focal_y_q16: ((frame.unit_px() / cell_h * q16).round() as i64).max(1),
+            extent_x_q16: extent(x0, x1),
+            extent_y_q16: extent(y0, y1),
+            hosted: true,
+        }
+    }
+
+    /// Q16 cell coordinates of a star; `y` grows upward in star space.
+    fn project(&self, x_q16: i32, y_q16: i32, depth_q16: i32) -> (i64, i64) {
+        let z = i64::from(depth_q16.max(MIN_DEPTH_Q16));
+        (
+            self.center_x_q16 + i64::from(x_q16) * self.focal_x_q16 / z,
+            self.center_y_q16 - i64::from(y_q16) * self.focal_y_q16 / z,
+        )
+    }
+
+    fn visible(&self, (x, y): (i64, i64)) -> bool {
+        x >= 0 && y >= 0 && x < self.columns * Q16 && y < self.rows * Q16
+    }
+
+    /// Star-space target `(x, y)` at `depth` under a pointer point.
+    fn pointer_target(&self, point: NormalizedPoint, depth_q16: i32) -> (i64, i64) {
+        let depth = i64::from(depth_q16);
+        if !self.hosted {
+            return (
+                ((i64::from(point.x_q16()) * 2 - 65_535) * depth) / 65_535,
+                ((65_535 - i64::from(point.y_q16()) * 2) * depth) / 65_535,
+            );
+        }
+        let pointer_x = i64::from(point.x_q16()) * self.columns;
+        let pointer_y = i64::from(point.y_q16()) * self.rows;
+        (
+            (pointer_x - self.center_x_q16) * depth / self.focal_x_q16,
+            (self.center_y_q16 - pointer_y) * depth / self.focal_y_q16,
+        )
+    }
 }
 
 impl<'a> StarfieldGenerator<'a> {
@@ -259,6 +361,7 @@ impl<'a> StarfieldGenerator<'a> {
             particles: Vec::new(),
             random: RandomStream::new(0),
             depth_remainder: 0,
+            vanish_q16: (0, 0),
         }
     }
     #[must_use]
@@ -323,20 +426,16 @@ impl<'a> StarfieldGenerator<'a> {
         glyph_count: usize,
         mut write_cell: impl FnMut(usize, usize),
     ) {
-        let columns = i64::from(dimensions.columns());
-        let rows = i64::from(dimensions.rows());
-        let center_x = columns * Q16 / 2;
-        let center_y = rows * Q16 / 2;
-        let focal_q16 = columns.min(rows) * (Q16 / 2);
+        let projection = Projection::for_table(dimensions, self.glyph_table, self.vanish_q16);
+        let columns = projection.columns;
         let depth_range = i64::from(self.config.depth_q16 - MIN_DEPTH_Q16).max(1);
         let last_glyph = glyph_count as i64 - 1;
         for particle in &self.particles {
-            let z = i64::from(particle.depth_q16.max(MIN_DEPTH_Q16));
-            let column = (center_x + i64::from(particle.x_q16) * focal_q16 / z).div_euclid(Q16);
-            let row = (center_y - i64::from(particle.y_q16) * focal_q16 / z).div_euclid(Q16);
-            if column < 0 || row < 0 || column >= columns || row >= rows {
+            let position = projection.project(particle.x_q16, particle.y_q16, particle.depth_q16);
+            if !projection.visible(position) {
                 continue;
             }
+            let (column, row) = (position.0.div_euclid(Q16), position.1.div_euclid(Q16));
             let brightness = ((depth_range - i64::from(particle.depth_q16 - MIN_DEPTH_Q16))
                 * last_glyph
                 / depth_range)
@@ -346,14 +445,28 @@ impl<'a> StarfieldGenerator<'a> {
         }
     }
 
-    fn recycle(particle: &mut StarParticle, far_depth_q16: i32) {
+    /// Respawns a star at a random depth within the visible `x / z`, `y / z` extents (Q16).
+    fn recycle(particle: &mut StarParticle, far_depth_q16: i32, extent_q16: (i64, i64)) {
         particle.depth_q16 = MIN_DEPTH_Q16
             + particle
                 .random
                 .below((far_depth_q16 - MIN_DEPTH_Q16) as u32)
                 .unwrap_or(0) as i32;
-        particle.x_q16 = random_signed(&mut particle.random, particle.depth_q16);
-        particle.y_q16 = random_signed(&mut particle.random, particle.depth_q16);
+        let spread = |extent: i64, depth: i32| {
+            if extent == Q16 {
+                depth
+            } else {
+                (i64::from(depth) * extent / Q16).clamp(1, i64::from(i32::MAX / 2)) as i32
+            }
+        };
+        particle.x_q16 = random_signed(
+            &mut particle.random,
+            spread(extent_q16.0, particle.depth_q16),
+        );
+        particle.y_q16 = random_signed(
+            &mut particle.random,
+            spread(extent_q16.1, particle.depth_q16),
+        );
     }
 }
 
@@ -397,7 +510,7 @@ impl SceneGenerator for StarfieldGenerator<'_> {
         &mut self,
         _permit: &GeneratorPreparationPermit<'_>,
         parameters: &SceneParameters,
-        _dimensions: SceneDimensions,
+        dimensions: SceneDimensions,
     ) -> Result<(), Error> {
         if self.node_id.is_empty()
             || self.node_id.len() > MAX_NODE_ID_BYTES
@@ -417,7 +530,10 @@ impl SceneGenerator for StarfieldGenerator<'_> {
             .map_err(|_| Error::AllocationFailed)?;
         self.random = RandomStream::for_node(parameters.seed(), self.node_id)?;
         self.depth_remainder = 0;
+        self.vanish_q16 = (0, 0);
         let far = self.config.depth_q16;
+        let projection = Projection::for_table(dimensions, self.glyph_table, self.vanish_q16);
+        let extent = (projection.extent_x_q16, projection.extent_y_q16);
         for _ in 0..count {
             let mut particle = StarParticle {
                 x_q16: 0,
@@ -425,7 +541,7 @@ impl SceneGenerator for StarfieldGenerator<'_> {
                 depth_q16: MIN_DEPTH_Q16,
                 random: RandomStream::new(self.random.next_u64()),
             };
-            Self::recycle(&mut particle, far);
+            Self::recycle(&mut particle, far, extent);
             self.particles.push(particle);
         }
         Ok(())
@@ -449,7 +565,22 @@ impl SceneGenerator for StarfieldGenerator<'_> {
                 .any(|event| event.button() == 0 && event.pressed())
         });
         let pointer = snapshots.pointer_position();
-        let focal_q16 = i64::from(dimensions.columns().min(dimensions.rows())) * (Q16 / 2);
+        // Parallax: the vanishing point eases toward 3/8 of the pointer's offset from the
+        // layout centre, and back to the centre once the pointer is gone. Without any pointer
+        // the offset stays exactly zero.
+        let base = Projection::for_table(dimensions, self.glyph_table, (0, 0));
+        let target = pointer.map_or((0, 0), |point| {
+            (
+                (i64::from(point.x_q16()) * base.columns - base.center_x_q16) * 3 / 8,
+                (i64::from(point.y_q16()) * base.rows - base.center_y_q16) * 3 / 8,
+            )
+        });
+        self.vanish_q16 = (
+            self.vanish_q16.0 + (target.0 - self.vanish_q16.0) / 16,
+            self.vanish_q16.1 + (target.1 - self.vanish_q16.1) / 16,
+        );
+        let projection = Projection::for_table(dimensions, self.glyph_table, self.vanish_q16);
+        let extent = (projection.extent_x_q16, projection.extent_y_q16);
         let denominator = u64::from(context.simulation_hz()) * 65_536;
         let warp_multiplier = if button_warp { 4 } else { 1 };
         let numerator = u64::from(self.config.speed_q16)
@@ -461,12 +592,7 @@ impl SceneGenerator for StarfieldGenerator<'_> {
         for particle in &mut self.particles {
             particle.depth_q16 = particle.depth_q16.saturating_sub(delta);
             if let Some(point) = pointer {
-                let target_x = ((i64::from(point.x_q16()) * 2 - 65_535)
-                    * i64::from(particle.depth_q16))
-                    / 65_535;
-                let target_y = ((65_535 - i64::from(point.y_q16()) * 2)
-                    * i64::from(particle.depth_q16))
-                    / 65_535;
+                let (target_x, target_y) = projection.pointer_target(point, particle.depth_q16);
                 particle.x_q16 =
                     (i64::from(particle.x_q16) + (target_x - i64::from(particle.x_q16)) / 128)
                         .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
@@ -474,21 +600,14 @@ impl SceneGenerator for StarfieldGenerator<'_> {
                     (i64::from(particle.y_q16) + (target_y - i64::from(particle.y_q16)) / 128)
                         .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
             }
-            if particle.depth_q16 <= MIN_DEPTH_Q16 {
-                Self::recycle(particle, self.config.depth_q16);
-            } else {
-                let z = i64::from(particle.depth_q16.max(MIN_DEPTH_Q16));
-                let screen_x = i64::from(dimensions.columns()) * Q16 / 2
-                    + i64::from(particle.x_q16) * focal_q16 / z;
-                let screen_y = i64::from(dimensions.rows()) * Q16 / 2
-                    - i64::from(particle.y_q16) * focal_q16 / z;
-                if screen_x < 0
-                    || screen_y < 0
-                    || screen_x >= i64::from(dimensions.columns()) * Q16
-                    || screen_y >= i64::from(dimensions.rows()) * Q16
-                {
-                    Self::recycle(particle, self.config.depth_q16);
-                }
+            if particle.depth_q16 <= MIN_DEPTH_Q16
+                || !projection.visible(projection.project(
+                    particle.x_q16,
+                    particle.y_q16,
+                    particle.depth_q16,
+                ))
+            {
+                Self::recycle(particle, self.config.depth_q16, extent);
             }
         }
     }
@@ -513,4 +632,77 @@ impl SceneGenerator for StarfieldGenerator<'_> {
 fn random_signed(random: &mut RandomStream, magnitude: i32) -> i32 {
     let range = magnitude.unsigned_abs().saturating_mul(2).saturating_add(1);
     random.below(range).unwrap_or(0) as i32 - magnitude.abs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::viewport::SceneViewport;
+
+    /// Deterministic generator for property tests (no external crates).
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn unit(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 11) as f64 / (1_u64 << 53) as f64
+        }
+    }
+
+    #[test]
+    fn hosted_projection_is_isotropic_in_physical_pixels_for_any_viewport() {
+        let mut random = Lcg(0x5eed);
+        for _ in 0..400 {
+            let aspect = ((9.0_f64 / 21.0).ln()
+                + random.unit() * ((32.0_f64 / 9.0).ln() - (9.0_f64 / 21.0).ln()))
+            .exp();
+            let long = 640.0 + random.unit() * (7_680.0 - 640.0);
+            let (width, height) = if aspect >= 1.0 {
+                (long, (long / aspect).max(240.0))
+            } else {
+                ((long * aspect).max(240.0), long)
+            };
+            let scale = 100 + (random.unit() * 200.0) as u16;
+            let mut cell = (
+                8.0 * f64::from(scale) / 100.0,
+                16.0 * f64::from(scale) / 100.0,
+            );
+            let grid = |cell: (f64, f64)| {
+                (
+                    ((width / cell.0) as u32).clamp(1, 1_024),
+                    ((height / cell.1) as u32).clamp(1, 1_024),
+                )
+            };
+            while grid(cell).0 * grid(cell).1 > 51_200 {
+                cell = (cell.0 * 1.1, cell.1 * 1.1);
+            }
+            let (columns, rows) = grid(cell);
+            let viewport = SceneViewport::new(width as u32, height as u32)
+                .unwrap()
+                .with_scale_percent(scale)
+                .unwrap();
+            let dimensions = SceneDimensions::new(columns, rows)
+                .unwrap()
+                .with_viewport(viewport)
+                .unwrap();
+            let layout = Layout::new(dimensions, (8.0, 16.0));
+            let projection = Projection::new(dimensions, &layout, (0, 0));
+            let depth = 4 * Q16 as i32;
+            let origin = projection.project(0, 0, depth);
+            let right = projection.project(depth / 2, 0, depth);
+            let up = projection.project(0, depth / 2, depth);
+            let horizontal = (right.0 - origin.0) as f64 / Q16 as f64 * layout.cell_width_px();
+            let vertical = (origin.1 - up.1) as f64 / Q16 as f64 * layout.cell_height_px();
+            assert!(
+                (horizontal / vertical - 1.0).abs() < 0.03,
+                "{width}x{height}@{scale}% {columns}x{rows}: {horizontal} vs {vertical}"
+            );
+            // Cover: one focal length is half the longer side, so the field fills the screen.
+            let focal_px = horizontal * 2.0;
+            assert!((focal_px / (width.max(height) / 2.0) - 1.0).abs() < 0.03);
+        }
+    }
 }

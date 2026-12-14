@@ -775,7 +775,23 @@ impl SceneGenerator for ParticleGardenGenerator<'_> {
                 .iter()
                 .any(|event| event.button() == 0 && event.pressed())
         });
-        let radius = i64::from(dimensions.columns().max(dimensions.rows())) * Q16 / 3;
+        // Velocities, forces and distances are isotropic in row heights (rem); a hosted viewport
+        // converts them to columns with its physical cell aspect. Without a host viewport the
+        // legacy square-cell motion is kept bit-for-bit (aspect 1).
+        let layout = crate::viewport::Layout::for_table(dimensions, self.glyph_table);
+        let (aspect_q16, radius) = if layout.is_hosted() {
+            let radius_rem = layout.resolve(crate::viewport::Length::Vmax(100.0 / 3.0))
+                / layout.cell_height_px();
+            (
+                ((layout.cell_aspect() * Q16 as f64).round() as i64).max(1),
+                ((radius_rem * Q16 as f64).round() as i64).max(1),
+            )
+        } else {
+            (
+                Q16,
+                i64::from(dimensions.columns().max(dimensions.rows())) * Q16 / 3,
+            )
+        };
         let accel = i64::from(self.config.acceleration_q16);
         let drag_factor = (Q16 - i64::from(self.config.drag_q16) * dt / Q16).max(0);
         let max_speed = i64::from(self.config.max_speed_q16);
@@ -785,7 +801,7 @@ impl SceneGenerator for ParticleGardenGenerator<'_> {
             let mut particle = self.particles[index];
             let (mut vx, mut vy) = (i64::from(particle.vx_q16), i64::from(particle.vy_q16));
             if let Some((target_x, target_y)) = pointer {
-                let dx = target_x - i64::from(particle.x_q16);
+                let dx = (target_x - i64::from(particle.x_q16)) * aspect_q16 / Q16;
                 let dy = target_y - i64::from(particle.y_q16);
                 let distance = (dx * dx + dy * dy).unsigned_abs().isqrt() as i64;
                 if distance > 0 && distance < radius {
@@ -805,7 +821,7 @@ impl SceneGenerator for ParticleGardenGenerator<'_> {
                 vx = vx * max_speed / speed;
                 vy = vy * max_speed / speed;
             }
-            let mut x = i64::from(particle.x_q16) + vx * dt / Q16;
+            let mut x = i64::from(particle.x_q16) + vx * dt / Q16 * Q16 / aspect_q16;
             let mut y = i64::from(particle.y_q16) + vy * dt / Q16;
             if x < 0 || x >= columns_q16 {
                 vx = -vx / 2;

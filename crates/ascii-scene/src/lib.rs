@@ -18,6 +18,7 @@ mod export;
 mod fire;
 mod generator;
 mod graph;
+mod layout_document;
 mod live;
 mod matrix_rain;
 mod nodes;
@@ -162,6 +163,9 @@ pub use generator::{ParticleFieldGenerator, STARFIELD_NODE_ID, SceneGenerator, S
 pub use graph::{
     CacheContext, CompileDiagnostic, CompiledNode, CostEstimate, FitFailure, SceneDocument,
     SceneProgram, compile_scene, compile_scene_diagnosed, compile_scene_with_registry,
+};
+pub use layout_document::{
+    DocumentLayout, OwnedBreakpoint, OwnedBreakpoints, OwnedOverride, document_layout,
 };
 pub use live::{LIVE_REPERTOIRE, LiveScene, LiveSceneKind};
 pub use matrix_rain::{

@@ -161,13 +161,13 @@ pub struct MigrationRegistry {
 }
 
 impl MigrationRegistry {
-    /// The registry of this build: format 1.0, scenes 1.0 to 1.2, and no clip version
+    /// The registry of this build: format 1.0, scenes 1.0 to 1.3, and no clip version
     /// (the draft defines none).
     #[must_use]
     pub fn draft() -> Self {
         Self {
             format: vec!["1.0".into()],
-            scene: vec!["1.0".into(), "1.1".into(), "1.2".into()],
+            scene: vec!["1.0".into(), "1.1".into(), "1.2".into(), "1.3".into()],
             clip: Vec::new(),
         }
     }

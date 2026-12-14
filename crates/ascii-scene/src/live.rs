@@ -99,7 +99,7 @@ impl LiveSceneKind {
 
 /// One live scene runtime for one output grid.
 pub enum LiveScene<'a> {
-    Particles(SceneRuntime<ParticleGardenGenerator<'a>>),
+    Particles(Box<SceneRuntime<ParticleGardenGenerator<'a>>>),
     Matrix(SceneRuntime<MatrixRainGenerator<'a>>),
     Starfield(SceneRuntime<StarfieldGenerator<'a>>),
     Waves(SceneRuntime<WaveFieldGenerator<'a>>),
@@ -135,7 +135,7 @@ impl<'a> LiveScene<'a> {
         budget: &SceneResourceBudget,
     ) -> Result<Self, Error> {
         Ok(match kind {
-            LiveSceneKind::Particles => Self::Particles(SceneRuntime::try_new(
+            LiveSceneKind::Particles => Self::Particles(Box::new(SceneRuntime::try_new(
                 parameters,
                 dimensions,
                 ParticleGardenGenerator::new(
@@ -144,13 +144,13 @@ impl<'a> LiveScene<'a> {
                     table,
                 ),
                 budget,
-            )?),
+            )?)),
             LiveSceneKind::Matrix => Self::Matrix(SceneRuntime::try_new(
                 parameters,
                 dimensions,
                 MatrixRainGenerator::new(
                     "live.matrix",
-                    MatrixRainConfig::new(1.0, 10.0, 20, 0x00ff_66ff)?,
+                    MatrixRainConfig::new(1.0, 10.0, 20, 0x00ff_66ff)?.with_trail_fade(true),
                     table,
                 ),
                 budget,

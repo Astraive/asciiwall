@@ -29,6 +29,7 @@ use crate::params::{
 use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
 use crate::snapshots::ApprovedSnapshots;
+use crate::viewport::{Layout, Length};
 
 /// Declared responsive placement of this scene's subject (MON-004).
 pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::CONTAIN_CENTER;
@@ -473,6 +474,7 @@ pub struct EventHorizonGenerator<'a> {
     rates: [u32; RATE_TABLE_LEN],
     glyphs: [u32; GLYPH_SLOTS],
     characters: [char; GLYPH_SLOTS],
+    lens: Option<PointerLens>,
 }
 
 impl<'a> EventHorizonGenerator<'a> {
@@ -489,6 +491,7 @@ impl<'a> EventHorizonGenerator<'a> {
             rates: [0; RATE_TABLE_LEN],
             glyphs: [0; GLYPH_SLOTS],
             characters: [' '; GLYPH_SLOTS],
+            lens: None,
         }
     }
 
@@ -537,15 +540,9 @@ impl<'a> EventHorizonGenerator<'a> {
     fn build_geometry(&mut self, dimensions: SceneDimensions) {
         let columns = dimensions.columns();
         let rows = dimensions.rows();
-        let aspect = f64::from(self.glyph_table.cell_width().max(1))
-            / f64::from(self.glyph_table.cell_height().max(1));
-        let visual_width = f64::from(columns) * aspect;
-        let shorter = if visual_width < f64::from(rows) {
-            visual_width
-        } else {
-            f64::from(rows)
-        };
-        let shadow_rows = shorter * f64::from(self.config.horizon_q16) / Q16;
+        let subject = SubjectGeometry::new(dimensions, self.glyph_table);
+        let aspect = subject.aspect;
+        let shadow_rows = subject.shorter_rows * f64::from(self.config.horizon_q16) / Q16;
         let scale = CRITICAL_IMPACT / shadow_rows.max(0.25);
         let outer = CRITICAL_IMPACT * f64::from(self.config.disk_extent_q16) / Q16;
         let outer = if outer > DISK_INNER + 1.0 {
@@ -560,8 +557,7 @@ impl<'a> EventHorizonGenerator<'a> {
         let ring_width = (CRITICAL_IMPACT * 0.07).max(scale * 0.6);
         let star_threshold =
             (u64::from(self.config.stars_q16) * 3 * 0x0000_0001_0000_0000 / 100) >> 16;
-        let center_x = f64::from(columns) / 2.0;
-        let center_y = f64::from(rows) / 2.0;
+        let (center_x, center_y) = (subject.center_x, subject.center_y);
         let geometry = Lens::new(tilt, outer, ring_width);
         for row in 0..rows {
             for column in 0..columns {
@@ -680,11 +676,11 @@ impl<'a> EventHorizonGenerator<'a> {
         cells
             .try_reserve_exact(grid.cell_count_usize())
             .map_err(|_| Error::AllocationFailed)?;
-        for (index, &cell) in self.cells.iter().enumerate() {
+        for index in 0..self.cells.len() {
             if index % 1_024 == 0 && cancellation.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            let (slot, color) = self.shade(cell);
+            let (slot, color) = self.shade(self.lensed_cell(index));
             cells.push(AsciiCell::new(self.glyphs[slot], color, BACKGROUND));
         }
         AsciiFrame::try_new(
@@ -695,6 +691,12 @@ impl<'a> EventHorizonGenerator<'a> {
             budget,
             cancellation,
         )
+    }
+
+    /// The geometry record shown at `index`, after the optional pointer lens warp.
+    fn lensed_cell(&self, index: usize) -> CellGeometry {
+        let source = self.lens.map_or(index, |lens| lens.source(index));
+        self.cells[source]
     }
 
     fn per_refresh_work(dimensions: SceneDimensions) -> Result<u64, Error> {
@@ -774,6 +776,7 @@ impl SceneGenerator for EventHorizonGenerator<'_> {
         self.step_index = 0;
         self.resolve_glyphs()?;
         self.build_rates();
+        self.lens = None;
         self.cells.clear();
         self.cells
             .try_reserve_exact(dimensions.cell_count())
@@ -785,10 +788,12 @@ impl SceneGenerator for EventHorizonGenerator<'_> {
     fn step(
         &mut self,
         context: FixedStepContext,
-        _dimensions: SceneDimensions,
+        dimensions: SceneDimensions,
         parameters: &SceneParameters,
-        _snapshots: &ApprovedSnapshots<'_>,
+        snapshots: &ApprovedSnapshots<'_>,
     ) {
+        // MON-004: the cursor is a small lensing mass, only while pointer consent is granted.
+        self.lens = PointerLens::from_snapshots(dimensions, self.glyph_table, snapshots);
         if parameters.time_scale_q16() == 0 || !parameters.background_motion() {
             return;
         }
@@ -804,9 +809,133 @@ impl SceneGenerator for EventHorizonGenerator<'_> {
             output.fill(' ');
             return;
         }
-        for (slot, &cell) in output.iter_mut().zip(&self.cells) {
-            *slot = self.characters[self.shade(cell).0];
+        for (index, slot) in output.iter_mut().enumerate() {
+            *slot = self.characters[self.shade(self.lensed_cell(index)).0];
         }
+    }
+}
+
+/// Subject placement shared by both Event Horizon models (MON-004).
+///
+/// The hole is the scene's contained, centred square subject: its size comes from the shorter
+/// side of the safe area and the layout's exact physical cell aspect keeps it round. Without a
+/// host viewport the grid is shown at the glyph table's native cell size, and the legacy
+/// arithmetic is kept bit-for-bit so previews and exports do not change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SubjectGeometry {
+    /// Physical cell width / height.
+    pub(crate) aspect: f64,
+    /// The subject square's side, in rows.
+    pub(crate) shorter_rows: f64,
+    /// Subject centre in fractional cell coordinates.
+    pub(crate) center_x: f64,
+    pub(crate) center_y: f64,
+}
+
+impl SubjectGeometry {
+    pub(crate) fn new(dimensions: SceneDimensions, table: &GlyphTable) -> Self {
+        let columns = f64::from(dimensions.columns());
+        let rows = f64::from(dimensions.rows());
+        let layout = Layout::for_table(dimensions, table);
+        if !layout.is_hosted() {
+            let aspect =
+                f64::from(table.cell_width().max(1)) / f64::from(table.cell_height().max(1));
+            let visual_width = columns * aspect;
+            return Self {
+                aspect,
+                shorter_rows: if visual_width < rows {
+                    visual_width
+                } else {
+                    rows
+                },
+                center_x: columns / 2.0,
+                center_y: rows / 2.0,
+            };
+        }
+        let frame = LAYOUT.frame(&layout);
+        let (origin_x, origin_y) = frame.origin_px();
+        Self {
+            aspect: layout.cell_aspect(),
+            shorter_rows: 2.0 * frame.unit_px() / layout.cell_height_px(),
+            center_x: origin_x / layout.cell_width_px(),
+            center_y: origin_y / layout.cell_height_px(),
+        }
+    }
+}
+
+/// Radius of the cursor's lensing influence (MON-004).
+const POINTER_LENS_RADIUS: Length = Length::Vmin(8.0);
+/// Einstein radius of the cursor mass, as a fraction of its influence radius.
+const POINTER_LENS_EINSTEIN: f64 = 0.35;
+
+/// The cursor as a small point-mass lens: a cheap per-frame warp of which precomputed cell
+/// record each cell shows. Physical pixel space, so the lens is round on every screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PointerLens {
+    x_px: f64,
+    y_px: f64,
+    cell_w: f64,
+    cell_h: f64,
+    einstein_sq: f64,
+    radius: f64,
+    columns: usize,
+    rows: usize,
+}
+
+impl PointerLens {
+    /// The lens for the approved pointer, or `None` when no pointer data was approved.
+    pub(crate) fn from_snapshots(
+        dimensions: SceneDimensions,
+        table: &GlyphTable,
+        snapshots: &ApprovedSnapshots<'_>,
+    ) -> Option<Self> {
+        let point = snapshots.pointer_position()?;
+        let layout = Layout::for_table(dimensions, table);
+        let (x_px, y_px) = layout.point_px(point);
+        let radius = layout
+            .resolve(POINTER_LENS_RADIUS)
+            .max(layout.cell_height_px());
+        let einstein = radius * POINTER_LENS_EINSTEIN;
+        Some(Self {
+            x_px,
+            y_px,
+            cell_w: layout.cell_width_px(),
+            cell_h: layout.cell_height_px(),
+            einstein_sq: einstein * einstein,
+            radius,
+            columns: dimensions.columns() as usize,
+            rows: dimensions.rows() as usize,
+        })
+    }
+
+    /// Index of the cell whose record appears at `index` through the lens. Cells outside the
+    /// influence radius map to themselves.
+    pub(crate) fn source(&self, index: usize) -> usize {
+        if self.columns == 0 || index >= self.columns * self.rows {
+            return index;
+        }
+        let (column, row) = (index % self.columns, index / self.columns);
+        let dx = (column as f64 + 0.5) * self.cell_w - self.x_px;
+        let dy = (row as f64 + 0.5) * self.cell_h - self.y_px;
+        let distance_sq = dx * dx + dy * dy;
+        let radius_sq = self.radius * self.radius;
+        if distance_sq >= radius_sq || distance_sq < 1e-12 {
+            return index;
+        }
+        let distance = distance_sq.sqrt();
+        let falloff = 1.0 - distance_sq / radius_sq;
+        // Point-lens deflection toward the mass, faded to zero at the influence radius.
+        let deflection = (self.einstein_sq / distance * falloff * falloff).min(self.radius);
+        let keep = 1.0 - deflection / distance;
+        let source_x = self.x_px + dx * keep;
+        let source_y = self.y_px + dy * keep;
+        let source_column = (source_x / self.cell_w)
+            .floor()
+            .clamp(0.0, (self.columns - 1) as f64) as usize;
+        let source_row = (source_y / self.cell_h)
+            .floor()
+            .clamp(0.0, (self.rows - 1) as f64) as usize;
+        source_row * self.columns + source_column
     }
 }
 
