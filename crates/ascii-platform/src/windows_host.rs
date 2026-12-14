@@ -47,6 +47,14 @@ const MAX_SESSION_OBSERVATION_AGE: Duration = Duration::from_millis(500);
 const RECOVERY_BASE_DELAY: Duration = Duration::from_millis(100);
 const RECOVERY_MAX_DELAY: Duration = Duration::from_millis(1_600);
 const TOPOLOGY_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// Steady-state placement inspection cadence. The check walks only the parent's children.
+const HIERARCHY_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+/// How long an in-place repair may keep failing on an unambiguous hierarchy before rebuilding.
+const REPAIR_GRACE: Duration = Duration::from_secs(3);
+/// Cadence of automatic half-open recovery probes once the circuit breaker opened.
+const HALF_OPEN_PROBE_INTERVAL: Duration = Duration::from_secs(2);
+/// Consecutive outdated/suboptimal presents repaired by reconfiguring before rebuilding.
+const MAX_IN_PLACE_RECONFIGURES: u8 = 3;
 
 static NEXT_HOST_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_MONITOR_ID: AtomicU64 = AtomicU64::new(1);
@@ -412,6 +420,8 @@ struct HostedSurface {
     display: DisplayInfo,
     device_name: [u16; 32],
     shell_hierarchy: native::ShellHierarchy,
+    /// Consecutive presents that needed an in-place swapchain reconfigure.
+    reconfigure_streak: u8,
 }
 
 impl Drop for HostedSurface {
@@ -426,7 +436,7 @@ struct ActiveSurface {
     hosted: HostedSurface,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SessionCheck {
     Poll,
     Present,
@@ -441,7 +451,7 @@ enum AttachmentCheckpoint {
     BeforePublish,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RecoveryCircuit {
     Closed,
     RetryRequired,
@@ -550,9 +560,11 @@ pub struct WindowsHost {
     session_notifications: native::SessionNotifications,
     last_session_check: Option<Instant>,
     last_hierarchy_check: Instant,
+    hierarchy_watch: HierarchyWatch,
     last_topology_check: Instant,
     recovery_schedule: RecoverySchedule,
     recovery_circuit: RecoveryCircuit,
+    last_half_open_probe: Instant,
     _not_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -683,9 +695,11 @@ impl WindowsHost {
             session_notifications,
             last_session_check: None,
             last_hierarchy_check: now,
+            hierarchy_watch: HierarchyWatch::default(),
             last_topology_check: now,
             recovery_schedule: RecoverySchedule::default(),
             recovery_circuit: RecoveryCircuit::Closed,
+            last_half_open_probe: now,
             _not_send_or_sync: PhantomData,
         };
         host.set_health(HostHealth::Starting);
@@ -841,16 +855,24 @@ impl WindowsHost {
         self.leases
             .validate_present(lease, display_identity)
             .map_err(WindowsHostError::Lease)?;
-        let placement_matches = self.surfaces[index].as_ref().is_some_and(|active| {
-            active
-                .hosted
-                .window
-                .verify_present_placement(&active.hosted.shell_hierarchy)
-                .is_ok()
-        });
-        if !placement_matches {
-            self.invalidate_shell();
-            return Err(WindowsHostError::PlacementVerificationFailed);
+        let placement =
+            self.surfaces[index]
+                .as_ref()
+                .map_or(native::PresentPlacement::Lost, |active| {
+                    active
+                        .hosted
+                        .window
+                        .present_placement(&active.hosted.shell_hierarchy)
+                });
+        match placement {
+            native::PresentPlacement::Verified => {}
+            // Still a live child of the attached parent: keep drawing into it and let the next
+            // poll repair the slot in place. Hiding here is what flashed the system wallpaper.
+            native::PresentPlacement::Drifted => self.hierarchy_watch.force(),
+            native::PresentPlacement::Lost => {
+                self.invalidate_shell();
+                return Err(WindowsHostError::PlacementVerificationFailed);
+            }
         }
         let result = {
             let active = self.surfaces[index]
@@ -865,14 +887,42 @@ impl WindowsHost {
             self.current_frame = base;
         }
         match outcome {
+            // A lost surface must be recreated (ascii-render's own recovery contract).
             ascii_render::PresentOutcome::Recoverable(
-                ascii_render::RecoverableReason::SurfaceLost
-                | ascii_render::RecoverableReason::SurfaceOutdated,
-            )
-            | ascii_render::PresentOutcome::Presented { suboptimal: true } => {
+                ascii_render::RecoverableReason::SurfaceLost,
+            ) => {
                 self.retire_for_recovery(index, SurfaceRetirementReason::SurfaceRecreated);
                 self.renderer.invalidate();
                 self.schedule_recovery(true);
+            }
+            // Outdated or suboptimal only needs a reconfigure of the still-valid surface.
+            ascii_render::PresentOutcome::Recoverable(
+                ascii_render::RecoverableReason::SurfaceOutdated,
+            )
+            | ascii_render::PresentOutcome::Presented { suboptimal: true } => {
+                self.renderer.invalidate();
+                let reconfigured = self.surfaces[index].as_mut().is_some_and(|active| {
+                    let hosted = &mut active.hosted;
+                    hosted.reconfigure_streak = hosted.reconfigure_streak.saturating_add(1);
+                    if hosted.reconfigure_streak > MAX_IN_PLACE_RECONFIGURES {
+                        return false;
+                    }
+                    // The HWND keeps its size, so the same configuration is valid again; the
+                    // window and its last frame stay on screen while the swapchain is rebuilt.
+                    if let Some(surface) = hosted.surface.as_ref() {
+                        surface.configure(&self.device, &hosted.configuration);
+                    }
+                    true
+                });
+                if !reconfigured {
+                    self.retire_for_recovery(index, SurfaceRetirementReason::SurfaceRecreated);
+                    self.schedule_recovery(true);
+                }
+            }
+            ascii_render::PresentOutcome::Presented { suboptimal: false } => {
+                if let Some(active) = self.surfaces[index].as_mut() {
+                    active.hosted.reconfigure_streak = 0;
+                }
             }
             _ => {}
         }
@@ -1034,14 +1084,22 @@ impl WindowsHost {
         self.check_attachment_shell(&target.process, Ok(()))?;
         if self.shell_process.as_ref().is_some_and(|current| {
             current.process_id() != target.hierarchy.process_id
-                || self
-                    .surfaces
-                    .iter()
-                    .flatten()
-                    .any(|active| active.hosted.shell_hierarchy != target.hierarchy)
+                || self.surfaces.iter().flatten().any(|active| {
+                    !same_shell_parent(&active.hosted.shell_hierarchy, &target.hierarchy)
+                })
         }) {
             self.invalidate_shell();
             return Err(WindowsHostError::ShellUnavailable);
+        }
+        // Explorer may have recreated its WorkerW or DefView since the last inspection while the
+        // parent stayed the same: the live surfaces adopt the fresh slot instead of a rebuild.
+        for active in self.surfaces.iter_mut().flatten() {
+            active.hosted.shell_hierarchy = target.hierarchy;
+        }
+        if self.surfaces.iter().any(Option::is_some) {
+            // Re-seat live surfaces in the fresh slot so the band check below sees them there.
+            let owned_windows = self.owned_windows(None);
+            let _ = native::repair_placement(&target.hierarchy, &owned_windows);
         }
         let window = self
             .class
@@ -1082,6 +1140,7 @@ impl WindowsHost {
             display: display_record.info,
             device_name: display_record.native.device_name,
             shell_hierarchy: target.hierarchy,
+            reconfigure_streak: 0,
         };
         checkpoint(
             self,
@@ -1126,15 +1185,13 @@ impl WindowsHost {
             return Err(error);
         }
         checkpoint(self, &hosted.window, AttachmentCheckpoint::BeforeReveal)?;
-        let foreground_before = native::foreground_window();
 
         check_cancellation(&self.cancellation)?;
         self.check_attachment_shell(&target.process, Ok(()))?;
         let owned_windows = self.owned_windows(Some(&hosted.window));
-        let reveal_result =
-            hosted
-                .window
-                .show_no_activate(&target.hierarchy, &owned_windows, foreground_before);
+        let reveal_result = hosted
+            .window
+            .show_no_activate(&target.hierarchy, &owned_windows);
         let session = checkpoint(self, &hosted.window, AttachmentCheckpoint::AfterReveal);
         if let Err(error) = session.and_then(|()| check_cancellation(&self.cancellation)) {
             hosted.window.hide();
@@ -1335,7 +1392,11 @@ impl WindowsHost {
         self.topology_available = result.is_ok();
         if recover {
             match result {
-                Err(_) if !self.session_blocked => self.invalidate_shell(),
+                // A transient enumeration failure (mode change, desktop switch) keeps live
+                // surfaces on screen; the next successful enumeration retires real changes.
+                Err(_) if !self.session_blocked && self.surfaces.iter().all(Option::is_none) => {
+                    self.invalidate_shell();
+                }
                 Ok(changed) => {
                     let has_desired = self.desired.iter().any(Option::is_some);
                     if self.device_status.is_lost() {
@@ -1574,9 +1635,17 @@ impl WindowsHost {
             {
                 continue;
             }
-            if attach(self, &output.info).is_err() {
-                self.record_recovery_failure();
-                return;
+            match attach(self, &output.info) {
+                Ok(_) => {}
+                // Not a shell failure: wait for the interactive desktop without spending budget.
+                Err(WindowsHostError::SessionUnavailable | WindowsHostError::SecureDesktop) => {
+                    self.schedule_recovery(false);
+                    return;
+                }
+                Err(_) => {
+                    self.record_recovery_failure();
+                    return;
+                }
             }
         }
         self.recovery_schedule = RecoverySchedule::default();
@@ -1603,14 +1672,29 @@ impl WindowsHost {
         }
         let was_blocked = self.session_blocked;
         let session_ready = self.check_session(SessionCheck::Poll).is_ok();
-        if signals.explorer_restarted || signals.owned_window_destroyed {
+        if signals.owned_window_destroyed {
             self.invalidate_shell();
+        }
+        if signals.explorer_restarted {
+            // TaskbarCreated: inspect now instead of assuming a restart. A restarted Explorer
+            // replaced Progman, which the inspection reports as lost and rebuilds at once; a
+            // broadcast without a restart leaves the live surfaces untouched.
+            self.hierarchy_watch.force();
+            if self.surfaces.iter().all(Option::is_none) {
+                if self.recovery_circuit == RecoveryCircuit::RetryRequired {
+                    self.half_open_recovery();
+                } else {
+                    self.schedule_recovery(true);
+                }
+            }
         }
         if session_ready
             && self.recovery_circuit == RecoveryCircuit::Closed
             && (self.topology_available || self.recovery_schedule.next.is_none())
             && (was_blocked
                 || signals.display_changed
+                || (!self.topology_available
+                    && self.last_topology_check.elapsed() >= HIERARCHY_CHECK_INTERVAL)
                 || self.last_topology_check.elapsed() >= TOPOLOGY_CHECK_INTERVAL)
         {
             let _ = self.refresh_topology(true);
@@ -1622,36 +1706,92 @@ impl WindowsHost {
         if shell_process_dead {
             self.invalidate_shell();
         }
-        if self.last_hierarchy_check.elapsed() >= Duration::from_secs(1)
-            && self.surfaces.iter().any(Option::is_some)
+        let now = Instant::now();
+        if self.surfaces.iter().any(Option::is_some)
+            && self.hierarchy_watch.due(self.last_hierarchy_check, now)
         {
-            self.last_hierarchy_check = Instant::now();
-            let hierarchy_matches = {
+            self.last_hierarchy_check = now;
+            self.watch_hierarchy(now);
+        }
+        if half_open_probe_due(
+            self.recovery_circuit,
+            self.last_half_open_probe,
+            now,
+            session_ready,
+        ) {
+            self.last_half_open_probe = now;
+            let attachable = {
                 let owned_windows = self.owned_windows(None);
-                match native::discover_shell_target_read_only(&owned_windows) {
-                    Ok(target) => {
-                        let matches =
-                            target.process.is_alive().unwrap_or(false)
-                                && self.surfaces.iter().flatten().all(|active| {
-                                    active.hosted.shell_hierarchy == target.hierarchy
-                                })
-                                && native::verify_owned_windows(
-                                    &target.hierarchy,
-                                    &owned_windows,
-                                    true,
-                                )
-                                .is_ok();
-                        drop(target);
-                        matches
-                    }
-                    Err(_) => false,
-                }
+                native::shell_looks_attachable(&owned_windows)
             };
-            if !hierarchy_matches {
-                self.invalidate_shell();
+            if attachable {
+                self.half_open_recovery();
             }
         }
         self.run_recovery_if_due();
+    }
+
+    /// Steady-state placement watch. Explorer recreating or re-ordering its WorkerW, a cloaked
+    /// shell during Task View or a desktop switch, and foreground churn never hide a surface:
+    /// drift is repaired in place, and only a destroyed parent or surface forces a rebuild.
+    fn watch_hierarchy(&mut self, now: Instant) {
+        self.hierarchy_watch.begin();
+        let Some(previous) = self
+            .surfaces
+            .iter()
+            .flatten()
+            .next()
+            .map(|active| active.hosted.shell_hierarchy)
+        else {
+            return;
+        };
+        let verdict = {
+            let owned_windows = self.owned_windows(None);
+            native::classify_placement(
+                &previous,
+                &native::inspect_placement(&previous, &owned_windows),
+            )
+        };
+        let mut watch = std::mem::take(&mut self.hierarchy_watch);
+        let action = watch.decide(verdict, now, |current| {
+            let owned_windows = self.owned_windows(None);
+            native::repair_placement(current, &owned_windows).is_ok()
+                && native::classify_placement(
+                    current,
+                    &native::inspect_placement(current, &owned_windows),
+                ) == native::PlacementVerdict::Intact
+        });
+        self.hierarchy_watch = watch;
+        match action {
+            HierarchyAction::Keep => {}
+            HierarchyAction::Adopt(current) => {
+                for active in self.surfaces.iter_mut().flatten() {
+                    active.hosted.shell_hierarchy = current;
+                }
+            }
+            HierarchyAction::Rebuild => self.invalidate_shell(),
+        }
+    }
+
+    /// One automatic trial after the breaker opened: a single failure re-opens it.
+    fn half_open_recovery(&mut self) {
+        if self.recovery_circuit != RecoveryCircuit::RetryRequired
+            || self.session_blocked
+            || self.device_status.is_lost()
+        {
+            return;
+        }
+        self.recovery_circuit = RecoveryCircuit::Closed;
+        self.recovery_schedule = RecoverySchedule {
+            failures: MAX_RECOVERY_ATTEMPTS - 1,
+            next: None,
+        };
+        let _ = self.set_wallpaper_capability(CapabilityAvailability::TemporarilyUnavailable);
+        if self.topology_available && self.desired.iter().all(Option::is_none) {
+            self.set_health(HostHealth::Degraded);
+        } else {
+            self.schedule_recovery(true);
+        }
     }
 
     fn set_session_blocked(&mut self, blocked: bool) {
@@ -1707,73 +1847,58 @@ impl WindowsHost {
         let started_at = now();
         let notifications = read_notifications();
         let previous = self.session_notifications;
-        if notifications.blocked_since(previous) {
-            self.observe_session_notifications(notifications);
-            self.last_session_check = None;
-            self.set_session_blocked(true);
-            return Err(WindowsHostError::SessionUnavailable);
-        }
-        if !self.session_blocked
-            && self.last_session_check.is_some()
-            && self.session_observation_expired(started_at)
-        {
-            // Retire this session's leases before accepting a new observation. Otherwise
-            // a successful query after an unobserved gap could keep the old leases alive.
-            self.set_session_blocked(true);
-            return Err(WindowsHostError::SessionUnavailable);
-        }
-
-        let result = if check == SessionCheck::Present {
-            // A frame never queries WTS. Polling or a fresh attach check must establish
-            // connectivity; the inexpensive desktop check still guards each presentation.
-            if self.session_blocked
-                || self.last_session_check.is_none()
-                || notifications != previous
-            {
+        let plan = plan_session_check(
+            check,
+            self.session_blocked,
+            self.last_session_check,
+            started_at,
+            notifications != previous,
+            notifications.blocked_since(previous),
+        );
+        let result = match plan {
+            SessionPlan::Block => {
+                self.observe_session_notifications(notifications);
+                self.last_session_check = None;
+                self.set_session_blocked(true);
                 return Err(WindowsHostError::SessionUnavailable);
             }
-            input_desktop()
-                .map_err(map_native)
-                .and_then(require_default_input_desktop)
-        } else if check == SessionCheck::Fresh
-            || notifications != previous
-            || self.last_session_check.is_none_or(|last| {
-                started_at.saturating_duration_since(last) >= SESSION_CHECK_INTERVAL
-            })
-        {
-            self.observe_session_notifications(notifications);
-            // Bound the age of the WTS observation conservatively, not the time elapsed
-            // since the desktop check completed.
-            self.last_session_check = Some(started_at);
-            if notifications.lock_blocks_resume() {
-                Err(WindowsHostError::SessionUnavailable)
-            } else {
-                require_active_session(active(), input_desktop)
+            SessionPlan::Refuse => return Err(WindowsHostError::SessionUnavailable),
+            SessionPlan::Reuse => {
+                return if self.session_blocked {
+                    Err(WindowsHostError::SessionUnavailable)
+                } else {
+                    Ok(())
+                };
             }
-        } else {
-            return if self.session_blocked {
-                Err(WindowsHostError::SessionUnavailable)
-            } else {
-                Ok(())
-            };
+            // A frame never queries WTS while the last observation is fresh; the inexpensive
+            // desktop check still guards each presentation.
+            SessionPlan::FastPresent => input_desktop()
+                .map_err(map_native)
+                .and_then(require_default_input_desktop),
+            SessionPlan::Observe => {
+                self.observe_session_notifications(notifications);
+                // Bound the age of the WTS observation conservatively, not the time elapsed
+                // since the desktop check completed.
+                self.last_session_check = Some(started_at);
+                if notifications.lock_blocks_resume() {
+                    Err(WindowsHostError::SessionUnavailable)
+                } else {
+                    require_active_session(active(), input_desktop)
+                }
+            }
         };
+        // Lock, disconnect and logoff notifications are revision-counted, so one that arrived
+        // during the query is still detected here.
         let after = read_notifications();
         let result = if after.blocked_since(notifications) {
             self.observe_session_notifications(after);
             self.last_session_check = None;
             Err(WindowsHostError::SessionUnavailable)
-        } else if after != notifications || self.session_observation_expired(now()) {
-            Err(WindowsHostError::SessionUnavailable)
         } else {
             result
         };
-        self.set_session_blocked(result.is_err());
+        self.set_session_blocked(session_result_blocks(&result, self.session_blocked));
         result
-    }
-
-    fn session_observation_expired(&self, now: Instant) -> bool {
-        self.last_session_check
-            .is_none_or(|last| now.saturating_duration_since(last) >= MAX_SESSION_OBSERVATION_AGE)
     }
 
     fn ensure_owner_thread(&self) -> Result<(), WindowsHostError> {
@@ -2166,6 +2291,140 @@ fn idle_topology_can_restore_health(
     health == HostHealth::Unavailable && !has_desired && !recovery_circuit_open
 }
 
+/// Whether two hierarchies describe the same live parent, so surfaces may adopt the newer one.
+fn same_shell_parent(current: &native::ShellHierarchy, next: &native::ShellHierarchy) -> bool {
+    current.parent == next.parent
+        && current.process_id == next.process_id
+        && current.thread_id == next.thread_id
+        && current.layout == next.layout
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SessionPlan {
+    /// A lock, disconnect or logoff was recorded: retire leases and block.
+    Block,
+    /// A present while blocked: refuse without querying.
+    Refuse,
+    /// A poll inside the observation interval reuses the last result.
+    Reuse,
+    /// A present against a fresh observation checks only the input desktop.
+    FastPresent,
+    /// Query WTS and the input desktop again.
+    Observe,
+}
+
+/// Plans a session check. An observation that aged out because the loop was busy (a heavy scene
+/// step, a scene switch, CPU or GPU contention while apps launch or desktops switch) is simply
+/// re-observed. Only a recorded lock/disconnect/logoff or a failed fresh query blocks; treating
+/// age as loss used to retire every lease and flash the system wallpaper.
+fn plan_session_check(
+    check: SessionCheck,
+    blocked: bool,
+    last_observation: Option<Instant>,
+    now: Instant,
+    notifications_changed: bool,
+    blocked_since: bool,
+) -> SessionPlan {
+    if blocked_since {
+        return SessionPlan::Block;
+    }
+    let age = |limit: Duration| {
+        last_observation.is_none_or(|last| now.saturating_duration_since(last) >= limit)
+    };
+    match check {
+        SessionCheck::Present if blocked => SessionPlan::Refuse,
+        SessionCheck::Present if !notifications_changed && !age(MAX_SESSION_OBSERVATION_AGE) => {
+            SessionPlan::FastPresent
+        }
+        SessionCheck::Present | SessionCheck::Fresh => SessionPlan::Observe,
+        SessionCheck::Poll if notifications_changed || age(SESSION_CHECK_INTERVAL) => {
+            SessionPlan::Observe
+        }
+        SessionCheck::Poll => SessionPlan::Reuse,
+    }
+}
+
+/// A secure desktop (UAC or a credential prompt) suspends presentation but keeps the surfaces
+/// and their last frame; it neither blocks an unblocked session nor unblocks a blocked one.
+fn session_result_blocks(result: &Result<(), WindowsHostError>, currently_blocked: bool) -> bool {
+    match result {
+        Ok(()) => false,
+        Err(WindowsHostError::SecureDesktop) => currently_blocked,
+        Err(_) => true,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HierarchyAction {
+    Keep,
+    Adopt(native::ShellHierarchy),
+    Rebuild,
+}
+
+#[derive(Debug, Default)]
+struct HierarchyWatch {
+    forced: bool,
+    repair_failing_since: Option<Instant>,
+}
+
+impl HierarchyWatch {
+    /// Inspect on the next poll (a drifted present, TaskbarCreated).
+    fn force(&mut self) {
+        self.forced = true;
+    }
+
+    fn due(&self, last: Instant, now: Instant) -> bool {
+        self.forced || now.saturating_duration_since(last) >= HIERARCHY_CHECK_INTERVAL
+    }
+
+    fn begin(&mut self) {
+        self.forced = false;
+    }
+
+    fn decide(
+        &mut self,
+        verdict: native::PlacementVerdict,
+        now: Instant,
+        repair: impl FnOnce(&native::ShellHierarchy) -> bool,
+    ) -> HierarchyAction {
+        match verdict {
+            native::PlacementVerdict::Intact | native::PlacementVerdict::Hold => {
+                self.repair_failing_since = None;
+                HierarchyAction::Keep
+            }
+            native::PlacementVerdict::Lost => {
+                self.repair_failing_since = None;
+                HierarchyAction::Rebuild
+            }
+            native::PlacementVerdict::Repair(current) => {
+                if repair(&current) {
+                    self.repair_failing_since = None;
+                    HierarchyAction::Adopt(current)
+                } else {
+                    let since = *self.repair_failing_since.get_or_insert(now);
+                    if now.saturating_duration_since(since) >= REPAIR_GRACE {
+                        self.repair_failing_since = None;
+                        HierarchyAction::Rebuild
+                    } else {
+                        HierarchyAction::Keep
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn half_open_probe_due(
+    circuit: RecoveryCircuit,
+    last_probe: Instant,
+    now: Instant,
+    session_ready: bool,
+) -> bool {
+    circuit == RecoveryCircuit::RetryRequired
+        && session_ready
+        && now.saturating_duration_since(last_probe) >= HALF_OPEN_PROBE_INTERVAL
+}
+
 fn recovery_delay(attempt: u8) -> Duration {
     let shift = u32::from(attempt.min(4));
     RECOVERY_BASE_DELAY
@@ -2513,7 +2772,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires compatible Explorer placement and GPU; creates visible wallpaper briefly"]
-    fn session_lease_freshness_retires_before_poll_can_refresh() {
+    fn session_lease_freshness_reobserves_without_retiring_leases() {
         let mut host = native_host();
         let display = *host.display_snapshot().iter().next().unwrap();
         let old = host
@@ -2531,62 +2790,27 @@ mod tests {
         ));
         let _ = host.events.drain();
 
+        // A busy loop let the observation age out: the poll re-observes and keeps the lease.
         host.last_session_check = Some(Instant::now() - MAX_SESSION_OBSERVATION_AGE);
         let expired = host.poll();
-        assert_eq!(host.leases.active_count(), 0);
-        assert!(host.surfaces.iter().all(Option::is_none));
-        assert_eq!(
-            expired
-                .iter()
-                .filter(
-                    |event| matches!(event, HostEvent::SurfaceRetired { lease, .. } if *lease == old)
-                )
-                .count(),
-            1
-        );
+        assert_eq!(host.leases.active_count(), 1);
         assert!(
             !expired
                 .iter()
-                .any(|event| matches!(event, HostEvent::SurfaceAttached(_)))
+                .any(|event| matches!(event, HostEvent::SurfaceRetired { .. }))
         );
-        assert!(
-            expired
-                .iter()
-                .all(|event| !matches!(event, HostEvent::Feed(FeedEvent::SessionLock { .. })))
-        );
-        assert_eq!(
-            host.reconciliation_snapshot().feeds().next().copied(),
-            observed_lock
-        );
-
-        let resumed = host.poll();
-        let mut attached = resumed.iter().filter_map(|event| match event {
-            HostEvent::SurfaceAttached(lease) => Some(*lease),
-            _ => None,
-        });
-        let replacement = attached.next().expect("fresh session recovers the display");
-        assert!(attached.next().is_none());
-        assert_ne!(old, replacement);
-        assert_eq!(host.leases.active_count(), 1);
-        assert_eq!(
+        host.last_session_check = Some(Instant::now() - MAX_SESSION_OBSERVATION_AGE * 4);
+        assert!(matches!(
             host.present(old, host.current_frame.clone()),
-            Err(WindowsHostError::Lease(SurfaceLeaseError::RetiredLease))
-        );
+            Ok(_) | Err(WindowsHostError::SecureDesktop)
+        ));
+        assert_eq!(host.leases.active_count(), 1);
+        let replacement = old;
 
-        let started = Instant::now();
-        host.last_session_check = Some(started - SESSION_CHECK_INTERVAL);
-        let clock = std::cell::Cell::new(started);
+        // A recorded lock still retires immediately.
+        native::send_test_session_lock(host.controller.as_ref().unwrap(), true);
         assert_eq!(
-            host.check_session_with(
-                SessionCheck::Poll,
-                || clock.get(),
-                native::session_notifications,
-                || Ok(true),
-                || {
-                    clock.set(started + MAX_SESSION_OBSERVATION_AGE);
-                    Ok(true)
-                },
-            ),
+            host.check_session(SessionCheck::Poll),
             Err(WindowsHostError::SessionUnavailable)
         );
         assert_eq!(host.leases.active_count(), 0);
@@ -2594,6 +2818,7 @@ mod tests {
         assert!(host.events.drain().iter().any(
             |event| matches!(event, HostEvent::SurfaceRetired { lease, .. } if *lease == replacement)
         ));
+        let observed_lock = host.reconciliation_snapshot().feeds().next().copied();
 
         let active = || Ok(true);
         let default_desktop = || Ok(true);
@@ -2631,6 +2856,7 @@ mod tests {
             );
         }
 
+        native::send_test_session_lock(host.controller.as_ref().unwrap(), false);
         host.check_session_with(
             SessionCheck::Fresh,
             Instant::now,
@@ -2639,6 +2865,7 @@ mod tests {
             default_desktop,
         )
         .unwrap();
+        let _ = host.events.drain();
         assert_eq!(
             host.refresh_topology_with(true, || Err(native::NativeError::DisplayEnumerationFailed)),
             Err(WindowsHostError::DisplayEnumerationFailed)
@@ -3033,5 +3260,257 @@ mod tests {
         assert!(discovery_message.contains("production shell-target discovery"));
         assert!(discovery_message.contains("read-only probe ShellHierarchyObserved"));
         assert!(discovery_message.contains("Progman parents 1"));
+    }
+
+    fn test_hierarchy(workerw: usize) -> native::ShellHierarchy {
+        native::ShellHierarchy {
+            parent: 0x100 as _,
+            process_id: 40,
+            thread_id: 41,
+            dpi_context: 0x7 as _,
+            defview: 0x200 as _,
+            workerw: workerw as _,
+            layout: native::ShellLayout::Raised,
+        }
+    }
+
+    #[test]
+    fn slow_loop_iteration_reobserves_the_session_instead_of_blocking() {
+        let start = Instant::now();
+        // A heavy scene step or app-launch contention left the observation 2 s old.
+        let stale = Some(start);
+        let later = start + Duration::from_secs(2);
+        for check in [
+            SessionCheck::Present,
+            SessionCheck::Poll,
+            SessionCheck::Fresh,
+        ] {
+            assert_eq!(
+                plan_session_check(check, false, stale, later, false, false),
+                SessionPlan::Observe,
+                "{check:?}"
+            );
+        }
+        // A fresh observation keeps the per-frame path cheap.
+        assert_eq!(
+            plan_session_check(
+                SessionCheck::Present,
+                false,
+                Some(start),
+                start + Duration::from_millis(16),
+                false,
+                false
+            ),
+            SessionPlan::FastPresent
+        );
+        assert_eq!(
+            plan_session_check(
+                SessionCheck::Poll,
+                false,
+                Some(start),
+                start + Duration::from_millis(16),
+                false,
+                false
+            ),
+            SessionPlan::Reuse
+        );
+    }
+
+    #[test]
+    fn recorded_lock_or_disconnect_still_blocks_and_blocked_presents_are_refused() {
+        let now = Instant::now();
+        for check in [
+            SessionCheck::Present,
+            SessionCheck::Poll,
+            SessionCheck::Fresh,
+        ] {
+            assert_eq!(
+                plan_session_check(check, false, Some(now), now, true, true),
+                SessionPlan::Block
+            );
+        }
+        assert_eq!(
+            plan_session_check(SessionCheck::Present, true, None, now, false, false),
+            SessionPlan::Refuse
+        );
+        // A non-blocking notification (unlock, desktop ready) is observed, not refused.
+        assert_eq!(
+            plan_session_check(SessionCheck::Present, false, Some(now), now, true, false),
+            SessionPlan::Observe
+        );
+    }
+
+    #[test]
+    fn secure_desktop_suspends_presentation_without_retiring_surfaces() {
+        assert!(!session_result_blocks(&Ok(()), true));
+        assert!(!session_result_blocks(
+            &Err(WindowsHostError::SecureDesktop),
+            false
+        ));
+        assert!(session_result_blocks(
+            &Err(WindowsHostError::SecureDesktop),
+            true
+        ));
+        assert!(session_result_blocks(
+            &Err(WindowsHostError::SessionUnavailable),
+            false
+        ));
+    }
+
+    #[test]
+    fn hierarchy_watch_adopts_a_recreated_workerw_without_rebuilding() {
+        let mut watch = HierarchyWatch::default();
+        let now = Instant::now();
+        let recreated = test_hierarchy(0x301);
+        let action = watch.decide(native::PlacementVerdict::Repair(recreated), now, |slot| {
+            assert_eq!(*slot, recreated);
+            true
+        });
+        assert_eq!(action, HierarchyAction::Adopt(recreated));
+    }
+
+    #[test]
+    fn hierarchy_watch_rebuilds_only_when_the_parent_is_lost() {
+        let mut watch = HierarchyWatch::default();
+        let now = Instant::now();
+        assert_eq!(
+            watch.decide(native::PlacementVerdict::Lost, now, |_| panic!("no repair")),
+            HierarchyAction::Rebuild
+        );
+        assert_eq!(
+            watch.decide(native::PlacementVerdict::Intact, now, |_| panic!(
+                "no repair"
+            )),
+            HierarchyAction::Keep
+        );
+    }
+
+    #[test]
+    fn hierarchy_watch_holds_through_cloak_and_uncloak() {
+        let mut watch = HierarchyWatch::default();
+        let start = Instant::now();
+        // Task View or a desktop switch can cloak the shell for many seconds.
+        for second in 0..30 {
+            assert_eq!(
+                watch.decide(
+                    native::PlacementVerdict::Hold,
+                    start + Duration::from_secs(second),
+                    |_| panic!("no repair while cloaked")
+                ),
+                HierarchyAction::Keep
+            );
+        }
+        assert_eq!(
+            watch.decide(
+                native::PlacementVerdict::Intact,
+                start + Duration::from_secs(31),
+                |_| panic!("no repair")
+            ),
+            HierarchyAction::Keep
+        );
+    }
+
+    #[test]
+    fn hierarchy_watch_rebuilds_after_repairs_keep_failing_past_the_grace() {
+        let mut watch = HierarchyWatch::default();
+        let start = Instant::now();
+        let slot = test_hierarchy(0x300);
+        let repair = native::PlacementVerdict::Repair(slot);
+        assert_eq!(
+            watch.decide(repair, start, |_| false),
+            HierarchyAction::Keep
+        );
+        assert_eq!(
+            watch.decide(repair, start + REPAIR_GRACE / 2, |_| false),
+            HierarchyAction::Keep
+        );
+        // A success resets the grace.
+        assert_eq!(
+            watch.decide(repair, start + REPAIR_GRACE / 2, |_| true),
+            HierarchyAction::Adopt(slot)
+        );
+        assert_eq!(
+            watch.decide(repair, start + REPAIR_GRACE, |_| false),
+            HierarchyAction::Keep
+        );
+        assert_eq!(
+            watch.decide(repair, start + REPAIR_GRACE * 2, |_| false),
+            HierarchyAction::Rebuild
+        );
+    }
+
+    #[test]
+    fn taskbar_created_forces_an_immediate_inspection() {
+        let mut watch = HierarchyWatch::default();
+        let now = Instant::now();
+        assert!(!watch.due(now, now));
+        watch.force();
+        assert!(watch.due(now, now));
+        watch.begin();
+        assert!(!watch.due(now, now));
+        assert!(watch.due(now, now + HIERARCHY_CHECK_INTERVAL));
+    }
+
+    #[test]
+    fn open_breaker_probes_half_open_automatically() {
+        let start = Instant::now();
+        let later = start + HALF_OPEN_PROBE_INTERVAL;
+        assert!(half_open_probe_due(
+            RecoveryCircuit::RetryRequired,
+            start,
+            later,
+            true
+        ));
+        assert!(!half_open_probe_due(
+            RecoveryCircuit::RetryRequired,
+            start,
+            start + HALF_OPEN_PROBE_INTERVAL / 2,
+            true
+        ));
+        assert!(!half_open_probe_due(
+            RecoveryCircuit::RetryRequired,
+            start,
+            later,
+            false
+        ));
+        assert!(!half_open_probe_due(
+            RecoveryCircuit::Closed,
+            start,
+            later,
+            true
+        ));
+        assert!(!half_open_probe_due(
+            RecoveryCircuit::Terminal,
+            start,
+            later,
+            true
+        ));
+    }
+
+    #[test]
+    fn surfaces_adopt_a_new_slot_only_under_the_same_parent() {
+        let current = test_hierarchy(0x300);
+        assert!(same_shell_parent(&current, &test_hierarchy(0x301)));
+        assert!(!same_shell_parent(
+            &current,
+            &native::ShellHierarchy {
+                parent: 0x101 as _,
+                ..current
+            }
+        ));
+        assert!(!same_shell_parent(
+            &current,
+            &native::ShellHierarchy {
+                process_id: 7,
+                ..current
+            }
+        ));
+        assert!(!same_shell_parent(
+            &current,
+            &native::ShellHierarchy {
+                layout: native::ShellLayout::Legacy,
+                ..current
+            }
+        ));
     }
 }
