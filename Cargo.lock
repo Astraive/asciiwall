@@ -150,6 +150,7 @@ dependencies = [
 name = "ascii-library"
 version = "0.1.0"
 dependencies = [
+ "ascii-core",
  "ascii-package",
  "base64",
  "ed25519-dalek",
@@ -189,6 +190,7 @@ dependencies = [
  "ascii-config",
  "ascii-core",
  "ascii-ipc",
+ "ascii-library",
  "ascii-media",
  "ascii-runtime",
  "crc32fast",
@@ -288,11 +290,13 @@ dependencies = [
  "ascii-convert",
  "ascii-core",
  "ascii-ipc",
+ "ascii-library",
  "ascii-media",
  "ascii-package",
  "ascii-render",
  "ascii-runtime",
  "clap",
+ "crc32fast",
  "ctrlc",
  "flate2",
  "libc",

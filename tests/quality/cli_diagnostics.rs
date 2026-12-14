@@ -7,7 +7,7 @@
 //!
 //! Scope of this file:
 //! - EC-106 and EC-108 run here against the CLI and the shared diagnostics report.
-//! - EC-107 is not exercised: the CLI has no batch command yet (see `tests/platform/cli_batch.md`).
+//! - EC-107 runs `asciiwall batch` over good and bad files (procedure `tests/platform/cli_batch.md`).
 //! - EC-109 and EC-110 are exercised by Windows-only `ascii-ipc` process tests, which need native
 //!   handles and child processes; this file only pins their names (see `tests/platform/ipc_loss.md`).
 
@@ -239,17 +239,164 @@ fn ec_108_diagnostics_redact_local_paths_by_default() {
     );
 }
 
-/// EC-107 has no executable scenario: the CLI exposes no batch command, so a good-and-bad batch
-/// cannot be driven. The test pins that fact so a future batch command must come with the scenario.
+/// A valid RGB PNG of the given size (solid gradient rows).
+fn png_image(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        let data: Vec<u8> = (0..width * height * 3)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        writer.write_image_data(&data).unwrap();
+    }
+    bytes
+}
+
+/// A PNG whose header claims a huge canvas while the file stays tiny.
+fn oversized_png() -> Vec<u8> {
+    let mut bytes = png_image(1, 1);
+    // IHDR width and height live at byte offsets 16..24; rewrite them and the IHDR CRC.
+    bytes[16..20].copy_from_slice(&200_000_u32.to_be_bytes());
+    bytes[20..24].copy_from_slice(&200_000_u32.to_be_bytes());
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(&bytes[12..29]);
+    bytes[29..33].copy_from_slice(&crc.finalize().to_be_bytes());
+    bytes
+}
+
+/// EC-107 (P1): a batch with good and bad files reports one outcome per item, writes outputs
+/// only for the good items (no partial file, an existing target of a failed item untouched) and
+/// exits with the nonzero aggregate status of the documented batch precedence.
 #[test]
-fn ec_107_batch_command_is_absent_and_not_claimed() {
-    let output = Command::new(env!("CARGO_BIN_EXE_asciiwall"))
-        .arg("--help")
+fn ec_107_batch_with_good_and_bad_files_reports_per_item_outcomes_and_nonzero_status() {
+    use asciiwall_cli::error::{BatchOutcome, ExitCategory, batch_exit};
+
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = dir.path().join("inputs");
+    let out = dir.path().join("out");
+    fs::create_dir_all(&inputs).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    let font = dir.path().join("font.ttf");
+    fs::write(&font, synthetic_font::synthetic_font(false)).unwrap();
+
+    let good_a = png_image(8, 6);
+    let good_b = PNG_1X1.to_vec();
+    let truncated = good_a[..good_a.len() / 2].to_vec();
+    let oversized = oversized_png();
+    let fixtures: [(&str, Option<&[u8]>); 5] = [
+        ("good-a.png", Some(&good_a)),
+        ("truncated.png", Some(&truncated)),
+        ("missing.png", None),
+        ("oversized.png", Some(&oversized)),
+        ("good-b.png", Some(&good_b)),
+    ];
+    for (name, bytes) in &fixtures {
+        if let Some(bytes) = bytes {
+            fs::write(inputs.join(name), bytes).unwrap();
+        }
+    }
+    // An existing target for a failing item must survive (outputs publish atomically).
+    let protected = out.join("truncated.txt");
+    fs::write(&protected, b"previous export, must survive").unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_asciiwall"));
+    command.arg("--json").arg("batch");
+    for (name, _) in &fixtures {
+        command.arg(inputs.join(name));
+    }
+    let output = command
+        .arg("--output-dir")
+        .arg(&out)
+        .arg("--overwrite")
+        .arg("--")
+        .arg("--font")
+        .arg(&font)
+        .args(["--columns", "8", "--charset", " AB"])
         .output()
         .unwrap();
-    let help = String::from_utf8_lossy(&output.stdout).to_lowercase();
+    let status = output.status.code().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let value: serde_json::Value = serde_json::from_str(text.trim()).expect(&text);
+    let items = value["result"]["items"].as_array().expect(&text).clone();
+
+    // One outcome per input, in order, each naming only its input's file name.
+    assert_eq!(items.len(), fixtures.len(), "{text}");
+    for (index, ((name, _), item)) in fixtures.iter().zip(&items).enumerate() {
+        assert_eq!(item["index"], index);
+        assert_eq!(item["input"], *name);
+    }
     assert!(
-        !help.contains("batch"),
-        "batch now exists: write the EC-107 scenario\n{help}"
+        !text.contains(&*dir.path().to_string_lossy()),
+        "local path leaked: {text}"
+    );
+    let good: Vec<usize> = vec![0, 4];
+    for (index, item) in items.iter().enumerate() {
+        if good.contains(&index) {
+            assert_eq!(item["status"], "ok", "{item}");
+            assert_eq!(item["exit"], 0);
+        } else {
+            assert_eq!(item["status"], "error", "{item}");
+            assert_ne!(item["exit"], 0, "{item}");
+            assert!(item["output"].is_null());
+        }
+    }
+    // Good items produced outputs; bad items produced none and replaced nothing.
+    let mut produced = only_entry(&out);
+    produced.sort();
+    assert_eq!(produced, ["good-a.txt", "good-b.txt", "truncated.txt"]);
+    assert_eq!(
+        fs::read(&protected).unwrap(),
+        b"previous export, must survive"
+    );
+    assert!(!fs::read(out.join("good-a.txt")).unwrap().is_empty());
+    assert_eq!(value["result"]["succeeded"], 2);
+    assert_eq!(value["result"]["failed"], 3);
+    assert_eq!(value["status"], "error");
+
+    // Aggregate status: nonzero and exactly the documented batch precedence of the item exits.
+    let failures: Vec<ExitCategory> = items
+        .iter()
+        .filter_map(|item| {
+            let exit = u8::try_from(item["exit"].as_u64().unwrap()).unwrap();
+            (exit != 0).then(|| ExitCategory::from_exit_code(exit).unwrap())
+        })
+        .collect();
+    let expected = batch_exit(&BatchOutcome {
+        failures,
+        ..BatchOutcome::default()
+    });
+    assert_ne!(status, 0);
+    assert_eq!(status, i32::from(expected.exit_code()), "{text}");
+    assert_eq!(value["error"]["code"], "batch.items-failed");
+
+    // An all-good batch exits 0.
+    let all_good = Command::new(env!("CARGO_BIN_EXE_asciiwall"))
+        .arg("batch")
+        .arg(inputs.join("good-a.png"))
+        .arg("--output-dir")
+        .arg(&out)
+        .arg("--overwrite")
+        .arg("--")
+        .arg("--font")
+        .arg(&font)
+        .args(["--columns", "8", "--charset", " AB"])
+        .output()
+        .unwrap();
+    assert_eq!(all_good.status.code(), Some(0));
+
+    let codes: Vec<String> = items
+        .iter()
+        .map(|item| format!("{}={}", item["input"].as_str().unwrap(), item["exit"]))
+        .collect();
+    receipt(
+        "EC-107",
+        &sha256(&[good_a.as_slice(), &truncated, &oversized, &good_b].concat()),
+        &format!(
+            "per-item-outcomes:{};aggregate-exit={status};outputs-only-for-good-items;failed-item-target-preserved;all-good-batch-exit-0",
+            codes.join(",")
+        ),
     );
 }

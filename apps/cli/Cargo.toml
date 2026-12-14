@@ -18,6 +18,7 @@ ascii-media = { path = "../../crates/ascii-media" }
 ascii-ipc = { path = "../../crates/ascii-ipc" }
 ascii-render = { path = "../../crates/ascii-render" }
 ascii-package = { path = "../../crates/ascii-package" }
+ascii-library = { path = "../../crates/ascii-library" }
 ascii-runtime = { path = "../../crates/ascii-runtime", features = ["catalog"] }
 flate2 = "=1.1.11"
 sha2 = "=0.10.9"
@@ -37,6 +38,7 @@ path = "../../tests/quality/cli_security.rs"
 [dev-dependencies]
 tempfile = "=3.23.0"
 png = "=0.18.0"
+crc32fast = "=1.5.5"
 
 [target.'cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "windows")))'.dependencies]
 tempfile = "=3.23.0"

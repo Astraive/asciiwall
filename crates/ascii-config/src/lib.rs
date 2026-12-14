@@ -23,6 +23,7 @@ mod model;
 pub mod playback_scene;
 mod policy;
 mod preset;
+mod preset_store;
 mod privacy;
 mod registry;
 mod resolve;
@@ -80,6 +81,10 @@ pub use preset::{
     MAX_EDIT_HISTORY, MAX_INHERITANCE_DEPTH, MAX_PRESET_TEXT_BYTES, MAX_PRESETS, PortableSnapshot,
     Preset, PresetError, PresetLibrary, Provenance, StorageArea, cache_clear_areas, factory_reset,
     reset_assignment, reset_control, reset_section,
+};
+pub use preset_store::{
+    MAX_PRESET_FILE_BYTES, MAX_PRESET_VALUES, PRESET_SCHEMA_VERSION, PRESETS_FILE, PresetFileError,
+    PresetStore, decode_presets, encode_presets,
 };
 pub use privacy::privacy_descriptors;
 pub use registry::{Registry, RegistryError};
