@@ -25,6 +25,9 @@ use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
 use crate::snapshots::ApprovedSnapshots;
 
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::CONTAIN_CENTER;
+
 /// Maximum number of Unicode scalar values in the supplied text.
 pub const CLOCK_TYPOGRAPHY_MAX_TEXT_SCALARS: usize = 4_096;
 /// Largest accepted glyph scale; each glyph covers `scale` columns by `(scale + 1) / 2` rows.

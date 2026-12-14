@@ -18,6 +18,9 @@ use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
 use crate::snapshots::ApprovedSnapshots;
 
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::COVER_CENTER;
+
 const Q16: u64 = 1 << 16;
 const MAX_PARAMETER_Q16: u32 = 20 << 16;
 const WAVE_FIXED_BYTES: u64 = core::mem::size_of::<u16>() as u64;

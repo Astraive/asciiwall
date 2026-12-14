@@ -23,6 +23,9 @@ use crate::solid::SolidGenerator;
 use crate::starfield::StarfieldGenerator;
 use crate::waves::WaveFieldGenerator;
 
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const PARTICLE_FIELD_LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::COVER_CENTER;
+
 const Q16_ONE: i32 = 1 << 16;
 const INITIAL_MAX_SPEED_Q16: i32 = 4 * Q16_ONE;
 const INITIAL_MAX_ACCELERATION_Q16: i32 = Q16_ONE;

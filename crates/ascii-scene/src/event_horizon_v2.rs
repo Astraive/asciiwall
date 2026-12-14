@@ -49,6 +49,9 @@ use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
 use crate::snapshots::ApprovedSnapshots;
 
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::CONTAIN_CENTER;
+
 const PI: f64 = core::f64::consts::PI;
 const Q16: f64 = 65_536.0;
 /// Critical impact parameter `3 sqrt(3) M`: the apparent radius of the shadow.

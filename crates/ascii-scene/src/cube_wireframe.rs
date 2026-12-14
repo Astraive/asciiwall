@@ -25,6 +25,9 @@ use crate::simulation::FixedStepContext;
 use crate::snapshots::{ApprovedSnapshots, SignalKind};
 use crate::waves::sine_q15;
 
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::CONTAIN_CENTER;
+
 const Q16: i64 = 1 << 16;
 const MAX_SPEED_Q16: u32 = 10 << 16;
 const MIN_SCALE_Q16: u32 = 3_277; // 0.05 rounded

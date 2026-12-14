@@ -24,6 +24,9 @@ use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
 use crate::snapshots::ApprovedSnapshots;
 
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::COVER_BOTTOM;
+
 const Q16_ONE: u32 = 65_536;
 /// Declared inclusive heat range of every cell: `0..=FIRE_HEAT_MAX`.
 pub const FIRE_HEAT_MAX: u16 = u16::MAX;

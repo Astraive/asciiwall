@@ -18,6 +18,9 @@ use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
 use crate::snapshots::{ApprovedSnapshots, MAX_APPROVED_BUTTON_EVENTS, SignalKind};
 
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::COVER_CENTER;
+
 const Q16: i64 = 1 << 16;
 const MIN_DEPTH_Q16: i32 = 6_554;
 const MAX_DEPTH_Q16: i32 = 100 * Q16 as i32;

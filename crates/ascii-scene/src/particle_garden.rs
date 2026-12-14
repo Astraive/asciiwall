@@ -25,6 +25,9 @@ use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
 use crate::snapshots::{ApprovedSnapshots, MAX_APPROVED_BUTTON_EVENTS, NormalizedRect, SignalKind};
 
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::COVER_CENTER;
+
 /// Stable node identifier used by default; it is not a portable package node kind.
 pub const PARTICLE_GARDEN_NODE_ID: &str = "builtin.particle-garden.default";
 

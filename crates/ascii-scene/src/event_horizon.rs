@@ -30,6 +30,9 @@ use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
 use crate::snapshots::ApprovedSnapshots;
 
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::CONTAIN_CENTER;
+
 const Q16: f64 = 65_536.0;
 /// Logical bytes of one quantized per-cell geometry record.
 pub const EVENT_HORIZON_CELL_RECORD_BYTES: u64 = core::mem::size_of::<CellGeometry>() as u64;
