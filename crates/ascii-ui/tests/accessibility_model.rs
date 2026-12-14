@@ -611,3 +611,58 @@ mod semantics {
         assert_eq!(focus.focus(), Some("b"));
     }
 }
+
+mod h04_gate {
+    use std::path::{Path, PathBuf};
+
+    fn repo_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    const SCENARIOS: [&str; 12] = [
+        "H04-KEYBOARD-FLOW",
+        "H04-CONTROL-SEMANTICS",
+        "H04-NUMERIC-ENTRY",
+        "H04-LIBRARY-LIST",
+        "H04-MODAL-FOCUS",
+        "H04-STATUS-ERRORS",
+        "H04-REDUCED-MOTION",
+        "H04-PAUSE-SAFE-START",
+        "H04-HIGH-CONTRAST",
+        "H04-SCALING",
+        "H04-LOCALE",
+        "H04-CHARSET",
+    ];
+
+    /// Supporting evidence only: this is not native accessibility certification.
+    #[test]
+    fn native_claims_require_receipts() {
+        let doc =
+            std::fs::read_to_string(repo_root().join("tests/platform/accessibility.md")).unwrap();
+        for id in SCENARIOS {
+            assert!(
+                doc.contains(id),
+                "scenario {id} missing from the H04 script"
+            );
+        }
+        for combo in ["win-nvda", "mac-voiceover", "linux-orca"] {
+            let receipt = repo_root()
+                .join("tests/evidence/acc-004")
+                .join(combo)
+                .join("receipt.json");
+            let row = doc
+                .lines()
+                .find(|l| l.starts_with(&format!("| `{combo}`")))
+                .unwrap_or_else(|| panic!("combination {combo} missing"));
+            let verified = row.contains("| VERIFIED") || row.contains("| PASS");
+            if verified {
+                assert!(
+                    receipt.exists(),
+                    "{combo} claims verification without a receipt"
+                );
+            } else {
+                assert!(row.contains("NOT VERIFIED"), "{combo} must be NOT VERIFIED");
+            }
+        }
+    }
+}

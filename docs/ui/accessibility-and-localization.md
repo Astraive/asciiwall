@@ -52,3 +52,9 @@ Implemented as a pure model in `crates/ascii-ui/src/accessibility/model.rs`, exe
 - Helpers for announcements: `exposes_private_text`/`safe_announcement`, `sample_rectangle_description` (generic rectangles) and `neutral_denial_message` (no pressure to grant).
 
 Not verified: this checks model completeness only. The egui/accesskit tree is not bound to it, no keyboard-only native run, screen-reader transcript or visible-focus capture exists, and the "Native keyboard-only" and "AT transcript" acceptance items remain open (see `tests/platform/accessibility.md`). macOS and Linux are deferred by user decision.
+
+## Implementation status (ACC-004)
+
+The H04 gate is defined in `tests/platform/accessibility.md`: an environment manifest, a combination table (`win-nvda`, `mac-voiceover`, `linux-orca`) and twelve scenarios (`H04-*`) that must each be recorded with real assistive technology. A claim for a combination requires a receipt at `tests/evidence/acc-004/<combination-id>/receipt.json`; the test `native_claims_require_receipts` rejects a verified status without one.
+
+Not verified: no NVDA run has been performed and no receipt exists, so no native accessibility claim is made for any platform. macOS/VoiceOver and Linux/Orca are deferred by user decision. The ACC-004 ticket stays open until Windows/NVDA receipts exist.

@@ -45,3 +45,64 @@ model completeness, not screen-reader certification.
 | Wiring of the catalog into the native front end | Not landed |
 
 No assistive-technology or host-capture evidence exists; none is claimed.
+
+# H04 native assistive-technology matrix [ACC-004]
+
+Release gate for any native accessibility claim. Model and unit results above are supporting
+evidence only. Scope is Windows (NVDA) plus portable crates; the macOS/VoiceOver and Linux/Orca
+rows are deferred by user decision and stay NOT VERIFIED.
+
+## Claim rule
+
+A platform accessibility claim is allowed only when a receipt for that exact combination exists
+under `tests/evidence/acc-004/<combination-id>/receipt.json` with every scenario below marked
+`pass`, or when an explicit narrowed support limitation is approved and linked in the receipt.
+Failed, unavailable and not-run environments are recorded as such; an unavailable environment is
+`not-verified`, never a green pass. Compile-only, headless and model runs never substitute for
+the native run. No blocking accessibility defect may be certified away: list each open defect
+by issue number in the receipt.
+
+## Environment manifest (one per combination)
+
+Record: combination id; app source revision (git SHA); egui and accesskit versions; OS name and
+build; display configuration (monitor count, scale per monitor, high-contrast and reduced-motion
+OS settings); AT product and version; fixture ids with SHA-256 hashes; tester and date. Never
+include machine paths, window titles or private media in a receipt.
+
+## Combinations
+
+| Id | Host | AT | Status |
+| --- | --- | --- | --- |
+| `win-nvda` | Windows 11 x64 | NVDA | NOT VERIFIED (not run) |
+| `mac-voiceover` | macOS | VoiceOver | NOT VERIFIED (deferred by user decision) |
+| `linux-orca` | Named Linux desktop/compositor | Orca | NOT VERIFIED (deferred by user decision) |
+
+## Scenarios (record result `pass`, `fail`, `unavailable` or `not-run` per step)
+
+| Id | Scenario | Observe with the real AT |
+| --- | --- | --- |
+| `H04-KEYBOARD-FLOW` | Keyboard-only import, preview, apply, pause, export | Every step reachable without a pointer; visible focus throughout |
+| `H04-CONTROL-SEMANTICS` | Focus each control incl. sliders | Name, role, current value and bounds announced |
+| `H04-NUMERIC-ENTRY` | Numeric entry alternative to each slider | Typed value announced and applied |
+| `H04-LIBRARY-LIST` | Nonanimated library list | No animation by default; items announced |
+| `H04-MODAL-FOCUS` | Open modal, Escape, return | Focus enters modal, no trap, returns to invoker |
+| `H04-STATUS-ERRORS` | Trigger error and status changes | Announcements heard; no paths or window titles spoken |
+| `H04-REDUCED-MOTION` | Toggle reduced motion mid-transition | Immediate switch, no stale spatial frame |
+| `H04-PAUSE-SAFE-START` | Pause-all and safe startup | Paused state announced; startup paused |
+| `H04-HIGH-CONTRAST` | High-contrast theme | State not colour-only; focus visible |
+| `H04-SCALING` | Large text, narrow window, 200 percent scale, mixed-DPI editor move | No clipped Apply/Cancel; wallpaper grid unchanged |
+| `H04-LOCALE` | Long translations (`en-XA`), RTL (`ar`) | Labels readable; focus order logical |
+| `H04-CHARSET` | Unicode UI text versus restricted wallpaper charset | UI text intact; artwork limits explained |
+
+## Harness
+
+The native harness is ignored/feature-gated and not run in CI; follow the table manually on the
+named host and attach the AT announcement transcript plus a focus capture per scenario. The
+repository check `native_claims_require_receipts` (in
+`crates/ascii-ui/tests/accessibility_model.rs`) fails if this file or the UI docs claim a verified
+combination without a receipt file.
+
+## Current status
+
+No NVDA run has been performed; no receipt exists. Every combination is NOT VERIFIED and no
+native accessibility claim is made.
