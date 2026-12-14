@@ -295,3 +295,33 @@ const GOLDENS: [(u32, u32, u64); 2] = [
     (160, 45, 8_282_051_850_471_078_814),
     (90, 80, 10_133_894_375_552_813_228),
 ];
+
+/// The live path draws with the whole preview ramp, not the legacy desktop's four glyphs.
+#[test]
+fn live_scenes_use_the_full_glyph_ramp() {
+    let table = table();
+    let token = CancellationToken::new();
+    let budget = desktop_budget();
+    let mut union = std::collections::BTreeSet::new();
+    for kind in LiveSceneKind::ALL {
+        let mut live = output(
+            &table,
+            kind,
+            OutputMetrics::new(1920, 1080, 100),
+            QualityProfile::Performance,
+        );
+        for _ in 0..60 {
+            live.advance(Duration::from_millis(17), &ApprovedSnapshots::empty())
+                .unwrap();
+        }
+        let frame = live.render(metadata(&table), &budget, &token).unwrap();
+        let used: std::collections::BTreeSet<char> =
+            character_grid(&table, &frame).into_iter().collect();
+        // Every scene shades with at least twice the legacy ` .+*` repertoire.
+        assert!(used.len() >= 8, "{kind:?} used only {used:?}");
+        union.extend(used);
+    }
+    let ramp: std::collections::BTreeSet<char> = LIVE_REPERTOIRE.chars().collect();
+    let missing: String = ramp.difference(&union).collect();
+    assert!(missing.is_empty(), "glyphs never drawn: {missing:?}");
+}
