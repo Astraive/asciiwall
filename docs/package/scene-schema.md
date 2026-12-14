@@ -797,17 +797,19 @@ All thirteen parameters are required and no others are allowed. The schema canno
 
 ## Scene 1.3: declarative responsive layout (MON-004)
 
-[`scene-1.3.json`](../../crates/ascii-package/schemas/scene-1.3.json) (`urn:asciiwall:schema:scene:1.3`) is scene 1.2 plus one optional top-level `layout` object. It adds no node kinds; `crates/ascii-package/tests/scene_layout.rs` fails if the 1.3 schema drifts from 1.2 anywhere other than `layout`. Scenes 1.0, 1.1 and 1.2 reject `layout` as an unknown field, and a 1.3 document without `layout` validates and renders exactly like the same document at 1.2. Layout values work like CSS: the engine resolves them against each output's viewport (physical size, DPI scale, safe area), so one document adapts to every screen without per-resolution code. Units, fit, anchoring and media-query resolution are defined by the engine layout layer in [`crates/ascii-scene/src/viewport.rs`](../../crates/ascii-scene/src/viewport.rs).
+[`scene-1.3.json`](../../crates/ascii-package/schemas/scene-1.3.json) (`urn:asciiwall:schema:scene:1.3`) is scene 1.2 plus one optional top-level `layout` object. It adds no node kinds; `crates/ascii-package/tests/scene_layout.rs` fails if the 1.3 schema drifts from 1.2 anywhere other than `layout`. Scenes 1.0, 1.1 and 1.2 reject `layout` as an unknown field, and a 1.3 document without `layout` validates and renders exactly like the same document at 1.2. Layout values work like CSS: the engine resolves them against each output's viewport (physical size, DPI scale, safe area), so one document adapts to every screen without per-resolution code. Units, `clamp()`, fit, anchoring and media-query resolution are explained in the [responsive layout reference](../engine/responsive-layout.md) and implemented by the engine layout layer in [`crates/ascii-scene/src/viewport.rs`](../../crates/ascii-scene/src/viewport.rs).
 
 ```json
-"layout": {
-  "fit": "contain",
-  "anchor": { "x": "center", "y": "40%" },
-  "breakpoints": [
-    { "when": { "min_aspect": 2.0 }, "set": { "hole.disk_outer": 26, "sky.count": 900 } },
-    { "when": { "orientation": "portrait", "max_width": "1200px" }, "set": { "hole.horizon": 0.3 } },
-    { "when": { "min_scale": 1.5, "min_height": "60rem" }, "set": { "sky.speed": 2 } }
-  ]
+{
+  "layout": {
+    "fit": "contain",
+    "anchor": { "x": "center", "y": "40%" },
+    "breakpoints": [
+      { "when": { "min_aspect": 2.0 }, "set": { "hole.disk_outer": 26, "sky.count": 900 } },
+      { "when": { "orientation": "portrait", "max_width": "1200px" }, "set": { "hole.horizon": 0.3 } },
+      { "when": { "min_scale": 1.5, "min_height": "60rem" }, "set": { "sky.speed": 2 } }
+    ]
+  }
 }
 ```
 
