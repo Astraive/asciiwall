@@ -152,7 +152,8 @@ impl CellMap {
     }
 
     fn world(&self, axis: usize, u_q16: i64) -> i32 {
-        sat((i128::from(self.a_q32[axis]) * i128::from(u_q16) >> 32) + i128::from(self.b_q16[axis]))
+        sat(((i128::from(self.a_q32[axis]) * i128::from(u_q16)) >> 32)
+            + i128::from(self.b_q16[axis]))
     }
 
     /// Inputs of cell `(col, row)`.
@@ -160,7 +161,7 @@ impl CellMap {
         let centre = |c: i64| (c << 16) + (1 << 15);
         let uv = |c: i64, n: i64| sat(i128::from((2 * c + 1) << 16) / i128::from(2 * n.max(1)));
         let px = |c: i64, axis: usize| {
-            sat(i128::from(self.cell_px_q16[axis]) * i128::from(2 * c + 1) >> 1)
+            sat((i128::from(self.cell_px_q16[axis]) * i128::from(2 * c + 1)) >> 1)
         };
         CellInput {
             pos: [self.world(0, centre(col)), self.world(1, centre(row))],
