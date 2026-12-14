@@ -120,7 +120,9 @@ them for doctor/CLI/UI use and `check_video_stream()` returns a typed, actionabl
 combinations are IVF with VP8 (profiles 0-3) or VP9 (profile 0), 8-bit planar 4:2:0, SDR, and only
 when the `video-ffmpeg` worker is built on x86-64 Windows MSVC. A build without it reports no
 decoder (`DecoderNotBuilt`). MP4/MOV/MKV/WebM/AVI, H.264/HEVC/AV1, other pixel formats/profiles
-and HDR are refused explicitly (HDR is never tone-mapped). There is no video encoder.
+and HDR are refused explicitly (HDR is never tone-mapped). Decoding and encoding are separate: the
+only encoders are the pure-Rust GIF and APNG writers described in
+[pre-rendering and export](pre-rendering-and-export.md#video-export-pipeline-ascii_renderexport_video).
 
 The build identity carries the crate version, the pinned `ffmpeg-sys-next =9.1.1` binding, FFmpeg
 release 9.1 and the documented configure recipe. These are the supported-package recipe, not

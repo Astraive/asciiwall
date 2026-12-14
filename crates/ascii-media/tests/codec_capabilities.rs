@@ -149,7 +149,16 @@ fn hardware_zero_copy_and_audio_are_never_claimed() {
         );
     }
     assert!(!capabilities.zero_copy_interop);
-    assert!(capabilities.encoders.is_empty());
+    assert_eq!(
+        capabilities.encoders,
+        [VideoStreamCodec::GifLzw, VideoStreamCodec::PngDeflate]
+    );
+    let shipped: Vec<VideoStreamCodec> = ascii_media::video_encoder_capabilities()
+        .combinations
+        .iter()
+        .map(|combination| combination.codec)
+        .collect();
+    assert_eq!(capabilities.encoders, shipped.as_slice());
     let audio = capabilities.audio;
     for mode in [audio.playback, audio.analysis, audio.capture] {
         assert!(!mode.implemented);

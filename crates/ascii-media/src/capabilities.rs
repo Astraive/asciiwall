@@ -169,17 +169,23 @@ pub enum VideoContainer {
     WebM,
     /// AVI.
     Avi,
+    /// Animated GIF (GIF89a with the NETSCAPE2.0 loop extension). Export only.
+    Gif,
+    /// Animated PNG (APNG). Export only.
+    Apng,
 }
 
 impl VideoContainer {
     /// Every container this API can name.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Ivf,
         Self::Mp4,
         Self::Mov,
         Self::Matroska,
         Self::WebM,
         Self::Avi,
+        Self::Gif,
+        Self::Apng,
     ];
 
     /// Stable lowercase identifier for doctor and diagnostics output.
@@ -192,6 +198,8 @@ impl VideoContainer {
             Self::Matroska => "mkv",
             Self::WebM => "webm",
             Self::Avi => "avi",
+            Self::Gif => "gif",
+            Self::Apng => "apng",
         }
     }
 }
@@ -209,18 +217,24 @@ pub enum VideoStreamCodec {
     Hevc,
     /// AV1.
     Av1,
+    /// GIF LZW-coded indexed images (at most 256 colors per frame).
+    GifLzw,
+    /// PNG deflate-coded images, as carried by APNG.
+    PngDeflate,
     /// Any other codec.
     Other,
 }
 
 impl VideoStreamCodec {
     /// Every codec this API can name.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Vp8,
         Self::Vp9,
         Self::H264,
         Self::Hevc,
         Self::Av1,
+        Self::GifLzw,
+        Self::PngDeflate,
         Self::Other,
     ];
 
@@ -233,6 +247,8 @@ impl VideoStreamCodec {
             Self::H264 => "h264",
             Self::Hevc => "hevc",
             Self::Av1 => "av1",
+            Self::GifLzw => "gif-lzw",
+            Self::PngDeflate => "png-deflate",
             Self::Other => "other",
         }
     }
@@ -249,6 +265,8 @@ pub enum VideoPixelFormat {
     Yuv422,
     /// Planar 4:4:4 at any depth.
     Yuv444,
+    /// Packed 8-bit RGB, opaque; the input of the shipped animated-image encoders.
+    Rgb8,
     /// Any other layout, including RGB and alpha-carrying formats.
     Other,
 }
@@ -411,7 +429,7 @@ pub struct VideoCapabilities {
     pub build: VideoBuildIdentity,
     /// Supported decode combinations; anything not listed is unsupported.
     pub decode: &'static [VideoSupportedCombination],
-    /// Video encoders in this build (none).
+    /// Stream codecs of the encoders in this build (`encoder::video_encoder_capabilities`).
     pub encoders: &'static [VideoStreamCodec],
     /// Hardware backends, reported separately from CPU decoding.
     pub hardware: &'static [HardwareBackendStatus],
@@ -495,7 +513,7 @@ pub const fn video_capabilities() -> VideoCapabilities {
         } else {
             &[]
         },
-        encoders: &[],
+        encoders: &[VideoStreamCodec::GifLzw, VideoStreamCodec::PngDeflate],
         hardware: &HARDWARE_BACKENDS,
         zero_copy_interop: false,
         audio: AudioCapabilities {
@@ -576,7 +594,7 @@ impl VideoCapabilities {
         if self.decode.is_empty() {
             lines.push("decode: none".to_owned());
         }
-        lines.push("encode: none".to_owned());
+        lines.extend(crate::encoder::video_encoder_capabilities().doctor_lines());
         lines.push("decode path: CPU (downsampled to analysis size)".to_owned());
         for backend in self.hardware {
             lines.push(format!(

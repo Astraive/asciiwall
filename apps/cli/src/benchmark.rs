@@ -28,9 +28,13 @@ pub(crate) struct Context<'a> {
     pub quiet: bool,
     pub offline: bool,
     pub config: Option<&'a Path>,
+    /// `--data-root`, which locates the preset store.
+    pub data_root: Option<&'a Path>,
 }
 
 const BENCHMARK_REPERTOIRE: &str = " .:-=+*#%@";
+/// Grid width when neither `--columns` nor the preset sets one.
+const DEFAULT_COLUMNS: u32 = 240;
 
 pub(crate) fn run(
     request: &BenchmarkArgs,
@@ -43,6 +47,7 @@ pub(crate) fn run(
         quiet,
         offline,
         config,
+        data_root,
     } = context;
     if request.source.as_os_str().is_empty()
         || request
@@ -82,12 +87,22 @@ pub(crate) fn run(
         }
     }
     crate::reject_unsupported_globals(offline, config, "benchmark")?;
-    if request.preset.is_some() {
-        return Err(CliError::capability(
-            "presets require the shared preset registry, which is unavailable in this build",
-        )
-        .into());
-    }
+    let preset = match request.preset.as_deref() {
+        Some(id) => Some(crate::preset::load(
+            &crate::package::resolve_roots(data_root)?,
+            id,
+        )?),
+        None => None,
+    };
+    // An explicit --columns wins over the preset's grid.columns.
+    let columns = request
+        .columns
+        .or_else(|| preset.as_ref().and_then(|preset| preset.columns))
+        .unwrap_or(DEFAULT_COLUMNS);
+    let repertoire = preset
+        .as_ref()
+        .and_then(|preset| preset.repertoire.as_deref())
+        .unwrap_or(BENCHMARK_REPERTOIRE);
     let font_path = request.font.as_deref().ok_or_else(|| {
         CliError::capability("no built-in font is available; select a local font with --font")
     })?;
@@ -97,7 +112,7 @@ pub(crate) fn run(
 
     let budget = conversion_budget(Color::Mono, Matcher::Density, Format::Txt);
     let resources = NormalizedRasterResources::new(budget.max_raster_bytes());
-    let repertoire = GlyphRepertoire::new(BENCHMARK_REPERTOIRE)
+    let repertoire = GlyphRepertoire::new(repertoire)
         .map_err(|_| CliError::validation("benchmark repertoire is invalid"))?;
     let geometry = GlyphConfig::new(8.0, 8, 12, 9)
         .map_err(|_| CliError::validation("configured font geometry is invalid"))?;
@@ -116,8 +131,8 @@ pub(crate) fn run(
     );
     let decoded = decode_image(&mut input, &limits, cancellation).map_err(core_error)?;
     drop(input);
-    let columns = NonZeroU32::new(request.columns)
-        .ok_or_else(|| CliError::validation("columns must be positive"))?;
+    let columns =
+        NonZeroU32::new(columns).ok_or_else(|| CliError::validation("columns must be positive"))?;
 
     let mut samples = Vec::with_capacity(request.frames as usize);
     let mut grid = (0, 0);
@@ -143,7 +158,7 @@ pub(crate) fn run(
         }
     }
 
-    let evidence = evidence(request, grid, &samples);
+    let evidence = evidence(request, columns.get(), preset.as_ref(), grid, &samples);
     let mut text = serde_json::to_vec_pretty(&evidence)
         .map_err(|_| CliError::io("cannot serialize benchmark evidence"))?;
     text.push(b'\n');
@@ -183,7 +198,13 @@ pub(crate) fn run(
     Ok(())
 }
 
-fn evidence(request: &BenchmarkArgs, grid: (u32, u32), samples: &[u64]) -> Value {
+fn evidence(
+    request: &BenchmarkArgs,
+    columns: u32,
+    preset: Option<&crate::preset::AppliedPreset>,
+    grid: (u32, u32),
+    samples: &[u64],
+) -> Value {
     let mut sorted = samples.to_vec();
     sorted.sort_unstable();
     let total: u128 = sorted.iter().map(|sample| u128::from(*sample)).sum();
@@ -194,8 +215,8 @@ fn evidence(request: &BenchmarkArgs, grid: (u32, u32), samples: &[u64]) -> Value
             "stage": "density-conversion",
             "warmup": request.warmup,
             "frames": request.frames,
-            "columns": request.columns,
-            "preset": request.preset,
+            "columns": columns,
+            "preset": preset.map(crate::preset::AppliedPreset::json),
         },
         "grid": { "columns": grid.0, "rows": grid.1 },
         "samples_ns": samples,

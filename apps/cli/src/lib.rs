@@ -19,7 +19,10 @@ pub mod output;
 pub mod package;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod posix_output;
+mod preset;
 mod preview;
+#[cfg(windows)]
+mod preview_window;
 mod repertoire;
 mod reset;
 mod settings;
@@ -687,12 +690,31 @@ fn execute(
     let mut request = match command {
         Command::Convert(request) => request,
         Command::Preview(request) => {
-            return preview::run(&request, json, offline, config.as_deref(), cancellation)
-                .map_err(Into::into);
+            return preview::run(
+                &request,
+                preview::Context {
+                    json,
+                    quiet,
+                    offline,
+                    config: config.as_deref(),
+                    data_root: data_root.as_deref(),
+                },
+                cancellation,
+                stdout,
+            );
         }
         Command::Bake(request) => {
-            return bake::run(&request, json, offline, config.as_deref(), cancellation)
-                .map_err(Into::into);
+            return bake::run(
+                &request,
+                bake::Context {
+                    json,
+                    quiet,
+                    offline,
+                    config: config.as_deref(),
+                },
+                cancellation,
+                stdout,
+            );
         }
         Command::Package(_)
         | Command::Library(_)
@@ -735,6 +757,7 @@ fn execute(
                     quiet,
                     offline,
                     config: config.as_deref(),
+                    data_root: data_root.as_deref(),
                 },
                 cancellation,
                 stdout,

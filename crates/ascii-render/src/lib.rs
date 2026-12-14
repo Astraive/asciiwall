@@ -11,6 +11,7 @@ mod commit_targets;
 mod cpu_raster;
 mod export;
 mod layout;
+mod media_targets;
 mod png_export;
 mod presenter;
 mod preview;
@@ -30,6 +31,10 @@ pub use export::{AnsiColorMode, ExportError, ExportOutput, ExportTarget, export}
 pub use layout::{
     CellGeometry, LayoutError, MAX_SCALE_PERCENT, MAX_TARGET_EXTENT, MIN_SCALE_PERCENT,
     PlacementPolicy, ScaleFactor,
+};
+pub use media_targets::{
+    AnimatedContainer, AsciiFrameSequence, ClipExportProducer, SequenceExportError,
+    SequenceExportSpec, VideoExportProducer,
 };
 pub use png_export::{PNG_FIDELITY_NOTE, PngColorTarget, PngExportError, PngExportReceipt};
 pub use presenter::{
@@ -52,7 +57,7 @@ pub use surface::{
     required_device_limits,
 };
 pub use video_export::{
-    ByteLedger, MAX_VIDEO_EXPORT_EXTENT, Reservation, VIDEO_EXPORT_NOTICE, VideoExportBudget,
-    VideoExportError, VideoExportReceipt, VideoExportRequest, VideoFrameSource, VideoProbe,
-    VideoTarget, export_video,
+    ByteLedger, CancelSignal, MAX_VIDEO_EXPORT_EXTENT, Reservation, VIDEO_EXPORT_NOTICE,
+    VideoExportBudget, VideoExportError, VideoExportReceipt, VideoExportRequest, VideoFrameSource,
+    VideoProbe, VideoTarget, export_video,
 };
