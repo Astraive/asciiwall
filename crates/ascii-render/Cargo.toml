@@ -10,13 +10,14 @@ publish = false
 ascii-core = { path = "../ascii-core" }
 ascii-convert = { path = "../ascii-convert" }
 ascii-media = { path = "../ascii-media" }
+# VID-014: `.asciiwall` export delegates planning, packing and import validation to PKG-009/010.
+ascii-package = { path = "../ascii-package" }
 wgpu = { version = "=0.19.4", features = ["wgsl"] }
 png = "=0.18.0"
 sha2 = "=0.10.9"
 tempfile = "=3.23.0"
 
 [dev-dependencies]
-ascii-package = { path = "../ascii-package" }
 ascii-runtime = { path = "../ascii-runtime" }
 ascii-scene = { path = "../ascii-scene" }
 pollster = "=0.3.0"
