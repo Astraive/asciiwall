@@ -176,6 +176,11 @@ const SOCKET_PROBE_ALLOWLIST: [&str; 3] = [
     "crates/ascii-library/tests/catalog_trust.rs",
 ];
 
+/// UIX-001: the one reviewed notification-area binding. `Shell_NotifyIconW` is the local Windows
+/// shell API (no network, no third-party tray helper); only this file may name it, and it is
+/// still audited for every other forbidden token.
+const TRAY_ALLOWLIST: [&str; 1] = ["apps/asciiwall/src/tray.rs"];
+
 #[test]
 fn product_sources_use_no_socket_http_crash_reporting_or_tray_apis() {
     let root = workspace_root();
@@ -197,12 +202,31 @@ fn product_sources_use_no_socket_http_crash_reporting_or_tray_apis() {
         }
         let text = fs::read_to_string(&file).unwrap_or_default();
         for token in FORBIDDEN_SOURCE_TOKENS {
+            if token == "Shell_NotifyIcon" && TRAY_ALLOWLIST.contains(&relative.as_str()) {
+                continue;
+            }
             if text.contains(token) {
                 violations.push(format!("{relative}: {token}"));
             }
         }
     }
     assert!(violations.is_empty(), "network APIs found: {violations:#?}");
+}
+
+#[test]
+fn the_reviewed_tray_binding_is_local_shell_only() {
+    let tray = fs::read_to_string(workspace_root().join(TRAY_ALLOWLIST[0])).expect("tray source");
+    assert!(
+        tray.contains("Shell_NotifyIconW"),
+        "the allowlist names a real binding"
+    );
+    // The icon, its menu and its notifications use only shell and window-manager calls.
+    for module in ["Networking", "Internet", "System::Com", "Web"] {
+        assert!(
+            !tray.contains(&format!("Win32::{module}")),
+            "unexpected Win32::{module} use in the tray binding"
+        );
+    }
 }
 
 #[test]

@@ -20,6 +20,7 @@ mod export;
 mod fire;
 mod generator;
 mod graph;
+mod host_profile;
 mod layout_document;
 mod live;
 mod matrix_rain;
@@ -42,6 +43,10 @@ pub use activation::{
     activate_procedural_node,
 };
 pub use calibration::{CalibrationDiagnostics, render_calibration};
+pub use host_profile::{
+    ACTIVATABLE_EXTENSION_KINDS, HostSupport, SCENE_FEATURE, SUPPORTED_PACKAGE_FORMATS,
+    engine_features, engine_host_profile, supported_scene_versions,
+};
 
 pub use clock_typography::{
     CLOCK_TYPOGRAPHY_DESCRIPTOR, CLOCK_TYPOGRAPHY_MAX_SCALE, CLOCK_TYPOGRAPHY_MAX_TEXT_SCALARS,
@@ -175,7 +180,7 @@ pub use graph::{
 pub use layout_document::{
     DocumentLayout, OwnedBreakpoint, OwnedBreakpoints, OwnedOverride, document_layout,
 };
-pub use live::{LIVE_REPERTOIRE, LiveScene, LiveSceneKind};
+pub use live::{LIVE_REPERTOIRE, LiveScene, LiveSceneKind, LiveSource};
 pub use matrix_rain::{
     MATRIX_RAIN_DESCRIPTOR, MATRIX_RAIN_PRESETS, MatrixRainConfig, MatrixRainGenerator,
     MatrixRainPresetDescriptor,

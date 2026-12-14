@@ -5,6 +5,11 @@
 //! for that output's grid and [`crate::SceneViewport`], so the same scene code adapts to every
 //! monitor. Pointer data reaches a scene only through [`ApprovedSnapshots`], which the host
 //! fills only while the user's pointer consent is granted.
+//!
+//! A [`LiveSource`] is either a built-in [`LiveSceneKind`] with its preset, or a package scene's
+//! output node already activated through the shared validator ([`crate::activate_from_scene`],
+//! INT-007). A package node runs on the same first-party generator, layout policy and colour path
+//! as the built-in of its kind, with the document's own parameters and seed.
 
 use std::time::Duration;
 
@@ -12,12 +17,12 @@ use ascii_convert::GlyphTable;
 use ascii_core::{AsciiFrame, Budget, CancellationToken, Error, FrameMetadata};
 
 use crate::{
-    AdvanceReport, ApprovedSnapshots, EventHorizonConfig, EventHorizonGenerator,
+    ActivatedNode, AdvanceReport, ApprovedSnapshots, EventHorizonConfig, EventHorizonGenerator,
     EventHorizonV2Config, EventHorizonV2Generator, FireConfig, FireGenerator, MatrixRainConfig,
     MatrixRainGenerator, NoiseFieldConfig, NoiseFieldGenerator, ParticleGardenConfig,
-    ParticleGardenGenerator, SceneDimensions, SceneLayoutPolicy, SceneParameters,
-    SceneResourceBudget, SceneRuntime, StarfieldConfig, StarfieldGenerator, WaveFieldConfig,
-    WaveFieldGenerator,
+    ParticleGardenGenerator, ProceduralNodeConfig, SceneDimensions, SceneLayoutPolicy,
+    SceneParameters, SceneResourceBudget, SceneRuntime, StarfieldConfig, StarfieldGenerator,
+    WaveFieldConfig, WaveFieldGenerator,
 };
 
 /// Glyph repertoire for live rendering: the density, edge and streak ramp the shipped engine
@@ -99,6 +104,38 @@ impl LiveSceneKind {
     }
 }
 
+/// What a live output plays: a built-in preset or an activated package node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LiveSource<'a> {
+    Builtin(LiveSceneKind),
+    /// A package scene's output node, validated and activated by [`crate::activate_from_scene`].
+    Package(&'a ActivatedNode),
+}
+
+impl LiveSource<'_> {
+    /// The generator family, which also fixes the responsive layout policy.
+    #[must_use]
+    pub const fn kind(self) -> LiveSceneKind {
+        match self {
+            Self::Builtin(kind) => kind,
+            Self::Package(node) => match node.config {
+                ProceduralNodeConfig::MatrixRain(_) => LiveSceneKind::Matrix,
+                ProceduralNodeConfig::Starfield(_) => LiveSceneKind::Starfield,
+                ProceduralNodeConfig::Waves(_) => LiveSceneKind::Waves,
+                ProceduralNodeConfig::NoiseField(_) => LiveSceneKind::Noise,
+                ProceduralNodeConfig::EventHorizon(_) => LiveSceneKind::EventHorizonClassic,
+                ProceduralNodeConfig::EventHorizonV2(_) => LiveSceneKind::EventHorizon,
+            },
+        }
+    }
+}
+
+impl From<LiveSceneKind> for LiveSource<'_> {
+    fn from(kind: LiveSceneKind) -> Self {
+        Self::Builtin(kind)
+    }
+}
+
 /// One live scene runtime for one output grid.
 pub enum LiveScene<'a> {
     Particles(Box<SceneRuntime<ParticleGardenGenerator<'a>>>),
@@ -128,6 +165,69 @@ macro_rules! each {
 }
 
 impl<'a> LiveScene<'a> {
+    /// Prepares `source` for one output grid. The dimensions should carry the output's viewport.
+    ///
+    /// A package node uses its document seed in place of `parameters`' seed and its own node
+    /// identifier, so it renders exactly as its scene declares, at any grid size.
+    pub fn from_source(
+        source: LiveSource<'a>,
+        table: &'a GlyphTable,
+        dimensions: SceneDimensions,
+        parameters: SceneParameters,
+        budget: &SceneResourceBudget,
+    ) -> Result<Self, Error> {
+        let node = match source {
+            LiveSource::Builtin(kind) => {
+                return Self::new(kind, table, dimensions, parameters, budget);
+            }
+            LiveSource::Package(node) => node,
+        };
+        let parameters = parameters.with_seed(node.seed);
+        let id = node.node_id.as_str();
+        Ok(match node.config {
+            ProceduralNodeConfig::MatrixRain(config) => Self::Matrix(SceneRuntime::try_new(
+                parameters,
+                dimensions,
+                MatrixRainGenerator::new(id, config, table),
+                budget,
+            )?),
+            ProceduralNodeConfig::Starfield(config) => Self::Starfield(SceneRuntime::try_new(
+                parameters,
+                dimensions,
+                StarfieldGenerator::new(id, config, table),
+                budget,
+            )?),
+            ProceduralNodeConfig::Waves(config) => Self::Waves(SceneRuntime::try_new(
+                parameters,
+                dimensions,
+                WaveFieldGenerator::new(table, config).with_node_id(id),
+                budget,
+            )?),
+            ProceduralNodeConfig::NoiseField(config) => Self::Noise(SceneRuntime::try_new(
+                parameters,
+                dimensions,
+                NoiseFieldGenerator::new(table, config).with_node_id(id),
+                budget,
+            )?),
+            ProceduralNodeConfig::EventHorizon(config) => {
+                Self::EventHorizonClassic(Box::new(SceneRuntime::try_new(
+                    parameters,
+                    dimensions,
+                    EventHorizonGenerator::new(table, config).with_node_id(id),
+                    budget,
+                )?))
+            }
+            ProceduralNodeConfig::EventHorizonV2(config) => {
+                Self::EventHorizon(Box::new(SceneRuntime::try_new(
+                    parameters,
+                    dimensions,
+                    EventHorizonV2Generator::new(table, config).with_node_id(id),
+                    budget,
+                )?))
+            }
+        })
+    }
+
     /// Prepares `kind` for one output grid. The dimensions should carry the output's viewport.
     pub fn new(
         kind: LiveSceneKind,

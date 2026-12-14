@@ -26,9 +26,9 @@ use ascii_core::{
     GlyphTableId, GridSize, MalformedReason, PixelFormat, RasterFrameView, RasterOrientation,
     UnsupportedReason,
 };
-use ascii_package::{EventHorizonQuality, EventHorizonSpin, Scene, SceneNode};
+use ascii_package::{Scene, SceneNode};
 
-use crate::activation::{ProceduralNodeConfig, procedural_config};
+use crate::activation::{ActivationError, ProceduralNodeConfig, procedural_config};
 use crate::executor::{FrameSourceProvider, SourceRequest};
 use crate::nodes::{CharCell, CharFrame, node_id};
 use crate::{
@@ -368,12 +368,17 @@ enum GeneratorConfig {
 
 impl GeneratorConfig {
     fn for_node(node: &SceneNode) -> Result<Option<Self>, Error> {
-        if let Some(config) = procedural_config(node).map_err(|_| invalid())? {
+        if let Some(config) = procedural_config(node).map_err(|error| match error {
+            ActivationError::Config(error) => error,
+            _ => invalid(),
+        })? {
             return Ok(Some(match config {
                 ProceduralNodeConfig::MatrixRain(config) => Self::MatrixRain(config),
                 ProceduralNodeConfig::Starfield(config) => Self::Starfield(config),
                 ProceduralNodeConfig::Waves(config) => Self::Waves(config),
                 ProceduralNodeConfig::NoiseField(config) => Self::NoiseField(config),
+                ProceduralNodeConfig::EventHorizon(config) => Self::EventHorizon(config),
+                ProceduralNodeConfig::EventHorizonV2(config) => Self::EventHorizonV2(config),
             }));
         }
         Ok(Some(match node {
@@ -382,44 +387,6 @@ impl GeneratorConfig {
                     params.speed as f32,
                     params.scale as f32,
                     &params.color,
-                )?)
-            }
-            SceneNode::EventHorizon { params, .. } => {
-                Self::EventHorizon(EventHorizonConfig::from_portable(
-                    params.speed,
-                    params.inclination,
-                    params.roll,
-                    params.horizon,
-                    params.disk_extent,
-                    params.brightness,
-                    params.stars,
-                    params.twinkle,
-                    &params.core_color,
-                    &params.rim_color,
-                )?)
-            }
-            SceneNode::EventHorizonV2 { params, .. } => {
-                Self::EventHorizonV2(EventHorizonV2Config::from_portable(
-                    params.speed,
-                    params.inclination,
-                    params.roll,
-                    match params.spin {
-                        EventHorizonSpin::Counterclockwise => "counterclockwise",
-                        EventHorizonSpin::Clockwise => "clockwise",
-                    },
-                    params.horizon,
-                    params.disk_inner,
-                    params.disk_outer,
-                    params.temperature,
-                    params.beaming,
-                    params.exposure,
-                    params.stars,
-                    params.twinkle,
-                    match params.quality {
-                        EventHorizonQuality::Low => "low",
-                        EventHorizonQuality::Standard => "standard",
-                        EventHorizonQuality::High => "high",
-                    },
                 )?)
             }
             _ => return Ok(None),

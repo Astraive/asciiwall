@@ -178,6 +178,11 @@ impl SettingsHost {
         self.page.set_capabilities(capabilities);
     }
 
+    /// The host's tray availability changed (UIX-001).
+    pub fn set_has_tray(&mut self, has_tray: bool) {
+        self.page.set_has_tray(has_tray);
+    }
+
     /// Another writer published `snapshot`.
     pub fn external_change(&mut self, snapshot: Arc<SettingsSnapshot>) {
         let dirty = self.page.is_dirty();
