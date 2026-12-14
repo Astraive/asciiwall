@@ -1317,13 +1317,16 @@ pub(crate) fn install_validated(
     let mut library = open_library(roots)?;
     file.seek(SeekFrom::Start(0))
         .map_err(|error| io_error("cannot read package archive", &error))?;
+    // Resources are decoded by the restricted worker process shipped beside the CLI when it
+    // is present (PKG-007), otherwise by the bounded in-process decoders.
+    let worker = ascii_package::default_resource_worker();
+    let isolation = worker.isolation();
+    let options = ImportOptions {
+        worker,
+        ..ImportOptions::default()
+    };
     let imported = with_import_cancel(token, |cancel| {
-        library.import_archive(
-            file,
-            cancel,
-            &ImportOptions::default(),
-            &InstallOptions::default(),
-        )
+        library.import_archive(file, cancel, &options, &InstallOptions::default())
     })
     .map_err(library_import_error)?;
     if imported.receipt.archive_sha256 != sha256 {
@@ -1354,6 +1357,7 @@ pub(crate) fn install_validated(
             "id": manifest.id, "version": manifest.version, "sha256": sha256,
             "installed": true, "already_installed": already, "applied": false,
             "location": imported.entry.location,
+            "resource_isolation": isolation.label(),
         }),
     })
 }

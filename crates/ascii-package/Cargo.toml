@@ -17,6 +17,29 @@ serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.149"
 sha2 = "=0.10.9"
 
+[target.'cfg(windows)'.dependencies]
+# PKG-007 restricted resource-worker launcher: AppContainer, Job Object, anonymous pipes.
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects",
+    "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+] }
+
+[[bin]]
+# The restricted resource-worker process (PKG-007): decodes one approved resource per run.
+name = "ascii-resource-worker"
+path = "src/bin/ascii_resource_worker.rs"
+test = false
+bench = false
+
+[[bin]]
+# Test-only fault and confinement probe launched through the same restricted launcher.
+name = "ascii-resource-worker-probe"
+path = "src/bin/ascii_resource_worker_probe.rs"
+test = false
+bench = false
+
 [dev-dependencies]
 # Integration tests only (QA-114 drives the end-to-end library import); no build cycle.
 ascii-library = { path = "../ascii-library" }

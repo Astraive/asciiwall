@@ -33,7 +33,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 MACHINES = {"x86_64": 0x8664, "aarch64": 0xAA64}
 REQUIRED_BINARIES = ("asciiwall.exe", "asciiwall-desktop.exe", "asciiwall-setup.exe")
-OPTIONAL_BINARIES = ("ascii-media-video-worker.exe",)
+# Restricted workers: the FFmpeg video worker and the PKG-007 resource worker. Without the
+# resource worker the apps fall back to in-process decoding of trusted local packages.
+OPTIONAL_BINARIES = ("ascii-media-video-worker.exe", "ascii-resource-worker.exe")
 MAX_BINARY_BYTES = 1024**3
 MARKER_TEXT = (
     "# AsciiWall portable mode: every setting, cache and library lives under data-root,\n"
