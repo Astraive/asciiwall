@@ -33,7 +33,11 @@ const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const PIPE_BUFFER_BYTES: u32 = 16 << 10;
 
 fn pipe_name(route: &str) -> Vec<u16> {
-    format!(r"\\.\pipe\asciiwall-ipc-{route}")
+    full_pipe_name(&format!("asciiwall-ipc-{route}"))
+}
+
+fn full_pipe_name(name: &str) -> Vec<u16> {
+    format!(r"\\.\pipe\{name}")
         .encode_utf16()
         .chain([0])
         .collect()
@@ -48,7 +52,16 @@ pub(crate) struct Pipe {
 
 impl Pipe {
     pub(crate) fn bind(principal: &Principal, route: &str) -> Result<Self, Error> {
-        let name = pipe_name(route);
+        Self::bind_wide(principal, &pipe_name(route))
+    }
+
+    /// Binds a fixed, application-owned name such as the per-principal discovery pipe. The same
+    /// first-instance and logon-SID rules apply as for a random route.
+    pub(crate) fn bind_named(principal: &Principal, name: &str) -> Result<Self, Error> {
+        Self::bind_wide(principal, &full_pipe_name(name))
+    }
+
+    fn bind_wide(principal: &Principal, name: &[u16]) -> Result<Self, Error> {
         // Private/no inherited ACEs. The logon SID is stricter than a user SID shared across many
         // logons. OWNER RIGHTS prevents the normal owner-only implicit WRITE_DAC grant.
         let sddl: Vec<u16> = format!(
@@ -96,8 +109,15 @@ impl Pipe {
         Self::open_as(route, SECURITY_IDENTIFICATION)
     }
 
+    pub(crate) fn open_named(name: &str) -> Result<Self, Error> {
+        Self::open_wide(&full_pipe_name(name), SECURITY_IDENTIFICATION)
+    }
+
     fn open_as(route: &str, security: u32) -> Result<Self, Error> {
-        let name = pipe_name(route);
+        Self::open_wide(&pipe_name(route), security)
+    }
+
+    fn open_wide(name: &[u16], security: u32) -> Result<Self, Error> {
         // SAFETY: The local pipe name is NUL-terminated. No write occurs until the caller verifies
         // the exact trusted controller process. Identification level gives even a wrong server no
         // impersonation rights. No inherited handles or globally shared objects are used.
@@ -131,7 +151,12 @@ impl Pipe {
     }
 
     pub(crate) fn accept(&mut self) -> Result<(), Error> {
-        let result = self.transfer(Instant::now() + IO_TIMEOUT, |file, ov| {
+        self.accept_within(IO_TIMEOUT)
+    }
+
+    /// Waits at most `timeout` for a client, so an owner can observe a stop request promptly.
+    pub(crate) fn accept_within(&mut self, timeout: Duration) -> Result<(), Error> {
+        let result = self.transfer(Instant::now() + timeout, |file, ov| {
             // SAFETY: `transfer` holds the file and overlapped block alive to completion.
             unsafe { ConnectNamedPipe(file, ov) }
         });

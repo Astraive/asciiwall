@@ -416,6 +416,76 @@ impl JobLedger {
     }
 }
 
+/// Most entries in each list of a [`HostReport`].
+pub const MAX_HOST_REPORT_ENTRIES: usize = 32;
+
+/// One display as the live host sees it: its local controller ID, physical bounds and whether
+/// a wallpaper surface currently covers it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HostDisplay {
+    pub display_id: String,
+    pub left_px: i32,
+    pub top_px: i32,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub surface: &'static str,
+}
+
+/// A named component or permission and its state. Both strings are fixed vocabulary chosen by
+/// first-party code, never free text from a peer, a window or a path.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostComponent {
+    pub name: &'static str,
+    pub state: &'static str,
+}
+
+/// Live facts the controller owner publishes for `wallpaper status` and `asciiwall doctor`:
+/// host adapter and support tier, health, displays, workers and permission states.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HostReport {
+    pub adapter: &'static str,
+    pub support_tier: &'static str,
+    pub health: &'static str,
+    pub displays: Vec<HostDisplay>,
+    pub workers: Vec<HostComponent>,
+    pub permissions: Vec<HostComponent>,
+}
+
+impl HostReport {
+    fn to_json(&self) -> Value {
+        let pairs = |items: &[HostComponent]| -> Vec<Value> {
+            items
+                .iter()
+                .take(MAX_HOST_REPORT_ENTRIES)
+                .map(|item| json!({ "name": item.name, "state": item.state }))
+                .collect()
+        };
+        let displays: Vec<Value> = self
+            .displays
+            .iter()
+            .take(MAX_HOST_REPORT_ENTRIES)
+            .map(|display| {
+                json!({
+                    "display_id": display.display_id,
+                    "left_px": display.left_px,
+                    "top_px": display.top_px,
+                    "width_px": display.width_px,
+                    "height_px": display.height_px,
+                    "surface": display.surface,
+                })
+            })
+            .collect();
+        json!({
+            "adapter": self.adapter,
+            "support_tier": self.support_tier,
+            "health": self.health,
+            "displays": displays,
+            "workers": pairs(&self.workers),
+            "permissions": pairs(&self.permissions),
+        })
+    }
+}
+
 /// Authoritative controller-side command state. All mutation happens under one owner (wrap it
 /// in a mutex shared by the pipe owner and the job worker); every method is short and bounded.
 pub struct CommandState {
@@ -429,6 +499,7 @@ pub struct CommandState {
     hosts: HostSupervisor,
     refreshes: VecDeque<RefreshScope>,
     quit_requested: bool,
+    host_report: Option<HostReport>,
 }
 
 /// Construction error for [`CommandState`].
@@ -440,15 +511,33 @@ pub enum CommandError {
 impl CommandState {
     /// `displays` are local, controller-assigned display IDs (not portable hardware identity).
     pub fn new(displays: Vec<String>) -> Result<Self, CommandError> {
+        if displays.is_empty() {
+            return Err(CommandError::InvalidDisplays);
+        }
+        Self::check_displays(&displays)?;
+        Ok(Self::with_displays(displays))
+    }
+
+    /// A controller whose host has not enumerated displays yet. Display-scoped requests are
+    /// rejected until [`Self::replace_displays`] publishes the live set.
+    #[must_use]
+    pub fn awaiting_displays() -> Self {
+        Self::with_displays(Vec::new())
+    }
+
+    fn check_displays(displays: &[String]) -> Result<(), CommandError> {
         let unique: BTreeSet<_> = displays.iter().collect();
-        if displays.is_empty()
-            || displays.len() > MAX_DISPLAYS
+        if displays.len() > MAX_DISPLAYS
             || unique.len() != displays.len()
             || !displays.iter().all(|d| valid_id(d))
         {
             return Err(CommandError::InvalidDisplays);
         }
-        Ok(Self {
+        Ok(())
+    }
+
+    fn with_displays(displays: Vec<String>) -> Self {
+        Self {
             revision: 0,
             displays,
             assignments: BTreeMap::new(),
@@ -459,7 +548,92 @@ impl CommandState {
             hosts: HostSupervisor::new(),
             refreshes: VecDeque::new(),
             quit_requested: false,
-        })
+            host_report: None,
+        }
+    }
+
+    /// Local display IDs the controller currently accepts.
+    #[must_use]
+    pub fn displays(&self) -> &[String] {
+        &self.displays
+    }
+
+    /// Live assignments by display ID.
+    pub fn assignments(&self) -> impl Iterator<Item = (&str, &Assignment)> {
+        self.assignments
+            .iter()
+            .map(|(display, assignment)| (display.as_str(), assignment))
+    }
+
+    /// Publishes the host's current display set (the owner calls this after a topology change).
+    /// Assignments on displays that disappeared are retired with their hosts. Returns whether
+    /// anything changed; a change is one new revision, so a client decision based on the old
+    /// topology conflicts instead of acting on the wrong display.
+    pub fn replace_displays(&mut self, displays: Vec<String>) -> Result<bool, CommandError> {
+        Self::check_displays(&displays)?;
+        if displays == self.displays {
+            return Ok(false);
+        }
+        let removed: Vec<String> = self
+            .assignments
+            .keys()
+            .filter(|display| !displays.contains(display))
+            .cloned()
+            .collect();
+        for display in removed {
+            if let Some(old) = self.assignments.remove(&display) {
+                self.hosts.retire(old.id);
+            }
+        }
+        self.displays = displays;
+        self.revision += 1;
+        Ok(true)
+    }
+
+    /// Publishes a change decided by the controller owner itself (its own UI, startup restore,
+    /// built-in package registration), never reachable from a client request. It runs the same
+    /// validation and publication as a client commit, without an envelope or commit gate.
+    pub fn owner_publish(&mut self, request: &Request) -> Outcome {
+        if matches!(
+            request,
+            Request::Status { .. }
+                | Request::DisplaysList
+                | Request::Refresh { .. }
+                | Request::Quit
+                | Request::Cancel
+        ) || self.scope(request).is_err()
+        {
+            return Outcome::Failed {
+                reason: Failure::OperationFailed,
+            };
+        }
+        if let Request::Import { package_id, .. } = request
+            && !self.packages.contains(package_id)
+            && self.packages.len() >= MAX_PACKAGES
+        {
+            return Outcome::Failed {
+                reason: Failure::OperationFailed,
+            };
+        }
+        self.publish(request)
+    }
+
+    /// Replaces the live host facts reported by `wallpaper status`. Observational only: it does
+    /// not advance the revision.
+    pub fn set_host_report(&mut self, mut report: HostReport) {
+        report.displays.truncate(MAX_HOST_REPORT_ENTRIES);
+        report.workers.truncate(MAX_HOST_REPORT_ENTRIES);
+        report.permissions.truncate(MAX_HOST_REPORT_ENTRIES);
+        report
+            .displays
+            .retain(|display| valid_id(&display.display_id));
+        self.host_report = Some(report);
+    }
+
+    /// The live host facts last published by the owner.
+    #[must_use]
+    pub const fn host_report(&self) -> Option<&HostReport> {
+        self.host_report.as_ref()
     }
 
     #[must_use]
@@ -684,6 +858,7 @@ impl CommandState {
                     "revision": self.revision,
                     "assignments": assignments,
                     "capabilities": capabilities(),
+                    "host_report": self.host_report.as_ref().map(HostReport::to_json),
                 })
             }
             _ => {

@@ -271,3 +271,255 @@ fn cache_clear_preserves_originals_and_stop_works_without_tray() {
     assert!(controls.contains(&Control::CliStop) && controls.contains(&Control::CliQuit));
     assert!(controls.contains(&Control::RelaunchSettings));
 }
+
+// ---------------------------------------------------------------------------------------------
+// QA-001 live host integration: persisted crash history, executed recovery, rotating logs.
+// ---------------------------------------------------------------------------------------------
+
+fn scratch(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "asciiwall-qa001-{label}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn crash_history_persists_and_rejects_untrusted_records() {
+    let dir = scratch("history");
+    let store = CrashHistoryStore::in_dir(&dir);
+    assert_eq!(
+        store.load().unwrap(),
+        CrashHistory::default(),
+        "missing is empty"
+    );
+    let mut history = CrashHistory::default();
+    history.record_crash(1_000, CrashPolicy::default());
+    history.begin_run(2_000);
+    store.save(&history).unwrap();
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded, history);
+    assert_eq!(loaded.running_since_ms(), Some(2_000));
+    assert_eq!(loaded.crashes_ms(), &[1_000]);
+
+    for bad in [
+        "",
+        "asciiwall-crash-history v2\nsuppressed=0\nrunning=-\ncrashes=\n",
+        "asciiwall-crash-history v1\nsuppressed=2\nrunning=-\ncrashes=\n",
+        "asciiwall-crash-history v1\nsuppressed=0\nsuppressed=1\nrunning=-\ncrashes=\n",
+        "asciiwall-crash-history v1\nsuppressed=0\nrunning=x\ncrashes=\n",
+        "asciiwall-crash-history v1\nsuppressed=0\nrunning=-\ncrashes=1,,2\n",
+        "asciiwall-crash-history v1\nsuppressed=0\nrunning=-\ncrashes=\nextra=1\n",
+    ] {
+        assert!(CrashHistory::parse_record(bad).is_err(), "{bad:?}");
+    }
+    let many: Vec<String> = (0..17).map(|n| n.to_string()).collect();
+    let too_many = format!(
+        "asciiwall-crash-history v1\nsuppressed=0\nrunning=-\ncrashes={}\n",
+        many.join(",")
+    );
+    assert!(CrashHistory::parse_record(&too_many).is_err());
+    std::fs::write(store.path(), "x".repeat(MAX_CRASH_RECORD_BYTES + 1)).unwrap();
+    assert_eq!(store.load(), Err(CrashRecordError::TooLarge));
+    // An unreadable record fails safe: autoload stays suppressed until repair.
+    let decision = decide_startup(false, &CrashHistory::unreadable());
+    assert_eq!(decision.safe_mode, Some(SafeModeReason::CrashLoop));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unclean_exits_across_launches_suppress_autoload_until_repair() {
+    let dir = scratch("unclean");
+    let store = CrashHistoryStore::in_dir(&dir);
+    let policy = CrashPolicy::default();
+    // Three launches whose process died while running (the marker was never cleared).
+    for launch in 0..3_u64 {
+        let mut history = store.load().unwrap();
+        let now = 10_000 + launch * 1_000;
+        let crashed = history.recover_unclean_exit(now, policy);
+        assert_eq!(crashed, launch > 0, "launch {launch}");
+        assert!(decide_startup(false, &history).safe_mode.is_none());
+        history.begin_run(now);
+        store.save(&history).unwrap();
+    }
+    let mut history = store.load().unwrap();
+    assert!(history.recover_unclean_exit(20_000, policy));
+    store.save(&history).unwrap();
+    let history = store.load().unwrap();
+    assert!(history.autoload_suppressed());
+    let decision = decide_startup(false, &history);
+    assert_eq!(decision.safe_mode, Some(SafeModeReason::CrashLoop));
+    assert_eq!(decision.plan, SafeModePlan::SAFE);
+    assert!(!decision.plan.load_last_wallpaper && !decision.plan.observer_feeds);
+    // A clean run does not count; repair re-enables autoload.
+    let mut history = history;
+    history.repair();
+    history.begin_run(30_000);
+    history.end_run();
+    store.save(&history).unwrap();
+    let mut reloaded = store.load().unwrap();
+    assert!(!reloaded.recover_unclean_exit(31_000, policy));
+    assert!(decide_startup(false, &reloaded).safe_mode.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[derive(Default)]
+struct RecordingTarget {
+    steps: Vec<RecoveryStep>,
+    fail_recreate: bool,
+}
+
+impl RecoveryTarget for RecordingTarget {
+    type Error = ();
+
+    fn execute(&mut self, step: RecoveryStep) -> Result<(), ()> {
+        self.steps.push(step);
+        if self.fail_recreate && matches!(step, RecoveryStep::Recreate(_)) {
+            return Err(());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn recovery_runner_contains_now_and_recreates_only_the_failed_component_later() {
+    let mut runner = RecoveryRunner::new(RecoveryPolicy::default());
+    let mut target = RecordingTarget::default();
+    let progress = runner
+        .fail(Component::Renderer, 1_000, &mut target)
+        .unwrap();
+    assert_eq!(
+        progress,
+        RecoveryProgress::Scheduled {
+            component: Component::Renderer,
+            retry_at_ms: 1_250
+        }
+    );
+    assert_eq!(
+        target.steps,
+        vec![
+            RecoveryStep::PauseAssignment,
+            RecoveryStep::RevealSafeBackground,
+            RecoveryStep::CancelObsoleteWork,
+            RecoveryStep::InvalidateGeneration,
+        ]
+    );
+    // A duplicate failure report while scheduled adds no attempt and runs nothing.
+    runner
+        .fail(Component::Renderer, 1_100, &mut target)
+        .unwrap();
+    assert_eq!(target.steps.len(), 4);
+    assert!(
+        runner.poll(1_200, &mut target).unwrap().is_empty(),
+        "backoff"
+    );
+    assert_eq!(
+        runner.poll(1_250, &mut target).unwrap(),
+        vec![RecoveryProgress::Recreated(Component::Renderer)]
+    );
+    assert_eq!(
+        target.steps.last(),
+        Some(&RecoveryStep::Recreate(Component::Renderer))
+    );
+    assert!(
+        !target
+            .steps
+            .iter()
+            .any(|step| matches!(step, RecoveryStep::Recreate(c) if *c != Component::Renderer))
+    );
+    runner.healthy(Component::Renderer);
+}
+
+#[test]
+fn failed_recreations_open_the_breaker_with_an_explanation() {
+    let mut runner = RecoveryRunner::new(RecoveryPolicy::default());
+    let mut target = RecordingTarget {
+        fail_recreate: true,
+        ..RecordingTarget::default()
+    };
+    let mut now = 0;
+    runner.fail(Component::Host, now, &mut target).unwrap();
+    let mut stopped = None;
+    for _ in 0..10 {
+        now += 10_000;
+        for progress in runner.poll(now, &mut target).unwrap() {
+            if let RecoveryProgress::Stopped { explanation, .. } = progress {
+                stopped = Some(explanation);
+            }
+        }
+        if stopped.is_some() {
+            break;
+        }
+    }
+    let explanation = stopped.expect("breaker opened");
+    assert!(
+        explanation.contains("automatic recovery stopped"),
+        "{explanation}"
+    );
+    assert_eq!(runner.stopped(Component::Host), Some(explanation.as_str()));
+    let recreations = target
+        .steps
+        .iter()
+        .filter(|step| matches!(step, RecoveryStep::Recreate(_)))
+        .count();
+    assert_eq!(recreations, 3, "bounded attempts");
+    // Another component still recovers independently.
+    assert!(matches!(
+        runner.fail(Component::Observer, now, &mut target).unwrap(),
+        RecoveryProgress::Scheduled { .. }
+    ));
+    runner.repair(Component::Host);
+    assert!(runner.stopped(Component::Host).is_none());
+}
+
+#[test]
+fn the_event_log_persists_to_bounded_rotating_files() {
+    let dir = scratch("events");
+    let file = RotatingLogFile::new(&dir, 600, 2);
+    let mut log = EventLog::new(LogPolicy {
+        max_bytes: 64 * 1024,
+        max_per_id_per_window: 1_000,
+        window_ms: 10_000,
+    });
+    log.enable_verbose(VerboseSession::start(0, 1_000_000));
+    for n in 0..60_u64 {
+        log.record(
+            n,
+            LogEvent {
+                id: EventId::HostStarted,
+                category: ErrorCategory::None,
+                duration_ms: Some(n),
+                revision: n,
+                generation: 1,
+            },
+        );
+    }
+    assert!(log.record_native_path(
+        61,
+        EventId::ImportRejected,
+        std::path::Path::new(r"C:\Users\alice\secret.png")
+    ));
+    let lines = log.take_unflushed();
+    assert_eq!(lines.len(), 61);
+    assert!(log.take_unflushed().is_empty(), "only new lines are taken");
+    file.append(&lines).unwrap();
+    let mut files = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let entry = entry.unwrap();
+        files += 1;
+        assert!(entry.metadata().unwrap().len() <= 600, "{entry:?}");
+    }
+    assert!(
+        files <= 3,
+        "at most the live file and two rotations: {files}"
+    );
+    let recent = file.read_recent(5).unwrap();
+    assert_eq!(recent.len(), 5);
+    assert!(recent.last().unwrap().contains(REDACTED_PATH));
+    assert!(!recent.iter().any(|line| line.contains("alice")));
+    assert!(recent[3].contains("id=host.started rev=59") || recent[3].contains("rev=59"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
