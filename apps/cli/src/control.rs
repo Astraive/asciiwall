@@ -2,8 +2,10 @@
 //!
 //! The CLI is a client of the same-user controller over the authenticated local IPC protocol
 //! owned by `ascii-ipc`; it never listens, never starts a controller on its own, and never
-//! opens a TCP port. A [`ControllerLocator`] supplies an already authenticated session. This
-//! module adds what the command line owns on top of the transport:
+//! opens a TCP port. A [`ControllerLocator`] supplies an already authenticated session; on
+//! Windows the production locator discovers the running desktop controller through the
+//! `ascii-ipc` discovery authority (SEC-001). This module adds what the command line owns on top
+//! of the transport:
 //!
 //! * explicit targets: a mutation names one display or `--all-displays`, never an implicit one;
 //! * revisions: every mutation is sent with the revision it was decided against, so a
@@ -79,9 +81,9 @@ pub trait ControllerLocator {
     fn connect(&self) -> Result<Box<dyn ControlSession + '_>, ControlError>;
 }
 
-/// The locator of this build. Independently started CLI discovery is not implemented: a
-/// controller endpoint must come from a trusted launcher, and the CLI cannot obtain one, so
-/// every command reports an unavailable controller instead of guessing a PID or endpoint.
+/// A locator that never finds a controller: the locator on platforms without a controller
+/// transport (macOS/Linux are deferred). Every command reports an unavailable controller instead
+/// of guessing a PID or endpoint.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoControllerLocator;
 
@@ -93,17 +95,77 @@ impl ControllerLocator for NoControllerLocator {
 
 #[cfg(windows)]
 mod windows {
+    use std::sync::OnceLock;
+
     use ascii_core::CancellationToken;
-    use ascii_ipc::{Client, ControllerRendezvous, Envelope, Error, Operation, Outcome, Rejection};
+    use ascii_ipc::{
+        Client, ControllerRendezvous, Envelope, Error, Operation, Outcome, Rejection,
+        TrustedController,
+    };
     use serde_json::Value;
 
     use super::{ControlError, ControlSession, ControllerLocator};
 
-    const ERROR_PIPE_BUSY: i32 = 231;
     const CONNECT_BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+    /// Controller namespace of the AsciiWall desktop application.
+    pub const DESKTOP_APPLICATION: &str = "desktop";
+    /// The desktop controller executable shipped next to the CLI.
+    pub const DESKTOP_IMAGE: &str = "asciiwall-desktop.exe";
 
     /// A locator over a process-pinned rendezvous from a trusted launcher.
     pub struct RendezvousLocator<'a>(pub &'a ControllerRendezvous);
+
+    /// The production locator: finds the running controller of this user, logon and integrity
+    /// level through the `ascii-ipc` discovery authority. The controller process is pinned and
+    /// its token principal and executable image are checked before anything is written; a name,
+    /// file or PID is never trusted. Discovery runs once per locator; later connections reuse the
+    /// pinned process, so a controller that exits in between is reported stale, not replaced.
+    pub struct DiscoveryLocator {
+        application: String,
+        trusted: Option<TrustedController>,
+        pinned: OnceLock<ControllerRendezvous>,
+    }
+
+    impl DiscoveryLocator {
+        /// The desktop controller `asciiwall-desktop.exe` installed next to this CLI. Without
+        /// that executable no controller can be trusted, and every command reports it absent.
+        #[must_use]
+        pub fn desktop() -> Self {
+            Self {
+                application: DESKTOP_APPLICATION.into(),
+                trusted: TrustedController::sibling(DESKTOP_IMAGE).ok(),
+                pinned: OnceLock::new(),
+            }
+        }
+
+        /// A controller of `application` running the `trusted` executable.
+        #[must_use]
+        pub fn new(application: &str, trusted: TrustedController) -> Self {
+            Self {
+                application: application.into(),
+                trusted: Some(trusted),
+                pinned: OnceLock::new(),
+            }
+        }
+
+        fn rendezvous(&self) -> Result<&ControllerRendezvous, ControlError> {
+            if let Some(pinned) = self.pinned.get() {
+                return Ok(pinned);
+            }
+            let trusted = self.trusted.as_ref().ok_or(ControlError::Absent)?;
+            let discovered = ControllerRendezvous::discover(&self.application, trusted)
+                .map_err(|error| map(&error, true))?;
+            // A concurrent discovery on another thread may have won; either pin is equivalent.
+            Ok(self.pinned.get_or_init(|| discovered))
+        }
+    }
+
+    impl ControllerLocator for DiscoveryLocator {
+        fn connect(&self) -> Result<Box<dyn ControlSession + '_>, ControlError> {
+            RendezvousLocator(self.rendezvous()?).connect_session()
+        }
+    }
 
     struct ClientSession<'a>(Client<'a>);
 
@@ -120,23 +182,19 @@ mod windows {
         }
     }
 
+    impl<'a> RendezvousLocator<'a> {
+        fn connect_session(&self) -> Result<Box<dyn ControlSession + 'a>, ControlError> {
+            // A busy or closing pipe means the controller owner has not yet re-armed its single
+            // listening instance. Nothing has been sent at that point, so waiting briefly is safe.
+            Client::connect_within(self.0, CONNECT_BUSY_WAIT)
+                .map(|client| Box::new(ClientSession(client)) as Box<dyn ControlSession + 'a>)
+                .map_err(|error| map(&error, true))
+        }
+    }
+
     impl ControllerLocator for RendezvousLocator<'_> {
         fn connect(&self) -> Result<Box<dyn ControlSession + '_>, ControlError> {
-            // A busy pipe means the controller owner has not yet re-armed its single listening
-            // instance. Nothing has been sent at that point, so waiting briefly is safe.
-            let deadline = std::time::Instant::now() + CONNECT_BUSY_WAIT;
-            loop {
-                match Client::connect(self.0) {
-                    Ok(client) => return Ok(Box::new(ClientSession(client))),
-                    Err(Error::Io(error))
-                        if error.raw_os_error() == Some(ERROR_PIPE_BUSY)
-                            && std::time::Instant::now() < deadline =>
-                    {
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                    }
-                    Err(error) => return Err(map(&error, true)),
-                }
-            }
+            self.connect_session()
         }
     }
 
@@ -173,7 +231,20 @@ mod windows {
 }
 
 #[cfg(windows)]
-pub use windows::RendezvousLocator;
+pub use windows::{DESKTOP_APPLICATION, DESKTOP_IMAGE, DiscoveryLocator, RendezvousLocator};
+
+/// The locator the `asciiwall` binary uses on this platform.
+#[must_use]
+pub fn production_locator() -> Box<dyn ControllerLocator> {
+    #[cfg(windows)]
+    {
+        Box::new(DiscoveryLocator::desktop())
+    }
+    #[cfg(not(windows))]
+    {
+        Box::new(NoControllerLocator)
+    }
+}
 
 /// Which displays a command acts on. There is no implicit default.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -305,7 +376,7 @@ fn connect_error(failure: ControlError) -> CliError {
     let (code, message) = match failure {
         ControlError::Absent => (
             "control.controller-unavailable",
-            "no AsciiWall controller is available: independent controller discovery is not implemented in this build, so start the controller through its launcher; the CLI never spawns one implicitly",
+            "no AsciiWall desktop controller is running for this user and session: start AsciiWall Desktop first; the CLI never spawns one implicitly",
         ),
         ControlError::Stale => (
             "control.stale-endpoint",

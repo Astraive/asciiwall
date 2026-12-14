@@ -482,10 +482,12 @@ fn dispatch_service(
                     eprintln!("progress {percent}%");
                 }
             };
+            // Ctrl+C (wired in `main`) signals `cancellation`; a running controller job then
+            // receives one authenticated `job.cancel` on the same connection.
             control::run(
                 &command,
                 &options,
-                &control::NoControllerLocator,
+                control::production_locator().as_ref(),
                 cancellation,
                 &mut progress,
             )
