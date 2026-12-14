@@ -314,6 +314,7 @@ dependencies = [
 name = "asciiwall-windows"
 version = "0.1.0"
 dependencies = [
+ "ascii-config",
  "ascii-convert",
  "ascii-core",
  "ascii-ipc",
@@ -324,11 +325,13 @@ dependencies = [
  "ascii-render",
  "ascii-runtime",
  "ascii-scene",
+ "ascii-ui",
  "crc32fast",
  "image",
  "pollster 0.4.0",
  "serde_json",
  "sha2",
+ "tempfile",
  "windows-sys",
 ]
 
