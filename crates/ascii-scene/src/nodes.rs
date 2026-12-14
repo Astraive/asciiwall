@@ -183,7 +183,13 @@ pub(crate) fn op_for(node: &SceneNode) -> Result<NodeOp, Error> {
         | SceneNode::NoiseField { .. }
         | SceneNode::CubeWireframe { .. }
         | SceneNode::EventHorizon { .. }
-        | SceneNode::EventHorizonV2 { .. } => NodeOp::GeneratorSource {
+        | SceneNode::EventHorizonV2 { .. }
+        // Scene 1.4 program nodes resolve through the source provider like every generator;
+        // until the SDK-002 VM registers them, providers report them as unsupported and hosts
+        // do not advertise `scene-program-v1`.
+        | SceneNode::ProgramField { .. }
+        | SceneNode::ParticleSystem { .. }
+        | SceneNode::OverlayLayout { .. } => NodeOp::GeneratorSource {
             kind: node.kind_name(),
         },
         SceneNode::ImageSource { params, .. } | SceneNode::VideoSource { params, .. } => {
@@ -231,7 +237,10 @@ pub(crate) fn node_id(node: &SceneNode) -> &str {
         | SceneNode::Trails { id, .. }
         | SceneNode::Composite { id, .. }
         | SceneNode::EventHorizon { id, .. }
-        | SceneNode::EventHorizonV2 { id, .. } => id,
+        | SceneNode::EventHorizonV2 { id, .. }
+        | SceneNode::ProgramField { id, .. }
+        | SceneNode::ParticleSystem { id, .. }
+        | SceneNode::OverlayLayout { id, .. } => id,
     }
 }
 
@@ -259,5 +268,8 @@ pub(crate) fn params_text(node: &SceneNode) -> String {
         SceneNode::Composite { params, .. } => format!("{params:?}"),
         SceneNode::EventHorizon { params, .. } => format!("{params:?}"),
         SceneNode::EventHorizonV2 { params, .. } => format!("{params:?}"),
+        SceneNode::ProgramField { params, .. } => format!("{params:?}"),
+        SceneNode::ParticleSystem { params, .. } => format!("{params:?}"),
+        SceneNode::OverlayLayout { params, .. } => format!("{params:?}"),
     }
 }

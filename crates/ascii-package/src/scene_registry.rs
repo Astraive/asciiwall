@@ -12,6 +12,10 @@ pub const EVENT_HORIZON_FEATURE: &str = "scene-event-horizon-v1";
 pub const SCENE_EXTENSION_V2_VERSION: &str = "1.2";
 /// Engine feature implied by, and required for, the `event-horizon-v2` extension node.
 pub const EVENT_HORIZON_V2_FEATURE: &str = "scene-event-horizon-v2";
+/// Scene document version that adds the compiled program sections and node kinds to scene 1.3.
+pub const SCENE_PROGRAM_VERSION: &str = "1.4";
+/// Engine feature implied by, and required for, every scene 1.4 program section and node kind.
+pub const SCENE_PROGRAM_FEATURE: &str = ascii_program::SCENE_PROGRAM_FEATURE;
 
 /// Character-frame port contract used by every v1 built-in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -161,25 +165,58 @@ pub const SCENE_EXTENSION_DESCRIPTORS: [SceneNodeDescriptor; 2] = [
     },
 ];
 
-/// Returns the closed descriptor for a deserialized v1 node.
+/// Scene 1.4 program node kinds (SDK-001): zero-input sources whose behaviour is verified data
+/// (programs and style tables), gated by `scene-program-v1`.
+pub const SCENE_PROGRAM_DESCRIPTORS: [SceneNodeDescriptor; 3] = [
+    SceneNodeDescriptor {
+        kind: "program-field",
+        scene_version: SCENE_PROGRAM_VERSION,
+        required_feature: Some(SCENE_PROGRAM_FEATURE),
+        ..SOURCE
+    },
+    SceneNodeDescriptor {
+        kind: "particle-system",
+        scene_version: SCENE_PROGRAM_VERSION,
+        required_feature: Some(SCENE_PROGRAM_FEATURE),
+        ..SOURCE
+    },
+    SceneNodeDescriptor {
+        kind: "overlay-layout",
+        scene_version: SCENE_PROGRAM_VERSION,
+        required_feature: Some(SCENE_PROGRAM_FEATURE),
+        ..SOURCE
+    },
+];
+
+/// Returns the closed descriptor for a deserialized node.
 #[must_use]
 pub fn descriptor_for_node(node: &SceneNode) -> &'static SceneNodeDescriptor {
     let kind = node.kind_name();
     SCENE_NODE_DESCRIPTORS
         .iter()
         .chain(SCENE_EXTENSION_DESCRIPTORS.iter())
+        .chain(SCENE_PROGRAM_DESCRIPTORS.iter())
         .find(|descriptor| descriptor.kind == kind)
-        .expect("SceneNode is the closed v1 union plus reviewed extensions")
+        .expect("SceneNode is the closed v1 union plus reviewed extensions and program kinds")
 }
 
-/// Engine features implied by the scene's extension nodes, in stable order.
+/// Engine features implied by the scene's extension nodes and scene 1.4 program sections, in
+/// stable order.
 #[must_use]
 pub fn required_scene_features(scene: &Scene) -> BTreeSet<&'static str> {
-    scene
+    let mut features: BTreeSet<&'static str> = scene
         .nodes
         .iter()
         .filter_map(|node| descriptor_for_node(node).required_feature)
-        .collect()
+        .collect();
+    if scene
+        .program
+        .as_deref()
+        .is_some_and(ascii_program::SceneProgram::has_sections)
+    {
+        features.insert(SCENE_PROGRAM_FEATURE);
+    }
+    features
 }
 
 /// Returns the JSON Schema parameter object for a registry kind.
@@ -199,10 +236,16 @@ pub fn parameter_schema(kind: &str) -> Option<&'static serde_json::Value> {
         std::sync::LazyLock::new(|| {
             serde_json::from_str(include_str!("../schemas/scene-1.2.json")).ok()
         });
+    static PROGRAM_SCHEMA: std::sync::LazyLock<Option<serde_json::Value>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../schemas/scene-1.4.json")).ok()
+        });
     let extension = SCENE_EXTENSION_DESCRIPTORS
         .iter()
+        .chain(SCENE_PROGRAM_DESCRIPTORS.iter())
         .find(|descriptor| descriptor.kind == kind);
     let schema = match extension.map(|descriptor| descriptor.scene_version) {
+        Some(SCENE_PROGRAM_VERSION) => PROGRAM_SCHEMA.as_ref()?,
         Some(SCENE_EXTENSION_V2_VERSION) => EXTENSION_V2_SCHEMA.as_ref()?,
         Some(_) => EXTENSION_SCHEMA.as_ref()?,
         None => SCHEMA.as_ref()?,
@@ -238,6 +281,9 @@ impl SceneNode {
             Self::Composite { .. } => "composite",
             Self::EventHorizon { .. } => "event-horizon",
             Self::EventHorizonV2 { .. } => "event-horizon-v2",
+            Self::ProgramField { .. } => "program-field",
+            Self::ParticleSystem { .. } => "particle-system",
+            Self::OverlayLayout { .. } => "overlay-layout",
         }
     }
 }

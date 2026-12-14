@@ -46,12 +46,15 @@ pub fn validate_scene_document(
         location: json_location(&error),
         message: "scene document is not valid unique-key JSON".into(),
     })?;
-    // Scene 1.1 is scene 1.0 plus reviewed extension nodes and scene 1.2 adds one more; an
-    // older document still rejects every later kind.
-    let validator = match document
+    // Scene 1.1 is scene 1.0 plus reviewed extension nodes, scene 1.2 adds one more, scene 1.3
+    // adds the responsive layout and scene 1.4 the compiled program sections and node kinds; an
+    // older document still rejects every later kind and section.
+    let version = document
         .get("scene_version")
-        .and_then(serde_json::Value::as_str)
-    {
+        .and_then(serde_json::Value::as_str);
+    let program_document = version == Some(crate::scene_registry::SCENE_PROGRAM_VERSION);
+    let validator = match version {
+        Some("1.4") => scene_program_validator()?,
         Some("1.3") => scene_layout_validator()?,
         Some("1.2") => scene_extension_v2_validator()?,
         Some("1.1") => scene_extension_validator()?,
@@ -60,13 +63,27 @@ pub fn validate_scene_document(
             return Err(Error {
                 kind: ErrorKind::UnsupportedSceneVersion,
                 location: "$.scene_version".into(),
-                message: "only scene versions 1.0, 1.1, 1.2 and 1.3 are supported".into(),
+                message: "only scene versions 1.0, 1.1, 1.2, 1.3 and 1.4 are supported".into(),
             });
         }
     };
+    // Scene 1.4: decode the program node parameters and sections first, so every rejection
+    // carries the exact JSON pointer of the offending value; the closed schema then checks
+    // the whole document.
+    let program = if program_document {
+        decode_program_nodes(&document)?;
+        ascii_program::decode_sections(&document).map_err(program_error)?
+    } else {
+        None
+    };
     validate_schema(validator, &document, "scene")?;
     let mut document = document;
-    // Only the 1.3 schema admits `layout`; older documents were already rejected above.
+    if let Some(object) = document.as_object_mut() {
+        for key in ascii_program::SECTION_KEYS {
+            object.remove(key);
+        }
+    }
+    // Only the 1.3 and 1.4 schemas admit `layout`; older documents were already rejected above.
     let layout = match document
         .as_object_mut()
         .and_then(|object| object.remove("layout"))
@@ -77,8 +94,31 @@ pub fn validate_scene_document(
         ),
         None => None,
     };
-    let scene: Scene = serde_json::from_value(document)
+    let mut scene: Scene = serde_json::from_value(document)
         .map_err(|_| structural("$", "scene type conversion failed"))?;
+    if program_document {
+        let nodes: Vec<ascii_program::NodeRef<'_>> = scene
+            .nodes
+            .iter()
+            .map(|node| ascii_program::NodeRef {
+                id: crate::semantic::node_id(node),
+                binding: match node {
+                    SceneNode::ProgramField { params, .. } => {
+                        ascii_program::NodeBinding::ProgramField(params)
+                    }
+                    SceneNode::ParticleSystem { params, .. } => {
+                        ascii_program::NodeBinding::ParticleSystem(params)
+                    }
+                    SceneNode::OverlayLayout { params, .. } => {
+                        ascii_program::NodeBinding::OverlayLayout(params)
+                    }
+                    _ => ascii_program::NodeBinding::Builtin,
+                },
+            })
+            .collect();
+        ascii_program::validate_bindings(program.as_ref(), &nodes).map_err(program_error)?;
+    }
+    scene.program = program.map(std::sync::Arc::new);
     // Cross-field bound the schema cannot express: the disk must span at least 4M.
     for (index, node) in scene.nodes.iter().enumerate() {
         if let SceneNode::EventHorizonV2 { params, .. } = node
@@ -94,6 +134,61 @@ pub fn validate_scene_document(
         crate::scene_layout::validate_layout_semantics(&scene, layout)?;
     }
     Ok(crate::scene_layout::ValidatedSceneDocument { scene, layout })
+}
+
+/// Decodes the parameters of every scene 1.4 program node with pointers into `/nodes`.
+fn decode_program_nodes(document: &serde_json::Value) -> Result<(), Error> {
+    use ascii_program::ProgramNodeKind;
+    let Some(nodes) = document.get("nodes").and_then(serde_json::Value::as_array) else {
+        return Ok(());
+    };
+    for (index, node) in nodes.iter().enumerate() {
+        let (Some(kind), Some(params)) = (
+            node.get("kind")
+                .and_then(serde_json::Value::as_str)
+                .and_then(ProgramNodeKind::parse),
+            node.get("params"),
+        ) else {
+            continue;
+        };
+        let decoded = match kind {
+            ProgramNodeKind::ProgramField => {
+                ascii_program::decode_program_field_at(params, Some(index)).map(drop)
+            }
+            ProgramNodeKind::ParticleSystem => {
+                ascii_program::decode_particle_system_at(params, Some(index)).map(drop)
+            }
+            ProgramNodeKind::OverlayLayout => {
+                ascii_program::decode_overlay_layout_at(params, Some(index)).map(drop)
+            }
+        };
+        decoded.map_err(program_error)?;
+    }
+    Ok(())
+}
+
+/// Maps an `ascii-program` rejection. Unresolved, duplicate or inconsistent references are
+/// semantic; every other rejection is structural. The location is the RFC 6901 pointer of the
+/// offending value and the message ends with the stable program error code.
+fn program_error(error: ascii_program::ProgramError) -> Error {
+    use ascii_program::ErrorCode;
+    let kind = match error.code {
+        ErrorCode::DanglingReference
+        | ErrorCode::ReferenceKind
+        | ErrorCode::Unreferenced
+        | ErrorCode::DuplicateId
+        | ErrorCode::Inconsistent => ErrorKind::Semantic,
+        _ => ErrorKind::Structural,
+    };
+    Error {
+        kind,
+        location: if error.pointer.is_empty() {
+            "$".into()
+        } else {
+            error.pointer
+        },
+        message: format!("{} ({})", error.detail, error.code.as_str()),
+    }
 }
 
 /// Bounded validation failure. Structural errors include a stable JSON path.
@@ -243,6 +338,8 @@ static SCENE_EXTENSION_V2_VALIDATOR: LazyLock<Result<jsonschema::Validator, Stri
     LazyLock::new(|| compile_schema(include_str!("../schemas/scene-1.2.json")));
 static SCENE_LAYOUT_VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> =
     LazyLock::new(|| compile_schema(include_str!("../schemas/scene-1.3.json")));
+static SCENE_PROGRAM_VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> =
+    LazyLock::new(|| compile_schema(include_str!("../schemas/scene-1.4.json")));
 
 fn compile_schema(source: &str) -> Result<jsonschema::Validator, String> {
     let schema: serde_json::Value =
@@ -268,6 +365,10 @@ fn scene_extension_v2_validator() -> Result<&'static jsonschema::Validator, Erro
 
 fn scene_layout_validator() -> Result<&'static jsonschema::Validator, Error> {
     get_validator(&SCENE_LAYOUT_VALIDATOR)
+}
+
+fn scene_program_validator() -> Result<&'static jsonschema::Validator, Error> {
+    get_validator(&SCENE_PROGRAM_VALIDATOR)
 }
 
 fn get_validator(

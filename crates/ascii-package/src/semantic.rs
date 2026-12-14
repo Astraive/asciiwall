@@ -819,6 +819,12 @@ fn estimate_resources(
                     .checked_add(u64::from(params.count))
                     .ok_or(SceneSemanticError::ResourceOverflow("particles"))?
             }
+            // The whole pool is allocated at activation, whatever the live count.
+            SceneNode::ParticleSystem { params, .. } => {
+                particles = particles
+                    .checked_add(u64::from(params.capacity))
+                    .ok_or(SceneSemanticError::ResourceOverflow("particles"))?
+            }
             SceneNode::MatrixRain { params, .. } => {
                 let count = ceil_scaled(cells, params.density)?;
                 particles = particles
@@ -957,9 +963,11 @@ fn motion_sensitive(node: &SceneNode) -> bool {
             | SceneNode::Trails { .. }
             | SceneNode::EventHorizon { .. }
             | SceneNode::EventHorizonV2 { .. }
+            | SceneNode::ProgramField { .. }
+            | SceneNode::ParticleSystem { .. }
     )
 }
-fn node_id(node: &SceneNode) -> &str {
+pub(crate) fn node_id(node: &SceneNode) -> &str {
     match node {
         SceneNode::Solid { id, .. }
         | SceneNode::MatrixRain { id, .. }
@@ -976,7 +984,10 @@ fn node_id(node: &SceneNode) -> &str {
         | SceneNode::Trails { id, .. }
         | SceneNode::Composite { id, .. }
         | SceneNode::EventHorizon { id, .. }
-        | SceneNode::EventHorizonV2 { id, .. } => id,
+        | SceneNode::EventHorizonV2 { id, .. }
+        | SceneNode::ProgramField { id, .. }
+        | SceneNode::ParticleSystem { id, .. }
+        | SceneNode::OverlayLayout { id, .. } => id,
     }
 }
 

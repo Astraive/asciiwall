@@ -68,6 +68,7 @@ pub use scene_layout::{
 pub use scene_registry::{
     EVENT_HORIZON_FEATURE, EVENT_HORIZON_V2_FEATURE, SCENE_EXTENSION_DESCRIPTORS,
     SCENE_EXTENSION_V2_VERSION, SCENE_EXTENSION_VERSION, SCENE_NODE_DESCRIPTORS,
+    SCENE_PROGRAM_DESCRIPTORS, SCENE_PROGRAM_FEATURE, SCENE_PROGRAM_VERSION,
     SCENE_REGISTRY_VERSION, SceneArity, SceneNodeDescriptor, ScenePortType, descriptor_for_node,
     parameter_schema, required_scene_features,
 };

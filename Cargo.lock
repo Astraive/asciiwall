@@ -192,6 +192,7 @@ dependencies = [
  "ascii-ipc",
  "ascii-library",
  "ascii-media",
+ "ascii-program",
  "ascii-runtime",
  "crc32fast",
  "flate2",
