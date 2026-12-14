@@ -17,6 +17,14 @@ mod install_windows;
 mod package_open;
 
 #[cfg(windows)]
+#[path = "../library_scenes.rs"]
+mod library_scenes;
+
+#[cfg(windows)]
+#[path = "../shell_state.rs"]
+mod shell_state;
+
+#[cfg(windows)]
 #[path = "../shutdown.rs"]
 mod shutdown;
 

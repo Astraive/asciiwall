@@ -11,11 +11,21 @@
 use std::error::Error;
 use std::fs::{self, File};
 use std::path::Path;
+use std::sync::Arc;
 
 use ascii_package::{
     CancelToken, ImportDisposition, ImportOptions, ImportOutcome, LibraryRoot, PackageMetadata,
     display_safe, import_archive_detailed, preview_archive,
 };
+
+/// Import options: every safety phase, plus the compatibility summary against this desktop
+/// host's real engine profile (INT-007), so the stored entry says whether it can run live.
+fn options() -> ImportOptions {
+    ImportOptions {
+        host: Some(Arc::new(super::library_scenes::desktop_host_profile())),
+        ..ImportOptions::default()
+    }
+}
 
 /// Previews `archive` against the library at `library` without committing anything.
 pub(crate) fn inspect(archive: &Path, library: &Path) -> Result<PackageMetadata, Box<dyn Error>> {
@@ -26,7 +36,7 @@ pub(crate) fn inspect(archive: &Path, library: &Path) -> Result<PackageMetadata,
         &mut file,
         &root,
         &CancelToken::new(),
-        &ImportOptions::default(),
+        &options(),
     )?)
 }
 
@@ -40,7 +50,7 @@ pub(crate) fn import(archive: &Path, library: &Path) -> Result<ImportOutcome, Bo
         &mut file,
         &root,
         &CancelToken::new(),
-        &ImportOptions::default(),
+        &options(),
     )?)
 }
 
@@ -52,7 +62,8 @@ pub(crate) fn describe(metadata: &PackageMetadata) -> String {
         display_safe(&metadata.required_capabilities.join(", "))
     };
     format!(
-        "{} {} ({})\n{}\nKind: {}  License: {}  Size: {} bytes\nRequired capabilities: {}\n\n\
+        "{} {} ({})\n{}\nKind: {}  License: {}  Size: {} bytes\nRequired capabilities: {}\n\
+         {}\n\n\
          The package passed the safety checks. Import it into your library?\n\
          Importing only stores it; it is not applied to any display, and packages never run \
          programs or hooks.",
@@ -64,7 +75,23 @@ pub(crate) fn describe(metadata: &PackageMetadata) -> String {
         display_safe(&metadata.license),
         metadata.archive_size,
         capabilities,
+        compatibility_line(&metadata.compatibility),
     )
+}
+
+/// One line on whether this AsciiWall can run the package live, from the compatibility query.
+pub(crate) fn compatibility_line(summary: &ascii_package::CompatibilitySummary) -> String {
+    if !summary.evaluated {
+        return "Compatibility: not evaluated.".to_owned();
+    }
+    match summary.activation.as_str() {
+        "live" => "Compatibility: this AsciiWall can run it live.".to_owned(),
+        "previewonly" => "Compatibility: preview only on this desktop.".to_owned(),
+        _ => format!(
+            "Compatibility: this AsciiWall cannot run it live ({}).",
+            display_safe(&summary.reasons.join("; "))
+        ),
+    }
 }
 
 /// Message after an import.
@@ -132,11 +159,11 @@ pub(crate) fn run_inspection(archive: &Path, library: &Path) -> Result<(), Box<d
 }
 
 #[cfg(test)]
-mod package_open_tests {
+pub(crate) mod package_open_tests {
     use super::*;
     use sha2::{Digest, Sha256};
 
-    fn sha(bytes: &[u8]) -> String {
+    pub(crate) fn sha(bytes: &[u8]) -> String {
         Sha256::digest(bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -144,7 +171,7 @@ mod package_open_tests {
     }
 
     /// Minimal stored-only ZIP writer for a fixture package.
-    fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(crate) fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut central = Vec::new();
         for (name, data) in entries {
@@ -230,7 +257,7 @@ mod package_open_tests {
         ])
     }
 
-    fn scratch(name: &str) -> std::path::PathBuf {
+    pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
