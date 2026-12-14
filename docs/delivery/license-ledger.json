@@ -2,8 +2,8 @@
   "schema_version": 1,
   "ticket": "REL-002",
   "source": {
-    "git_revision": "5a88c60d9533be4f4064d48bb3d9bd21cc57ec9b",
-    "cargo_lock_sha256": "c254d7a4a7b2c819aed48f6be76e7aa5601de2c0ed33f0af7eda7704a913e52e",
+    "git_revision": "2dd685e67ad11fb427a51c335907f9490f0850aa",
+    "cargo_lock_sha256": "c63bbcc915301f9c88ab7f7e08c98883a1db7c1ff0f32db95ea8855d56a7878f",
     "target": "x86_64-pc-windows-msvc",
     "features": "all-features",
     "note": "git_revision is informational; `check` compares Cargo.lock hash and content, not the revision"
@@ -162,6 +162,19 @@
         "default",
         "std"
       ]
+    },
+    {
+      "name": "ascii-author",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
     },
     {
       "name": "ascii-config",
@@ -4435,7 +4448,7 @@
     },
     {
       "path": "Cargo.lock",
-      "sha256": "c254d7a4a7b2c819aed48f6be76e7aa5601de2c0ed33f0af7eda7704a913e52e"
+      "sha256": "c63bbcc915301f9c88ab7f7e08c98883a1db7c1ff0f32db95ea8855d56a7878f"
     },
     {
       "path": "rust-toolchain.toml",

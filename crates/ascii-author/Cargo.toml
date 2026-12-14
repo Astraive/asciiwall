@@ -1,0 +1,16 @@
+[package]
+name = "ascii-author"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Scene authoring compiler (CSS front end; TypeScript in SDK-006): sources to scene 1.4 data, linked only by the CLI"
+
+[dependencies]
+ascii-program = { path = "../ascii-program" }
+
+[dev-dependencies]
+ascii-scene = { path = "../ascii-scene" }
+ascii-core = { path = "../ascii-core" }
+serde_json = "=1.0.149"

@@ -64,15 +64,20 @@ fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
         "ascii-convert" => &["ascii-core"],
         // Scene 1.4 program IR, limits and opcode tables (SDK-001): a leaf over the core types.
         "ascii-program" => &["ascii-core"],
+        // The TS/CSS toolchain (SDK-003): compiles authoring sources to ascii-program tables.
+        // Only the CLI links it; no engine crate does (see the test below).
+        "ascii-author" => &["ascii-program"],
         "ascii-media" => &["ascii-core", "ascii-convert"],
         // The Windows host presents converted frames through the shared render crate.
         "ascii-platform" => &["ascii-core", "ascii-convert", "ascii-render"],
         // Scene graphs validate package scenes and resolve registered settings (FX-001).
+        // Scene style tables are evaluated on the viewport layer (SDK-003).
         "ascii-scene" => &[
             "ascii-core",
             "ascii-convert",
             "ascii-config",
             "ascii-package",
+            "ascii-program",
         ],
         // The video export pipeline drives the encoder capability model from ascii-media (VID-013).
         "ascii-render" => &["ascii-core", "ascii-convert", "ascii-media"],
@@ -112,6 +117,21 @@ fn internal_dependency_graph_matches_crate_table() {
             );
         }
     }
+}
+
+#[test]
+fn authoring_toolchain_is_linked_only_by_the_cli() {
+    for name in crate_names() {
+        assert!(
+            !internal_dependencies(&name).contains("ascii-author"),
+            "{name} must not depend on ascii-author: the toolchain is linked only by the CLI"
+        );
+    }
+    let manifest = fs::read_to_string(workspace_root().join("apps/asciiwall/Cargo.toml")).unwrap();
+    assert!(
+        !manifest.contains("ascii-author"),
+        "the desktop app must not link the authoring toolchain"
+    );
 }
 
 #[test]

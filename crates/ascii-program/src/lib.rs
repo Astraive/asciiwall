@@ -27,6 +27,7 @@ pub mod ir;
 pub mod limits;
 pub mod opcodes;
 pub mod style;
+pub mod style_math;
 
 pub use bind::{NodeBinding, NodeRef, validate_bindings};
 pub use decode::{
