@@ -317,6 +317,14 @@ impl IndexLock {
                     }
                     thread::sleep(Duration::from_millis(5));
                 }
+                // Windows reports PermissionDenied while another writer's lock
+                // file is delete-pending; treat it as contention until timeout.
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    if start.elapsed() >= timeout {
+                        return Err(io_err("lock"));
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
                 Err(_) => return Err(io_err("lock")),
             }
         }
