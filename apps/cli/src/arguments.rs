@@ -247,7 +247,9 @@ pub struct BakeArgs {
     /// Deterministic seed; recorded in the recipe. Defaults to 0.
     #[arg(long)]
     pub seed: Option<u64>,
-    /// Video encoder (`gif` or `apng` in this build); inferred from a .gif/.apng output.
+    /// Video encoder from this build's inventory (listed by `asciiwall doctor`; currently
+    /// `gif` and `apng`); inferred from a .gif/.apng output. Any other name is a capability
+    /// error that lists the encoders actually compiled in.
     #[arg(long)]
     pub encoder: Option<String>,
     /// Local font path; required because no built-in font is supplied.

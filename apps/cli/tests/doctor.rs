@@ -59,6 +59,7 @@ fn doctor_reports_exact_video_capabilities_in_both_outputs() {
     // pure-Rust GIF and APNG encoders are the only encoders.
     assert_eq!(video["decoder_built"], false);
     assert_eq!(video["encoders"], 2);
+    assert_eq!(video["encoder_names"], serde_json::json!(["gif", "apng"]));
     assert_eq!(video["zero_copy_interop"], false);
     let lines: Vec<&str> = video["lines"]
         .as_array()

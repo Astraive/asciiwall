@@ -692,36 +692,102 @@ fn benchmark_and_preview_apply_presets_from_the_shared_store() {
 fn new_commands_fail_closed_on_offline_and_config() {
     let fixture = Fixture::new();
     let source = fixture.path("source.png");
-    for flags in [["--offline"], ["--config"]] {
-        let mut command: Vec<&OsStr> = flags.iter().map(OsStr::new).collect();
-        let config = fixture.path("config.toml");
-        if flags[0] == "--config" {
-            command.push(config.as_os_str());
-        }
-        command.extend([OsStr::new("preview"), source.as_os_str()]);
-        assert_eq!(code(&run(command)), 4);
-    }
     let font = fixture.path("font.ttf");
-    let destination = fixture.path("clip.ascii-clip");
     let config = fixture.path("config.toml");
-    for global in [
-        vec![OsStr::new("--offline")],
-        vec![OsStr::new("--config"), config.as_os_str()],
-    ] {
-        let mut command = global.clone();
-        command.extend([
-            OsStr::new("bake"),
-            source.as_os_str(),
-            OsStr::new("--output"),
-            destination.as_os_str(),
-            OsStr::new("--duration"),
-            OsStr::new("1s"),
-            OsStr::new("--font"),
-            font.as_os_str(),
-        ]);
-        assert_eq!(code(&run(command)), 4, "{global:?}");
-        assert!(!destination.exists());
+    fs::write(&config, "schema_version = 1\n").unwrap();
+    // Existing outputs must stay byte-for-byte unchanged even with --overwrite, and a valid
+    // preset store must not be consulted once a global is refused.
+    let clip = fixture.path("existing.ascii-clip");
+    fs::write(&clip, b"original clip").unwrap();
+    let evidence = fixture.path("existing-evidence.json");
+    fs::write(&evidence, b"original evidence").unwrap();
+    let root = fixture.path("root");
+    write_presets(&root, PRESETS);
+
+    let globals = [
+        (vec![OsStr::new("--offline")], "--offline"),
+        (vec![OsStr::new("--config"), config.as_os_str()], "--config"),
+    ];
+    for (global, flag) in &globals {
+        let commands: [(&str, Vec<&OsStr>); 3] = [
+            (
+                "preview",
+                vec![
+                    OsStr::new("preview"),
+                    source.as_os_str(),
+                    OsStr::new("--font"),
+                    font.as_os_str(),
+                    OsStr::new("--preset"),
+                    OsStr::new("coarse"),
+                ],
+            ),
+            (
+                "bake",
+                vec![
+                    OsStr::new("bake"),
+                    source.as_os_str(),
+                    OsStr::new("--output"),
+                    clip.as_os_str(),
+                    OsStr::new("--overwrite"),
+                    OsStr::new("--duration"),
+                    OsStr::new("1s"),
+                    OsStr::new("--font"),
+                    font.as_os_str(),
+                ],
+            ),
+            (
+                "benchmark",
+                vec![
+                    OsStr::new("benchmark"),
+                    source.as_os_str(),
+                    OsStr::new("--warmup"),
+                    OsStr::new("0"),
+                    OsStr::new("--frames"),
+                    OsStr::new("1"),
+                    OsStr::new("--font"),
+                    font.as_os_str(),
+                    OsStr::new("--preset"),
+                    OsStr::new("coarse"),
+                    OsStr::new("--output"),
+                    evidence.as_os_str(),
+                    OsStr::new("--overwrite"),
+                ],
+            ),
+        ];
+        for (name, tail) in commands {
+            let mut command = vec![
+                OsStr::new("--json"),
+                OsStr::new("--data-root"),
+                root.as_os_str(),
+            ];
+            command.extend(global.iter().copied());
+            command.extend(tail);
+            let output = run(command);
+            assert_eq!(code(&output), 4, "{flag} {name}");
+            let response = json(&output);
+            assert_eq!(
+                response["error"]["code"], "cli.capability-unavailable",
+                "{flag} {name}"
+            );
+            let message = response["error"]["message"].as_str().unwrap();
+            assert!(message.contains(flag.trim_start_matches('-')), "{message}");
+            assert!(output.stderr.is_empty(), "{flag} {name}");
+        }
     }
+    assert_eq!(fs::read(&clip).unwrap(), b"original clip");
+    assert_eq!(fs::read(&evidence).unwrap(), b"original evidence");
+    // No staging file was left beside either output.
+    let mut leftovers: Vec<String> = fs::read_dir(fixture.path(""))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    leftovers.sort();
+    assert!(
+        leftovers
+            .iter()
+            .all(|name| !name.contains(".tmp") && !name.contains("staging")),
+        "{leftovers:?}"
+    );
 }
 
 #[cfg(windows)]
