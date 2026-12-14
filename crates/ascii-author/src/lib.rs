@@ -14,4 +14,4 @@ pub mod sdk_surface;
 pub mod ts;
 
 pub use diagnostics::{Code, Diagnostic, Label, Severity, SourceFile, Span};
-pub use ts::{TsLimits, TsOutput, check_module, check_module_with};
+pub use ts::{TsLimits, TsOutput, check_module, check_module_with, source_too_large};

@@ -20,18 +20,7 @@ const BOM: char = '\u{feff}';
 /// Validates the raw input before anything is allocated for it: size first, then encoding.
 pub fn validate_input<'s>(source: &'s [u8], limits: &TsLimits) -> Result<&'s str, Box<Diagnostic>> {
     if source.len() > limits.max_source_bytes {
-        return Err(Box::new(
-            Diagnostic::error(
-                Code::Ts012,
-                Span::new(0, 0),
-                format!(
-                    "source is {} bytes; the limit is {} bytes",
-                    source.len(),
-                    limits.max_source_bytes
-                ),
-            )
-            .with_help("split the scene into smaller helpers or move data into CSS"),
-        ));
+        return Err(Box::new(source_too_large(source.len() as u64, limits)));
     }
     std::str::from_utf8(source).map_err(|error| {
         let at = error.valid_up_to() as u32;
@@ -44,6 +33,20 @@ pub fn validate_input<'s>(source: &'s [u8], limits: &TsLimits) -> Result<&'s str
             .with_help("save the file as UTF-8"),
         )
     })
+}
+
+/// The diagnostic for a source of `len` bytes over [`TsLimits::max_source_bytes`]. Callers
+/// that learn the size from file metadata use it to reject a file without reading it.
+pub fn source_too_large(len: u64, limits: &TsLimits) -> Diagnostic {
+    Diagnostic::error(
+        Code::Ts012,
+        Span::new(0, 0),
+        format!(
+            "source is {len} bytes; the limit is {} bytes",
+            limits.max_source_bytes
+        ),
+    )
+    .with_help("split the scene into smaller helpers or move data into CSS")
 }
 
 /// Runs the nesting check, parses and analyses scopes, then hands the AST to `check`.

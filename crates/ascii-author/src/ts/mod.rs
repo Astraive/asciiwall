@@ -84,6 +84,13 @@ impl TsOutput {
     }
 }
 
+/// The SDK-TS012 diagnostic for a source of `len` bytes over `limits.max_source_bytes`, for
+/// callers that know a file's size from its metadata and must not read all of it.
+#[must_use]
+pub fn source_too_large(len: u64, limits: &TsLimits) -> Diagnostic {
+    parse::source_too_large(len, limits)
+}
+
 /// Checks a TypeScript scene module and lowers it to HIR.
 #[must_use]
 pub fn check_module(source: &[u8]) -> TsOutput {
