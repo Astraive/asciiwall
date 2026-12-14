@@ -39,3 +39,7 @@ Initial binary updates can be manual signed downloads. Verify integrity before r
 ## Removal
 
 Stop owned surfaces/workers, remove owned startup/file-association entries where appropriate, and ask separately about local settings/cache/managed library. Never delete original referenced user media. Test uninstall after a crash and after the user changed wallpaper externally; restoration must respect ownership.
+
+## Implementation status (Windows)
+
+Implemented (REL-003, REL-007): `asciiwall-setup.exe` per-user installer and uninstaller with an embedded `asInvoker` manifest, payload verification (inventory SHA-256, PE architecture, optional detached Ed25519 inventory signature), consent-gated `.asciiwall` association (inspect/import only) and sign-in entry through a per-user registry port, ownership-respecting removal of an active or crashed app with separate data prompts, and portable mode with an explicit writable data root and a storage-limit display. Signing hooks: `packaging/windows/stage-portable.py --sign` (Authenticode via signtool) and `xtask sign-file` / `verify-file` / `verify-release --signature --public-key` (Ed25519). Production keys and certificates, clean-machine runs and reviewer evidence are not done; see [Windows install](../../tests/platform/windows-install.md).

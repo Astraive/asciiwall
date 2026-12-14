@@ -6,18 +6,12 @@ outcome "Per-item outcomes and nonzero aggregate status") in `docs/quality/edge-
 
 ## Status
 
-EC-107 has **not been executed**; `tests/evidence/qa-122/ec-107.json` is `not-run` and is never a
-pass. The `asciiwall` CLI on `main` has no batch command (`asciiwall --help` lists none), so a
-batch of good and bad files cannot be driven and no per-item outcome or aggregate status exists to
-observe. `ec_107_batch_command_is_absent_and_not_claimed` in `tests/quality/cli_diagnostics.rs`
-fails as soon as the help text mentions `batch`, which forces the scenario to be written then.
-
-Single-file behaviour that a batch would aggregate is already covered by the CLI exit-code tests
-(`apps/cli/tests/standalone_convert.rs`); that is implementation status, not EC-107 evidence.
-Scope is Windows plus portable crates; macOS and Linux are deferred by user decision.
-
-`source_hash` of the receipt is the SHA-256 of this file; `binary_hash` and `fixture_hash` are the
-SHA-256 of empty input because no binary or fixture ran the scenario.
+EC-107 is **executed automatically** by
+`ec_107_batch_with_good_and_bad_files_reports_per_item_outcomes_and_nonzero_status` in
+`tests/quality/cli_diagnostics.rs` (`cargo test -p asciiwall-cli --test cli_diagnostics -- --nocapture`)
+against `asciiwall batch`, following the procedure below on Windows 11 x64 (headless, CPU-only).
+The receipt is `tests/evidence/qa-122/ec-107.json`. Scope is Windows plus portable crates; macOS
+and Linux are deferred by user decision.
 
 ## Procedure `QA122-EC107`
 

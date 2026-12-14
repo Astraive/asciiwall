@@ -14,15 +14,16 @@ use ascii_package::{
 const DOCUMENTED_MANIFEST: &str = include_str!("fixtures/manifest.json");
 const SCENE: &str = include_str!("fixtures/scene.json");
 
-/// The documentation manifest declares only optional `pointer-buttons`, but its
-/// click-ripple node also infers `pointer-position`; PKG-003 requires every inferred
-/// capability to be declared, so the semantic tests add the missing declaration.
+/// The documentation manifest declares both capabilities its click-ripple node consumes
+/// (`pointer-buttons` and `pointer-position`), so it validates exactly as published.
 fn manifest() -> Manifest {
-    let mut manifest: Manifest = serde_json::from_str(DOCUMENTED_MANIFEST).unwrap();
-    manifest
-        .capabilities
-        .optional
-        .push(Capability::PointerPosition);
+    let manifest: Manifest = serde_json::from_str(DOCUMENTED_MANIFEST).unwrap();
+    assert!(
+        manifest
+            .capabilities
+            .optional
+            .contains(&Capability::PointerPosition)
+    );
     manifest
 }
 
@@ -203,9 +204,13 @@ fn registry_drift_is_reported_instead_of_trusting_a_partial_registry() {
 }
 
 #[test]
-fn the_documented_manifest_alone_is_rejected_for_an_undeclared_inferred_capability() {
+fn the_documented_manifest_without_pointer_position_is_rejected_for_the_inferred_capability() {
     let scene = validate_scene(SCENE.as_bytes()).unwrap();
-    let documented: Manifest = serde_json::from_str(DOCUMENTED_MANIFEST).unwrap();
+    let mut documented: Manifest = serde_json::from_str(DOCUMENTED_MANIFEST).unwrap();
+    documented
+        .capabilities
+        .optional
+        .retain(|capability| *capability != Capability::PointerPosition);
     let error = validate_scene_semantics(
         &scene,
         &documented,

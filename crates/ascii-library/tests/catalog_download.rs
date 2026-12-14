@@ -106,7 +106,36 @@ fn preview_url() -> String {
     format!("{ORIGIN}/previews/aurora.png")
 }
 
+/// A PNG container header for a `width` x `height` image (enough for header inspection).
+fn png_preview(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&13_u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    bytes
+}
+
+fn preview_bytes() -> Vec<u8> {
+    png_preview(64, 36)
+}
+
 fn rooted(package_size: u64, package_sha: &str, preview_size: u64) -> RootedCatalog {
+    rooted_with_preview(
+        package_size,
+        package_sha,
+        &hex(&preview_bytes()),
+        preview_size,
+    )
+}
+
+fn rooted_with_preview(
+    package_size: u64,
+    package_sha: &str,
+    preview_sha: &str,
+    preview_size: u64,
+) -> RootedCatalog {
     let entry = json!({
         "id": "org.asciiwall.download.aurora",
         "version": "1.0.0",
@@ -121,7 +150,7 @@ fn rooted(package_size: u64, package_sha: &str, preview_size: u64) -> RootedCata
         "capabilities_required": [],
         "capabilities_optional": [],
         "package": {"url": package_url(), "sha256": package_sha, "size": package_size},
-        "preview": {"url": preview_url(), "sha256": hex(b"preview"), "size": preview_size},
+        "preview": {"url": preview_url(), "sha256": preview_sha, "size": preview_size},
     });
     let bytes = serde_json::to_vec(&json!({
         "catalog_version": "1.0",
@@ -145,7 +174,11 @@ fn rooted(package_size: u64, package_sha: &str, preview_size: u64) -> RootedCata
 
 fn good_rooted() -> RootedCatalog {
     let bytes = package_bytes();
-    rooted(bytes.len() as u64, &hex(&bytes), 7)
+    rooted(
+        bytes.len() as u64,
+        &hex(&bytes),
+        preview_bytes().len() as u64,
+    )
 }
 
 const NOW: i64 = T0 + 100;
@@ -742,11 +775,19 @@ fn preview_download_is_separate_consent_and_bounded() {
     let consent = ConsentPrompt::for_preview(&rooted, ID, "1.0.0", NOW)
         .unwrap()
         .approve();
-    let dl = downloader(fake(vec![Ok(Scripted::ok(b"preview"))]), dir.path());
+    let dl = downloader(fake(vec![Ok(Scripted::ok(&preview_bytes()))]), dir.path());
     let fetched = dl
         .download_preview(&rooted, ID, "1.0.0", NOW, &consent, &CancelToken::new())
         .unwrap();
-    assert_eq!(std::fs::read(fetched.path).unwrap(), b"preview");
+    assert_eq!(std::fs::read(&fetched.path).unwrap(), preview_bytes());
+    assert_eq!(
+        fetched.preview,
+        Some(PreviewImage {
+            format: PreviewFormat::Png,
+            width: 64,
+            height: 36
+        })
+    );
     assert_eq!(
         dl.transport().log.lock().unwrap()[0].url,
         preview_url(),
@@ -805,4 +846,84 @@ fn network_failure_does_not_change_active_pin_or_trust_state() {
     );
     assert_eq!(state, snapshot);
     assert_eq!(rooted, before);
+}
+
+#[test]
+fn preview_over_the_decoded_image_budget_or_not_an_image_is_rejected_and_not_cached() {
+    let cases: Vec<(&str, Vec<u8>, u64)> = vec![
+        (
+            "html",
+            b"<!doctype html><html>captive portal</html>".to_vec(),
+            u64::MAX,
+        ),
+        ("huge-png", png_preview(8192, 8192), u64::MAX),
+        (
+            "long-side",
+            png_preview(MAX_PREVIEW_DIMENSION + 1, 1),
+            u64::MAX,
+        ),
+        ("zero", png_preview(0, 10), u64::MAX),
+        ("policy", png_preview(64, 36), 64 * 35),
+    ];
+    for (name, body, budget) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let rooted = rooted_with_preview(
+            package_bytes().len() as u64,
+            &hex(&package_bytes()),
+            &hex(&body),
+            body.len() as u64,
+        );
+        let consent = ConsentPrompt::for_preview(&rooted, ID, "1.0.0", NOW)
+            .unwrap()
+            .approve();
+        let cache = dir.path().join("cache");
+        let dl = Downloader::new(
+            fake(vec![Ok(Scripted::ok(&body))]),
+            &root(),
+            &cache,
+            DownloadPolicy {
+                backoff: Duration::ZERO,
+                max_preview_decoded_pixels: budget,
+                ..DownloadPolicy::default()
+            },
+        );
+        let error = dl
+            .download_preview(&rooted, ID, "1.0.0", NOW, &consent, &CancelToken::new())
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::PreviewRejected, "{name}");
+        let left: Vec<_> = std::fs::read_dir(&cache).unwrap().collect();
+        assert!(left.is_empty(), "{name}: rejected preview stayed cached");
+    }
+}
+
+#[test]
+fn preview_headers_are_read_without_decoding() {
+    // Baseline JPEG: SOI, APP0, SOF0 (height 300, width 400), then SOS.
+    let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x4a, 0x46];
+    jpeg.extend_from_slice(&[0xff, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x01, 0x2c, 0x01, 0x90]);
+    let image = inspect_preview(&jpeg, MAX_PREVIEW_DECODED_PIXELS).unwrap();
+    assert_eq!(
+        (image.format, image.width, image.height),
+        (PreviewFormat::Jpeg, 400, 300)
+    );
+    assert_eq!(image.decoded_bytes(), 400 * 300 * 4);
+    // Scan data before any frame header, truncation and DHT-only streams are rejected.
+    for bad in [
+        vec![0xff, 0xd8, 0xff, 0xda, 0x00, 0x02],
+        vec![0xff, 0xd8, 0xff, 0xc0, 0x00],
+        vec![0xff, 0xd8, 0xff, 0xc4, 0x00, 0x02, 0xff, 0xd9],
+        vec![0xff, 0xd8, 0x00],
+        png_preview(1, 1)[..20].to_vec(),
+    ] {
+        assert_eq!(
+            inspect_preview(&bad, MAX_PREVIEW_DECODED_PIXELS)
+                .unwrap_err()
+                .code,
+            ErrorCode::PreviewRejected,
+            "{bad:02x?}"
+        );
+    }
+    // The caller's budget never exceeds the built-in cap.
+    assert!(inspect_preview(&png_preview(4096, 4096), u64::MAX).is_ok());
+    assert!(inspect_preview(&png_preview(4097, 4096), u64::MAX).is_err());
 }

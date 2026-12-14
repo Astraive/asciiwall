@@ -84,6 +84,12 @@ pub enum Command {
     /// Manage derived cache data only.
     #[command(subcommand)]
     Cache(CacheCommand),
+    /// Clear caches or factory-reset app data; referenced user originals are never deleted.
+    #[command(subcommand)]
+    Reset(ResetCommand),
+    /// Convert many images; reports one outcome per item and exits nonzero if any item failed
+    /// (exit status follows the documented batch precedence).
+    Batch(BatchArgs),
 }
 
 impl Command {
@@ -103,6 +109,8 @@ impl Command {
             Self::Doctor(_) => "doctor",
             Self::Config(_) => "config",
             Self::Cache(_) => "cache",
+            Self::Reset(_) => "reset",
+            Self::Batch(_) => "batch",
         }
     }
 }
@@ -395,6 +403,45 @@ pub enum ConfigCommand {
         /// Reject the batch unless the stored revision equals this number.
         #[arg(long, value_name = "N")]
         expect_revision: Option<u64>,
+    },
+}
+
+/// `asciiwall batch <INPUT>... --output-dir DIR [--format F] [-- <convert options>]`.
+#[derive(Debug, Args)]
+pub struct BatchArgs {
+    /// Images to convert (at most 256). Each produces `<stem>.<ext>` in the output folder.
+    #[arg(required = true, value_name = "INPUT")]
+    pub inputs: Vec<PathBuf>,
+    /// Existing folder that receives one output per successful item.
+    #[arg(long, value_name = "DIR")]
+    pub output_dir: PathBuf,
+    /// Output format for every item.
+    #[arg(long, value_enum, default_value = "txt")]
+    pub format: Format,
+    /// Replace existing outputs only after each item's complete successful export.
+    #[arg(long)]
+    pub overwrite: bool,
+    /// Conversion options applied to every item, after `--` (for example `-- --columns 80`).
+    #[arg(last = true, value_name = "CONVERT_OPTIONS")]
+    pub convert_args: Vec<std::ffi::OsString>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ResetCommand {
+    /// Remove derived caches, catalog responses, staging and redacted logs.
+    Cache {
+        /// Execute the reset; without it the plan is only previewed.
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Remove settings, caches and logs (and the managed library with --include-library).
+    Factory {
+        /// Also remove imported packages and managed copies.
+        #[arg(long)]
+        include_library: bool,
+        /// Execute the reset; without it the plan is only previewed.
+        #[arg(long)]
+        confirm: bool,
     },
 }
 

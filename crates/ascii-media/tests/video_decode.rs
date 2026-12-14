@@ -80,7 +80,9 @@ fn fixture(codec: VideoCodec) -> Vec<u8> {
         bytes.extend(
             encoded
                 .as_bytes()
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|hex| u8::from_str_radix(std::str::from_utf8(hex).unwrap(), 16).unwrap()),
         );
     }
@@ -558,13 +560,13 @@ struct BlockedRead {
 
 impl Read for BlockedRead {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        if self.inner.position() >= 32 {
-            if let Some((entered, release)) = self.gate.take() {
-                entered.send(()).unwrap();
-                release
-                    .recv_timeout(Duration::from_secs(10))
-                    .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))?;
-            }
+        if self.inner.position() >= 32
+            && let Some((entered, release)) = self.gate.take()
+        {
+            entered.send(()).unwrap();
+            release
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))?;
         }
         self.inner.read(bytes)
     }

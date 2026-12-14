@@ -37,6 +37,10 @@
 //! tree is never trusted as a cached result and is never replaced). The same ID and
 //! version with a different hash is an `import.identity_conflict`; a local variant must
 //! be re-identified with a new ID or version before import. Distinct versions coexist.
+//! The decision is made by the shared `ascii_core` release-identity rule: both trees are
+//! mapped to [`PackageRelease`] descriptors ([`release_descriptor`]) and
+//! [`PackageRelease::conflict_with`] must return no conflict; the resulting
+//! [`ReleaseConflict`] is attached to the error as `release_conflict`.
 //!
 //! # Receipt integration
 //!
@@ -57,6 +61,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ascii_core::{ContentDigest, PackageId, PackageRelease, PackageVersion, ReleaseConflict};
 use ascii_media::{MediaOrigin, ReadSeek};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -125,6 +130,13 @@ pub enum FaultAction {
 /// Test and diagnostics hook invoked at each [`ImportPhase`]. Faults injected at
 /// `AfterCommit` and `IndexHandoff` cannot undo a committed import and are ignored.
 pub type ImportHook = Arc<dyn Fn(ImportPhase) -> FaultAction + Send + Sync>;
+
+/// Read-only view of an external release store (for example the library index) consulted
+/// under the commit lock just before the commit rename. Given a manifest `(id, version)`
+/// it returns the archive SHA-256 the store already records for that exact identity, if
+/// any. A different digest is an [`ImportErrorCode::IdentityConflict`] decided by the
+/// shared `ascii_core` rule, so a store entry is never silently replaced either.
+pub type IdentityGuard = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
 
 /// Stable import failure codes (`import.*`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -205,6 +217,9 @@ pub struct ImportError {
     pub location: String,
     pub message: String,
     pub action: &'static str,
+    /// For [`ImportErrorCode::IdentityConflict`]: the stored and proposed release
+    /// descriptors that the shared `ascii_core` identity rule found in conflict.
+    pub release_conflict: Option<Box<ReleaseConflict>>,
 }
 
 impl fmt::Display for ImportError {
@@ -235,6 +250,7 @@ fn err(code: ImportErrorCode, location: &str, message: &str) -> ImportError {
         location: bounded(location, 80),
         message: bounded(message, 160),
         action: code.action(),
+        release_conflict: None,
     }
 }
 
@@ -440,6 +456,17 @@ pub struct ImportReceipt {
 }
 
 impl ImportReceipt {
+    /// The `ascii_core` release descriptor of this committed tree; see
+    /// [`release_descriptor`]. `None` only for a receipt whose digest is not 64 hex digits.
+    #[must_use]
+    pub fn release(&self) -> Option<PackageRelease> {
+        release_descriptor(
+            &self.metadata.id,
+            &self.metadata.version,
+            &self.archive_sha256,
+        )
+    }
+
     /// The exact installed identity assignments pin.
     #[must_use]
     pub fn pin(&self) -> (&str, &str, &str) {
@@ -477,6 +504,8 @@ pub struct ImportOptions {
     /// Host profile for the separately reported compatibility summary.
     pub host: Option<Arc<HostProfile>>,
     pub hook: Option<ImportHook>,
+    /// External store consulted for identity conflicts before the commit rename.
+    pub identity_guard: Option<IdentityGuard>,
     pub lock_timeout: Duration,
 }
 
@@ -489,6 +518,7 @@ impl Default for ImportOptions {
             origin: MediaOrigin::Trusted,
             host: None,
             hook: None,
+            identity_guard: None,
             lock_timeout: LOCK_TIMEOUT,
         }
     }
@@ -1009,7 +1039,62 @@ pub fn verify_installed(
     Ok(receipt)
 }
 
+const PACKAGE_ID_DOMAIN: &[u8] = b"asciiwall/package-id/v1\0";
+const PACKAGE_VERSION_DOMAIN: &[u8] = b"asciiwall/package-version/v1\0";
+
+/// Maps a package's manifest identity and archive digest onto the fixed-width
+/// `ascii_core` release descriptor used by the shared immutability rule
+/// ([`PackageRelease::conflict_with`]).
+///
+/// * `PackageId` is the first 16 bytes of `SHA-256("asciiwall/package-id/v1\0" || id)`.
+/// * `PackageVersion` is a stable 32-bit key: the first 4 bytes (big endian) of
+///   `SHA-256("asciiwall/package-version/v1\0" || id || "\0" || version)`. It is an
+///   equality key for one package's version string, not a semantic-version ordering.
+/// * `ContentDigest` is the SHA-256 of the complete archive.
+///
+/// The all-zero values reserved by `ascii_core` are remapped to one, so every valid
+/// input yields a descriptor. Returns `None` when `archive_sha256` is not 64 lowercase
+/// hex digits.
+#[must_use]
+pub fn release_descriptor(id: &str, version: &str, archive_sha256: &str) -> Option<PackageRelease> {
+    if !is_digest(archive_sha256) {
+        return None;
+    }
+    let mut digest = [0u8; 32];
+    for (index, slot) in digest.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&archive_sha256[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    let id_hash = Sha256::new()
+        .chain_update(PACKAGE_ID_DOMAIN)
+        .chain_update(id.as_bytes())
+        .finalize();
+    let mut id_bytes = [0u8; 16];
+    id_bytes.copy_from_slice(&id_hash[..16]);
+    if id_bytes == [0; 16] {
+        id_bytes[15] = 1;
+    }
+    let version_hash = Sha256::new()
+        .chain_update(PACKAGE_VERSION_DOMAIN)
+        .chain_update(id.as_bytes())
+        .chain_update([0])
+        .chain_update(version.as_bytes())
+        .finalize();
+    let version_key = u32::from_be_bytes([
+        version_hash[0],
+        version_hash[1],
+        version_hash[2],
+        version_hash[3],
+    ])
+    .max(1);
+    Some(PackageRelease::new(
+        PackageId::new(id_bytes).ok()?,
+        PackageVersion::new(version_key).ok()?,
+        ContentDigest::new(digest),
+    ))
+}
+
 /// Finds a committed package with the same ID and version but another archive hash.
+/// The verdict comes from [`PackageRelease::conflict_with`] over both descriptors.
 fn find_identity_conflict(
     target: &LibraryRoot,
     receipt: &ImportReceipt,
@@ -1024,19 +1109,54 @@ fn find_identity_conflict(
         if !is_digest(&name) || name == receipt.archive_sha256 {
             continue;
         }
-        if let Ok(other) = read_receipt(&entry.path())
-            && other.archive_sha256 == name
-            && other.metadata.id == receipt.metadata.id
-            && other.metadata.version == receipt.metadata.version
+        let Ok(other) = read_receipt(&entry.path()) else {
+            continue;
+        };
+        if other.archive_sha256 != name
+            || other.metadata.id != receipt.metadata.id
+            || other.metadata.version != receipt.metadata.version
         {
-            return Err(err(
+            continue;
+        }
+        let (Some(stored), Some(proposed)) = (other.release(), receipt.release()) else {
+            continue;
+        };
+        if let Some(conflict) = stored.conflict_with(proposed) {
+            let mut error = err(
                 ImportErrorCode::IdentityConflict,
                 "$.version",
                 "same ID and version with a different archive hash",
-            ));
+            );
+            error.release_conflict = Some(Box::new(conflict));
+            return Err(error);
         }
     }
     Ok(())
+}
+
+/// Applies the caller's [`IdentityGuard`] with the same release-identity rule.
+fn check_identity_guard(guard: &IdentityGuard, receipt: &ImportReceipt) -> Result<(), ImportError> {
+    let Some(stored_sha) = guard(&receipt.metadata.id, &receipt.metadata.version) else {
+        return Ok(());
+    };
+    let conflict_error = |conflict: Option<ReleaseConflict>| {
+        let mut error = err(
+            ImportErrorCode::IdentityConflict,
+            "$.version",
+            "same ID and version already recorded with a different archive hash",
+        );
+        error.release_conflict = conflict.map(Box::new);
+        error
+    };
+    let stored = release_descriptor(&receipt.metadata.id, &receipt.metadata.version, &stored_sha);
+    match (stored, receipt.release()) {
+        (Some(stored), Some(proposed)) => match stored.conflict_with(proposed) {
+            None => Ok(()),
+            conflict => Err(conflict_error(conflict)),
+        },
+        // An unreadable stored digest cannot be proven equal: refuse rather than replace.
+        _ => Err(conflict_error(None)),
+    }
 }
 
 fn ensure_packages_dir(target: &LibraryRoot) -> Result<(), ImportError> {
@@ -1154,6 +1274,9 @@ fn commit_inner(
         return Ok(ImportDisposition::Deduplicated);
     }
     find_identity_conflict(target, receipt)?;
+    if let Some(guard) = &run.options.identity_guard {
+        check_identity_guard(guard, receipt)?;
+    }
     // Linearization point: after this rename the import is committed.
     staging.commit_rename(&dest).map_err(|e| match e {
         StagingError::Io(io) => io_err(&io, "commit"),
