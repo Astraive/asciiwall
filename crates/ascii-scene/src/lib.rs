@@ -18,6 +18,7 @@ mod export;
 mod fire;
 mod generator;
 mod graph;
+mod host_profile;
 mod matrix_rain;
 mod nodes;
 mod noise_field;
@@ -36,6 +37,10 @@ pub use activation::{
     activate_procedural_node,
 };
 pub use calibration::{CalibrationDiagnostics, render_calibration};
+pub use host_profile::{
+    ACTIVATABLE_EXTENSION_KINDS, HostSupport, SCENE_FEATURE, SUPPORTED_PACKAGE_FORMATS,
+    engine_features, engine_host_profile, supported_scene_versions,
+};
 
 pub use clock_typography::{
     CLOCK_TYPOGRAPHY_DESCRIPTOR, CLOCK_TYPOGRAPHY_MAX_SCALE, CLOCK_TYPOGRAPHY_MAX_TEXT_SCALARS,
