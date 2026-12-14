@@ -55,9 +55,11 @@ fn doctor_reports_exact_video_capabilities_in_both_outputs() {
     assert_eq!(code, 0);
     let status: Value = serde_json::from_str(&stdout).unwrap();
     let video = &status["result"]["video"];
-    // The CLI links no FFmpeg decoder, so the report must not claim any codec.
+    // The CLI links no FFmpeg decoder, so the report must not claim any decode codec; the
+    // pure-Rust GIF and APNG encoders are the only encoders.
     assert_eq!(video["decoder_built"], false);
-    assert_eq!(video["encoders"], 0);
+    assert_eq!(video["encoders"], 2);
+    assert_eq!(video["encoder_names"], serde_json::json!(["gif", "apng"]));
     assert_eq!(video["zero_copy_interop"], false);
     let lines: Vec<&str> = video["lines"]
         .as_array()
@@ -66,7 +68,13 @@ fn doctor_reports_exact_video_capabilities_in_both_outputs() {
         .map(|line| line.as_str().unwrap())
         .collect();
     assert!(lines.contains(&"video decoder built: false"));
-    assert!(lines.contains(&"encode: none"));
+    assert!(lines.contains(&"encode: gif gif-lzw rgb8 profile<=0 alpha=false lossless=false"));
+    assert!(lines.contains(&"encode: apng png-deflate rgb8 profile<=0 alpha=false lossless=true"));
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("h264") || line.contains("vp9"))
+    );
     assert!(lines.iter().any(|line| line.starts_with("audio playback:")));
 
     let (code, human) = run(&["doctor"]);

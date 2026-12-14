@@ -1,10 +1,12 @@
 //! Video encoder capability model and encoder contract.
 //!
 //! Encode support is enumerated from the shipped build, never inferred from container names:
-//! only combinations listed by [`video_encoder_capabilities`] can be requested. This build links
-//! no video encoder, so the shipped list is empty and every request returns a capability error.
-//! The [`FrameEncoder`] trait is the contract a real encoder (or a test double) implements; it
-//! models rational timestamps, input backpressure and an explicit end-of-stream drain.
+//! only combinations listed by [`video_encoder_capabilities`] can be requested. The shipped build
+//! contains two pure-Rust encoders that need no FFmpeg: animated GIF ([`crate::GifFrameEncoder`],
+//! LZW, at most 256 colors per frame) and APNG ([`crate::ApngFrameEncoder`], lossless deflate).
+//! Neither carries alpha or audio, and no H.264/VP9/AV1 encoder is linked, so those requests
+//! return capability errors. The [`FrameEncoder`] trait is the contract every encoder implements;
+//! it models rational timestamps, input backpressure and an explicit end-of-stream drain.
 
 use crate::{VideoContainer, VideoPixelFormat, VideoStreamCodec};
 
@@ -60,10 +62,44 @@ pub struct VideoEncoderCapabilities<'a> {
     pub combinations: &'a [VideoEncoderCombination],
 }
 
-/// Returns the encoders of this exact `ascii-media` build: none.
+/// Encode combinations compiled into every build of this crate.
+const SHIPPED_ENCODERS: &[VideoEncoderCombination] = &[
+    VideoEncoderCombination {
+        container: VideoContainer::Gif,
+        codec: VideoStreamCodec::GifLzw,
+        pixel_format: VideoPixelFormat::Rgb8,
+        max_profile: 0,
+        alpha: false,
+        lossless: false,
+        audio: &[],
+    },
+    VideoEncoderCombination {
+        container: VideoContainer::Apng,
+        codec: VideoStreamCodec::PngDeflate,
+        pixel_format: VideoPixelFormat::Rgb8,
+        max_profile: 0,
+        alpha: false,
+        lossless: true,
+        audio: &[],
+    },
+];
+
+/// Returns the encoders of this exact `ascii-media` build: animated GIF and APNG.
 #[must_use]
 pub const fn video_encoder_capabilities() -> VideoEncoderCapabilities<'static> {
-    VideoEncoderCapabilities { combinations: &[] }
+    VideoEncoderCapabilities {
+        combinations: SHIPPED_ENCODERS,
+    }
+}
+
+/// Stable encoder name accepted by the CLI `--encoder` option for a container, if shipped.
+#[must_use]
+pub const fn encoder_name(container: VideoContainer) -> Option<&'static str> {
+    match container {
+        VideoContainer::Gif => Some("gif"),
+        VideoContainer::Apng => Some("apng"),
+        _ => None,
+    }
 }
 
 /// Requested output mode, validated against capabilities before any frame is rendered.
@@ -109,6 +145,15 @@ pub enum VideoEncodeCapabilityError {
     LosslessUnsupported,
     /// The audio mode is not supported by this combination.
     AudioModeUnsupported(VideoExportAudio),
+    /// The container cannot represent this frame rate's timeline.
+    FrameRateUnsupported {
+        /// Requested container.
+        container: VideoContainer,
+        /// Frames per `denominator` seconds.
+        numerator: u32,
+        /// Seconds per `numerator` frames.
+        denominator: u32,
+    },
 }
 
 impl core::fmt::Display for VideoEncodeCapabilityError {
@@ -147,6 +192,28 @@ impl core::fmt::Display for VideoEncodeCapabilityError {
                 "audio mode is not supported by the selected encoder ({})",
                 mode.describe()
             ),
+            Self::FrameRateUnsupported {
+                container,
+                numerator,
+                denominator,
+            } => match container {
+                VideoContainer::Gif => write!(
+                    formatter,
+                    "GIF stores 10 ms delays and players clamp delays under 20 ms, so \
+                     {numerator}/{denominator} fps cannot be exported; use at most 50 fps and \
+                     at least one frame per 655 s, or APNG"
+                ),
+                VideoContainer::Apng => write!(
+                    formatter,
+                    "APNG frame delays are 16-bit fractions, so {numerator}/{denominator} fps \
+                     cannot be represented exactly"
+                ),
+                other => write!(
+                    formatter,
+                    "{numerator}/{denominator} fps is not supported by the {} encoder",
+                    other.name()
+                ),
+            },
         }
     }
 }
@@ -209,6 +276,43 @@ impl VideoEncoderCapabilities<'_> {
         }
     }
 
+    /// Checks that the container can carry the exact rational frame rate `numerator /
+    /// denominator` (frames per second) before any frame is rendered.
+    pub fn check_frame_rate(
+        &self,
+        container: VideoContainer,
+        numerator: u32,
+        denominator: u32,
+    ) -> Result<(), VideoEncodeCapabilityError> {
+        let unsupported = || VideoEncodeCapabilityError::FrameRateUnsupported {
+            container,
+            numerator,
+            denominator,
+        };
+        if numerator == 0 || denominator == 0 {
+            return Err(unsupported());
+        }
+        if !self
+            .combinations
+            .iter()
+            .any(|entry| entry.container == container)
+        {
+            return Err(VideoEncodeCapabilityError::ContainerUnsupported(container));
+        }
+        let rate =
+            crate::ExportFrameRate::new(numerator, denominator).map_err(|_| unsupported())?;
+        let representable = match container {
+            VideoContainer::Gif => rate.gif_representable(),
+            VideoContainer::Apng => rate.apng_delay().is_ok(),
+            _ => true,
+        };
+        if representable {
+            Ok(())
+        } else {
+            Err(unsupported())
+        }
+    }
+
     /// Stable doctor lines listing exactly the encodable combinations.
     #[must_use]
     pub fn doctor_lines(&self) -> Vec<String> {
@@ -219,9 +323,10 @@ impl VideoEncoderCapabilities<'_> {
             .iter()
             .map(|entry| {
                 format!(
-                    "encode: {} {} profile<={} alpha={} lossless={}",
+                    "encode: {} {} {} profile<={} alpha={} lossless={}",
                     entry.container.name(),
                     entry.codec.name(),
+                    pixel_format_name(entry.pixel_format),
                     entry.max_profile,
                     entry.alpha,
                     entry.lossless
@@ -229,6 +334,28 @@ impl VideoEncoderCapabilities<'_> {
             })
             .collect()
     }
+}
+
+/// Stable lowercase pixel-format name for doctor output.
+#[must_use]
+pub const fn pixel_format_name(format: VideoPixelFormat) -> &'static str {
+    match format {
+        VideoPixelFormat::Yuv420P8 => "yuv420p",
+        VideoPixelFormat::Yuv420HighDepth => "yuv420p-high-depth",
+        VideoPixelFormat::Yuv422 => "yuv422",
+        VideoPixelFormat::Yuv444 => "yuv444",
+        VideoPixelFormat::Rgb8 => "rgb8",
+        VideoPixelFormat::Other => "other",
+    }
+}
+
+pub(crate) const fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let next = a % b;
+        a = b;
+        b = next;
+    }
+    if a == 0 { 1 } else { a }
 }
 
 /// Exact time base: one tick is `numerator / denominator` seconds.
@@ -240,19 +367,22 @@ pub struct EncodeTimeBase {
     pub denominator: u32,
 }
 
-/// One planar 8-bit 4:2:0 frame handed to an encoder, timed in time-base ticks.
+/// One raw frame handed to an encoder, timed in time-base ticks.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EncodeFrame {
     /// Presentation timestamp in ticks.
     pub pts: u64,
     /// Duration in ticks.
     pub duration: u64,
-    /// Luma width in pixels.
+    /// Width in pixels.
     pub width: u32,
-    /// Luma height in pixels.
+    /// Height in pixels.
     pub height: u32,
-    /// Planes concatenated as Y, U, V with tight strides.
-    pub yuv420: Vec<u8>,
+    /// Layout of `data`: [`VideoPixelFormat::Yuv420P8`] (Y, U, V planes with tight strides) or
+    /// [`VideoPixelFormat::Rgb8`] (tightly packed rows of RGB triples).
+    pub format: VideoPixelFormat,
+    /// Sample bytes in `format`.
+    pub data: Vec<u8>,
 }
 
 /// One encoded packet; encoders may emit packets late and later than their input order allows.
@@ -264,6 +394,9 @@ pub struct EncodedPacket {
     pub duration: u64,
     /// Encoded bytes.
     pub data: Vec<u8>,
+    /// SHA-256 of the tightly packed RGB8 picture a conforming decoder must reconstruct from this
+    /// packet, when the encoder knows it exactly (lossless or deterministic palette coding).
+    pub reconstruction_sha256: Option<[u8; 32]>,
 }
 
 /// Failure reported by an encoder.

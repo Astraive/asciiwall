@@ -1,30 +1,79 @@
-//! `bake`: validates a precompute request, resolves a deterministic recipe, and gates the
-//! export on capabilities the build actually has.
+//! `bake`: resolves a deterministic recipe and precomputes it into a real ascii-clip or an
+//! animated GIF/APNG through the transactional export pipeline (VID-014).
 //!
-//! The engine currently exposes no ascii-clip writer and no video encoder (VID-012/VID-013/
-//! VID-014 own them), so a valid request ends in a capability error that names the real
-//! inventory. No destination or staging file is created before an export can complete, so an
-//! existing output is always preserved.
+//! The source (PNG/JPEG still, or GIF/APNG animation) is converted with the shared density
+//! engine at every frame time `start + i * den / num` seconds. `ascii-clip` keeps the glyph
+//! grid; `video` rasterizes the grid on the CPU and encodes it with an encoder compiled into this
+//! build (`gif` or `apng`, both pure Rust; no FFmpeg). Unsupported encoders, containers and
+//! frame rates fail with a capability error before any frame is rendered. Output is staged
+//! beside the destination, reopened and validated, then published atomically; failures and
+//! cancellation leave an existing destination untouched.
 
 use std::fs;
-use std::io;
+use std::io::{self, Cursor, Read, Write};
+use std::num::NonZeroU32;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
-use ascii_core::CancellationToken;
-use ascii_render::FrameRate;
+use ascii_convert::{
+    ColorNormalizationError, DensityConversionError, GlyphConfig, GlyphRepertoire, GlyphTable,
+    NormalizedRasterResources,
+};
+use ascii_core::{
+    AsciiCell, AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, GridSize,
+    MalformedReason, UnsupportedReason,
+};
+use ascii_media::{
+    Animation, DecodeLimits, DecodeResources, DecodedFrame, VideoContainer, decode_animation,
+    decode_image, encoder_name, video_encoder_capabilities,
+};
+use ascii_render::{
+    AnimatedContainer, AsciiFrameSequence, ClipExportProducer, FrameRate, SequenceExportSpec,
+    VideoExportProducer,
+};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
-use crate::arguments::{BakeArgs, BakeFormat, EventReplay};
+use crate::arguments::{BakeArgs, BakeFormat, Color, EventReplay, Format, Matcher};
 use crate::diagnostic::CliError;
-use crate::font::open_regular_input_file;
-
-/// Video encoders compiled into this build. The engine has no encoder today, so the inventory
-/// is empty; an encoder is added here only together with the code that links it.
-pub(crate) const VIDEO_ENCODERS: &[&str] = &[];
+use crate::font::{load_glyph_table_with_repertoire, open_regular_input_file};
+use crate::{ExecutionError, conversion_budget, convert, density_error, export, font_error};
 
 const MAX_FRAMES: u64 = 108_000;
 const MAX_DIMENSION: u32 = 16_384;
 const MAX_TIME_MS: u64 = 24 * 60 * 60 * 1000;
+/// Grid width when `--width` is not given (the `convert` default).
+const DEFAULT_COLUMNS: u32 = 240;
+/// Glyph repertoire, ordered light to dense (the `convert` default).
+const BAKE_REPERTOIRE: &str = " .:-=+*#%@";
+/// Bound on retained decoded source frames (an animation keeps every composed canvas).
+const MAX_SOURCE_DECODE_BYTES: u64 = 512 * 1024 * 1024;
+/// Bound on encoder, packet, readback and reopen memory for one video bake.
+const VIDEO_MEMORY_LIMIT: u64 = 512 * 1024 * 1024;
+/// Bound on clip writer scratch and clip reader validation.
+const CLIP_WORKING_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Video encoders compiled into this build, from the media crate's capability table.
+pub(crate) fn video_encoders() -> Vec<&'static str> {
+    video_encoder_capabilities()
+        .combinations
+        .iter()
+        .filter_map(|combination| encoder_name(combination.container))
+        .collect()
+}
+
+fn container_for(encoder: &str) -> Option<AnimatedContainer> {
+    let combination = video_encoder_capabilities()
+        .combinations
+        .iter()
+        .find(|combination| encoder_name(combination.container) == Some(encoder))?;
+    match combination.container {
+        VideoContainer::Gif => Some(AnimatedContainer::Gif),
+        VideoContainer::Apng => Some(AnimatedContainer::Apng),
+        _ => None,
+    }
+}
 
 /// Everything that determines a bake, in a stable key order. Equal requests give equal recipes.
 #[derive(Debug, Eq, PartialEq)]
@@ -38,7 +87,10 @@ pub(crate) struct BakeRecipe {
     pub height: Option<u32>,
     pub seed: u64,
     pub seed_defaulted: bool,
+    /// Requested or extension-implied encoder name (video only).
     pub encoder: Option<String>,
+    /// Lower-case output extension when it names a video container.
+    pub container_extension: Option<&'static str>,
     pub font_recorded: bool,
     pub event_replay: EventReplay,
 }
@@ -72,6 +124,7 @@ impl BakeRecipe {
 fn warnings(format: BakeFormat) -> Vec<&'static str> {
     let mut notes = vec![
         "Live pointer, click, and window interaction is not retained in a bake; only the recorded recipe above is.",
+        "Image sources have no procedural randomness; the seed is recorded but does not change frames.",
     ];
     if format == BakeFormat::Video {
         notes.push(
@@ -81,17 +134,39 @@ fn warnings(format: BakeFormat) -> Vec<&'static str> {
     notes
 }
 
+fn lower_name(path: &Path) -> Option<String> {
+    Some(path.file_name()?.to_str()?.to_ascii_lowercase())
+}
+
 fn format_from_path(path: &Path) -> Option<BakeFormat> {
-    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    let name = lower_name(path)?;
     if name.ends_with(".ascii-clip") || name.ends_with(".asciiclip") {
         Some(BakeFormat::AsciiClip)
-    } else if [".webm", ".mp4", ".mkv"]
-        .iter()
-        .any(|extension| name.ends_with(extension))
-    {
+    } else if video_extension(path).is_some() && !name.ends_with(".png") {
         Some(BakeFormat::Video)
     } else {
         None
+    }
+}
+
+/// Video container named by the output extension. `.png` names APNG only together with an
+/// explicit `--format video`.
+fn video_extension(path: &Path) -> Option<&'static str> {
+    let name = lower_name(path)?;
+    ["gif", "apng", "png", "webm", "mp4", "mkv"]
+        .into_iter()
+        .find(|extension| {
+            name.strip_suffix(extension)
+                .is_some_and(|stem| stem.ends_with('.'))
+        })
+}
+
+/// Encoder an extension implies, if this build has one for it.
+fn extension_encoder(extension: &str) -> Option<&'static str> {
+    match extension {
+        "gif" => Some("gif"),
+        "apng" | "png" => Some("apng"),
+        _ => None,
     }
 }
 
@@ -180,6 +255,31 @@ pub(crate) fn resolve_recipe(request: &BakeArgs) -> Result<BakeRecipe, CliError>
             "--encoder is only valid with --format video",
         ));
     }
+    if format == BakeFormat::AsciiClip && request.height.is_some() {
+        return Err(CliError::usage(
+            "--height is only valid with --format video; clip rows follow the source aspect ratio",
+        ));
+    }
+    let container_extension = match format {
+        BakeFormat::Video => video_extension(&request.output),
+        BakeFormat::AsciiClip => None,
+    };
+    let implied = container_extension.and_then(extension_encoder);
+    if let (Some(requested), Some(implied)) = (request.encoder.as_deref(), implied)
+        && !requested.eq_ignore_ascii_case(implied)
+        && video_encoders().contains(&requested.to_ascii_lowercase().as_str())
+    {
+        return Err(CliError::usage(
+            "--encoder conflicts with the output file extension",
+        ));
+    }
+    let encoder = match format {
+        BakeFormat::Video => request
+            .encoder
+            .clone()
+            .or_else(|| implied.map(str::to_owned)),
+        BakeFormat::AsciiClip => None,
+    };
     let fps = parse_fps(&request.fps)?;
     let start_ms = parse_time_ms(&request.start)?;
     let duration_ms = parse_time_ms(&request.duration)?;
@@ -217,18 +317,67 @@ pub(crate) fn resolve_recipe(request: &BakeArgs) -> Result<BakeRecipe, CliError>
         height: request.height,
         seed: request.seed.unwrap_or(0),
         seed_defaulted: request.seed.is_none(),
-        encoder: request.encoder.clone(),
+        encoder,
+        container_extension,
         font_recorded: request.font.is_some(),
         event_replay: request.event_replay,
     })
 }
 
-fn encoder_listing() -> String {
-    if VIDEO_ENCODERS.is_empty() {
-        "none".to_owned()
-    } else {
-        VIDEO_ENCODERS.join(", ")
+/// Capability error carrying the recipe and the real encoder inventory.
+fn encoder_capability_error(message: String, recipe: &Value) -> CliError {
+    CliError::capability_detail(
+        message,
+        Some(json!({ "recipe": recipe, "supported_encoders": video_encoders() })),
+    )
+}
+
+/// Resolves the container for a video recipe, or explains which encoders exist.
+fn resolve_container(
+    recipe: &BakeRecipe,
+    recipe_json: &Value,
+) -> Result<AnimatedContainer, CliError> {
+    let supported = video_encoders().join(", ");
+    let Some(name) = recipe.encoder.as_deref() else {
+        let message = match recipe.container_extension {
+            Some(extension) => format!(
+                "no video encoder in this build writes .{extension} output; supported encoders: {supported}"
+            ),
+            None => {
+                format!("specify --encoder or a .gif/.apng output; supported encoders: {supported}")
+            }
+        };
+        return Err(encoder_capability_error(message, recipe_json));
+    };
+    let container = container_for(&name.to_ascii_lowercase()).ok_or_else(|| {
+        encoder_capability_error(
+            format!(
+                "video encoder \"{}\" is not included in this build; supported encoders: {supported}",
+                crate::diagnostic::strip_terminal_controls(name)
+            ),
+            recipe_json,
+        )
+    })?;
+    if let Some(extension) = recipe.container_extension
+        && extension_encoder(extension).is_none()
+    {
+        return Err(encoder_capability_error(
+            format!(
+                "the {name} encoder cannot write .{extension} output; use a .{} file",
+                if container == AnimatedContainer::Gif {
+                    "gif"
+                } else {
+                    "apng"
+                }
+            ),
+            recipe_json,
+        ));
     }
+    let mode = container.mode();
+    video_encoder_capabilities()
+        .check_frame_rate(mode.container, recipe.fps.0, recipe.fps.1)
+        .map_err(|error| encoder_capability_error(error.to_string(), recipe_json))?;
+    Ok(container)
 }
 
 fn check_output(request: &BakeArgs) -> Result<(), CliError> {
@@ -246,57 +395,422 @@ fn check_output(request: &BakeArgs) -> Result<(), CliError> {
     }
 }
 
+/// The decoded source: one still, or a composed animation sampled on its own timeline.
+pub(crate) enum BakeSource {
+    Still(DecodedFrame),
+    Animation(Animation),
+}
+
+impl BakeSource {
+    pub(crate) fn frame_count(&self) -> usize {
+        match self {
+            Self::Still(_) => 1,
+            Self::Animation(animation) => animation.frames().len(),
+        }
+    }
+
+    /// Index of the source frame shown at `elapsed` (looping per the source's play count).
+    fn index_at(&self, elapsed: Duration) -> usize {
+        match self {
+            Self::Still(_) => 0,
+            Self::Animation(animation) => {
+                let shown = animation.frame_at(elapsed);
+                animation
+                    .frames()
+                    .iter()
+                    .position(|frame| std::ptr::eq(frame, shown))
+                    .unwrap_or(0)
+            }
+        }
+    }
+
+    /// How long source frame `index` is shown (`None` for a still).
+    pub(crate) fn duration(&self, index: usize) -> Option<Duration> {
+        match self {
+            Self::Still(_) => None,
+            Self::Animation(animation) => Some(animation.frames()[index].duration()),
+        }
+    }
+
+    pub(crate) fn image(&self, index: usize) -> &DecodedFrame {
+        match self {
+            Self::Still(image) => image,
+            Self::Animation(animation) => animation.frames()[index].image(),
+        }
+    }
+}
+
+/// Reads the whole source once (bounded) so its digest and decode see the same bytes.
+pub(crate) fn read_source(
+    path: &Path,
+    limit: u64,
+    cancellation: &CancellationToken,
+) -> Result<Vec<u8>, CliError> {
+    let (file, _) = open_regular_input_file(path, cancellation).map_err(crate::image_open_error)?;
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::PermissionDenied => CliError::permission("cannot access image input"),
+            _ => CliError::io("cannot read image input"),
+        })?;
+    if bytes.len() as u64 > limit {
+        return Err(CliError::resource(
+            "image conversion exceeds configured resource limits",
+        ));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn decode_source(
+    bytes: &[u8],
+    limits: &DecodeLimits,
+    cancellation: &CancellationToken,
+) -> Result<BakeSource, CliError> {
+    if bytes.starts_with(b"GIF8") {
+        return decode_animation(&mut Cursor::new(bytes), limits, cancellation)
+            .map(BakeSource::Animation)
+            .map_err(crate::core_error);
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        match decode_animation(&mut Cursor::new(bytes), limits, cancellation) {
+            Ok(animation) => return Ok(BakeSource::Animation(animation)),
+            // A PNG without an animation control chunk is an ordinary still.
+            Err(Error::Unsupported(UnsupportedReason::UnsupportedFormat)) => {}
+            Err(error) => return Err(crate::core_error(error)),
+        }
+    }
+    decode_image(&mut Cursor::new(bytes), limits, cancellation)
+        .map(BakeSource::Still)
+        .map_err(crate::core_error)
+}
+
+fn core_of(error: DensityConversionError) -> Error {
+    match error {
+        DensityConversionError::Core(error)
+        | DensityConversionError::ColorNormalization(ColorNormalizationError::Raster(error)) => {
+            error
+        }
+        DensityConversionError::ColorNormalization(ColorNormalizationError::UnsupportedColor(
+            _,
+        )) => Error::Unsupported(UnsupportedReason::ColorDescription),
+        DensityConversionError::ColorNormalization(ColorNormalizationError::InvalidSample(_)) => {
+            Error::Malformed(MalformedReason::InvalidEncodedData)
+        }
+        DensityConversionError::ColorFit(_) => {
+            Error::Malformed(MalformedReason::InvalidConfiguration)
+        }
+    }
+}
+
+/// Converted cells of one source frame, reused while the timeline stays on it.
+struct Converted {
+    source_index: usize,
+    size: GridSize,
+    cells: Vec<AsciiCell>,
+}
+
+/// The recipe's frames, converted on demand in index order.
+struct BakeSequence<'a> {
+    source: &'a BakeSource,
+    glyphs: &'a GlyphTable,
+    columns: NonZeroU32,
+    budget: Budget,
+    resources: &'a NormalizedRasterResources,
+    fps: (u32, u32),
+    start_ms: u64,
+    frames: u64,
+    grid: (u32, u32),
+    cached: Option<Converted>,
+}
+
+impl<'a> BakeSequence<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        source: &'a BakeSource,
+        glyphs: &'a GlyphTable,
+        columns: NonZeroU32,
+        budget: Budget,
+        resources: &'a NormalizedRasterResources,
+        recipe: &BakeRecipe,
+        cancellation: &CancellationToken,
+    ) -> Result<Self, CliError> {
+        let mut sequence = Self {
+            source,
+            glyphs,
+            columns,
+            budget,
+            resources,
+            fps: recipe.fps,
+            start_ms: recipe.start_ms,
+            frames: recipe.frames,
+            grid: (0, 0),
+            cached: None,
+        };
+        // Converting the first shown frame fixes the grid and surfaces conversion errors with
+        // their precise CLI category before any staging file exists.
+        let first = sequence.source.index_at(sequence.elapsed(0));
+        let converted = sequence
+            .convert(first, cancellation)
+            .map_err(density_error)?;
+        sequence.grid = (converted.size.columns(), converted.size.rows());
+        sequence.cached = Some(converted);
+        Ok(sequence)
+    }
+
+    /// Exact presentation time of frame `index`: `start + index * den / num` seconds.
+    fn elapsed(&self, index: u64) -> Duration {
+        let nanos = u128::from(self.start_ms) * 1_000_000
+            + u128::from(index) * u128::from(self.fps.1) * 1_000_000_000 / u128::from(self.fps.0);
+        Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+    }
+
+    fn convert(
+        &self,
+        source_index: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<Converted, DensityConversionError> {
+        let frame = convert::monochrome_density(
+            self.source.image(source_index).view(),
+            self.glyphs,
+            self.columns,
+            &self.budget,
+            self.resources,
+            cancellation,
+        )?
+        .into_frame();
+        let (size, _, cells) = frame.into_parts();
+        Ok(Converted {
+            source_index,
+            size,
+            cells,
+        })
+    }
+}
+
+impl AsciiFrameSequence for BakeSequence<'_> {
+    fn frame_count(&self) -> u64 {
+        self.frames
+    }
+
+    fn grid(&self) -> (u32, u32) {
+        self.grid
+    }
+
+    fn frame(&mut self, index: u64, cancel: &CancellationToken) -> Result<AsciiFrame, Error> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let elapsed = self.elapsed(index);
+        let source_index = self.source.index_at(elapsed);
+        if self
+            .cached
+            .as_ref()
+            .is_none_or(|cached| cached.source_index != source_index)
+        {
+            self.cached = Some(self.convert(source_index, cancel).map_err(core_of)?);
+        }
+        let cached = self.cached.as_ref().expect("converted above");
+        let next = self.elapsed(index + 1);
+        let metadata = FrameMetadata::new(
+            ascii_core::GlyphTableId::new(*self.glyphs.fingerprint()),
+            index,
+            0,
+            i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX),
+            u64::try_from((next - elapsed).as_micros()).unwrap_or(u64::MAX),
+        );
+        AsciiFrame::try_new(
+            cached.size,
+            metadata,
+            cached.cells.clone(),
+            u32::try_from(self.glyphs.glyphs().len()).unwrap_or(u32::MAX),
+            &self.budget,
+            cancel,
+        )
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Context the CLI dispatcher passes in.
+pub(crate) struct Context<'a> {
+    pub json: bool,
+    pub quiet: bool,
+    pub offline: bool,
+    pub config: Option<&'a Path>,
+}
+
 pub(crate) fn run(
     request: &BakeArgs,
-    _json: bool,
-    offline: bool,
-    config: Option<&Path>,
-    cancellation: &CancellationToken,
-) -> Result<(), CliError> {
+    context: Context<'_>,
+    cancellation: &Arc<CancellationToken>,
+    stdout: &mut impl Write,
+) -> Result<(), ExecutionError> {
     let recipe = resolve_recipe(request)?;
     check_output(request)?;
-    crate::reject_unsupported_globals(offline, config, "bake")?;
-    open_regular_input_file(&request.source, cancellation)
-        .map_err(crate::image_open_error)
-        .map(drop)?;
+    crate::reject_unsupported_globals(context.offline, context.config, "bake")?;
     if cancellation.is_cancelled() {
-        return Err(CliError::cancelled("bake was cancelled"));
+        return Err(CliError::cancelled("bake was cancelled").into());
     }
     let recipe_json = recipe.to_json();
-    let result = Some(json!({ "recipe": recipe_json }));
-    match recipe.format {
-        BakeFormat::Video => {
-            let supported = encoder_listing();
-            let selected = match recipe.encoder.as_deref() {
-                Some(name) if VIDEO_ENCODERS.contains(&name) => Some(name),
-                Some(_) | None => None,
-            };
-            if selected.is_none() {
-                let message = match recipe.encoder.as_deref() {
-                    Some(name) => format!(
-                        "video encoder \"{}\" is not included in this build; supported encoders: {supported}",
-                        crate::diagnostic::strip_terminal_controls(name)
-                    ),
-                    None => format!(
-                        "no video encoder is included in this build; supported encoders: {supported}"
-                    ),
-                };
-                let mut error = CliError::capability_detail(message, result);
-                if let Some(Value::Object(map)) = error.result.as_mut() {
-                    map.insert("supported_encoders".to_owned(), json!(VIDEO_ENCODERS));
-                }
-                return Err(error);
-            }
-            Err(CliError::capability_detail(
-                "the video export service is not available in this build".to_owned(),
-                result,
-            ))
-        }
-        BakeFormat::AsciiClip => Err(CliError::capability_detail(
-            "the ascii-clip writer is not available in this build".to_owned(),
-            result,
-        )),
+    let container = match recipe.format {
+        BakeFormat::Video => Some(resolve_container(&recipe, &recipe_json)?),
+        BakeFormat::AsciiClip => None,
+    };
+    if recipe.event_replay == EventReplay::Recorded {
+        return Err(CliError::capability_detail(
+            "recorded event replay needs a scene with an event log; image sources have none"
+                .to_owned(),
+            Some(json!({ "recipe": recipe_json })),
+        )
+        .into());
     }
+    let font_path = request.font.as_deref().ok_or_else(|| {
+        CliError::capability("no built-in font is available; select a local font with --font")
+    })?;
+
+    let budget = conversion_budget(Color::Mono, Matcher::Density, Format::Png);
+    let resources = NormalizedRasterResources::new(budget.max_raster_bytes());
+    let repertoire = GlyphRepertoire::new(BAKE_REPERTOIRE)
+        .map_err(|_| CliError::validation("bake repertoire is invalid"))?;
+    let geometry = GlyphConfig::new(8.0, 8, 12, 9)
+        .map_err(|_| CliError::validation("configured font geometry is invalid"))?;
+    let glyphs =
+        load_glyph_table_with_repertoire(font_path, &repertoire, &geometry, &budget, cancellation)
+            .map_err(font_error)?;
+
+    let source_bytes = read_source(&request.source, budget.max_raster_bytes(), cancellation)?;
+    let source_sha256: [u8; 32] = Sha256::digest(&source_bytes).into();
+    let limits = DecodeLimits::new(
+        budget,
+        DecodeResources::new(1, MAX_SOURCE_DECODE_BYTES),
+        16_384,
+        16_384,
+        budget.max_raster_bytes(),
+        budget.max_frame_bytes(),
+    );
+    let source = decode_source(&source_bytes, &limits, cancellation)?;
+    drop(source_bytes);
+
+    let columns = match (recipe.format, recipe.width) {
+        (BakeFormat::AsciiClip, Some(columns)) => columns,
+        (BakeFormat::Video, Some(pixels)) => (pixels / glyphs.cell_width()).max(1),
+        (_, None) => DEFAULT_COLUMNS,
+    };
+    let columns =
+        NonZeroU32::new(columns).ok_or_else(|| CliError::validation("columns must be positive"))?;
+    let sequence = BakeSequence::new(
+        &source,
+        &glyphs,
+        columns,
+        budget,
+        &resources,
+        &recipe,
+        cancellation,
+    )?;
+    let grid = sequence.grid;
+    let canvas = match (recipe.width, recipe.height) {
+        (None, None) => None,
+        (width, height) => Some((
+            width.unwrap_or(grid.0 * glyphs.cell_width()),
+            height.unwrap_or(grid.1 * glyphs.cell_height()),
+        )),
+    };
+    let algorithm = format!(
+        "density mono white-on-black, repertoire \"{BAKE_REPERTOIRE}\", {} columns, {} source frame(s) sampled at start {} ms + i * {}/{} s",
+        columns,
+        source.frame_count(),
+        recipe.start_ms,
+        recipe.fps.1,
+        recipe.fps.0
+    );
+    let mut digest = Sha256::new();
+    digest.update(b"asciiwall-bake-recipe-v1\0");
+    digest.update(source_sha256);
+    digest.update(recipe_json.to_string().as_bytes());
+    digest.update(algorithm.as_bytes());
+    let spec = SequenceExportSpec {
+        frame_rate: recipe.fps,
+        source_digest: digest.finalize().into(),
+        algorithm,
+        limitations: warnings(recipe.format)
+            .into_iter()
+            .map(str::to_owned)
+            .chain(std::iter::once("Audio is absent.".to_owned()))
+            .collect(),
+    };
+
+    #[cfg(windows)]
+    let committer = export::CliCommitter::new(None);
+    #[cfg(not(windows))]
+    let committer = export::CliCommitter::new();
+    let receipt = match container {
+        None => {
+            let producer = ClipExportProducer::new(
+                sequence,
+                &glyphs,
+                spec,
+                Arc::clone(cancellation),
+                CLIP_WORKING_BYTES,
+            );
+            export::run_export(
+                &producer,
+                &committer,
+                &request.output,
+                request.overwrite,
+                cancellation,
+            )
+        }
+        Some(container) => {
+            let producer = VideoExportProducer::new(
+                sequence,
+                &glyphs,
+                container,
+                spec,
+                canvas,
+                budget,
+                VIDEO_MEMORY_LIMIT,
+            );
+            export::run_export(
+                &producer,
+                &committer,
+                &request.output,
+                request.overwrite,
+                cancellation,
+            )
+        }
+    }
+    .map_err(export::failure_error)?;
+
+    if context.json {
+        crate::write_success_status(
+            stdout,
+            &json!({
+                "schema_version": 1,
+                "command": "bake",
+                "status": "ok",
+                "result": {
+                    "recipe": recipe_json,
+                    "source_sha256": hex(&source_sha256),
+                    "grid": { "columns": grid.0, "rows": grid.1 },
+                    "frames": recipe.frames,
+                    "receipt": export::receipt_json(&receipt),
+                },
+            }),
+        )
+        .map_err(ExecutionError::SuccessStatus)?;
+    } else if !context.quiet {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "bake complete ({} frames, {} columns, {} rows)",
+            recipe.frames,
+            grid.0,
+            grid.1
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

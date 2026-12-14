@@ -1570,6 +1570,7 @@ mod video_support {
                     pts: frame.pts,
                     duration: frame.duration,
                     data: vec![0xAB; 16],
+                    reconstruction_sha256: None,
                 })),
                 None if self.finished => Ok(ReceiveOutcome::Finished),
                 None => Ok(ReceiveOutcome::NeedInput),
@@ -1620,6 +1621,7 @@ mod video_support {
                 frame_count: pts.len() as u64,
                 last_pts: pts.last().copied().unwrap_or(0),
                 decoded_sample_pts: pts.iter().take(3).copied().collect(),
+                decoded_sample_rgb_sha256: Vec::new(),
             })
         }
         fn abort(&mut self) {
@@ -1682,8 +1684,9 @@ fn video_timing_delayed_output_drains_at_eof_with_bounded_queue() {
     let mut pts: Vec<u64> = target.packets.iter().map(|packet| packet.pts).collect();
     pts.sort_unstable();
     assert_eq!(pts, (0..40).collect::<Vec<_>>(), "no delayed frame omitted");
-    // 16x8 RGBA readback is 512 bytes; in-flight frames are 192 bytes each plus a 16-byte packet.
-    assert!(receipt.peak_reserved_bytes <= 512 + 5 * 192 + 16);
+    // 16x8 RGBA readback is 512 bytes; in-flight frames are 192 bytes each plus a 16-byte packet;
+    // the per-frame reconstruction digest table is 32 bytes per frame.
+    assert!(receipt.peak_reserved_bytes <= 512 + 5 * 192 + 16 + 40 * 32);
     assert_eq!(ledger.reserved(), 0);
 }
 
@@ -1722,6 +1725,7 @@ fn video_timing_reopen_mismatch_is_rejected() {
             frame_count: 5,
             last_pts: 4,
             decoded_sample_pts: vec![0],
+            decoded_sample_rgb_sha256: Vec::new(),
         }),
         ..Default::default()
     };
@@ -1739,10 +1743,15 @@ fn video_timing_reopen_mismatch_is_rejected() {
 }
 
 #[test]
-fn codec_errors_shipped_build_offers_no_encoder() {
+fn codec_errors_shipped_build_offers_only_animated_image_encoders() {
     let capabilities = video_encoder_capabilities();
-    assert!(capabilities.combinations.is_empty());
-    assert_eq!(capabilities.doctor_lines(), vec!["encode: none".to_owned()]);
+    assert_eq!(
+        capabilities.doctor_lines(),
+        vec![
+            "encode: gif gif-lzw rgb8 profile<=0 alpha=false lossless=false".to_owned(),
+            "encode: apng png-deflate rgb8 profile<=0 alpha=false lossless=true".to_owned(),
+        ]
+    );
     let request = video_support::request(16, 8);
     let ledger = ByteLedger::new(1 << 20);
     let mut target = video_support::Target::default();
@@ -1760,9 +1769,12 @@ fn codec_errors_shipped_build_offers_no_encoder() {
         &AtomicBool::new(false),
     )
     .unwrap_err();
+    // The request asks for IVF/VP9 4:2:0, which no shipped encoder writes.
     assert!(matches!(
         error,
-        VideoExportError::Capability(VideoEncodeCapabilityError::NoEncoderAvailable)
+        VideoExportError::Capability(VideoEncodeCapabilityError::ContainerUnsupported(
+            VideoContainer::Ivf
+        ))
     ));
     assert!(!opened && !target.finalized && target.packets.is_empty());
 }
@@ -1831,7 +1843,7 @@ fn codec_errors_invalid_combinations_report_distinct_capability_errors() {
     // Only listed combinations are advertised.
     assert_eq!(
         capabilities.doctor_lines(),
-        vec!["encode: ivf vp9 profile<=0 alpha=false lossless=false".to_owned()]
+        vec!["encode: ivf vp9 yuv420p profile<=0 alpha=false lossless=false".to_owned()]
     );
     let empty = VideoEncoderCapabilities { combinations: &[] };
     assert_eq!(
@@ -2010,13 +2022,13 @@ use std::path::Path;
 mod transaction {
     use std::cell::Cell;
     use std::fs::{self, File};
-    use std::io::{self, Read, Write};
+    use std::io::{self, Read};
     use std::path::Path;
 
     use ascii_core::CancellationToken;
     use ascii_render::commit::{
-        CommitError, Committer, ExportAdmission, ExportProducer, ExportRequest, ProduceError,
-        ProducedMetadata, TargetKind, ValidationReport, export,
+        CommitError, Committer, ExportAdmission, ExportProducer, ExportRequest, ExportSink,
+        ProduceError, ProducedMetadata, TargetKind, ValidationReport, export,
     };
 
     pub const EXISTING: &[u8] = b"existing destination bytes";
@@ -2050,7 +2062,7 @@ mod transaction {
 
         fn produce(
             &self,
-            out: &mut dyn Write,
+            out: &mut dyn ExportSink,
             cancel: &CancellationToken,
         ) -> Result<ProducedMetadata, ProduceError> {
             self.produced.set(self.produced.get() + 1);
