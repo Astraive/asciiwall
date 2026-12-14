@@ -611,3 +611,113 @@ fn new_commands_fail_closed_on_offline_and_config() {
         assert!(!destination.exists());
     }
 }
+
+#[cfg(windows)]
+mod preview_window {
+    use std::ffi::c_void;
+    use std::process::ExitCode;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use ascii_core::CancellationToken;
+
+    use super::{Fixture, two_frame_gif};
+
+    type Hwnd = *mut c_void;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> Hwnd;
+        fn GetParent(hwnd: Hwnd) -> Hwnd;
+        fn GetWindow(hwnd: Hwnd, command: u32) -> Hwnd;
+        fn GetWindowLongW(hwnd: Hwnd, index: i32) -> i32;
+        fn IsWindowVisible(hwnd: Hwnd) -> i32;
+        fn PostMessageW(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) -> i32;
+    }
+
+    const GW_OWNER: u32 = 4;
+    const GWL_STYLE: i32 = -16;
+    const WS_CHILD: u32 = 0x4000_0000;
+    const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+    const WM_CLOSE: u32 = 0x0010;
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Waits for the preview window, checks it is an ordinary top-level window, then returns it.
+    fn ordinary_window() -> usize {
+        let class = wide("AsciiwallCliPreview");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            // SAFETY: `class` is a NUL-terminated UTF-16 string; a null title matches any.
+            let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+            if !hwnd.is_null() {
+                // SAFETY: Read-only queries on a window handle.
+                unsafe {
+                    assert!(GetParent(hwnd).is_null(), "no parent window");
+                    assert!(GetWindow(hwnd, GW_OWNER).is_null(), "no owner window");
+                    let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                    assert_eq!(style & WS_CHILD, 0, "not a child window");
+                    assert_eq!(style & WS_OVERLAPPEDWINDOW, WS_OVERLAPPEDWINDOW);
+                    assert_ne!(IsWindowVisible(hwnd), 0);
+                }
+                return hwnd as usize;
+            }
+            assert!(Instant::now() < deadline, "preview window did not open");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn start(
+        arguments: Vec<std::ffi::OsString>,
+        token: Arc<CancellationToken>,
+    ) -> std::thread::JoinHandle<ExitCode> {
+        std::thread::spawn(move || asciiwall_cli::run_with_cancellation(arguments, &token))
+    }
+
+    /// One test drives both exits so two preview windows never exist at once.
+    #[test]
+    fn preview_opens_an_ordinary_window_closed_by_user_or_cancellation() {
+        let fixture = Fixture::new();
+        let source = fixture.path("blink.gif");
+        std::fs::write(&source, two_frame_gif()).unwrap();
+        let font = fixture.path("font.ttf");
+        let arguments = |extra: &[&str]| {
+            let mut all: Vec<std::ffi::OsString> = vec![
+                "asciiwall".into(),
+                "--quiet".into(),
+                "preview".into(),
+                source.clone().into(),
+                "--font".into(),
+                font.clone().into(),
+                "--columns".into(),
+                "16".into(),
+            ];
+            all.extend(extra.iter().map(Into::into));
+            all
+        };
+
+        // Closed by the user (WM_CLOSE, as from the title bar): success.
+        let token = Arc::new(CancellationToken::new());
+        let handle = start(arguments(&[]), Arc::clone(&token));
+        let hwnd = ordinary_window();
+        // Let the animation timer run at least one frame.
+        std::thread::sleep(Duration::from_millis(600));
+        // SAFETY: Posting a close request to a live top-level window.
+        assert_ne!(unsafe { PostMessageW(hwnd as Hwnd, WM_CLOSE, 0, 0) }, 0);
+        let status = handle.join().unwrap();
+        assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::SUCCESS));
+
+        // Safe mode, closed by cancellation (Ctrl+C): the window closes, exit 10.
+        let token = Arc::new(CancellationToken::new());
+        let handle = start(arguments(&["--safe-mode"]), Arc::clone(&token));
+        ordinary_window();
+        token.cancel();
+        let status = handle.join().unwrap();
+        assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::from(10)));
+        let class = wide("AsciiwallCliPreview");
+        // SAFETY: Read-only lookup.
+        assert!(unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) }.is_null());
+    }
+}

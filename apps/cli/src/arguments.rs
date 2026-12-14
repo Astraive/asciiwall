@@ -183,12 +183,15 @@ pub struct PreviewArgs {
     /// Named preset; the preset registry is unavailable in this build.
     #[arg(long, value_name = "NAME")]
     pub preset: Option<String>,
-    /// Requested preview grid width.
+    /// Preview grid width in columns (default 120).
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     pub columns: Option<u32>,
-    /// Start with reduced, conservative rendering and no effects.
+    /// Show only the first frame, rendered on the CPU, with no animation or effects.
     #[arg(long)]
     pub safe_mode: bool,
+    /// Local font path; required because no built-in font is supplied.
+    #[arg(long, value_name = "PATH")]
+    pub font: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]

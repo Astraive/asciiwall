@@ -19,6 +19,8 @@ pub mod package;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod posix_output;
 mod preview;
+#[cfg(windows)]
+mod preview_window;
 mod repertoire;
 mod settings;
 #[cfg(windows)]
@@ -659,8 +661,17 @@ fn execute(
     let mut request = match command {
         Command::Convert(request) => request,
         Command::Preview(request) => {
-            return preview::run(&request, json, offline, config.as_deref(), cancellation)
-                .map_err(Into::into);
+            return preview::run(
+                &request,
+                preview::Context {
+                    json,
+                    quiet,
+                    offline,
+                    config: config.as_deref(),
+                },
+                cancellation,
+                stdout,
+            );
         }
         Command::Bake(request) => {
             return bake::run(

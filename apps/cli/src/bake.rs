@@ -396,13 +396,13 @@ fn check_output(request: &BakeArgs) -> Result<(), CliError> {
 }
 
 /// The decoded source: one still, or a composed animation sampled on its own timeline.
-enum BakeSource {
+pub(crate) enum BakeSource {
     Still(DecodedFrame),
     Animation(Animation),
 }
 
 impl BakeSource {
-    fn frame_count(&self) -> usize {
+    pub(crate) fn frame_count(&self) -> usize {
         match self {
             Self::Still(_) => 1,
             Self::Animation(animation) => animation.frames().len(),
@@ -424,7 +424,15 @@ impl BakeSource {
         }
     }
 
-    fn image(&self, index: usize) -> &DecodedFrame {
+    /// How long source frame `index` is shown (`None` for a still).
+    pub(crate) fn duration(&self, index: usize) -> Option<Duration> {
+        match self {
+            Self::Still(_) => None,
+            Self::Animation(animation) => Some(animation.frames()[index].duration()),
+        }
+    }
+
+    pub(crate) fn image(&self, index: usize) -> &DecodedFrame {
         match self {
             Self::Still(image) => image,
             Self::Animation(animation) => animation.frames()[index].image(),
@@ -433,7 +441,7 @@ impl BakeSource {
 }
 
 /// Reads the whole source once (bounded) so its digest and decode see the same bytes.
-fn read_source(
+pub(crate) fn read_source(
     path: &Path,
     limit: u64,
     cancellation: &CancellationToken,
@@ -454,7 +462,7 @@ fn read_source(
     Ok(bytes)
 }
 
-fn decode_source(
+pub(crate) fn decode_source(
     bytes: &[u8],
     limits: &DecodeLimits,
     cancellation: &CancellationToken,
