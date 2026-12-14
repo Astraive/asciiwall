@@ -18,6 +18,8 @@ mod staging;
 mod unique_json;
 mod validate_resources;
 mod validation;
+pub mod worker_process;
+pub mod worker_protocol;
 
 pub use archive::{
     ArchiveError, ArchiveErrorCode, ArchivePlan, CompressionMethod, EntryKind, InspectedEntry,
@@ -94,4 +96,8 @@ pub use validate_resources::{
 pub use validation::{
     Error, ErrorKind, MAX_JSON_DEPTH, MAX_MANIFEST_BYTES, MAX_SCENE_BYTES, validate_manifest,
     validate_scene, validate_scene_document,
+};
+pub use worker_process::{
+    ProcessResourceWorker, ProcessWorkerConfig, RESOURCE_WORKER_EXE, RunError, RunOutput,
+    WorkerSandbox, default_resource_worker,
 };

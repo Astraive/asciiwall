@@ -40,11 +40,29 @@ Identity: same ID, version and hash deduplicates after `verify_installed` re-has
 
 Receipt to index: the receipt carries the pin (`id`, `version`, `archive_sha256`), the library-relative location, inventory, trust (`unverified` only: claimed authors are labelled "Claimed author (unverified)", never a verified publisher) and a compatibility summary that is evaluated only when `ImportOptions::host` is supplied. LIBAPP-001 hands it to `Library::install_receipt`; the call must be idempotent, keyed by the pin. `recover_library` after a crash reports committed trees (to rebuild the index), reports damaged trees without touching them, and removes only abandoned staging with a valid ownership marker.
 
-Limitations: scene validation covers structure, graph, source references and declared features but not settings-registry or feed policy (supplied by later callers); `InProcessDecoder` reports reduced isolation until SEC-005 provides a confined worker; the commit lock coordinates processes through the OS file but is exercised in tests only within one process; macOS/Linux behavior is deferred. Evidence: `cargo test -p ascii-package --test archive_import import_transaction commit_recovery`.
+Limitations: scene validation covers structure, graph, source references and declared features but not settings-registry or feed policy (supplied by later callers); `InProcessDecoder` reports reduced isolation (the restricted worker process below reports what its recorded evidence proves); the commit lock coordinates processes through the OS file but is exercised in tests only within one process; macOS/Linux behavior is deferred. Evidence: `cargo test -p ascii-package --test archive_import import_transaction commit_recovery`.
 
 ## Parser and media validation
 
 Bound JSON before parsing; reject duplicate keys and excessive nesting. Validate manifest and scene schema, then semantic graph and asset references. Fonts and media are untrusted binary parsers. Decode dimensions before allocating where possible, enforce total decoded limits, and use isolated workers with timeout/resource restrictions. The image crate's limits have implementation considerations; do not treat one decoder flag as a universal sandbox. [S28](../research/source-register.md#s28)
+
+### Implemented restricted worker process (PKG-007)
+
+`ascii_package::ProcessResourceWorker` (`crates/ascii-package/src/worker_process.rs`) is the `ResourceWorker` that front ends use when `ascii-resource-worker.exe` is installed beside them (`default_resource_worker()`; otherwise the bounded `InProcessDecoder` validates trusted local input only). The CLI `package import`/`library download` and the desktop package handler use it.
+
+- **One process per resource.** The controller writes one request frame (`worker_protocol`: magic, version, content kind, roles, every budget, payload length, then the bytes; no package path, file name or label) to the worker's standard input. It reads one fixed-format reply of at most 64 bytes from standard output. Both sides parse strictly: exact lengths, known tags, no trailing bytes. The worker runs `InProcessDecoder` in its own process, opens no file and takes no arguments.
+- **Windows launch.**
+  - An AppContainer token with no capabilities, using the SEC-005 media-worker profile, which is provisioned only if a launch reports it missing.
+  - A Job Object with kill-on-close, one active process, per-process and per-job committed-memory limits (1 GiB default), a 20 s CPU-time limit, die-on-unhandled-exception, and every UI restriction.
+  - `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`, an inheritance list of exactly the two pipe ends, a minimal environment, the system directory as working directory, and `CREATE_NO_WINDOW`.
+  - The worker is a GUI-subsystem binary, because a console child fails console initialization inside the AppContainer.
+- **Bounded failure.** The controller terminates the job on its 30 s wall clock or when the request is cancelled, and reads output without blocking, killing the worker past the cap. A crash, timeout or malformed reply becomes the typed `WorkerFailure::Crashed`, `TimedOut` or `MalformedReply`, which map to `WorkerCrashed`, `WorkerTimedOut` and `WorkerMalformedReply`. Every successful reply is still re-validated by the orchestrator.
+- **Isolation is evidence-based.** `isolation()` is `ConfinementEvidence::isolation_state()` for the AppContainer tuple and never more than reduced isolation for a plain child process. Production attaches no evidence yet, so it reports reduced isolation and untrusted community input stays refused.
+- **Evidence (Windows 11 Home 10.0.26300 x64, unelevated).** `cargo test -p ascii-package --test import_resources process_worker -- --nocapture`. The probe binary is launched through the same launcher. Outcomes:
+  - Contained: unrelated file read and write (Win32 5), nested directory listing, child process creation, and memory commit past the job limit.
+  - Inconclusive: loopback connect timed out and DNS returned 11001, so network denial is not proven.
+  - Fault tests: crash, hang (wall clock), CPU spin (job CPU limit), garbage, an output flood and cancellation all fail bounded.
+- **Not covered.** WebM still needs the FFmpeg worker and reports `CodecUnavailable`. CPU-exhaustion and inherited-handle checks are not part of the probe's recorded evidence. macOS and Linux use a plain child process with no confinement claim (deferred).
 
 FFmpeg can access protocols and nested resources. Restrict demuxers/protocols to the supported local feature set, pass approved handles/custom I/O, and prevent arbitrary local path traversal by nested playlists. A `file` protocol allowlist alone does not stop reading other local files. [S32](../research/source-register.md#s32)
 
