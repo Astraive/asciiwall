@@ -208,12 +208,13 @@ fn validate_detects_corrupt_entry_data() {
     let env = Env::new();
     let archive = env.pack(&env.source("src", "CC0 text\n"), "out.asciiwall");
     let mut bytes = fs::read(&archive).unwrap();
-    // Corrupt a scene byte (the scene kind string) without touching archive structure.
-    let scene_at = bytes
-        .windows(b"\"rain\"".len())
-        .rposition(|w| w == b"\"rain\"")
+    // Corrupt one byte of the license text (a stored entry: deflate would not shrink it)
+    // without touching archive structure.
+    let text_at = bytes
+        .windows(b"CC0 text".len())
+        .rposition(|w| w == b"CC0 text")
         .unwrap();
-    bytes[scene_at + 1] = b'R';
+    bytes[text_at + 2] = b'1';
     let corrupt = env.path("corrupt.asciiwall");
     fs::write(&corrupt, bytes).unwrap();
     let (code, value) = env.run(&["package", "validate", corrupt.to_str().unwrap()]);
@@ -412,6 +413,95 @@ fn export_requires_confirmed_review_and_round_trips() {
     assert_eq!(fs::read(&exported).unwrap(), fs::read(&archive).unwrap());
     let (code, _) = env.run(&["package", "validate", out]);
     assert_eq!(code, 0);
+}
+
+/// VID-014: `pack` and `export` commit through `commit::export` with the shared PKG-009/PKG-010
+/// packer and print a complete receipt; overwrite is explicit and leaves no staging behind.
+#[test]
+fn pack_and_export_commit_through_the_export_transaction_with_receipts() {
+    let env = Env::new();
+    let source = env.source("src", "CC0 text\n");
+    let archive = env.path("out.asciiwall");
+    let (code, packed) = env.run(&[
+        "package",
+        "pack",
+        source.to_str().unwrap(),
+        "--output",
+        archive.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{packed}");
+    let bytes = fs::read(&archive).unwrap();
+    let result = &packed["result"];
+    let receipt = &result["receipt"];
+    assert_eq!(receipt["outcome"], "committed");
+    assert_eq!(receipt["target"], "package");
+    assert_eq!(receipt["output_digest_sha256"], sha(&bytes));
+    assert_eq!(receipt["output_bytes"], bytes.len());
+    assert_eq!(receipt["validation"]["passed"], true);
+    assert_eq!(receipt["validation"]["reader"], "ascii-package import validator");
+    assert_eq!(receipt["replaced_existing"], false);
+    assert!(receipt["backend"].as_str().unwrap().starts_with("ascii-package/"));
+    assert!(receipt["commit_guarantee"].as_str().unwrap().contains("rename"));
+    assert!(
+        receipt["limitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap().contains("nothing is uploaded"))
+    );
+    assert_eq!(result["sha256"], sha(&bytes));
+    assert_eq!(result["package"]["schema"], "asciiwall.pack-receipt/1");
+    assert_eq!(result["package"]["validated"], true);
+    assert_eq!(result["package"]["licenses"], json!(["CC0-1.0"]));
+    let entries: Vec<&str> = result["package"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(entries, ["licenses/example.txt", "manifest.json", "scene.json"]);
+
+    env.import(&archive);
+    let exported = env.path("exported.asciiwall");
+    let out = exported.to_str().unwrap();
+    let (code, value) = env.run(&["package", "export", ID, "--output", out, "--confirm-review"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["command"], "package.export");
+    assert_eq!(value["result"]["receipt"]["target"], "package");
+    assert_eq!(
+        value["result"]["receipt"]["output_digest_sha256"],
+        sha(&bytes),
+        "re-exporting the installed tree reproduces the packed archive"
+    );
+
+    // An existing destination needs --overwrite and is left byte-for-byte unchanged without it.
+    fs::write(&exported, b"existing bytes").unwrap();
+    let (code, value) = env.run(&["package", "export", ID, "--output", out, "--confirm-review"]);
+    assert_eq!(code, 2, "{value}");
+    assert_eq!(fs::read(&exported).unwrap(), b"existing bytes");
+    let (code, value) = env.run(&[
+        "package",
+        "export",
+        ID,
+        "--output",
+        out,
+        "--confirm-review",
+        "--overwrite",
+    ]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["result"]["receipt"]["replaced_existing"], true);
+    assert_eq!(fs::read(&exported).unwrap(), bytes);
+
+    let mut names: Vec<String> = fs::read_dir(env.dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["exported.asciiwall", "out.asciiwall", "root", "src"],
+        "no staging file or verification root is left beside the outputs"
+    );
 }
 
 #[test]
