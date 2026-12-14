@@ -1,5 +1,6 @@
 use ascii_core::{
-    AlphaMode, BudgetKind, CancellationToken, ColorPrimaries, Error, MalformedReason,
+    AlphaMode, BudgetKind, CancellationToken, ColorDescription, ColorPrimaries, Error,
+    MalformedReason,
     PixelChannels, TransferFunction, UnsupportedReason,
 };
 
@@ -128,7 +129,7 @@ impl Native {
                 height,
                 row_stride: width as usize * 3,
                 channels: PixelChannels::Rgb,
-                alpha: AlphaMode::Opaque,
+                color: ColorDescription::srgb(AlphaMode::Opaque),
                 pixels,
                 memory_permit: permit,
             },
