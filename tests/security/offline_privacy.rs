@@ -169,9 +169,13 @@ const FORBIDDEN_SOURCE_TOKENS: [&str; 14] = [
 ];
 
 /// Test-only boundary probes that open loopback sockets to prove the worker cannot.
-const SOCKET_PROBE_ALLOWLIST: [&str; 3] = [
+const SOCKET_PROBE_ALLOWLIST: [&str; 5] = [
     "crates/ascii-media/src/video/worker.rs",
     "crates/ascii-media/src/video/tests.rs",
+    // PKG-007: the sandboxed probe tries a loopback connect that the AppContainer must deny,
+    // against a listener the test owns.
+    "crates/ascii-package/src/bin/ascii_resource_worker_probe.rs",
+    "crates/ascii-package/tests/import_resources.rs",
     // Names the forbidden APIs as string literals to prove the library crate never uses them.
     "crates/ascii-library/tests/catalog_trust.rs",
 ];
