@@ -39,6 +39,8 @@ These rules are checked by `cargo test --test engine_boundaries` (`tests/contrac
 - The internal dependency graph must match the table above. `ascii-core` has no dependencies, and no crate depends on a platform host or UI crate (`ascii-platform`, `ascii-ui`). A new crate must be added to the table and the contract before it lands.
 - `ascii-scene` may additionally depend on `ascii-package` (scene graph validation) and `ascii-config` (registered setting scopes); neither reaches a host or UI crate.
 - `ascii-package` may additionally depend on `ascii-media` (restricted-worker resource validation and install, PKG-007) and `ascii-program` (scene 1.4 program sections, SDK-001).
+- `ascii-runtime` may additionally depend on `ascii-scene` to plan responsive per-output grids on the scene viewport layer (MON-004).
+- `ascii-library` may additionally depend on `ascii-core` for the shared release-conflict rule (`PackageRelease::conflict_with`, QA-114).
 - `ascii-program` depends only on `ascii-core`. It holds the scene 1.4 program data model as data: no interpreter of package text exists anywhere (SEC-007); the SDK-002 verifier and VM live in the same crate.
 - Every `ascii-core` source is scanned for filesystem, process, environment, thread and network I/O, FFI and native handles, platform `cfg` gates, and UI/GPU/codec crates; `unsafe` code is forbidden at the crate root. Media fixtures under `assets/`, `fixtures/` and `crates/` stay at or below 512 KiB, so large artwork lives outside the engine tree.
 - `python scripts/feature-subsets.py audit` checks the named feature subsets (core-only, image, video, native-host, catalog, profiling) with `cargo tree`; see [feature subsets](../development.md#named-feature-subsets).
