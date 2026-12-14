@@ -5,6 +5,14 @@
 mod font_geometry;
 
 #[cfg(windows)]
+#[path = "../install_windows.rs"]
+mod install_windows;
+
+#[cfg(windows)]
+#[path = "../package_open.rs"]
+mod package_open;
+
+#[cfg(windows)]
 #[path = "../shutdown.rs"]
 mod shutdown;
 
@@ -88,7 +96,7 @@ mod desktop {
     const SCENE_ROWS: u32 = 68;
     const CONTROL_STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_HSCROLL | WS_VSCROLL;
     const CONTROL_CLIENT_WIDTH: i32 = 452;
-    const CONTROL_CLIENT_HEIGHT: i32 = 350;
+    const CONTROL_CLIENT_HEIGHT: i32 = 410;
     const PAUSE_CONTROL_ID: u16 = 1001;
     const STOP_CONTROL_ID: u16 = 1002;
     const POINTER_CONTROL_ID: u16 = 1003;
@@ -110,12 +118,20 @@ mod desktop {
         use super::startup as launch;
 
         let options = launch::LaunchOptions::parse(std::env::args_os().skip(1))?;
+        // REL-003: a portable copy (marker next to the executable, or --data-root) keeps every
+        // storage class under its explicit writable root and changes no system-wide setting.
+        let location =
+            launch::resolve_storage(&std::env::current_exe()?, options.data_root.as_deref())?;
         // Autostart management never loads the font, scene, decoder, or host, so it works even
         // when the current wallpaper is broken.
         if let Some(command) = options.command {
-            let report = launch::run_command_for_current_user(command)?;
+            let report = launch::run_command_for_current_user(command, &location)?;
             show_info(&report.to_string());
             return Ok(());
+        }
+        // The `.asciiwall` association: inspect, optionally import, never activate.
+        if let Some(package) = &options.inspect_package {
+            return super::package_open::run_inspection(package, &location.roots.library);
         }
         if options.autostart
             && !launch::wait_for_desktop_ready(
@@ -129,7 +145,7 @@ mod desktop {
             return Ok(());
         }
 
-        let guard_file = launch::GuardFile::default_location();
+        let guard_file = Some(launch::GuardFile::for_storage(&location));
         let mut guard = guard_file
             .as_ref()
             .map_or_else(StartupGuard::new, launch::GuardFile::load);
@@ -149,8 +165,10 @@ mod desktop {
                 }
                 SafeModeChoice::DisableAutostart => {
                     save_guard(guard_file.as_ref(), &guard);
-                    let report =
-                        launch::run_command_for_current_user(launch::StartupCommand::Disable)?;
+                    let report = launch::run_command_for_current_user(
+                        launch::StartupCommand::Disable,
+                        &location,
+                    )?;
                     show_info(&report.to_string());
                     return Ok(());
                 }
@@ -170,7 +188,8 @@ mod desktop {
         } else {
             StaticWallpaperConsent::Denied
         };
-        let result = run_wallpaper(&font_path, restore, &mut || {
+        let storage_summary = launch::storage_report(&location).summary();
+        let result = run_wallpaper(&font_path, restore, &storage_summary, &mut || {
             attached = true;
             guard.record_success();
             save_guard(guard_file.as_ref(), &guard);
@@ -236,6 +255,7 @@ mod desktop {
     fn run_wallpaper(
         font_path: &Path,
         restore: StaticWallpaperConsent,
+        storage_summary: &str,
         on_attached: &mut dyn FnMut(),
     ) -> Result<(), Box<dyn Error>> {
         // WND-002: capture the user's static wallpaper before any surface attaches, and only
@@ -295,7 +315,7 @@ mod desktop {
         )))?;
         // The host attached its surfaces: the restore reached steady state.
         on_attached();
-        let mut controls = ControlWindow::new()?;
+        let mut controls = ControlWindow::new(storage_summary)?;
         let mut frames = DesktopFrameState {
             context: frame_context,
             next_frame_id,
@@ -1745,7 +1765,7 @@ mod desktop {
     };
 
     struct ControlWindowState {
-        controls: [ControlPlacement; 14],
+        controls: [ControlPlacement; 15],
         scroll_x: i32,
         scroll_y: i32,
         playback: PlaybackState,
@@ -1757,6 +1777,8 @@ mod desktop {
         privacy_label: HWND,
         scene_label: HWND,
         scene_notice: HWND,
+        /// REL-003: data root, media/cache usage against limits and free space.
+        storage_text: Vec<u16>,
         notice: ObserverNoticeState,
         alive: bool,
     }
@@ -2046,10 +2068,10 @@ mod desktop {
     }
 
     impl ControlWindow {
-        fn new() -> io::Result<Self> {
+        fn new(storage_summary: &str) -> io::Result<Self> {
             let class = WindowClass::new()?;
             let mut state = Box::new(ControlWindowState {
-                controls: [EMPTY_CONTROL; 14],
+                controls: [EMPTY_CONTROL; 15],
                 scroll_x: 0,
                 scroll_y: 0,
                 playback: PlaybackState::default(),
@@ -2061,6 +2083,7 @@ mod desktop {
                 privacy_label: null_mut(),
                 scene_label: null_mut(),
                 scene_notice: null_mut(),
+                storage_text: wide(storage_summary),
                 notice: ObserverNoticeState::default(),
                 alive: false,
             });
@@ -2403,6 +2426,22 @@ mod desktop {
                         null_mut(),
                     )
                 };
+                let storage_label = unsafe {
+                    CreateWindowExW(
+                        WS_EX_NOPARENTNOTIFY,
+                        label_class.as_ptr(),
+                        (*state_pointer).storage_text.as_ptr(),
+                        WS_CHILD | WS_VISIBLE,
+                        16,
+                        344,
+                        420,
+                        56,
+                        hwnd,
+                        null_mut(),
+                        instance,
+                        null_mut(),
+                    )
+                };
                 let mut scene_buttons_created = true;
                 let mut scene_buttons = [null_mut(); 6];
                 for (index, (id, text)) in [
@@ -2444,6 +2483,7 @@ mod desktop {
                     || retry_button.is_null()
                     || scene_label.is_null()
                     || scene_notice.is_null()
+                    || storage_label.is_null()
                     || !scene_buttons_created
                 {
                     return -1;
@@ -2512,6 +2552,13 @@ mod desktop {
                             y: 312,
                             width: 420,
                             height: 24,
+                        },
+                        ControlPlacement {
+                            hwnd: storage_label,
+                            x: 16,
+                            y: 344,
+                            width: 420,
+                            height: 56,
                         },
                         ControlPlacement {
                             hwnd: scene_buttons[0],

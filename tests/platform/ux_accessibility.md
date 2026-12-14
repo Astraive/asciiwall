@@ -12,12 +12,13 @@ and `docs/quality/acceptance-criteria.md` ("Evidence policy").
 | EC-117 | native-manual | NOT RUN | `tests/evidence/qa-124/ec-117.json` |
 | EC-118 | native-manual | NOT RUN | `tests/evidence/qa-124/ec-118.json` |
 | EC-119 | integration (automated, plan-level) | pass | `tests/evidence/qa-124/ec-119.json` |
-| EC-120 | native-manual | NOT RUN | `tests/evidence/qa-124/ec-120.json` |
+| EC-120 | native-manual | NOT RUN (automated support: pass) | `tests/evidence/qa-124/ec-120.json` |
 
 Model-level automated coverage now exists for EC-116, EC-117 and EC-118 (portable
 `ascii-ui` models, no native window). It is supporting evidence only: the rows above stay
 NOT RUN until the native procedures below are executed on a named claimed-support Windows
-host with a reviewer, and no uninstaller exists for EC-120.
+host with a reviewer. The REL-003 uninstaller now exists and EC-120 has automated
+end-to-end support (see below), which is likewise not the native receipt.
 
 | ID | Model | Command | Result |
 | --- | --- | --- | --- |
@@ -64,4 +65,12 @@ Procedure `QA124-EC120`. Install, set an active wallpaper and enable autostart, 
 uninstall. Require owned surfaces and startup entries removed, the desktop restored, and
 explicit separate keep/remove choices for settings, library and cache. Supporting
 plan-level test `ec_120_support_uninstall_plan_requires_explicit_retention_choices` checks only
-that choices default to keep and startup removal is planned; it is not a pass.
+that choices default to keep and startup removal is planned. Automated end-to-end support
+(REL-003): `cargo test -p asciiwall-windows --test setup_lifecycle` installs the real
+`asciiwall-setup.exe` with consented association and autostart into a temporary root and a
+private registry hive, starts a process from the install root, and uninstalls: the running
+process is stopped, owned startup/association/uninstall entries are removed (a replaced
+association is restored, a taken-over startup entry is left), cache is removed only because it was
+chosen, settings are kept, and the uninstaller never sets a wallpaper. A crash variant passes too.
+This is supporting evidence, not the native receipt: a named Windows host with a real active
+wallpaper changed externally and a reviewer is still required, so EC-120 stays NOT RUN.

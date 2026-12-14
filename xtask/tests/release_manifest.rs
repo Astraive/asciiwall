@@ -408,3 +408,73 @@ fn on_disk_inventory_detects_modified_missing_and_extra_files() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// REL-006: the detached Ed25519 signature over the exact manifest bytes is verified
+/// cryptographically against a pinned public key.
+mod detached_signature {
+    use super::*;
+    use xtask::signing::{SigningError, public_key, sign_detached, verify_release_signed};
+
+    fn release_bytes() -> Vec<u8> {
+        let mut m = base();
+        m.channel = Channel::Release;
+        serde_json::to_vec(&m).unwrap()
+    }
+
+    #[test]
+    fn release_manifest_with_valid_detached_signature_is_release_eligible() {
+        let secret = [11_u8; 32];
+        let raw = release_bytes();
+        let sig = sign_detached(&raw, &secret);
+        let receipt = verify_release_signed(&raw, &sig, &public_key(&secret)).unwrap();
+        assert!(receipt.signature_verified && receipt.release_eligible);
+        assert_eq!(receipt.label, "release");
+        assert!(!receipt.support_promotion);
+    }
+
+    #[test]
+    fn altered_bytes_or_another_key_are_rejected() {
+        let secret = [11_u8; 32];
+        let raw = release_bytes();
+        let sig = sign_detached(&raw, &secret);
+        let mut altered = raw.clone();
+        altered.push(b' ');
+        assert_eq!(
+            verify_release_signed(&altered, &sig, &public_key(&secret)).unwrap_err(),
+            SigningError::BadSignature
+        );
+        assert_eq!(
+            verify_release_signed(&raw, &sig, &public_key(&[12_u8; 32])).unwrap_err(),
+            SigningError::BadSignature
+        );
+        assert_eq!(
+            verify_release_signed(&raw, b"not a signature", &public_key(&secret)).unwrap_err(),
+            SigningError::MalformedSignature
+        );
+    }
+
+    #[test]
+    fn signed_development_manifest_stays_development() {
+        let secret = [13_u8; 32];
+        let raw = serde_json::to_vec(&base()).unwrap();
+        let receipt =
+            verify_release_signed(&raw, &sign_detached(&raw, &secret), &public_key(&secret))
+                .unwrap();
+        assert!(receipt.signature_verified);
+        assert!(!receipt.release_eligible);
+        assert_eq!(receipt.label, "development");
+    }
+
+    #[test]
+    fn policy_failures_still_reject_a_validly_signed_manifest() {
+        let secret = [14_u8; 32];
+        let mut m = base();
+        m.channel = Channel::Release;
+        m.gates.h02_confinement.passed = false;
+        let raw = serde_json::to_vec(&m).unwrap();
+        assert!(matches!(
+            verify_release_signed(&raw, &sign_detached(&raw, &secret), &public_key(&secret)),
+            Err(SigningError::Release(_))
+        ));
+    }
+}
