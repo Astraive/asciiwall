@@ -19,6 +19,7 @@ pub mod output;
 pub mod package;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod posix_output;
+mod preset;
 mod preview;
 #[cfg(windows)]
 mod preview_window;
@@ -696,6 +697,7 @@ fn execute(
                     quiet,
                     offline,
                     config: config.as_deref(),
+                    data_root: data_root.as_deref(),
                 },
                 cancellation,
                 stdout,
@@ -755,6 +757,7 @@ fn execute(
                     quiet,
                     offline,
                     config: config.as_deref(),
+                    data_root: data_root.as_deref(),
                 },
                 cancellation,
                 stdout,

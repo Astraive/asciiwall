@@ -188,7 +188,7 @@ pub struct DoctorArgs {
 pub struct PreviewArgs {
     /// Local source path.
     pub source: PathBuf,
-    /// Named preset; the preset registry is unavailable in this build.
+    /// Named preset from the local preset store (`presets.toml` in the config directory).
     #[arg(long, value_name = "NAME")]
     pub preset: Option<String>,
     /// Preview grid width in columns (default 120).
@@ -265,7 +265,7 @@ pub struct BakeArgs {
 pub struct BenchmarkArgs {
     /// Local source image path.
     pub source: PathBuf,
-    /// Named preset; the preset registry is unavailable in this build.
+    /// Named preset from the local preset store (`presets.toml` in the config directory).
     #[arg(long, value_name = "NAME")]
     pub preset: Option<String>,
     /// Untimed warmup iterations; required, there is no implicit default.
@@ -274,9 +274,9 @@ pub struct BenchmarkArgs {
     /// Measured iterations; required, there is no implicit default.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10000))]
     pub frames: u32,
-    /// Grid width benchmarked.
-    #[arg(long, default_value_t = 240, value_parser = clap::value_parser!(u32).range(1..))]
-    pub columns: u32,
+    /// Grid width benchmarked (default: the preset's grid.columns, else 240).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub columns: Option<u32>,
     /// Explicit local font path; no built-in font is currently supplied.
     #[arg(long, value_name = "PATH")]
     pub font: Option<PathBuf>,

@@ -576,6 +576,118 @@ fn benchmark_json_mode_prints_evidence_on_stdout() {
     );
 }
 
+/// Writes `presets.toml` into `<root>/config`, the store `--data-root <root>` reads.
+fn write_presets(root: &Path, text: &str) -> std::path::PathBuf {
+    let config = root.join("config");
+    fs::create_dir_all(&config).unwrap();
+    let path = config.join("presets.toml");
+    fs::write(&path, text).unwrap();
+    path
+}
+
+const PRESETS: &str = r#"schema_version = 1
+[[preset]]
+id = "base"
+name = "Base"
+version = 1
+[preset.portable]
+"grid.columns" = 48
+"conversion.gamma" = 1.25
+[[preset]]
+id = "coarse"
+name = "Coarse"
+version = 2
+parent = "base"
+[preset.portable]
+"charset.mode" = "custom"
+"charset.custom" = " .#"
+"#;
+
+fn benchmark_json(fixture: &Fixture, root: &Path, extra: &[&str]) -> Output {
+    let source = fixture.path("source.png");
+    let font = fixture.path("font.ttf");
+    let mut command: Vec<&OsStr> = vec![
+        OsStr::new("--json"),
+        OsStr::new("--data-root"),
+        root.as_os_str(),
+        OsStr::new("benchmark"),
+        source.as_os_str(),
+        OsStr::new("--warmup"),
+        OsStr::new("0"),
+        OsStr::new("--frames"),
+        OsStr::new("1"),
+        OsStr::new("--font"),
+        font.as_os_str(),
+    ];
+    command.extend(extra.iter().map(OsStr::new));
+    run(command)
+}
+
+#[test]
+fn benchmark_and_preview_apply_presets_from_the_shared_store() {
+    let fixture = Fixture::new();
+    let root = fixture.path("root");
+    let store = write_presets(&root, PRESETS);
+
+    // The inherited grid.columns and the custom repertoire apply; the rest is reported.
+    let response = assert_ok(&benchmark_json(&fixture, &root, &["--preset", "coarse"]));
+    let requested = &response["evidence"]["requested"];
+    assert_eq!(requested["columns"], 48);
+    assert_eq!(requested["preset"]["id"], "coarse");
+    assert_eq!(requested["preset"]["version"], 2);
+    assert_eq!(requested["preset"]["repertoire_glyphs"], 3);
+    assert_eq!(
+        requested["preset"]["ignored"],
+        serde_json::json!(["conversion.gamma"])
+    );
+    assert_eq!(response["evidence"]["grid"]["columns"], 48);
+
+    // An explicit --columns wins over the preset.
+    let response = assert_ok(&benchmark_json(
+        &fixture,
+        &root,
+        &["--preset", "coarse", "--columns", "40"],
+    ));
+    assert_eq!(response["evidence"]["grid"]["columns"], 40);
+
+    // An unknown preset is a validation error that lists the saved presets.
+    let output = benchmark_json(&fixture, &root, &["--preset", "missing"]);
+    assert_eq!(code(&output), 3);
+    let response = json(&output);
+    assert_eq!(response["error"]["code"], "cli.preset-unknown");
+    assert_eq!(
+        response["result"]["available_presets"],
+        serde_json::json!(["base", "coarse"])
+    );
+
+    // Preview resolves the same preset before it needs a font or a window.
+    let source = fixture.path("source.png");
+    let output = run([
+        OsStr::new("--json"),
+        OsStr::new("--data-root"),
+        root.as_os_str(),
+        OsStr::new("preview"),
+        source.as_os_str(),
+        OsStr::new("--safe-mode"),
+        OsStr::new("--preset"),
+        OsStr::new("coarse"),
+    ]);
+    assert_eq!(code(&output), 4);
+    let response = json(&output);
+    assert_eq!(response["result"]["columns"], 48);
+    assert_eq!(response["result"]["preset"]["id"], "coarse");
+    assert_eq!(response["result"]["window"], "ordinary");
+    assert_eq!(response["result"]["desktop_host"], false);
+
+    // A preset file the registry rejects fails closed and is left byte-for-byte unchanged.
+    let invalid = PRESETS.replace("\"grid.columns\" = 48", "\"grid.columns\" = 5000");
+    fs::write(&store, &invalid).unwrap();
+    let output = benchmark_json(&fixture, &root, &["--preset", "coarse"]);
+    assert_eq!(code(&output), 3);
+    assert_eq!(json(&output)["error"]["code"], "preset.invalid_value");
+    assert_eq!(fs::read_to_string(&store).unwrap(), invalid);
+}
+
 #[test]
 fn new_commands_fail_closed_on_offline_and_config() {
     let fixture = Fixture::new();
@@ -627,7 +739,8 @@ mod preview_window {
 
     #[link(name = "user32")]
     unsafe extern "system" {
-        fn FindWindowW(class: *const u16, title: *const u16) -> Hwnd;
+        fn FindWindowExW(parent: Hwnd, after: Hwnd, class: *const u16, title: *const u16) -> Hwnd;
+        fn GetWindowThreadProcessId(hwnd: Hwnd, process: *mut u32) -> u32;
         fn GetParent(hwnd: Hwnd) -> Hwnd;
         fn GetWindow(hwnd: Hwnd, command: u32) -> Hwnd;
         fn GetWindowLongW(hwnd: Hwnd, index: i32) -> i32;
@@ -645,14 +758,39 @@ mod preview_window {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// Waits for the preview window, checks it is an ordinary top-level window, then returns it.
-    fn ordinary_window() -> usize {
+    /// This process's preview window, if one exists. Other processes (parallel test runs)
+    /// may own windows of the same class; they are skipped, never touched.
+    fn own_preview_window() -> Option<Hwnd> {
         let class = wide("AsciiwallCliPreview");
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut after: Hwnd = std::ptr::null_mut();
         loop {
             // SAFETY: `class` is a NUL-terminated UTF-16 string; a null title matches any.
-            let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
-            if !hwnd.is_null() {
+            let hwnd = unsafe {
+                FindWindowExW(
+                    std::ptr::null_mut(),
+                    after,
+                    class.as_ptr(),
+                    std::ptr::null(),
+                )
+            };
+            if hwnd.is_null() {
+                return None;
+            }
+            let mut process = 0_u32;
+            // SAFETY: Read-only query; `process` is a valid out pointer.
+            unsafe { GetWindowThreadProcessId(hwnd, &mut process) };
+            if process == std::process::id() {
+                return Some(hwnd);
+            }
+            after = hwnd;
+        }
+    }
+
+    /// Waits for the preview window, checks it is an ordinary top-level window, then returns it.
+    fn ordinary_window() -> usize {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(hwnd) = own_preview_window() {
                 // SAFETY: Read-only queries on a window handle.
                 unsafe {
                     assert!(GetParent(hwnd).is_null(), "no parent window");
@@ -716,8 +854,6 @@ mod preview_window {
         token.cancel();
         let status = handle.join().unwrap();
         assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::from(10)));
-        let class = wide("AsciiwallCliPreview");
-        // SAFETY: Read-only lookup.
-        assert!(unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) }.is_null());
+        assert!(own_preview_window().is_none());
     }
 }

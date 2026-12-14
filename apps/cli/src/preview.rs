@@ -25,6 +25,7 @@ use crate::arguments::{Color, Format, Matcher, PreviewArgs};
 use crate::bake::{BakeSource, decode_source, read_source};
 use crate::diagnostic::CliError;
 use crate::font::load_glyph_table_with_repertoire;
+use crate::preset::AppliedPreset;
 use crate::{ExecutionError, conversion_budget, convert, density_error, font_error};
 
 /// Grid width when `--columns` is not given.
@@ -62,15 +63,17 @@ pub(crate) struct Context<'a> {
     pub quiet: bool,
     pub offline: bool,
     pub config: Option<&'a Path>,
+    /// `--data-root`, which locates the preset store.
+    pub data_root: Option<&'a Path>,
 }
 
-fn state(request: &PreviewArgs, columns: u32) -> Value {
+fn state(request: &PreviewArgs, columns: u32, preset: Option<&AppliedPreset>) -> Value {
     json!({
         "window": "ordinary",
         "desktop_host": false,
         "safe_mode": request.safe_mode,
         "columns": columns,
-        "preset": request.preset,
+        "preset": preset.map(AppliedPreset::json),
     })
 }
 
@@ -89,16 +92,23 @@ pub(crate) fn run(
         return Err(CliError::usage("source and font paths must not be empty").into());
     }
     crate::reject_unsupported_globals(context.offline, context.config, "preview")?;
-    let columns = request.columns.unwrap_or(DEFAULT_COLUMNS);
-    let state = state(request, columns);
-    if request.preset.is_some() {
-        return Err(CliError::capability_detail(
-            "presets require the shared preset registry, which is unavailable in this build"
-                .to_owned(),
-            Some(state),
-        )
-        .into());
-    }
+    let preset = match request.preset.as_deref() {
+        Some(id) => Some(crate::preset::load(
+            &crate::package::resolve_roots(context.data_root)?,
+            id,
+        )?),
+        None => None,
+    };
+    // An explicit --columns wins over the preset's grid.columns.
+    let columns = request
+        .columns
+        .or_else(|| preset.as_ref().and_then(|preset| preset.columns))
+        .unwrap_or(DEFAULT_COLUMNS);
+    let repertoire = preset
+        .as_ref()
+        .and_then(|preset| preset.repertoire.as_deref())
+        .unwrap_or(PREVIEW_REPERTOIRE);
+    let state = state(request, columns, preset.as_ref());
     if cancellation.is_cancelled() {
         return Err(CliError::cancelled("preview was cancelled").into());
     }
@@ -117,7 +127,7 @@ pub(crate) fn run(
         )
         .into());
     }
-    let image = prepare(request, font_path, columns, cancellation)?;
+    let image = prepare(request, font_path, columns, repertoire, cancellation)?;
     let frames = image.frames.len();
     let closed = show(&image, &request.source, cancellation)?;
     if closed == Closed::Cancelled {
@@ -145,11 +155,12 @@ fn prepare(
     request: &PreviewArgs,
     font_path: &Path,
     columns: u32,
+    repertoire: &str,
     cancellation: &CancellationToken,
 ) -> Result<PreviewImage, CliError> {
     let budget = conversion_budget(Color::Mono, Matcher::Density, Format::Png);
     let resources = NormalizedRasterResources::new(budget.max_raster_bytes());
-    let repertoire = GlyphRepertoire::new(PREVIEW_REPERTOIRE)
+    let repertoire = GlyphRepertoire::new(repertoire)
         .map_err(|_| CliError::validation("preview repertoire is invalid"))?;
     let geometry = GlyphConfig::new(8.0, 8, 12, 9)
         .map_err(|_| CliError::validation("configured font geometry is invalid"))?;
