@@ -552,12 +552,14 @@ fn dispatch_service(
         }
         Command::Package(PackageCommand::Export {
             id,
+            version,
             output,
             confirm_review,
             overwrite,
         }) => package::export(
             &roots()?,
             &id,
+            version.as_deref(),
             &output,
             confirm_review,
             overwrite,

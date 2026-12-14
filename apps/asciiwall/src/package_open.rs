@@ -13,9 +13,10 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::sync::Arc;
 
+use ascii_library::{InstallOptions, Library};
 use ascii_package::{
     CancelToken, ImportDisposition, ImportOptions, ImportOutcome, LibraryRoot, PackageMetadata,
-    display_safe, import_archive_detailed, preview_archive,
+    display_safe, preview_archive,
 };
 
 /// Import options: every safety phase, plus the compatibility summary against this desktop
@@ -40,18 +41,24 @@ pub(crate) fn inspect(archive: &Path, library: &Path) -> Result<PackageMetadata,
     )?)
 }
 
-/// Imports `archive` into the library. The result is an immutable library entry; nothing is
-/// applied or activated.
+/// Imports `archive` into the library through the shared library service
+/// (`Library::import_archive`), so the CLI, the index and `asciiwall reset` see the same entry.
+/// The result is an immutable library entry; nothing is applied or activated.
 pub(crate) fn import(archive: &Path, library: &Path) -> Result<ImportOutcome, Box<dyn Error>> {
     fs::create_dir_all(library)?;
     let root = LibraryRoot::open(library)?;
+    let mut index = Library::open(root)?;
     let mut file = File::open(archive)?;
-    Ok(import_archive_detailed(
+    let imported = index.import_archive(
         &mut file,
-        &root,
         &CancelToken::new(),
         &options(),
-    )?)
+        &InstallOptions::default(),
+    )?;
+    Ok(ImportOutcome {
+        receipt: imported.receipt,
+        disposition: imported.disposition,
+    })
 }
 
 /// The inspection prompt.
@@ -289,6 +296,11 @@ pub(crate) mod package_open_tests {
         let outcome = import(&archive, &library).unwrap();
         assert_eq!(outcome.disposition, ImportDisposition::Installed);
         assert_eq!(packages(&library), 1);
+        // The shared index lists it, so the CLI and `asciiwall reset` see the same entry.
+        let index = Library::open(LibraryRoot::open(&library).unwrap()).unwrap();
+        let entry = index.get("example.package", "1.2.3").expect("indexed");
+        assert_eq!(entry.archive_sha256, outcome.receipt.archive_sha256);
+        assert!(!index.rebuilt_on_open());
         assert!(imported_message(&outcome).contains("has not been applied"));
         let again = import(&archive, &library).unwrap();
         assert_eq!(again.disposition, ImportDisposition::Deduplicated);

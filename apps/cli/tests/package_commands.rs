@@ -41,6 +41,10 @@ impl Env {
 
     /// Writes a source directory whose descriptor omits the computed inventory.
     fn source(&self, name: &str, license_text: &str) -> PathBuf {
+        self.source_version(name, license_text, "1.0.0")
+    }
+
+    fn source_version(&self, name: &str, license_text: &str, version: &str) -> PathBuf {
         let source = self.path(name);
         fs::create_dir_all(source.join("licenses")).unwrap();
         fs::write(source.join("scene.json"), SCENE).unwrap();
@@ -49,7 +53,7 @@ impl Env {
             "format": "asciiwall",
             "format_version": "1.0",
             "id": ID,
-            "version": "1.0.0",
+            "version": version,
             "name": "Matrix Rain",
             "summary": "A procedural rain scene.",
             "authors": [{ "name": "Fixture Author" }],
@@ -80,6 +84,16 @@ impl Env {
         let text = String::from_utf8(output.stdout).unwrap();
         let value = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
         (output.status.code().unwrap(), value)
+    }
+
+    /// Imports an archive and returns the installed managed tree reported by the CLI.
+    fn import(&self, archive: &Path) -> PathBuf {
+        let (code, value) = self.run(&["package", "import", archive.to_str().unwrap()]);
+        assert_eq!(code, 0, "{value}");
+        let location = value["result"]["location"].as_str().unwrap();
+        location
+            .split('/')
+            .fold(self.root().join("library"), |path, part| path.join(part))
     }
 
     fn pack(&self, source: &Path, name: &str) -> PathBuf {
@@ -251,6 +265,135 @@ fn import_installs_inactive_deduplicates_and_reports_conflicts() {
     assert_eq!(value["result"]["packages"].as_array().unwrap().len(), 1);
 }
 
+fn open_shared_library(env: &Env) -> ascii_library::Library {
+    let root = ascii_package::LibraryRoot::open(env.root().join("library")).unwrap();
+    ascii_library::Library::open(root).unwrap()
+}
+
+/// QA-114: `package import` is routed through `ascii_library::Library::import_archive`, so the
+/// installed package is the shared content-addressed tree the desktop, the index and
+/// `asciiwall reset` read, not a CLI-only registry layout.
+#[test]
+fn cli_import_installs_through_the_shared_library_index() {
+    let env = Env::new();
+    let archive = env.pack(&env.source("src", "CC0 text\n"), "out.asciiwall");
+    let installed = env.import(&archive);
+    let archive_sha = sha(&fs::read(&archive).unwrap());
+
+    let library = open_shared_library(&env);
+    let entry = library
+        .get(ID, "1.0.0")
+        .expect("indexed by the shared library");
+    assert_eq!(entry.archive_sha256, archive_sha);
+    assert_eq!(entry.location, format!("packages/{archive_sha}"));
+    assert_eq!(entry.ownership, ascii_library::Ownership::ManagedCopy);
+    assert!(!library.rebuilt_on_open(), "the CLI wrote the index itself");
+    library.verify_entry(ID, "1.0.0").unwrap();
+    assert!(installed.join(ascii_package::RECEIPT_FILE).is_file());
+    assert!(installed.join("manifest.json").is_file());
+    assert!(
+        !env.root().join("library").join(ID).exists(),
+        "no legacy <id>/<version> registry tree is written"
+    );
+    assert!(
+        !env.root().join("data").join("registry.json").exists(),
+        "no CLI-only install registry is written"
+    );
+}
+
+/// A package imported by another front end through the shared service (as the desktop does)
+/// is the same installed identity for the CLI: listed, deduplicated and removable.
+#[test]
+fn packages_imported_by_the_shared_service_are_visible_to_the_cli() {
+    let env = Env::new();
+    let archive = env.pack(&env.source("src", "CC0 text\n"), "out.asciiwall");
+    fs::create_dir_all(env.root().join("library")).unwrap();
+    {
+        let mut library = open_shared_library(&env);
+        let mut file = fs::File::open(&archive).unwrap();
+        let imported = library
+            .import_archive(
+                &mut file,
+                &ascii_package::CancelToken::new(),
+                &ascii_package::ImportOptions::default(),
+                &ascii_library::InstallOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            imported.disposition,
+            ascii_package::ImportDisposition::Installed
+        );
+    }
+    let (code, value) = env.run(&["library", "list"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["result"]["packages"][0]["id"], ID);
+    assert_eq!(value["result"]["packages"][0]["name"], "Matrix Rain");
+
+    let (code, value) = env.run(&["package", "import", archive.to_str().unwrap()]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["result"]["already_installed"], true);
+
+    let (code, value) = env.run(&["library", "remove", ID, "--version", "1.0.0"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["result"]["tree"], "deleted");
+    assert!(open_shared_library(&env).get(ID, "1.0.0").is_none());
+}
+
+/// The shared identity rule lets other versions of one id coexist; commands that act on a
+/// single installed tree then need the exact version.
+#[test]
+fn other_versions_coexist_and_export_requires_the_version() {
+    let env = Env::new();
+    let first = env.pack(&env.source("v1", "CC0 text\n"), "v1.asciiwall");
+    let second = env.pack(
+        &env.source_version("v2", "CC0 text\n", "1.1.0"),
+        "v2.asciiwall",
+    );
+    env.import(&first);
+    env.import(&second);
+    let (code, listed) = env.run(&["library", "list"]);
+    assert_eq!(code, 0, "{listed}");
+    let versions: Vec<&str> = listed["result"]["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["version"].as_str().unwrap())
+        .collect();
+    assert_eq!(versions, ["1.0.0", "1.1.0"]);
+
+    let out = env.path("exported.asciiwall");
+    let (code, value) = env.run(&[
+        "package",
+        "export",
+        ID,
+        "--output",
+        out.to_str().unwrap(),
+        "--confirm-review",
+    ]);
+    assert_eq!(code, 2, "{value}");
+    assert_eq!(error_code(&value), "package.version-required");
+    assert!(!out.exists());
+
+    let (code, value) = env.run(&[
+        "package",
+        "export",
+        ID,
+        "--version",
+        "1.1.0",
+        "--output",
+        out.to_str().unwrap(),
+        "--confirm-review",
+    ]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(fs::read(&out).unwrap(), fs::read(&second).unwrap());
+
+    let (code, value) = env.run(&["library", "remove", ID, "--version", "1.0.0"]);
+    assert_eq!(code, 0, "{value}");
+    let (_, listed) = env.run(&["library", "list"]);
+    assert_eq!(listed["result"]["packages"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["result"]["packages"][0]["version"], "1.1.0");
+}
+
 #[test]
 fn export_requires_confirmed_review_and_round_trips() {
     let env = Env::new();
@@ -275,8 +418,7 @@ fn export_requires_confirmed_review_and_round_trips() {
 fn export_detects_a_tampered_installed_tree() {
     let env = Env::new();
     let archive = env.pack(&env.source("src", "CC0 text\n"), "out.asciiwall");
-    env.run(&["package", "import", archive.to_str().unwrap()]);
-    let installed = env.root().join("library").join(ID).join("1.0.0");
+    let installed = env.import(&archive);
     fs::write(installed.join("licenses/example.txt"), "tampered").unwrap();
     let out = env.path("exported.asciiwall");
     let (code, value) = env.run(&[
@@ -295,8 +437,7 @@ fn export_detects_a_tampered_installed_tree() {
 fn remove_refuses_active_package_and_succeeds_after_it_is_released() {
     let env = Env::new();
     let archive = env.pack(&env.source("src", "CC0 text\n"), "out.asciiwall");
-    env.run(&["package", "import", archive.to_str().unwrap()]);
-    let installed = env.root().join("library").join(ID).join("1.0.0");
+    let installed = env.import(&archive);
     assert!(installed.join("manifest.json").is_file());
 
     let active = env.root().join("data").join("active-wallpapers.json");
