@@ -57,6 +57,7 @@ pub mod preview;
 pub mod progress;
 pub mod repertoire;
 pub mod settings;
+pub mod settings_page;
 pub mod shell;
 pub mod simulation;
 pub mod status;
