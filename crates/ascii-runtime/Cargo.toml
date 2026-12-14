@@ -14,6 +14,7 @@ catalog = []
 ascii-convert = { path = "../ascii-convert" }
 ascii-core = { path = "../ascii-core" }
 ascii-scene = { path = "../ascii-scene" }
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
 icu_properties = "=2.4.0"
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.149"
@@ -31,7 +32,6 @@ ascii-media = { path = "../ascii-media" }
 ascii-package = { path = "../ascii-package" }
 ascii-platform = { path = "../ascii-platform" }
 base64 = "=0.22.1"
-ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
 gif = { version = "=0.14.0", default-features = false, features = ["std"] }
 
 [[test]]
@@ -66,3 +66,7 @@ required-features = ["catalog"]
 [[test]]
 name = "runtime_soak"
 path = "../../tests/soak/runtime_soak.rs"
+
+[[test]]
+name = "install_lifecycle"
+path = "../../tests/platform/install_lifecycle.rs"

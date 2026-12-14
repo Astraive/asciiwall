@@ -109,6 +109,12 @@ impl Preset {
         })
     }
 
+    /// Base identity and attribution, if recorded.
+    #[must_use]
+    pub fn provenance(&self) -> Option<&Provenance> {
+        self.provenance.as_ref()
+    }
+
     /// Sets the single local parent.
     #[must_use]
     pub fn with_parent(mut self, parent: &str) -> Self {
@@ -224,6 +230,63 @@ impl PresetLibrary {
         }
         self.presets = candidate;
         Ok(())
+    }
+
+    /// Builds a library from a whole set of presets at once (for example a persisted
+    /// preset file), validating the inheritance graph before anything else: the set size,
+    /// duplicate ids, unknown parents, cycles and the depth bound are all checked before
+    /// any value is validated or any setting is resolved. Only then are sections and
+    /// values validated against the registry. All-or-nothing: on error no library exists.
+    ///
+    /// # Errors
+    ///
+    /// [`PresetError::LibraryFull`], [`PresetError::Duplicate`],
+    /// [`PresetError::UnknownPreset`], [`PresetError::Cycle`], [`PresetError::TooDeep`],
+    /// then [`PresetError::WrongSection`] / [`PresetError::Invalid`].
+    pub fn from_presets(registry: &Registry, presets: Vec<Preset>) -> Result<Self, PresetError> {
+        let presets = Self::graph_checked(presets)?;
+        for preset in presets.values() {
+            validate_sections(registry, preset)?;
+        }
+        Ok(Self { presets })
+    }
+
+    /// The structural half of [`Self::from_presets`]: inheritance graph only, no registry.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_presets`] without the value errors.
+    pub fn check_graph(presets: &[Preset]) -> Result<(), PresetError> {
+        Self::graph_checked(presets.to_vec()).map(drop)
+    }
+
+    fn graph_checked(presets: Vec<Preset>) -> Result<BTreeMap<String, Preset>, PresetError> {
+        if presets.len() > MAX_PRESETS {
+            return Err(PresetError::LibraryFull);
+        }
+        let mut map = BTreeMap::new();
+        for preset in presets {
+            if map.contains_key(&preset.id) {
+                return Err(PresetError::Duplicate(preset.id));
+            }
+            map.insert(preset.id.clone(), preset);
+        }
+        for preset in map.values() {
+            if let Some(parent) = &preset.parent
+                && !map.contains_key(parent)
+            {
+                return Err(PresetError::UnknownPreset(parent.clone()));
+            }
+        }
+        for id in map.keys() {
+            chain_ids(&map, id)?;
+        }
+        Ok(map)
+    }
+
+    /// All presets, ordered by id.
+    pub fn iter(&self) -> impl Iterator<Item = &Preset> {
+        self.presets.values()
     }
 
     /// Removes a leaf preset.

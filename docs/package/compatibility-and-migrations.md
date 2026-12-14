@@ -87,5 +87,5 @@ Observed behavior that the gate records rather than hides:
 
 - An unknown required engine feature does not reject the archive at import. It is stored import-only and the compatibility report blocks activation.
 - The importer does not run capability inference. A click node without a declared `pointer-buttons` capability installs, and `validate_scene_semantics` rejects it with `InvalidCapability` before activation.
-- The documentation manifest example declares only `pointer-buttons`, but its click-ripple node also needs `pointer-position`, so `validate_scene_semantics` rejects the documented manifest as written until `pointer-position` is declared. The example's published hashes are unaffected.
+- Resolved: the documentation manifest example (and `crates/ascii-package/tests/fixtures/manifest.json`) now declares both `pointer-buttons` and `pointer-position`, the capabilities its click-ripple node consumes, so it passes `validate_scene_semantics` as published. The scene and license fixture hashes are unchanged.
 

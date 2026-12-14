@@ -441,7 +441,10 @@ fn facts_from_validated_manifest() {
     assert_eq!(f.source, SourceKind::Scene);
     assert_eq!(f.scene_version.as_deref(), Some("1.0"));
     assert_eq!(f.declared_features, ["scene-v1"]);
-    assert_eq!(f.optional_capabilities, [Capability::PointerButtons]);
+    assert_eq!(
+        f.optional_capabilities,
+        [Capability::PointerButtons, Capability::PointerPosition]
+    );
     assert_eq!(f.requested_grid_columns, Some(240));
     assert_eq!(f.total_asset_bytes, 653 + 106);
     assert_eq!(f.pin.id, manifest.id);

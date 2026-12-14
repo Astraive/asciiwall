@@ -68,6 +68,8 @@ pub enum ErrorCode {
     NetworkFailure,
     ResponseTooLarge,
     ContentTypeRejected,
+    /// A static preview is not a recognized PNG/JPEG or exceeds the decoded-image budget.
+    PreviewRejected,
     HttpStatus,
     Cancelled,
     DownloadIo,
@@ -151,6 +153,7 @@ impl ErrorCode {
             Self::NetworkFailure => "network_failure",
             Self::ResponseTooLarge => "response_too_large",
             Self::ContentTypeRejected => "content_type_rejected",
+            Self::PreviewRejected => "preview_rejected",
             Self::HttpStatus => "http_status",
             Self::Cancelled => "cancelled",
             Self::DownloadIo => "download_io",

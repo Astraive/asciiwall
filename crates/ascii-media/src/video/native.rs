@@ -1,6 +1,6 @@
 use ascii_core::{
-    AlphaMode, BudgetKind, CancellationToken, ColorPrimaries, Error, MalformedReason,
-    PixelChannels, TransferFunction, UnsupportedReason,
+    AlphaMode, BudgetKind, CancellationToken, ColorDescription, ColorPrimaries, Error,
+    MalformedReason, PixelChannels, TransferFunction, UnsupportedReason,
 };
 
 use std::sync::Arc;
@@ -128,7 +128,7 @@ impl Native {
                 height,
                 row_stride: width as usize * 3,
                 channels: PixelChannels::Rgb,
-                alpha: AlphaMode::Opaque,
+                color: ColorDescription::srgb(AlphaMode::Opaque),
                 pixels,
                 memory_permit: permit,
             },

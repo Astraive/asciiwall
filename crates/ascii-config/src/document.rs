@@ -409,7 +409,7 @@ fn toml_string_encoded_len(value: &str) -> Option<usize> {
     Some(length)
 }
 
-fn decode_scalar(value: toml::Value) -> Result<SettingValue, DocumentError> {
+pub(crate) fn decode_scalar(value: toml::Value) -> Result<SettingValue, DocumentError> {
     match value {
         toml::Value::Boolean(value) => Ok(SettingValue::Boolean(value)),
         toml::Value::Integer(value) => Ok(SettingValue::Integer(value)),
@@ -422,7 +422,7 @@ fn decode_scalar(value: toml::Value) -> Result<SettingValue, DocumentError> {
     }
 }
 
-fn encode_scalar(value: &SettingValue) -> Result<toml::Value, DocumentError> {
+pub(crate) fn encode_scalar(value: &SettingValue) -> Result<toml::Value, DocumentError> {
     match value {
         SettingValue::Boolean(value) => Ok(toml::Value::Boolean(*value)),
         SettingValue::Integer(value) => Ok(toml::Value::Integer(*value)),

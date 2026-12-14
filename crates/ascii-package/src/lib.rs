@@ -44,10 +44,11 @@ pub use extract::{
     STREAM_BUFFER_BYTES, StagedFile, StagedPackage, extract_archive,
 };
 pub use install::{
-    CompatibilitySummary, FaultAction, ImportDisposition, ImportError, ImportErrorCode, ImportHook,
-    ImportOptions, ImportOutcome, ImportPhase, ImportReceipt, ImportTrust, LibraryRoot,
-    PackageMetadata, RECEIPT_FILE, ReceiptFile, RecoveryReport, display_safe, import_archive,
-    import_archive_detailed, preview_archive, recover_library, verify_installed,
+    CompatibilitySummary, FaultAction, IdentityGuard, ImportDisposition, ImportError,
+    ImportErrorCode, ImportHook, ImportOptions, ImportOutcome, ImportPhase, ImportReceipt,
+    ImportTrust, LibraryRoot, PackageMetadata, RECEIPT_FILE, ReceiptFile, RecoveryReport,
+    display_safe, import_archive, import_archive_detailed, preview_archive, recover_library,
+    release_descriptor, verify_installed,
 };
 pub use manifest::*;
 pub use migrate::{

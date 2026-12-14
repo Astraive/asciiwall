@@ -27,8 +27,12 @@ use crate::catalog::{CatalogEntry, MAX_CATALOG_BYTES, MAX_REMOTE_SIZE, RemoteFil
 use crate::error::{Error, ErrorCode};
 use crate::trust_root::{RootedCatalog, TrustRoot, origin_of};
 
-/// Static preview budget (8 MiB); decoded-image budgets apply later.
+/// Static preview transfer budget (8 MiB).
 pub const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+/// Decoded-image budget for a static preview: 4096 x 4096 pixels (64 MiB as RGBA8).
+pub const MAX_PREVIEW_DECODED_PIXELS: u64 = 4096 * 4096;
+/// Longest side accepted for a static preview, independent of the pixel budget.
+pub const MAX_PREVIEW_DIMENSION: u32 = 8192;
 /// Text shown with the destination origin before online access is enabled.
 pub const NETWORK_DISCLOSURE: &str = "Connecting to this HTTPS origin reveals ordinary connection metadata (your IP address, the time and the requested file) to its host and network operators. AsciiWall sends no installed-library inventory, active wallpaper details, cursor or window data, or local paths.";
 
@@ -182,6 +186,8 @@ pub struct DownloadPolicy {
     pub max_metadata_bytes: u64,
     pub max_package_bytes: u64,
     pub max_preview_bytes: u64,
+    /// Decoded-pixel budget for previews; never above `MAX_PREVIEW_DECODED_PIXELS`.
+    pub max_preview_decoded_pixels: u64,
 }
 
 impl Default for DownloadPolicy {
@@ -197,6 +203,7 @@ impl Default for DownloadPolicy {
             max_metadata_bytes: MAX_CATALOG_BYTES as u64,
             max_package_bytes: MAX_REMOTE_SIZE,
             max_preview_bytes: MAX_PREVIEW_BYTES,
+            max_preview_decoded_pixels: MAX_PREVIEW_DECODED_PIXELS,
         }
     }
 }
@@ -269,6 +276,128 @@ pub struct CacheRecord {
 pub struct Fetched {
     pub path: PathBuf,
     pub record: CacheRecord,
+    /// Header facts of a downloaded preview (`None` for packages).
+    pub preview: Option<PreviewImage>,
+}
+
+/// Image container of a static preview.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreviewFormat {
+    Png,
+    Jpeg,
+}
+
+/// Dimensions read from a preview's header, before any decoding.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PreviewImage {
+    pub format: PreviewFormat,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl PreviewImage {
+    /// Pixel count a decoder would allocate.
+    pub const fn pixels(&self) -> u64 {
+        self.width as u64 * self.height as u64
+    }
+
+    /// Bytes a decoder would allocate as RGBA8.
+    pub const fn decoded_bytes(&self) -> u64 {
+        self.pixels() * 4
+    }
+}
+
+fn preview_error(message: &'static str) -> Error {
+    Error::new(ErrorCode::PreviewRejected, "$.preview", message)
+}
+
+/// Reads a preview's container header (PNG `IHDR` or the JPEG start-of-frame) without
+/// decoding pixels and enforces the decoded-image budget: at most `max_pixels` pixels
+/// (clamped to [`MAX_PREVIEW_DECODED_PIXELS`]) and [`MAX_PREVIEW_DIMENSION`] per side.
+/// Anything else (HTML, other formats, truncated or zero-sized headers) is rejected.
+pub fn inspect_preview(bytes: &[u8], max_pixels: u64) -> Result<PreviewImage, Error> {
+    let image = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        png_header(bytes)?
+    } else if bytes.starts_with(&[0xff, 0xd8]) {
+        jpeg_header(bytes)?
+    } else {
+        return Err(preview_error("preview is not a PNG or JPEG image"));
+    };
+    if image.width == 0 || image.height == 0 {
+        return Err(preview_error("preview has a zero dimension"));
+    }
+    if image.width > MAX_PREVIEW_DIMENSION
+        || image.height > MAX_PREVIEW_DIMENSION
+        || image.pixels() > max_pixels.min(MAX_PREVIEW_DECODED_PIXELS)
+    {
+        return Err(preview_error("preview exceeds the decoded-image budget"));
+    }
+    Ok(image)
+}
+
+fn png_header(bytes: &[u8]) -> Result<PreviewImage, Error> {
+    // Signature (8), IHDR length (4) = 13, type "IHDR", width, height.
+    if bytes.len() < 24 || bytes[8..12] != 13_u32.to_be_bytes() || &bytes[12..16] != b"IHDR" {
+        return Err(preview_error("PNG preview has no valid IHDR header"));
+    }
+    let be =
+        |at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    Ok(PreviewImage {
+        format: PreviewFormat::Png,
+        width: be(16),
+        height: be(20),
+    })
+}
+
+fn jpeg_header(bytes: &[u8]) -> Result<PreviewImage, Error> {
+    let truncated = || preview_error("JPEG preview header is truncated");
+    let mut at = 2;
+    loop {
+        // Markers may be preceded by any number of 0xFF fill bytes.
+        if *bytes.get(at).ok_or_else(truncated)? != 0xff {
+            return Err(preview_error("JPEG preview has a malformed marker"));
+        }
+        while bytes.get(at) == Some(&0xff) {
+            at += 1;
+        }
+        let marker = *bytes.get(at).ok_or_else(truncated)?;
+        at += 1;
+        match marker {
+            0x01 | 0xd0..=0xd7 => continue,
+            0xd9 | 0xda => {
+                return Err(preview_error(
+                    "JPEG preview has no frame header before its data",
+                ));
+            }
+            _ => {}
+        }
+        let length = usize::from(u16::from_be_bytes([
+            *bytes.get(at).ok_or_else(truncated)?,
+            *bytes.get(at + 1).ok_or_else(truncated)?,
+        ]));
+        if length < 2 {
+            return Err(preview_error("JPEG preview has a malformed segment"));
+        }
+        let is_frame = matches!(marker, 0xc0..=0xcf) && !matches!(marker, 0xc4 | 0xc8 | 0xcc);
+        if is_frame {
+            // Length (2), precision (1), height (2), width (2).
+            let field = |offset: usize| -> Result<u32, Error> {
+                Ok(u32::from(u16::from_be_bytes([
+                    *bytes.get(at + offset).ok_or_else(truncated)?,
+                    *bytes.get(at + offset + 1).ok_or_else(truncated)?,
+                ])))
+            };
+            if length < 8 {
+                return Err(preview_error("JPEG preview has a malformed frame header"));
+            }
+            return Ok(PreviewImage {
+                format: PreviewFormat::Jpeg,
+                height: field(3)?,
+                width: field(5)?,
+            });
+        }
+        at += length;
+    }
 }
 
 /// The consent-gated downloader.
@@ -350,7 +479,9 @@ impl<T: Transport> Downloader<T> {
     }
 
     /// Downloads an entry's static preview (still an untrusted binary; this is
-    /// not decode consent).
+    /// not decode consent). After the exact-hash check the header is inspected
+    /// with [`inspect_preview`]: a non-image or a preview over the decoded-image
+    /// budget is removed from the cache and rejected with `PreviewRejected`.
     pub fn download_preview(
         &self,
         rooted: &RootedCatalog,
@@ -364,7 +495,7 @@ impl<T: Transport> Downloader<T> {
         let preview = entry.preview.as_ref().ok_or_else(|| {
             Error::new(ErrorCode::NotInCatalog, "$.preview", "entry has no preview")
         })?;
-        self.fetch_file(
+        let mut fetched = self.fetch_file(
             rooted,
             preview,
             Kind::Preview,
@@ -372,7 +503,19 @@ impl<T: Transport> Downloader<T> {
             now_unix_seconds,
             consent,
             cancel,
-        )
+        )?;
+        let bytes = fs::read(&fetched.path).map_err(io_error)?;
+        match inspect_preview(&bytes, self.policy.max_preview_decoded_pixels) {
+            Ok(image) => {
+                fetched.preview = Some(image);
+                Ok(fetched)
+            }
+            Err(error) => {
+                let _ = fs::remove_file(fetched.path.with_extension("json"));
+                let _ = fs::remove_file(&fetched.path);
+                Err(error)
+            }
+        }
     }
 
     /// Fetches catalog metadata bytes (<= 16 MiB). The result is unverified:
@@ -453,6 +596,7 @@ impl<T: Transport> Downloader<T> {
             return Ok(Fetched {
                 path: final_path,
                 record: cached.unwrap_or(record),
+                preview: None,
             });
         }
         let _guard = self.acquire()?;
@@ -478,6 +622,7 @@ impl<T: Transport> Downloader<T> {
         Ok(Fetched {
             path: final_path,
             record,
+            preview: None,
         })
     }
 

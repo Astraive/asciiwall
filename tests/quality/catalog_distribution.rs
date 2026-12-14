@@ -119,7 +119,7 @@ fn entry_json(features: &[&str], engine_min: &str, license: &str) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        r#"{{"id":"org.asciiwall.examples.matrix-rain","version":"1.0.0","name":"Matrix Rain - Documentation Fixture","summary":"A proposed built-in rain scene with optional passive click ripples; not a published wallpaper.","source_kind":"scene","license":"{license}","authors":["AsciiWall documentation example"],"tags":["procedural","rain","monochrome"],"engine_min_version":"{engine_min}","features_required":[{features}],"capabilities_required":[],"capabilities_optional":["pointer-buttons"],"package":{{"url":"https://downloads.asciiwall.test/matrix-rain.asciiwall","sha256":"{}","size":{}}}}}"#,
+        r#"{{"id":"org.asciiwall.examples.matrix-rain","version":"1.0.0","name":"Matrix Rain - Documentation Fixture","summary":"A proposed built-in rain scene with optional passive click ripples; not a published wallpaper.","source_kind":"scene","license":"{license}","authors":["AsciiWall documentation example"],"tags":["procedural","rain","monochrome"],"engine_min_version":"{engine_min}","features_required":[{features}],"capabilities_required":[],"capabilities_optional":["pointer-buttons","pointer-position"],"package":{{"url":"https://downloads.asciiwall.test/matrix-rain.asciiwall","sha256":"{}","size":{}}}}}"#,
         package_hash(),
         FIXTURE_MANIFEST.len()
     )

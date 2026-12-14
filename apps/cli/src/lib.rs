@@ -2,6 +2,7 @@
 
 mod arguments;
 mod bake;
+mod batch;
 mod benchmark;
 mod cache;
 mod config;
@@ -20,6 +21,7 @@ pub mod package;
 mod posix_output;
 mod preview;
 mod repertoire;
+mod reset;
 mod settings;
 #[cfg(windows)]
 mod windows_path;
@@ -35,7 +37,8 @@ use clap::{CommandFactory, FromArgMatches, error::ErrorKind, parser::ValueSource
 
 use arguments::{
     AnsiPalette, CacheCommand, CatalogCommand, Cli, Color, Command, ConfigCommand, DisplaysCommand,
-    FontCommand, Format, LibraryCommand, Matcher, PackageCommand, TargetArgs, WallpaperCommand,
+    FontCommand, Format, LibraryCommand, Matcher, PackageCommand, ResetCommand, TargetArgs,
+    WallpaperCommand,
 };
 use diagnostic::{CliError, print_error, print_help};
 use settings::{ExplicitConvertFlags, SavedSettings};
@@ -140,6 +143,7 @@ fn run_with_cancellation_to(
             | Command::Doctor(_)
             | Command::Config(_)
             | Command::Cache(_)
+            | Command::Reset(_)
             | Command::Refresh(_)
             | Command::Wallpaper(_)
             | Command::Displays(_)
@@ -225,6 +229,12 @@ fn parse_error_command(args: &[OsString]) -> &'static str {
         }
         if argument == OsStr::new("cache") {
             return "cache";
+        }
+        if argument == OsStr::new("reset") {
+            return "reset";
+        }
+        if argument == OsStr::new("batch") {
+            return "batch";
         }
         // The root parser has no positional arguments besides its subcommand. A terminator,
         // unknown option, or non-command token therefore leaves the command unparsed.
@@ -387,6 +397,7 @@ fn service_error_command(command: &Command) -> &'static str {
         | Command::Bake(_)
         | Command::Benchmark(_)
         | Command::Quit(_)
+        | Command::Batch(_)
         | Command::Font(_) => command.name(),
         Command::Wallpaper(WallpaperCommand::Apply(_)) => "wallpaper.apply",
         Command::Wallpaper(WallpaperCommand::Pause(_)) => "wallpaper.pause",
@@ -413,6 +424,8 @@ fn service_error_command(command: &Command) -> &'static str {
         Command::Config(ConfigCommand::Explain { .. }) => "config.explain",
         Command::Config(ConfigCommand::Apply { .. }) => "config.apply",
         Command::Cache(CacheCommand::Clear) => "cache.clear",
+        Command::Reset(ResetCommand::Cache { .. }) => "reset.cache",
+        Command::Reset(ResetCommand::Factory { .. }) => "reset.factory",
     }
 }
 
@@ -494,10 +507,22 @@ fn dispatch_service(
         | Command::Preview(_)
         | Command::Bake(_)
         | Command::Benchmark(_)
+        | Command::Batch(_)
         | Command::Font(_) => Err(CliError::usage("unsupported command")),
         Command::Doctor(request) => doctor::run(&request, roots().ok().as_ref(), cancellation),
         Command::Config(command) => config::run(&command, &roots()?, config.as_deref()),
         Command::Cache(CacheCommand::Clear) => cache::clear(&roots()?),
+        Command::Reset(ResetCommand::Cache { confirm }) => {
+            reset::run(&roots()?, reset::Scope::Cache, confirm)
+        }
+        Command::Reset(ResetCommand::Factory {
+            include_library,
+            confirm,
+        }) => reset::run(
+            &roots()?,
+            reset::Scope::Factory { include_library },
+            confirm,
+        ),
         Command::Package(PackageCommand::Inspect { archive }) => {
             package::inspect(&archive, cancellation)
         }
@@ -654,7 +679,8 @@ fn execute(
         offline,
         config,
         command,
-        ..
+        no_color,
+        data_root,
     } = cli;
     let mut request = match command {
         Command::Convert(request) => request,
@@ -671,11 +697,23 @@ fn execute(
         | Command::Doctor(_)
         | Command::Config(_)
         | Command::Cache(_)
+        | Command::Reset(_)
         | Command::Refresh(_)
         | Command::Wallpaper(_)
         | Command::Displays(_)
         | Command::Quit(_) => {
             return Err(CliError::usage("unsupported command").into());
+        }
+        Command::Batch(request) => {
+            let globals = batch::Globals {
+                json,
+                quiet,
+                offline,
+                no_color,
+                config: config.as_deref(),
+                data_root: data_root.as_deref(),
+            };
+            return batch::run(&request, &globals, cancellation, stdout).map_err(Into::into);
         }
         Command::Font(FontCommand::Inspect(request)) => {
             return repertoire::run(
