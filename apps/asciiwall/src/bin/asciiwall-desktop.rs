@@ -21,6 +21,22 @@ mod install_windows;
 mod package_open;
 
 #[cfg(windows)]
+#[path = "../library_scenes.rs"]
+mod library_scenes;
+
+#[cfg(windows)]
+#[path = "../shell_state.rs"]
+mod shell_state;
+
+#[cfg(windows)]
+#[path = "../desktop_shell.rs"]
+mod desktop_shell;
+
+#[cfg(windows)]
+#[path = "../tray.rs"]
+mod tray;
+
+#[cfg(windows)]
 #[path = "../shutdown.rs"]
 mod shutdown;
 
@@ -84,14 +100,14 @@ mod desktop {
                 GetWindowRect, IDNO, IDYES, IsDialogMessageW, IsIconic, MB_ICONERROR,
                 MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW,
                 PM_REMOVE, PeekMessageW, RegisterClassExW, SB_HORZ, SB_VERT, SCROLLINFO, SIF_ALL,
-                SIF_PAGE, SIF_POS, SIF_RANGE, SW_HIDE, SW_SHOW, SW_SHOWNA, SWP_NOACTIVATE,
-                SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-                TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE,
-                WM_DPICHANGED, WM_ENDSESSION, WM_EXITSIZEMOVE, WM_HSCROLL, WM_MOUSEWHEEL,
-                WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION, WM_SETFOCUS, WM_SETTINGCHANGE,
-                WM_SIZE, WM_VSCROLL, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
-                WS_EX_NOPARENTNOTIFY, WS_HSCROLL, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP,
-                WS_VISIBLE, WS_VSCROLL,
+                SIF_PAGE, SIF_POS, SIF_RANGE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA,
+                SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+                SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CREATE,
+                WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_EXITSIZEMOVE,
+                WM_HSCROLL, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION,
+                WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_VSCROLL, WNDCLASSEXW, WS_CAPTION,
+                WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOPARENTNOTIFY, WS_HSCROLL, WS_MINIMIZEBOX,
+                WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
             },
         },
     };
@@ -180,20 +196,45 @@ mod desktop {
 
         // SEC-001: one authenticated controller endpoint per user, logon session and integrity
         // level. It also makes the desktop single-instance and lets `asciiwall` discover it.
-        let packages: Vec<String> = SCENE_PACKAGES
-            .iter()
-            .map(|(_, package)| (*package).to_owned())
+        // UIX-001: persisted shell preferences (last scene, first run).
+        let mut desktop_shell = super::desktop_shell::DesktopShell::load(
+            super::shell_state::ShellStateFile::in_data_root(&location.roots.data),
+        );
+        // INT-007: installed library scenes that verify, are compatible with this host's engine
+        // profile and activate into a generator. Safe mode loads none: a package may be the
+        // cause of the crash loop.
+        let library = if options.safe_mode {
+            super::library_scenes::LibraryScan::default()
+        } else {
+            super::library_scenes::scan(
+                &location.roots.library,
+                &super::library_scenes::desktop_host_profile(),
+            )
+        };
+        install_library_scan(library);
+        let packages: Vec<String> = offered_scenes()
+            .into_iter()
+            .map(|choice| scene_package(choice).to_owned())
             .collect();
+        let restored_scene = desktop_shell.startup_scene(options.safe_mode, |package| {
+            scene_from_package(package).is_some()
+        });
+        let mut initial_scene =
+            scene_from_package(&restored_scene).unwrap_or(SceneChoice::Particles);
         let mut control = match super::desktop_control::DesktopControl::start(
             &packages,
-            scene_package(SceneChoice::Particles),
+            scene_package(initial_scene),
         ) {
             Ok(control) => control,
             Err(super::desktop_control::StartError::AlreadyRunning) => {
-                show_info(
-                    "AsciiWall Desktop is already running for this user. Use its window, or run \
-                     `asciiwall quit`, to stop it.",
-                );
+                // UIX-001: a relaunch always reopens the running instance's controls, with or
+                // without a notification-area icon.
+                if !super::tray::reopen_running_controls() {
+                    show_info(
+                        "AsciiWall Desktop is already running for this user. Use its window, or \
+                         run `asciiwall quit`, to stop it.",
+                    );
+                }
                 return Ok(());
             }
         };
@@ -238,6 +279,9 @@ mod desktop {
             // Safe mode loads no wallpaper; this prompt is the controller.
             match safe_mode_prompt(&why) {
                 SafeModeChoice::StartWallpaper => {
+                    // Never restore the scene that may have caused the crash loop.
+                    initial_scene = SceneChoice::Particles;
+                    control.scene_applied(scene_package(initial_scene));
                     guard.user_repaired();
                     guard.decide(LaunchRequest::Normal, Some(&assignment), policy);
                     crashes.repair();
@@ -284,6 +328,8 @@ mod desktop {
             &storage_summary,
             &location.roots.config.join("settings.toml"),
             &mut control,
+            &mut desktop_shell,
+            initial_scene,
             &mut || {
                 attached = true;
                 guard.record_success();
@@ -362,12 +408,15 @@ mod desktop {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_wallpaper(
         font_path: &Path,
         restore: StaticWallpaperConsent,
         storage_summary: &str,
         settings_path: &Path,
         control: &mut super::desktop_control::DesktopControl,
+        desktop_shell: &mut super::desktop_shell::DesktopShell,
+        initial_scene: SceneChoice,
         on_attached: &mut dyn FnMut(),
     ) -> Result<(), Box<dyn Error>> {
         // WND-002: capture the user's static wallpaper before any surface attaches, and only
@@ -420,12 +469,7 @@ mod desktop {
             budget: frame_budget,
             cancellation: &cancellation,
         };
-        let outputs = DesktopOutputs::new(
-            &glyph_table,
-            font_cell,
-            LIVE_PROFILE,
-            SceneChoice::Particles,
-        )?;
+        let outputs = DesktopOutputs::new(&glyph_table, font_cell, LIVE_PROFILE, initial_scene)?;
         let next_frame_id = 0_u64;
         // Surfaces attach hidden with a blank frame; each display then gets its own planned grid.
         let initial_frame = blank_frame(&frame_context)?;
@@ -440,8 +484,39 @@ mod desktop {
         on_attached();
         let mut controls = ControlWindow::new(
             storage_summary,
-            ui_context(settings_path, Arc::clone(&glyph_table), frame_budget),
+            ui_context(
+                settings_path,
+                Arc::clone(&glyph_table),
+                frame_budget,
+                initial_scene,
+            ),
+            scene_display_name(initial_scene),
         )?;
+        // UIX-001: the notification-area icon, driven by the shell model's tray menu.
+        let tray = super::tray::NotifyIcon::add(controls.hwnd(), "AsciiWall");
+        desktop_shell.set_tray_available(tray.is_some());
+        controls.pages.set_has_tray(tray.is_some());
+        desktop_shell.set_close_preference(super::shell_state::ClosePreference::from_setting(
+            controls.pages.close_behavior(),
+        ));
+        if let Some(notice) = desktop_shell.first_run_notice() {
+            // Offline first run: explain local operation once, without any prompt.
+            if !tray
+                .as_ref()
+                .is_some_and(|tray| tray.notify("AsciiWall runs on this computer", notice))
+            {
+                controls.set_notice("AsciiWall runs locally: no account, network or downloads.");
+            }
+        } else if let Some(issue) = desktop_shell.issue().and_then(shell_record_notice) {
+            controls.set_notice(issue);
+        } else if let Some(notice) = library_notice() {
+            controls.set_notice(&notice);
+        }
+        let mut shell = ShellRuntime {
+            desktop: desktop_shell,
+            tray,
+            initial: initial_scene,
+        };
         let mut frames = DesktopFrameState {
             context: frame_context,
             next_frame_id,
@@ -455,7 +530,16 @@ mod desktop {
             topology: None,
         };
 
-        let run_result = animate(&mut host, &mut controls, &mut frames, &mut pointer, control);
+        let run_result = animate(
+            &mut host,
+            &mut controls,
+            &mut frames,
+            &mut pointer,
+            control,
+            &mut shell,
+        );
+        // Remove the notification-area icon while its window still exists.
+        drop(shell.tray.take());
         let mode = super::shutdown::desktop_shutdown_mode(controls.is_session_ending());
         let shutdown_result = super::shutdown::run_desktop_shutdown(
             mode,
@@ -1317,9 +1401,104 @@ mod desktop {
         frames: &mut DesktopFrameState<'_>,
         pointer: &mut PointerRuntime,
         control: &mut super::desktop_control::DesktopControl,
+        shell: &mut ShellRuntime<'_>,
     ) -> Result<(), Box<dyn Error>> {
         // Observer revocation and surface detach run in the shutdown sequence after this returns.
-        animate_loop(host, controls, frames, pointer, control)
+        animate_loop(host, controls, frames, pointer, control, shell)
+    }
+
+    /// UIX-001 shell state the UI loop drives: preferences, tray icon and the initial scene.
+    struct ShellRuntime<'a> {
+        desktop: &'a mut super::desktop_shell::DesktopShell,
+        tray: Option<super::tray::NotifyIcon>,
+        initial: SceneChoice,
+    }
+
+    /// What the loop must do after the shell handled this iteration's window events.
+    #[derive(Debug, Default)]
+    struct ShellOutcome {
+        quit: bool,
+        refreshes: Vec<RefreshScope>,
+    }
+
+    /// Runs the shell controller for the window events recorded since the last iteration.
+    fn handle_shell_events(
+        controls: &mut ControlWindow,
+        shell: &mut ShellRuntime<'_>,
+        status: &super::desktop_shell::HostStatus,
+    ) -> ShellOutcome {
+        use ascii_ui::shell::{ShellCommand, TrayAction};
+        let events = controls.take_shell_events();
+        let mut commands = Vec::new();
+        if events.taskbar_recreated
+            && let Some(tray) = shell.tray.as_mut()
+        {
+            tray.readd();
+        }
+        if events.show_requested {
+            commands.extend(shell.desktop.relaunched());
+        }
+        match events.tray {
+            Some(super::tray::TrayEvent::Activate) => {
+                commands.extend(shell.desktop.tray_action(TrayAction::Open, status));
+            }
+            Some(super::tray::TrayEvent::Menu { x, y }) => {
+                if let Some(items) = shell.desktop.tray_menu(status) {
+                    let entries = super::tray::menu_entries(&items);
+                    let command = super::tray::show_menu(controls.hwnd(), &entries, x, y);
+                    if let Some(action) = super::tray::action_for_command(&items, command) {
+                        commands.extend(shell.desktop.tray_action(action, status));
+                    }
+                }
+            }
+            Some(super::tray::TrayEvent::Ignored) | None => {}
+        }
+        if events.close_requested {
+            // The Settings page may have changed `ui.close-behavior` since the last close.
+            shell
+                .desktop
+                .set_close_preference(super::shell_state::ClosePreference::from_setting(
+                    controls.pages.close_behavior(),
+                ));
+            let close = shell.desktop.close();
+            if let Some(explanation) = close.explanation.as_deref()
+                && !close.commands.contains(&ShellCommand::Quit)
+                && !shell
+                    .tray
+                    .as_ref()
+                    .is_some_and(|tray| tray.notify("AsciiWall is still running", explanation))
+            {
+                controls.set_notice("Still running in the background; start AsciiWall to reopen.");
+            }
+            commands.extend(close.commands);
+        }
+        let mut outcome = ShellOutcome::default();
+        for command in commands {
+            match command {
+                ShellCommand::ShowControls => controls.show(),
+                ShellCommand::HideControls => controls.hide(shell.desktop.hide_mode()),
+                ShellCommand::SetUserPaused(paused) => controls.set_paused(paused),
+                ShellCommand::RefreshRepair => {
+                    outcome
+                        .refreshes
+                        .extend([RefreshScope::ReattachDesktop, RefreshScope::Redraw]);
+                }
+                ShellCommand::Quit => {
+                    controls.quit();
+                    outcome.quit = true;
+                }
+                // No local playlist, editor, recovery or progress task exists in this host, and
+                // the shell model never offers them here.
+                ShellCommand::NextPlaylistEntry
+                | ShellCommand::Editor(_)
+                | ShellCommand::Recover(_)
+                | ShellCommand::Progress(_) => {}
+            }
+        }
+        if let Some(tray) = shell.tray.as_mut() {
+            tray.set_tooltip(&super::desktop_shell::tooltip_text(status));
+        }
+        outcome
     }
 
     /// The live displays the controller publishes: the host's outputs and their coverage.
@@ -1382,6 +1561,7 @@ mod desktop {
         frames: &mut DesktopFrameState<'_>,
         pointer_runtime: &mut PointerRuntime,
         control: &mut super::desktop_control::DesktopControl,
+        shell: &mut ShellRuntime<'_>,
     ) -> Result<(), Box<dyn Error>> {
         let DesktopFrameState {
             context,
@@ -1408,21 +1588,36 @@ mod desktop {
         let started = Instant::now();
         let mut submitted = [None; MAX_WINDOWS_HOST_DISPLAYS];
         let mut presentation_pending = false;
-        let mut current_choice = SceneChoice::Particles;
+        let mut current_choice = shell.initial;
         let mut excluded: Vec<MonitorId> = Vec::new();
         let mut last_ui_paused = controls.is_paused();
         let mut last_report: Option<Instant> = None;
+        // Host truth the tray reads; refreshed every iteration once coverage is known.
+        let mut host_status = super::desktop_shell::HostStatus {
+            live: false,
+            user_paused: controls.is_paused(),
+            scene: scene_display_name(current_choice).to_owned(),
+            output: None,
+        };
+        // The scene on screen was persisted (and a first run completed) once it went live.
+        let mut live_scene_recorded = false;
         while !controls.is_stopped() {
             controls.pump_messages();
             if controls.is_stopped() {
                 break;
             }
+            // UIX-001: close behaviour, tray menu and relaunch requests.
+            let shell_outcome = handle_shell_events(controls, shell, &host_status);
+            if shell_outcome.quit || controls.is_stopped() {
+                break;
+            }
             // SEC-001/QA-001: execute what authenticated CLI clients asked for.
-            let directives = control.poll();
+            let mut directives = control.poll();
             if directives.quit {
                 controls.request_stop();
                 break;
             }
+            directives.refreshes.extend(shell_outcome.refreshes);
             for refresh in &directives.refreshes {
                 match refresh {
                     RefreshScope::Redraw => {
@@ -1515,6 +1710,21 @@ mod desktop {
                 wallpaper_available,
                 controls.is_paused(),
             ))?;
+            host_status = super::desktop_shell::HostStatus {
+                live: wallpaper_available,
+                user_paused: controls.is_paused(),
+                scene: scene_display_name(current_choice).to_owned(),
+                output: live
+                    .iter()
+                    .find(|display| display.covered)
+                    .map(|display| display.monitor),
+            };
+            if wallpaper_available && !live_scene_recorded {
+                // The first live assignment of this run: a first run is complete, and the scene
+                // on screen is what the next launch restores.
+                live_scene_recorded = true;
+                let _ = shell.desktop.scene_applied(scene_package(current_choice));
+            }
 
             let topology_lifecycle_changed = topology_refresh_required(
                 leases_changed,
@@ -1681,6 +1891,12 @@ mod desktop {
                             current_choice = choice;
                             control.scene_applied(scene_package(choice));
                             controls.scene_selection_result(choice, true);
+                            // UIX-001: the next launch restores the scene the user applied.
+                            if shell.desktop.scene_applied(scene_package(choice)).is_err() {
+                                controls.set_notice(
+                                    "Scene applied, but it could not be saved for next launch.",
+                                );
+                            }
                         }
                         Err(_) => {
                             if from_client {
@@ -1960,6 +2176,18 @@ mod desktop {
         height: 0,
     };
 
+    /// UIX-001 requests the window procedure records for the UI loop's shell controller.
+    #[derive(Debug, Default)]
+    struct ShellEvents {
+        /// The user closed the window (title bar, Alt+F4, taskbar): the close behaviour decides.
+        close_requested: bool,
+        /// A second launch asked this instance to reopen its controls.
+        show_requested: bool,
+        /// Explorer restarted: the notification-area icon must be added again.
+        taskbar_recreated: bool,
+        tray: Option<super::tray::TrayEvent>,
+    }
+
     struct ControlWindowState {
         controls: [ControlPlacement; 18],
         /// A page button was pressed; opened on the next pump.
@@ -1978,6 +2206,11 @@ mod desktop {
         /// REL-003: data root, media/cache usage against limits and free space.
         storage_text: Vec<u16>,
         notice: ObserverNoticeState,
+        initial_scene_label: Vec<u16>,
+        events: ShellEvents,
+        /// Registered `AsciiWall.Desktop.ShowControls` and `TaskbarCreated` messages (0: none).
+        show_message: u32,
+        taskbar_created: u32,
         alive: bool,
     }
 
@@ -1989,7 +2222,7 @@ mod desktop {
 
     impl WindowClass {
         fn new() -> io::Result<Self> {
-            let name = wide("AsciiWall.Desktop.Controls");
+            let name = wide(super::tray::CONTROLS_CLASS);
             let instance = unsafe { GetModuleHandleW(null()) };
             if instance.is_null() {
                 return Err(io::Error::last_os_error());
@@ -2268,24 +2501,65 @@ mod desktop {
     ];
 
     fn scene_package(choice: SceneChoice) -> &'static str {
+        if let SceneChoice::Library(index) = choice {
+            return library_scenes()
+                .get(usize::from(index))
+                .map_or("scene.particles", |scene| scene.package_id.as_str());
+        }
         SCENE_PACKAGES
             .iter()
             .find(|(candidate, _)| *candidate == choice)
             .map_or("scene.particles", |(_, package)| package)
     }
 
+    /// Built-in packages, then the installed library scenes this run offers. Anything else
+    /// (incompatible, not activatable, damaged or unknown) has no choice and is never played.
     fn scene_from_package(package: &str) -> Option<SceneChoice> {
         SCENE_PACKAGES
             .iter()
             .find(|(_, candidate)| *candidate == package)
             .map(|(choice, _)| *choice)
+            .or_else(|| {
+                library_scenes()
+                    .iter()
+                    .position(|scene| scene.package_id == package)
+                    .and_then(|index| u8::try_from(index).ok())
+                    .map(SceneChoice::Library)
+            })
+    }
+
+    /// Why the last scene was not restored, when the shell record could not be trusted.
+    fn shell_record_notice(issue: super::shell_state::ShellStateIssue) -> Option<&'static str> {
+        use super::shell_state::ShellStateIssue;
+        match issue {
+            ShellStateIssue::Missing => None,
+            ShellStateIssue::NewerVersion => Some(
+                "Preferences were saved by a newer AsciiWall; the safe built-in scene is used.",
+            ),
+            ShellStateIssue::Unreadable
+            | ShellStateIssue::TooLarge
+            | ShellStateIssue::Malformed => {
+                Some("Saved preferences could not be read; the safe built-in scene is used.")
+            }
+        }
+    }
+
+    /// Every choice the controller publishes: built-ins first, then library scenes.
+    fn offered_scenes() -> Vec<SceneChoice> {
+        SCENE_PACKAGES
+            .iter()
+            .map(|(choice, _)| *choice)
+            .chain(
+                (0..library_scenes().len())
+                    .filter_map(|index| u8::try_from(index).ok())
+                    .map(SceneChoice::Library),
+            )
+            .collect()
     }
 
     /// Display titles of the built-in scenes, in the order the controls window lists them.
     fn scene_title(choice: SceneChoice) -> &'static str {
-        scene_label(choice)
-            .strip_prefix("Current scene: ")
-            .unwrap_or("Scene")
+        scene_display_name(choice)
     }
 
     /// The reactions each built-in scene really implements (MON-004), in the portable
@@ -2293,6 +2567,18 @@ mod desktop {
     /// reacts to other windows.
     fn scene_reactions(choice: SceneChoice) -> [(ascii_ui::reaction::Reaction, &'static str); 3] {
         use ascii_ui::reaction::Reaction;
+        // A library scene runs the generator of its kind, so it has that generator's reactions.
+        let choice = match choice.source().kind() {
+            ascii_scene::LiveSceneKind::Matrix => SceneChoice::Matrix,
+            ascii_scene::LiveSceneKind::Starfield => SceneChoice::Starfield,
+            ascii_scene::LiveSceneKind::Waves => SceneChoice::Wave,
+            ascii_scene::LiveSceneKind::Noise => SceneChoice::Noise,
+            ascii_scene::LiveSceneKind::EventHorizon
+            | ascii_scene::LiveSceneKind::EventHorizonClassic => SceneChoice::EventHorizon,
+            ascii_scene::LiveSceneKind::Particles | ascii_scene::LiveSceneKind::Fire => {
+                SceneChoice::Particles
+            }
+        };
         let (pointer, click) = match choice {
             // A press pushes the particles away from the cursor.
             SceneChoice::Particles => ("none", "burst"),
@@ -2306,6 +2592,7 @@ mod desktop {
             SceneChoice::Noise => ("reveal", "none"),
             // The cursor is a small lensing mass that bends the disk toward it.
             SceneChoice::EventHorizon => ("attract", "none"),
+            SceneChoice::Library(_) => ("none", "none"),
         };
         [
             (Reaction::Pointer, pointer),
@@ -2320,13 +2607,14 @@ mod desktop {
         settings_path: &Path,
         glyph_table: Arc<GlyphTable>,
         budget: Budget,
+        current: SceneChoice,
     ) -> super::desktop_ui::UiContext {
-        let scenes = SCENE_PACKAGES
-            .iter()
-            .map(|(choice, package)| super::desktop_ui::SceneEntry {
-                package: (*package).to_owned(),
-                title: scene_title(*choice).to_owned(),
-                reactions: scene_reactions(*choice)
+        let scenes = offered_scenes()
+            .into_iter()
+            .map(|choice| super::desktop_ui::SceneEntry {
+                package: scene_package(choice).to_owned(),
+                title: scene_title(choice).to_owned(),
+                reactions: scene_reactions(choice)
                     .into_iter()
                     .map(|(reaction, mode)| (reaction, mode.to_owned()))
                     .collect(),
@@ -2339,7 +2627,7 @@ mod desktop {
                 table: glyph_table,
                 budget,
             }),
-            current_scene: scene_package(SceneChoice::Particles).to_owned(),
+            current_scene: scene_package(current).to_owned(),
             visible: true,
         }
     }
@@ -2367,8 +2655,8 @@ mod desktop {
             .map_err(|error| error.to_string())?;
             let scene_budget = SceneResourceBudget::new(OUTPUT_SCENE_BYTES);
             // Stills come from the same live scene the wallpaper runs, without pointer data.
-            let mut scene = ascii_scene::LiveScene::new(
-                choice.kind(),
+            let mut scene = ascii_scene::LiveScene::from_source(
+                choice.source(),
                 &self.table,
                 dimensions,
                 SceneParameters::DEFAULT,
@@ -2418,19 +2706,31 @@ mod desktop {
             .unwrap_or("unknown")
     }
 
-    fn scene_label(choice: SceneChoice) -> &'static str {
+    /// Display name: the built-in title, or the library package's bounded, display-safe name.
+    fn scene_display_name(choice: SceneChoice) -> &'static str {
         match choice {
-            SceneChoice::Particles => "Current scene: Particles",
-            SceneChoice::Matrix => "Current scene: Matrix",
-            SceneChoice::Starfield => "Current scene: Starfield",
-            SceneChoice::Wave => "Current scene: Wave",
-            SceneChoice::Noise => "Current scene: Noise",
-            SceneChoice::EventHorizon => "Current scene: Event Horizon",
+            SceneChoice::Particles => "Particles",
+            SceneChoice::Matrix => "Matrix",
+            SceneChoice::Starfield => "Starfield",
+            SceneChoice::Wave => "Wave",
+            SceneChoice::Noise => "Noise",
+            SceneChoice::EventHorizon => "Event Horizon",
+            SceneChoice::Library(index) => library_scenes()
+                .get(usize::from(index))
+                .map_or("Unknown", |scene| scene.name.as_str()),
         }
     }
 
+    fn scene_label(choice: SceneChoice) -> String {
+        format!("Current scene: {}", scene_display_name(choice))
+    }
+
     impl ControlWindow {
-        fn new(storage_summary: &str, ui: super::desktop_ui::UiContext) -> io::Result<Self> {
+        fn new(
+            storage_summary: &str,
+            ui: super::desktop_ui::UiContext,
+            initial_scene: &str,
+        ) -> io::Result<Self> {
             let class = WindowClass::new()?;
             let mut state = Box::new(ControlWindowState {
                 controls: [EMPTY_CONTROL; 18],
@@ -2448,6 +2748,10 @@ mod desktop {
                 scene_notice: null_mut(),
                 storage_text: wide(storage_summary),
                 notice: ObserverNoticeState::default(),
+                initial_scene_label: wide(&format!("Current scene: {initial_scene}")),
+                events: ShellEvents::default(),
+                show_message: super::tray::show_controls_message(),
+                taskbar_created: super::tray::taskbar_created_message(),
                 alive: false,
             });
             let title = wide("AsciiWall Desktop");
@@ -2495,6 +2799,59 @@ mod desktop {
 
         fn is_paused(&self) -> bool {
             self.state.playback.paused
+        }
+
+        fn hwnd(&self) -> HWND {
+            self.hwnd
+        }
+
+        fn take_shell_events(&mut self) -> ShellEvents {
+            std::mem::take(&mut self.state.events)
+        }
+
+        /// Shows, restores and focuses the controls (tray Open, relaunch).
+        fn show(&mut self) {
+            if !self.state.alive {
+                return;
+            }
+            unsafe {
+                ShowWindow(
+                    self.hwnd,
+                    if IsIconic(self.hwnd) != 0 {
+                        SW_RESTORE
+                    } else {
+                        SW_SHOW
+                    },
+                );
+                SetForegroundWindow(self.hwnd);
+            }
+        }
+
+        /// Hides the controls while the wallpaper keeps running.
+        fn hide(&mut self, mode: super::desktop_shell::HideMode) {
+            if !self.state.alive {
+                return;
+            }
+            let command = match mode {
+                super::desktop_shell::HideMode::ToTray => SW_HIDE,
+                super::desktop_shell::HideMode::Minimise => SW_MINIMIZE,
+            };
+            unsafe { ShowWindow(self.hwnd, command) };
+        }
+
+        /// Stops the wallpaper and closes the controls (tray Quit, close with the quit
+        /// preference).
+        fn quit(&mut self) {
+            self.state.playback.request_stop();
+            if self.state.alive {
+                unsafe { DestroyWindow(self.hwnd) };
+            }
+        }
+
+        /// Shows a one-line notice under the scene buttons.
+        fn set_notice(&mut self, text: &str) {
+            let notice = wide(text);
+            unsafe { SetWindowTextW(self.state.scene_notice, notice.as_ptr()) };
         }
 
         fn is_stopped(&self) -> bool {
@@ -2563,7 +2920,7 @@ mod desktop {
         fn scene_selection_result(&mut self, choice: SceneChoice, success: bool) {
             self.pages.scene_result(scene_package(choice), success);
             if success {
-                let label = wide(scene_label(choice));
+                let label = wide(&scene_label(choice));
                 unsafe { SetWindowTextW(self.state.scene_label, label.as_ptr()) };
             }
             let notice = wide(if success {
@@ -2818,12 +3175,11 @@ mod desktop {
                         null_mut(),
                     )
                 };
-                let current_scene = wide(scene_label(SceneChoice::Particles));
                 let scene_label = unsafe {
                     CreateWindowExW(
                         WS_EX_NOPARENTNOTIFY,
                         label_class.as_ptr(),
-                        current_scene.as_ptr(),
+                        (*state_pointer).initial_scene_label.as_ptr(),
                         WS_CHILD | WS_VISIBLE,
                         16,
                         244,
@@ -3194,10 +3550,30 @@ mod desktop {
                     _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
                 }
             }
+            // UIX-001: the UI loop applies the persisted close behaviour (hide to the tray, or
+            // stop and exit); the window is never destroyed here.
             WM_CLOSE => {
-                unsafe { (*state_pointer).playback.request_stop() };
-                unsafe { DestroyWindow(hwnd) };
+                unsafe { (*state_pointer).events.close_requested = true };
                 0
+            }
+            super::tray::TRAY_CALLBACK_MESSAGE => {
+                unsafe {
+                    (*state_pointer).events.tray =
+                        Some(super::tray::decode_callback(wparam, lparam));
+                }
+                0
+            }
+            registered
+                if registered != 0 && registered == unsafe { (*state_pointer).show_message } =>
+            {
+                unsafe { (*state_pointer).events.show_requested = true };
+                0
+            }
+            registered
+                if registered != 0 && registered == unsafe { (*state_pointer).taskbar_created } =>
+            {
+                unsafe { (*state_pointer).events.taskbar_recreated = true };
+                unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
             }
             WM_DESTROY => {
                 unsafe { (*state_pointer).playback.request_stop() };

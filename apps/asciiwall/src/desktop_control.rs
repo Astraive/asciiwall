@@ -594,6 +594,16 @@ mod tests {
         }
 
         fn send(&self, operation: Operation, display: Option<&str>, payload: Value) -> Value {
+            self.try_send(operation, display, payload)
+                .unwrap_or_else(|error| panic!("{operation:?} failed: {error}"))
+        }
+
+        fn try_send(
+            &self,
+            operation: Operation,
+            display: Option<&str>,
+            payload: Value,
+        ) -> Result<Value, String> {
             let status = self.status();
             let scoped = matches!(
                 operation,
@@ -620,8 +630,8 @@ mod tests {
                 payload,
             );
             match client.execute(&request, |_| {}).unwrap() {
-                Ok(Outcome::Succeeded { result, .. }) => result,
-                other => panic!("{operation:?} failed: {other:?}"),
+                Ok(Outcome::Succeeded { result, .. }) => Ok(result),
+                other => Err(format!("{other:?}")),
             }
         }
 
@@ -753,6 +763,49 @@ mod tests {
         assert_eq!(
             directives.refreshes,
             vec![ascii_runtime::refresh::RefreshScope::Redraw]
+        );
+    }
+
+    #[test]
+    fn a_published_library_scene_is_applied_and_an_unpublished_package_changes_nothing() {
+        // INT-007: the desktop publishes the built-ins plus the library scenes that passed the
+        // compatibility and activation checks; nothing else can be applied.
+        let application = namespace();
+        let mut offered = packages();
+        offered.push("org.asciiwall.library.event-horizon".to_owned());
+        let mut control =
+            DesktopControl::start_in(&application, &offered, "scene.particles").unwrap();
+        control.sync_displays(&[display(1, true)], Instant::now());
+        let remote = Remote::discover(&application);
+        // An installed but incompatible package was never published: the controller refuses it
+        // and the loop is never asked to switch.
+        let refused = remote.try_send(
+            Operation::WallpaperApply,
+            Some("display-1"),
+            json!({ "display_id": "display-1", "package_id": "example.future" }),
+        );
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(control.poll().scene, None);
+        assert_eq!(
+            assignment(&remote.status(), "display-1").unwrap()["package_id"],
+            "scene.particles"
+        );
+        remote.send(
+            Operation::WallpaperApply,
+            Some("display-1"),
+            json!({
+                "display_id": "display-1",
+                "package_id": "org.asciiwall.library.event-horizon"
+            }),
+        );
+        assert_eq!(
+            control.poll().scene.as_deref(),
+            Some("org.asciiwall.library.event-horizon")
+        );
+        control.scene_applied("org.asciiwall.library.event-horizon");
+        assert_eq!(
+            assignment(&remote.status(), "display-1").unwrap()["package_id"],
+            "org.asciiwall.library.event-horizon"
         );
     }
 

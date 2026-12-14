@@ -11,7 +11,10 @@ use std::fmt;
 
 use ascii_package::{Scene, SceneNode, SceneSemanticError, validate_graph, validate_scene};
 
-use crate::{Error, MatrixRainConfig, NoiseFieldConfig, StarfieldConfig, WaveFieldConfig};
+use crate::{
+    Error, EventHorizonConfig, EventHorizonV2Config, MatrixRainConfig, NoiseFieldConfig,
+    StarfieldConfig, WaveFieldConfig,
+};
 
 /// Typed generator configuration extracted from one validated registry node.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,6 +27,10 @@ pub enum ProceduralNodeConfig {
     Waves(WaveFieldConfig),
     /// A `noise-field` node. Terrain-only controls are never part of the portable node.
     NoiseField(NoiseFieldConfig),
+    /// A scene 1.1 `event-horizon` extension node (feature `scene-event-horizon-v1`).
+    EventHorizon(EventHorizonConfig),
+    /// A scene 1.2 `event-horizon-v2` extension node (feature `scene-event-horizon-v2`).
+    EventHorizonV2(EventHorizonV2Config),
 }
 
 /// A registry-validated procedural source node ready for generator activation.
@@ -46,7 +53,7 @@ pub enum ActivationError {
     Graph(SceneSemanticError),
     /// No node with the requested identifier exists.
     UnknownNode,
-    /// The node exists but is not one of the four procedural field generators.
+    /// The node exists but has no generator activation path (effects, media sources, ...).
     NotProcedural(&'static str),
     /// The generator constructor refused the values (defence in depth).
     Config(Error),
@@ -61,7 +68,7 @@ impl fmt::Display for ActivationError {
             Self::NotProcedural(kind) => {
                 write!(
                     formatter,
-                    "node kind {kind} is not a procedural field generator"
+                    "node kind {kind} has no generator activation path"
                 )
             }
             Self::Config(error) => write!(formatter, "generator configuration rejected: {error:?}"),
@@ -126,6 +133,50 @@ pub fn activate_from_scene(scene: &Scene, node_id: &str) -> Result<ActivatedNode
             )
             .map_err(ActivationError::Config)?,
         ),
+        SceneNode::EventHorizon { params, .. } => ProceduralNodeConfig::EventHorizon(
+            EventHorizonConfig::from_portable(
+                params.speed,
+                params.inclination,
+                params.roll,
+                params.horizon,
+                params.disk_extent,
+                params.brightness,
+                params.stars,
+                params.twinkle,
+                &params.core_color,
+                &params.rim_color,
+            )
+            .map_err(ActivationError::Config)?,
+        ),
+        SceneNode::EventHorizonV2 { params, .. } => {
+            let spin = match params.spin {
+                ascii_package::EventHorizonSpin::Counterclockwise => "counterclockwise",
+                ascii_package::EventHorizonSpin::Clockwise => "clockwise",
+            };
+            let quality = match params.quality {
+                ascii_package::EventHorizonQuality::Low => "low",
+                ascii_package::EventHorizonQuality::Standard => "standard",
+                ascii_package::EventHorizonQuality::High => "high",
+            };
+            ProceduralNodeConfig::EventHorizonV2(
+                EventHorizonV2Config::from_portable(
+                    params.speed,
+                    params.inclination,
+                    params.roll,
+                    spin,
+                    params.horizon,
+                    params.disk_inner,
+                    params.disk_outer,
+                    params.temperature,
+                    params.beaming,
+                    params.exposure,
+                    params.stars,
+                    params.twinkle,
+                    quality,
+                )
+                .map_err(ActivationError::Config)?,
+            )
+        }
         other => return Err(ActivationError::NotProcedural(other.kind_name())),
     };
     Ok(ActivatedNode {

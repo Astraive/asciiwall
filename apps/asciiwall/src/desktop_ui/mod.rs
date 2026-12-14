@@ -294,7 +294,8 @@ impl UiPages {
         let store = SettingsFile::open(&context.settings_path, Arc::clone(&registry))
             .map_err(|error| format!("The settings file could not be opened: {error}"));
         let page_context = PageContext {
-            // UIX-001 (tray) has not landed in this desktop; closing exits instead.
+            // UIX-001: no tray until the desktop's notification-area icon is accepted
+            // (`set_has_tray`), so the close explanation never promises a missing icon.
             has_tray: false,
             system_locale: native::system_locale().unwrap_or_else(|| "en-US".to_owned()),
             ..PageContext::default()
@@ -632,6 +633,26 @@ impl UiPages {
     #[must_use]
     pub fn environment(&self) -> &Environment {
         &self.env
+    }
+
+    /// UIX-001: whether the desktop shows its notification-area icon. The Settings page then
+    /// explains `ui.close-behavior` with the recovery path the host really offers.
+    pub fn set_has_tray(&mut self, has_tray: bool) {
+        if let Some(settings) = self.settings.as_mut()
+            && settings.page().context().has_tray != has_tray
+        {
+            settings.set_has_tray(has_tray);
+            self.dirty[Self::index(PageKind::Settings)] = true;
+        }
+    }
+
+    /// The effective `ui.close-behavior` of the published settings snapshot, which is the one
+    /// source of truth for what closing the controls does. `None` when the settings file could
+    /// not be opened; the shell then keeps its safe default (keep running).
+    #[must_use]
+    pub fn close_behavior(&self) -> Option<ascii_config::CloseBehavior> {
+        let snapshot = self.store.as_ref().ok()?.snapshot().ok()?;
+        ascii_config::close_behavior(snapshot.effective())
     }
 
     #[must_use]

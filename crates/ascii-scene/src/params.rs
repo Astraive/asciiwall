@@ -157,6 +157,13 @@ impl SceneParameters {
         self.seed
     }
 
+    /// The same parameters with a document's `seed` (any `u32` is valid).
+    #[must_use]
+    pub const fn with_seed(mut self, seed: u32) -> Self {
+        self.seed = seed;
+        self
+    }
+
     #[must_use]
     pub const fn time_scale_q16(self) -> u32 {
         self.time_scale_q16
