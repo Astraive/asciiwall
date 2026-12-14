@@ -5,12 +5,17 @@
 //! stretches the coloured frame over the output exactly like the wallpaper presenter
 //! (`rasterize_viewport`). `--legacy` instead reproduces the pre-MON-004 desktop path (a fixed
 //! 120x68 grid with the ` .+*` repertoire stretched over the output) for before/after review.
+//! `--package-scene <scene.json>` (repeatable) also renders a package scene document: its output
+//! node is activated through the shared validator and played as a `LiveSource::Package`, the
+//! path the desktop uses for installed library scenes (INT-007). `--scenes none` skips the
+//! built-in scenes.
 //!
 //! ```text
 //! cargo run --release -p ascii-render --example live_scene_gallery -- --out <dir>
 //!     [--font <file.ttf>] [--outputs 1920x1080@100,3440x1440@100,1080x1920@100]
-//!     [--scenes all|event-horizon,matrix,...] [--seconds 6] [--pointer 0.62,0.4]
+//!     [--scenes all|none|event-horizon,matrix,...] [--seconds 6] [--pointer 0.62,0.4]
 //!     [--profile performance|balanced|quiet|battery] [--legacy]
+//!     [--package-scene <scene.json>]...
 //! ```
 
 // The gallery uses only the v2 font; the v1 helpers serve the other examples.
@@ -32,9 +37,9 @@ use ascii_runtime::live_output::{LiveOutput, LiveOutputConfig};
 use ascii_runtime::quality::QualityProfile;
 use ascii_runtime::responsive::{FontCell, OutputMetrics};
 use ascii_scene::{
-    ApprovedSnapshots, LIVE_REPERTOIRE, LiveScene, LiveSceneKind, NormalizedButtonEvent,
-    NormalizedPoint, SceneDimensions, SceneParameters, SceneResourceBudget, SnapshotCandidates,
-    SnapshotCapabilities,
+    ActivatedNode, ApprovedSnapshots, LIVE_REPERTOIRE, LiveScene, LiveSceneKind, LiveSource,
+    NormalizedButtonEvent, NormalizedPoint, SceneDimensions, SceneParameters, SceneResourceBudget,
+    SnapshotCandidates, SnapshotCapabilities,
 };
 
 struct Options {
@@ -46,6 +51,8 @@ struct Options {
     pointer: Option<(f64, f64)>,
     profile: QualityProfile,
     legacy: bool,
+    /// `(file stem, activated output node)` of each `--package-scene`.
+    packages: Vec<(String, ActivatedNode)>,
 }
 
 fn parse() -> Result<Options, Box<dyn Error>> {
@@ -58,6 +65,7 @@ fn parse() -> Result<Options, Box<dyn Error>> {
         pointer: None,
         profile: QualityProfile::Performance,
         legacy: false,
+        packages: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -79,6 +87,19 @@ fn parse() -> Result<Options, Box<dyn Error>> {
                         Ok((width.parse()?, height.parse()?, scale.parse()?))
                     })
                     .collect::<Result<_, _>>()?;
+            }
+            "--scenes" if value == "none" => options.scenes.clear(),
+            "--package-scene" => {
+                let path = PathBuf::from(value);
+                let bytes = fs::read(&path)?;
+                let scene = ascii_package::validate_scene(&bytes)?;
+                let node = ascii_scene::activate_from_scene(&scene, &scene.output)?;
+                let stem = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("scene")
+                    .to_owned();
+                options.packages.push((stem, node));
             }
             "--scenes" => {
                 if value != "all" {
@@ -187,7 +208,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         let metadata =
             FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), steps, 1, 0, 16_666);
-        for &kind in &options.scenes {
+        let sources: Vec<(String, LiveSource<'_>)> = options
+            .scenes
+            .iter()
+            .map(|&kind| (kind.key().to_owned(), LiveSource::Builtin(kind)))
+            .chain(
+                options
+                    .packages
+                    .iter()
+                    .filter(|_| !options.legacy)
+                    .map(|(stem, node)| (format!("package-{stem}"), LiveSource::Package(node))),
+            )
+            .collect();
+        for (key, source) in &sources {
+            let (key, source) = (key.as_str(), *source);
+            let kind = source.kind();
             let started = std::time::Instant::now();
             let budget = SceneResourceBudget::new(64 << 20);
             let press = [NormalizedButtonEvent::new(0, true)];
@@ -207,7 +242,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let metrics = OutputMetrics::new(width, height, scale);
                 let mut output = LiveOutput::new(
                     &table,
-                    kind,
+                    source,
                     metrics,
                     LiveOutputConfig::new(font_cell, options.profile),
                     &budget,
@@ -235,7 +270,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 (false, true) => "-pointer",
                 (false, false) => "",
             };
-            let name = format!("{}-{width}x{height}@{scale}{suffix}.png", kind.key());
+            let name = format!("{key}-{width}x{height}@{scale}{suffix}.png");
             fs::write(options.out.join(&name), &png)?;
             eprintln!(
                 "{name}: grid {}x{} in {:.0} ms",

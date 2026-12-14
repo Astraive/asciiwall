@@ -391,3 +391,40 @@ fn gallery_window_decodes_visible_stills_and_applies_on_activation() {
     pages.close_all();
     assert!(!pages.is_open(PageKind::Gallery));
 }
+
+#[test]
+fn close_behavior_comes_from_the_settings_file_and_the_tray_shapes_its_explanation() {
+    use ascii_config::{
+        CloseBehavior, SettingChange, SettingKey, SettingValue, SettingsController,
+        standard_registry,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    // No settings file: the registry default keeps running in the background.
+    let mut defaults = pages(dir.path());
+    assert_eq!(defaults.close_behavior(), Some(CloseBehavior::Background));
+    let explanation = |pages: &UiPages| pages.settings.as_ref().unwrap().page().context().has_tray;
+    // Until the desktop's icon is accepted the page never promises a tray.
+    assert!(!explanation(&defaults));
+    defaults.set_has_tray(true);
+    assert!(explanation(&defaults));
+    drop(defaults);
+
+    // `ui.close-behavior = quit` saved by the Settings page (or another writer) is what the
+    // desktop's close follows; nothing else stores it.
+    let path = dir.path().join("config").join("settings.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let controller =
+        SettingsController::open(&path, std::sync::Arc::new(standard_registry().unwrap())).unwrap();
+    let revision = controller.snapshot().unwrap().revision();
+    controller
+        .apply_batch(
+            revision,
+            &[(
+                SettingKey::new("ui.close-behavior").unwrap(),
+                SettingChange::Set(SettingValue::text("quit")),
+            )],
+        )
+        .unwrap();
+    let quitting = pages(dir.path());
+    assert_eq!(quitting.close_behavior(), Some(CloseBehavior::Quit));
+}

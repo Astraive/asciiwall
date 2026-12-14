@@ -747,6 +747,18 @@ impl SettingsPage {
         self
     }
 
+    /// The host facts the explanations currently use.
+    #[must_use]
+    pub fn context(&self) -> &PageContext {
+        &self.context
+    }
+
+    /// Records whether the desktop really shows a tray or notification icon, so the close
+    /// behaviour explains the recovery path the host offers. Requests are kept.
+    pub fn set_has_tray(&mut self, has_tray: bool) {
+        self.context.has_tray = has_tray;
+    }
+
     /// Updates host capability facts (and the constraints derived from them). Requests are kept.
     pub fn set_capabilities(&mut self, capabilities: HostCapabilities) {
         self.constraints = power_visibility_constraints(policy_capabilities(&capabilities));
