@@ -149,6 +149,77 @@ mod windows {
     }
 
     #[test]
+    fn doctor_reports_the_live_host_state_from_the_running_controller() {
+        use ascii_ipc::commands::{HostComponent, HostDisplay, HostReport};
+        let application = namespace();
+        let handler = commands();
+        {
+            let mut state = handler.state().unwrap();
+            state.set_host_report(HostReport {
+                adapter: "windows-desktop-host",
+                support_tier: "supported",
+                health: "degraded",
+                displays: vec![HostDisplay {
+                    display_id: "d1".into(),
+                    left_px: 0,
+                    top_px: 0,
+                    width_px: 2560,
+                    height_px: 1440,
+                    surface: "attached",
+                }],
+                workers: vec![HostComponent {
+                    name: "presenter",
+                    state: "running",
+                }],
+                permissions: vec![HostComponent {
+                    name: "pointer_observation",
+                    state: "denied",
+                }],
+            });
+        }
+        let _service = ControllerService::start(&application, Arc::clone(&handler)).unwrap();
+        let locator = DiscoveryLocator::new(&application, this_image());
+        let apply = ControlCommand::Apply {
+            package: "pkg".into(),
+            target: Target::AllDisplays,
+        };
+        execute(&locator, apply).unwrap();
+        let pause = ControlCommand::Pause {
+            target: Target::Display("d2".into()),
+        };
+        execute(&locator, pause).unwrap();
+        let status = asciiwall_cli::control::live_status(&locator).expect("live status");
+        let live = asciiwall_cli::doctor::LiveHost {
+            status: Some(status),
+            recent_events: vec!["t=1 id=host.started rev=1".into()],
+        };
+        let report = asciiwall_cli::doctor::report_with(
+            &asciiwall_cli::doctor::DoctorArgs::default(),
+            &live,
+        )
+        .unwrap();
+        let json = &report.json;
+        assert_eq!(json["live_host"], true, "{json}");
+        let text = json["report"].to_string();
+        for expected in [
+            "windows-desktop-host",
+            "degraded",
+            "presenter",
+            "pointer_observation",
+            "user-pause",
+            "2560",
+        ] {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+        assert_eq!(json["recent_events"][0], "t=1 id=host.started rev=1");
+        assert!(report.human.contains("recent desktop events"));
+
+        // No controller: doctor still reports, from the build alone.
+        let absent = DiscoveryLocator::new(&namespace(), this_image());
+        assert!(asciiwall_cli::control::live_status(&absent).is_none());
+    }
+
+    #[test]
     fn an_untrusted_or_absent_controller_is_exit_9_without_a_request() {
         let application = namespace();
         assert_eq!(

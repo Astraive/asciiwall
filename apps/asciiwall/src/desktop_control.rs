@@ -30,6 +30,9 @@ use ascii_ipc::commands::{
     PauseReason, Permissions, Request,
 };
 use ascii_ipc::{ControllerService, Error as IpcError, HostState, HostTicket, Outcome};
+use ascii_runtime::diagnostics::{
+    ErrorCategory, EventId, EventLog, LogEvent, LogPolicy, RotatingLogFile,
+};
 use ascii_runtime::refresh::RefreshScope;
 
 /// Controller namespace shared with the CLI's discovery locator.
@@ -90,6 +93,9 @@ pub(crate) struct DesktopControl {
     session_locked: bool,
     static_wallpaper_restore: bool,
     last_report: Option<HostReport>,
+    /// Structured, rate-limited lifecycle events and their bounded rotating file sink.
+    events: EventLog,
+    event_file: Option<RotatingLogFile>,
 }
 
 impl DesktopControl {
@@ -131,6 +137,8 @@ impl DesktopControl {
             session_locked: false,
             static_wallpaper_restore: false,
             last_report: None,
+            events: EventLog::new(LogPolicy::default()),
+            event_file: None,
         })
     }
 
@@ -439,6 +447,49 @@ impl DesktopControl {
         }
     }
 
+    /// Persists lifecycle events under `directory` with bounded rotation.
+    pub(crate) fn set_event_log_dir(&mut self, directory: &std::path::Path) {
+        self.event_file = Some(RotatingLogFile::new(
+            directory,
+            RotatingLogFile::DEFAULT_FILE_BYTES,
+            RotatingLogFile::DEFAULT_ROTATIONS,
+        ));
+        if self.service.is_none() {
+            self.record(EventId::ControlUnavailable, ErrorCategory::Io, None);
+        }
+    }
+
+    /// Records a structured lifecycle event stamped with the controller revision. It carries no
+    /// free text: titles, paths and frame contents cannot be logged through it.
+    pub(crate) fn record(
+        &mut self,
+        id: EventId,
+        category: ErrorCategory,
+        duration_ms: Option<u64>,
+    ) {
+        let revision = self.state().map_or(0, |state| state.revision());
+        let now_ms = unix_ms();
+        self.events.record(
+            now_ms,
+            LogEvent {
+                id,
+                category,
+                duration_ms,
+                revision,
+                generation: 0,
+            },
+        );
+    }
+
+    /// Appends events recorded since the last flush to the rotating file. Best effort: a full
+    /// or unwritable profile must not stop the wallpaper.
+    pub(crate) fn flush_events(&mut self) {
+        let lines = self.events.take_unflushed();
+        if let Some(file) = &self.event_file {
+            let _ = file.append(&lines);
+        }
+    }
+
     /// Records whether the user consented to restoring the static wallpaper on exit.
     pub(crate) fn set_static_wallpaper_restore(&mut self, granted: bool) {
         self.static_wallpaper_restore = granted;
@@ -459,8 +510,40 @@ impl DesktopControl {
     }
 }
 
+/// Wall-clock milliseconds since the Unix epoch; persisted crash history and event lines use it
+/// so they stay comparable across launches.
+pub(crate) fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
 #[cfg(test)]
 mod tests {
+    /// A second launch asks the running desktop to quit over the same authenticated IPC the CLI
+    /// uses, after discovering and pinning it as this executable.
+    fn request_running_instance_quit(application: &str) -> Result<(), super::IpcError> {
+        let trusted = ascii_ipc::TrustedController::new(
+            std::env::current_exe().map_err(|_| super::IpcError::InvalidExecutable)?,
+        )?;
+        let rendezvous = ascii_ipc::ControllerRendezvous::discover(application, &trusted)?;
+        let mut client =
+            ascii_ipc::Client::connect_within(&rendezvous, std::time::Duration::from_secs(2))?;
+        let request = client.session().request(
+            format!("desktop-relaunch-quit-{}", std::process::id()),
+            0,
+            ascii_ipc::Operation::ControllerQuit,
+            None,
+            serde_json::Value::Null,
+        );
+        match client.execute(&request, |_| {})? {
+            Ok(Outcome::Succeeded { .. } | Outcome::SucceededWithoutResult { .. }) => Ok(()),
+            _ => Err(super::IpcError::InvalidFrame),
+        }
+    }
+
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
@@ -766,5 +849,35 @@ mod tests {
         let permissions = report["permissions"].to_string();
         assert!(permissions.contains("pointer_observation"), "{permissions}");
         assert!(report["workers"].to_string().contains("control_endpoint"));
+    }
+
+    #[test]
+    fn a_relaunch_quits_the_running_instance_over_ipc() {
+        let application = namespace();
+        let mut control =
+            DesktopControl::start_in(&application, &packages(), "scene.particles").unwrap();
+        assert!(!control.poll().quit);
+        request_running_instance_quit(&application).unwrap();
+        assert!(control.poll().quit);
+    }
+
+    #[test]
+    fn lifecycle_events_persist_to_the_rotating_log() {
+        let application = namespace();
+        let mut control =
+            DesktopControl::start_in(&application, &packages(), "scene.particles").unwrap();
+        let dir = std::env::temp_dir().join(format!("asciiwall-desktop-events-{application}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        control.set_event_log_dir(&dir);
+        control.record(
+            ascii_runtime::diagnostics::EventId::HostStarted,
+            ascii_runtime::diagnostics::ErrorCategory::None,
+            Some(12),
+        );
+        control.flush_events();
+        let text = std::fs::read_to_string(dir.join("events.log")).unwrap();
+        assert!(text.contains("id=host.started"), "{text}");
+        assert!(text.contains("dur_ms=12"), "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

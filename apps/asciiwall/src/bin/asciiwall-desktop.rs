@@ -154,6 +154,28 @@ mod desktop {
             }
         };
 
+        // QA-001: per-user data root for the runtime crash history and the rotating event log.
+        let data_root = ascii_runtime::storage::DirectoryInputs::current()
+            .ok()
+            .and_then(|inputs| {
+                ascii_runtime::storage::StorageRoots::resolve("asciiwall", &inputs).ok()
+            });
+        if let Some(roots) = &data_root {
+            control.set_event_log_dir(&roots.logs);
+        }
+        let mut crashes = launch::HostCrashRecord::open(
+            data_root.as_ref().map(|roots| roots.data.as_path()),
+            super::desktop_control::unix_ms(),
+            ascii_runtime::recovery::CrashPolicy::default(),
+        );
+        if crashes.previous_run_crashed() {
+            control.record(
+                ascii_runtime::diagnostics::EventId::HostCrash,
+                ascii_runtime::diagnostics::ErrorCategory::Host,
+                None,
+            );
+        }
+
         let guard_file = launch::GuardFile::default_location();
         let mut guard = guard_file
             .as_ref()
@@ -165,12 +187,22 @@ mod desktop {
         } else {
             LaunchRequest::Normal
         };
-        if let LaunchDecision::SafeMode(reason) = guard.decide(request, Some(&assignment), policy) {
+        let crash_decision = crashes.decision(options.safe_mode);
+        let why = match guard.decide(request, Some(&assignment), policy) {
+            LaunchDecision::SafeMode(reason) => Some(safe_mode_reason_text(reason)),
+            _ if crash_decision.safe_mode.is_some() => Some(format!(
+                "AsciiWall Desktop stopped unexpectedly {} times in a short period.",
+                crashes.recent_crashes().max(1)
+            )),
+            _ => None,
+        };
+        if let Some(why) = why {
             // Safe mode loads no wallpaper; this prompt is the controller.
-            match safe_mode_prompt(reason) {
+            match safe_mode_prompt(&why) {
                 SafeModeChoice::StartWallpaper => {
                     guard.user_repaired();
                     guard.decide(LaunchRequest::Normal, Some(&assignment), policy);
+                    crashes.repair();
                 }
                 SafeModeChoice::DisableAutostart => {
                     save_guard(guard_file.as_ref(), &guard);
@@ -196,6 +228,15 @@ mod desktop {
             StaticWallpaperConsent::Denied
         };
         control.set_static_wallpaper_restore(restore == StaticWallpaperConsent::Granted);
+        // The run marker stays on disk until the shutdown path below, so a crash or forced kill
+        // after attaching counts against the crash history on the next launch.
+        crashes.begin_run(super::desktop_control::unix_ms());
+        control.record(
+            ascii_runtime::diagnostics::EventId::HostStarted,
+            ascii_runtime::diagnostics::ErrorCategory::None,
+            None,
+        );
+        control.flush_events();
         let result = run_wallpaper(&font_path, restore, &mut control, &mut || {
             attached = true;
             guard.record_success();
@@ -205,6 +246,17 @@ mod desktop {
             guard.record_failure(policy);
             save_guard(guard_file.as_ref(), &guard);
         }
+        control.record(
+            ascii_runtime::diagnostics::EventId::HostStopped,
+            if result.is_ok() {
+                ascii_runtime::diagnostics::ErrorCategory::None
+            } else {
+                ascii_runtime::diagnostics::ErrorCategory::Host
+            },
+            None,
+        );
+        control.flush_events();
+        crashes.end_run();
         result
     }
 
@@ -222,8 +274,8 @@ mod desktop {
         Exit,
     }
 
-    fn safe_mode_message(reason: SafeModeReason) -> String {
-        let why = match reason {
+    fn safe_mode_reason_text(reason: SafeModeReason) -> String {
+        match reason {
             SafeModeReason::Requested => "Safe mode was requested.".to_owned(),
             SafeModeReason::CrashLoopSuppressed { failures } => format!(
                 "The wallpaper failed to start {failures} times in a row, so automatic loading \
@@ -233,7 +285,10 @@ mod desktop {
                 "AsciiWall could not read its startup state.".to_owned()
             }
             SafeModeReason::NoAssignment => "There is no wallpaper to restore.".to_owned(),
-        };
+        }
+    }
+
+    fn safe_mode_message(why: &str) -> String {
         format!(
             "AsciiWall started in safe mode. {why} The last wallpaper was not loaded.\n\n\
              Yes: start the wallpaper now (clears the failure history).\n\
@@ -242,9 +297,9 @@ mod desktop {
         )
     }
 
-    fn safe_mode_prompt(reason: SafeModeReason) -> SafeModeChoice {
+    fn safe_mode_prompt(why: &str) -> SafeModeChoice {
         let title = wide("AsciiWall Desktop - Safe mode");
-        let message = wide(&safe_mode_message(reason));
+        let message = wide(&safe_mode_message(why));
         match unsafe {
             MessageBoxW(
                 null_mut(),

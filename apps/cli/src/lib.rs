@@ -9,7 +9,7 @@ pub mod control;
 pub mod convert;
 mod diagnostic;
 mod diagnostic_report;
-mod doctor;
+pub mod doctor;
 pub mod error;
 mod export;
 pub mod font;

@@ -10,6 +10,9 @@
 // - `LaunchOptions` parses `asciiwall-desktop` arguments. The management commands
 //   (`--enable-autostart`, `--disable-autostart`, `--remove-autostart`) run before any font, scene,
 //   decoder, or host is loaded, so they work even when the current wallpaper is broken.
+// - `HostCrashRecord` (QA-001) persists `ascii_runtime::recovery::CrashHistory` with a run marker,
+//   so a desktop process that dies after attaching counts as a host crash on the next launch and
+//   repeated crashes suppress autoload through `decide_startup` until the user repairs.
 // - `wait_for_desktop_ready` holds an autostart launch until the shell's taskbar and desktop
 //   windows exist, with a bounded backoff, and gives up quietly instead of retrying forever.
 
@@ -22,6 +25,9 @@ use std::{
     time::Duration,
 };
 
+use ascii_runtime::recovery::{
+    CrashHistory, CrashHistoryStore, CrashPolicy, StartupDecision, decide_startup,
+};
 use ascii_runtime::startup::{
     AssignmentId, AttachBackoff, AutostartController, AutostartEntry, AutostartError,
     AutostartStatus, AutostartStore, MAX_GUARD_RECORD_BYTES, StartupGuard, StartupScope,
@@ -417,6 +423,74 @@ pub(crate) fn default_assignment() -> AssignmentId {
         .unwrap_or_else(|_| unreachable!("constant assignment identity is valid"))
 }
 
+/// QA-001: the desktop's runtime crash history. [`GuardFile`] counts restores that never attach;
+/// this counts host processes that attached and then died without a clean exit.
+#[derive(Debug)]
+pub(crate) struct HostCrashRecord {
+    store: Option<CrashHistoryStore>,
+    history: CrashHistory,
+    /// Whether the previous run ended without a clean exit.
+    previous_run_crashed: bool,
+}
+
+impl HostCrashRecord {
+    /// Opens the record in `directory` (the per-user data root; `None` keeps it in memory) and
+    /// accounts for a previous run that never ended cleanly. An unreadable record fails safe.
+    pub(crate) fn open(directory: Option<&Path>, now_ms: u64, policy: CrashPolicy) -> Self {
+        let store = directory.map(CrashHistoryStore::in_dir);
+        let mut history = store.as_ref().map_or_else(CrashHistory::default, |store| {
+            store.load().unwrap_or_else(|_| CrashHistory::unreadable())
+        });
+        let previous_run_crashed = history.recover_unclean_exit(now_ms, policy);
+        let mut record = Self {
+            store,
+            history,
+            previous_run_crashed,
+        };
+        record.save();
+        record
+    }
+
+    /// The startup decision for this launch (`--safe-mode` or a suppressed crash loop).
+    pub(crate) fn decision(&self, safe_mode_requested: bool) -> StartupDecision {
+        decide_startup(safe_mode_requested, &self.history)
+    }
+
+    pub(crate) fn previous_run_crashed(&self) -> bool {
+        self.previous_run_crashed
+    }
+
+    /// Recent crashes inside the policy window.
+    pub(crate) fn recent_crashes(&self) -> usize {
+        self.history.crashes_ms().len()
+    }
+
+    /// The user chose to start the wallpaper from safe mode.
+    pub(crate) fn repair(&mut self) {
+        self.history.repair();
+        self.save();
+    }
+
+    /// Persists the run marker before the wallpaper loads.
+    pub(crate) fn begin_run(&mut self, now_ms: u64) {
+        self.history.begin_run(now_ms);
+        self.save();
+    }
+
+    /// The desktop exited through its own shutdown path.
+    pub(crate) fn end_run(&mut self) {
+        self.history.end_run();
+        self.save();
+    }
+
+    fn save(&mut self) {
+        // Best effort, like the guard: an unwritable profile must not block startup.
+        if let Some(store) = &self.store {
+            let _ = store.save(&self.history);
+        }
+    }
+}
+
 #[cfg(test)]
 mod startup_tests {
     use super::*;
@@ -623,5 +697,58 @@ mod startup_tests {
         guard_file.save(&guard).unwrap();
         assert!(!guard_file.load().is_suppressed());
         fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn host_crashes_persist_across_launches_and_suppress_autoload_until_repair() {
+        use ascii_runtime::recovery::SafeModeReason as CrashReason;
+        let dir = std::env::temp_dir().join(format!(
+            "asciiwall-host-crash-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let policy = CrashPolicy::default();
+        // A clean run is not a crash.
+        let mut record = HostCrashRecord::open(Some(&dir), 1_000, policy);
+        assert!(!record.previous_run_crashed());
+        record.begin_run(1_000);
+        record.end_run();
+        // Three runs killed after attach (the marker stays), then the fourth launch decides.
+        for launch in 0..3_u64 {
+            let mut record = HostCrashRecord::open(Some(&dir), 2_000 + launch, policy);
+            assert_eq!(record.previous_run_crashed(), launch > 0);
+            assert!(record.decision(false).safe_mode.is_none());
+            record.begin_run(2_000 + launch);
+        }
+        let record = HostCrashRecord::open(Some(&dir), 2_010, policy);
+        assert!(record.previous_run_crashed());
+        assert_eq!(record.recent_crashes(), 3);
+        let decision = record.decision(false);
+        assert_eq!(decision.safe_mode, Some(CrashReason::CrashLoop));
+        assert!(!decision.plan.load_last_wallpaper);
+        // Relaunching does not bypass the suppression; repair does.
+        drop(record);
+        let mut record = HostCrashRecord::open(Some(&dir), 2_020, policy);
+        assert_eq!(
+            record.decision(false).safe_mode,
+            Some(CrashReason::CrashLoop)
+        );
+        assert_eq!(record.decision(true).safe_mode, Some(CrashReason::CliFlag));
+        record.repair();
+        let record = HostCrashRecord::open(Some(&dir), 2_030, policy);
+        assert!(record.decision(false).safe_mode.is_none());
+        // A corrupt record fails safe.
+        fs::write(
+            dir.join(ascii_runtime::recovery::CRASH_HISTORY_FILE),
+            "garbage",
+        )
+        .unwrap();
+        let record = HostCrashRecord::open(Some(&dir), 2_040, policy);
+        assert_eq!(
+            record.decision(false).safe_mode,
+            Some(CrashReason::CrashLoop)
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }

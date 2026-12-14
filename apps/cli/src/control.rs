@@ -661,6 +661,29 @@ impl Run<'_, '_> {
     }
 }
 
+/// Reads the running controller's authoritative `wallpaper status` for `doctor`. `None` when no
+/// trusted controller runs for this user and session, or it does not answer; doctor never starts
+/// one and sends nothing but this read.
+pub fn live_status(locator: &dyn ControllerLocator) -> Option<Value> {
+    let mut session = locator.connect().ok()?;
+    let request = session.request(
+        format!("doctor-{}", std::process::id()),
+        0,
+        Operation::WallpaperStatus,
+        None,
+        Value::Null,
+    );
+    let never = CancellationToken::new();
+    match session
+        .execute(&request, "doctor-cancel", &never, &mut |_| {})
+        .ok()?
+        .ok()?
+    {
+        Outcome::Succeeded { result, .. } => Some(result),
+        _ => None,
+    }
+}
+
 /// Runs one desktop-control command against the controller `locator` provides.
 ///
 /// `progress` receives monotonic job progress; it must not write to stdout.
