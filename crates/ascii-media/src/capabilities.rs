@@ -429,7 +429,7 @@ pub struct VideoCapabilities {
     pub build: VideoBuildIdentity,
     /// Supported decode combinations; anything not listed is unsupported.
     pub decode: &'static [VideoSupportedCombination],
-    /// Video encoders in this build (none).
+    /// Stream codecs of the encoders in this build (`encoder::video_encoder_capabilities`).
     pub encoders: &'static [VideoStreamCodec],
     /// Hardware backends, reported separately from CPU decoding.
     pub hardware: &'static [HardwareBackendStatus],
@@ -513,7 +513,7 @@ pub const fn video_capabilities() -> VideoCapabilities {
         } else {
             &[]
         },
-        encoders: &[],
+        encoders: &[VideoStreamCodec::GifLzw, VideoStreamCodec::PngDeflate],
         hardware: &HARDWARE_BACKENDS,
         zero_copy_interop: false,
         audio: AudioCapabilities {
