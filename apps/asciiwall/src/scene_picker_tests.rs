@@ -216,17 +216,31 @@ mod scene_picker_consumer_tests {
         use super::super::{SCENE_PACKAGES, scene_title, ui_context};
         use std::sync::Arc;
 
-        let budget = Budget::new(512 * 1024, 32 * 1024 * 1024, 1_000_000_000);
-        let token = CancellationToken::new();
-        let context = ui_context(std::path::Path::new("settings.toml"), Arc::new(table(&budget, &token)), budget);
+        let context = ui_context(std::path::Path::new("settings.toml"), Arc::new(table()), budget());
         assert_eq!(context.scenes.len(), SCENE_PACKAGES.len());
         assert_eq!(context.current_scene, "scene.particles");
         for (choice, package) in SCENE_PACKAGES {
             let still = context.thumbnails.still(package, 48, 12, Duration::from_millis(1500)).unwrap();
             assert_eq!((still.columns, still.rows), (48, 12), "{package}");
-            assert!(still.characters.iter().all(|c| " .+*".contains(*c)), "{package} uses the wallpaper repertoire");
+            assert!(
+                still.characters.iter().all(|c| LIVE_REPERTOIRE.contains(*c)),
+                "{package} uses the live wallpaper repertoire"
+            );
             assert!(still.has_content(), "{} renders visible glyphs", scene_title(choice));
         }
         assert!(context.thumbnails.still("scene.unknown", 48, 12, Duration::ZERO).is_err());
+
+        // The gallery lists the reactions the live scenes really implement, never window ones.
+        use ascii_ui::reaction::Reaction;
+        let mode = |package: &str, reaction: Reaction| {
+            let entry = context.scenes.iter().find(|entry| entry.package == package).unwrap();
+            entry.reactions.iter().find(|(candidate, _)| *candidate == reaction).unwrap().1.clone()
+        };
+        assert_eq!(mode("scene.wave", Reaction::Click), "ripple");
+        assert_eq!(mode("scene.matrix", Reaction::Pointer), "repel");
+        assert_eq!(mode("scene.particles", Reaction::Click), "burst");
+        for (_, package) in SCENE_PACKAGES {
+            assert_eq!(mode(package, Reaction::Window), "none", "{package}");
+        }
     }
 }

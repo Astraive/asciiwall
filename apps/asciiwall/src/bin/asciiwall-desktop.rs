@@ -2288,6 +2288,32 @@ mod desktop {
             .unwrap_or("Scene")
     }
 
+    /// The reactions each built-in scene really implements (MON-004), in the portable
+    /// interaction vocabulary. They run only while pointer observation consent is on; no scene
+    /// reacts to other windows.
+    fn scene_reactions(choice: SceneChoice) -> [(ascii_ui::reaction::Reaction, &'static str); 3] {
+        use ascii_ui::reaction::Reaction;
+        let (pointer, click) = match choice {
+            // A press pushes the particles away from the cursor.
+            SceneChoice::Particles => ("none", "burst"),
+            // The rain parts around the cursor.
+            SceneChoice::Matrix => ("repel", "none"),
+            // The vanishing point eases toward the cursor.
+            SceneChoice::Starfield => ("parallax", "none"),
+            // Clicks start ripples.
+            SceneChoice::Wave => ("none", "ripple"),
+            // The field is magnified under the cursor.
+            SceneChoice::Noise => ("reveal", "none"),
+            // The cursor is a small lensing mass that bends the disk toward it.
+            SceneChoice::EventHorizon => ("attract", "none"),
+        };
+        [
+            (Reaction::Pointer, pointer),
+            (Reaction::Click, click),
+            (Reaction::Window, "none"),
+        ]
+    }
+
     /// Pages context: the shared settings file, the built-in scenes with their declared
     /// reactions, and thumbnails rendered from the real scenes.
     fn ui_context(
@@ -2295,19 +2321,15 @@ mod desktop {
         glyph_table: Arc<GlyphTable>,
         budget: Budget,
     ) -> super::desktop_ui::UiContext {
-        use ascii_ui::reaction::Reaction;
         let scenes = SCENE_PACKAGES
             .iter()
             .map(|(choice, package)| super::desktop_ui::SceneEntry {
                 package: (*package).to_owned(),
                 title: scene_title(*choice).to_owned(),
-                // Built-in scenes follow the pointer through the desktop's cursor halo and do not
-                // react to clicks or other windows.
-                reactions: vec![
-                    (Reaction::Pointer, "reveal".to_owned()),
-                    (Reaction::Click, "none".to_owned()),
-                    (Reaction::Window, "none".to_owned()),
-                ],
+                reactions: scene_reactions(*choice)
+                    .into_iter()
+                    .map(|(reaction, mode)| (reaction, mode.to_owned()))
+                    .collect(),
             })
             .collect();
         super::desktop_ui::UiContext {
@@ -2338,24 +2360,34 @@ mod desktop {
         ) -> Result<super::desktop_ui::plan::AsciiThumbnail, String> {
             let choice =
                 scene_from_package(package).ok_or_else(|| format!("unknown scene {package}"))?;
-            let dimensions = SceneDimensions::new(
+            let dimensions = ascii_scene::SceneDimensions::new(
                 u32::try_from(columns).map_err(|error| error.to_string())?,
                 u32::try_from(rows).map_err(|error| error.to_string())?,
             )
             .map_err(|error| error.to_string())?;
-            let scene_budget = SceneResourceBudget::new(MAX_SCENE_RUNTIME_BYTES);
-            let mut scene = DesktopScene::new(choice, &self.table, dimensions, &scene_budget)
+            let scene_budget = SceneResourceBudget::new(OUTPUT_SCENE_BYTES);
+            // Stills come from the same live scene the wallpaper runs, without pointer data.
+            let mut scene = ascii_scene::LiveScene::new(
+                choice.kind(),
+                &self.table,
+                dimensions,
+                SceneParameters::DEFAULT,
+                &scene_budget,
+            )
+            .map_err(|error| error.to_string())?;
+            scene
+                .advance(at, &ApprovedSnapshots::empty())
                 .map_err(|error| error.to_string())?;
-            scene.advance(at).map_err(|error| error.to_string())?;
-            let cancellation = CancellationToken::new();
-            let context = FrameContext {
-                glyphs: SceneGlyphs::from_table(&self.table).map_err(|error| error.to_string())?,
-                glyph_table: &self.table,
-                budget: self.budget,
-                cancellation: &cancellation,
-            };
+            let hz = u64::from(SceneParameters::DEFAULT.simulation_hz());
+            let metadata = FrameMetadata::new(
+                GlyphTableId::new(*self.table.fingerprint()),
+                0,
+                1,
+                0,
+                1_000_000 / hz,
+            );
             let frame = scene
-                .render(&context, 0)
+                .render_ascii_frame(metadata, &self.budget, &CancellationToken::new())
                 .map_err(|error| error.to_string())?;
             let glyphs = self.table.glyphs();
             let (characters, colors) = frame
