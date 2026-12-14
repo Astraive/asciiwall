@@ -49,7 +49,14 @@ fn output<'a>(
     profile: QualityProfile,
 ) -> LiveOutput<'a> {
     let budget = SceneResourceBudget::new(64 << 20);
-    LiveOutput::new(table, kind, metrics, LiveOutputConfig::new(FONT, profile), &budget).unwrap()
+    LiveOutput::new(
+        table,
+        kind,
+        metrics,
+        LiveOutputConfig::new(FONT, profile),
+        &budget,
+    )
+    .unwrap()
 }
 
 /// Deterministic generator over 640x480..7680x4320, aspect 9:21..32:9, scale 100..300%.
@@ -97,8 +104,14 @@ fn every_scene_fills_generated_outputs_without_stretch_within_budget() {
         // The grid covers the output exactly and cells keep the font's proportions.
         let covered_w = f64::from(plan.columns) * plan.cell_width_px;
         let covered_h = f64::from(plan.rows) * plan.cell_height_px;
-        assert!((covered_w - f64::from(metrics.width_px)).abs() < 1e-6, "{metrics:?}");
-        assert!((covered_h - f64::from(metrics.height_px)).abs() < 1e-6, "{metrics:?}");
+        assert!(
+            (covered_w - f64::from(metrics.width_px)).abs() < 1e-6,
+            "{metrics:?}"
+        );
+        assert!(
+            (covered_h - f64::from(metrics.height_px)).abs() < 1e-6,
+            "{metrics:?}"
+        );
         assert!(
             (plan.cell_aspect / FONT.aspect() - 1.0).abs() <= 0.03,
             "{kind:?} {metrics:?} {plan:?}"
@@ -201,6 +214,11 @@ fn event_horizon_shadow_is_round_and_centred_on_named_displays() {
             (plan.cell_width_px, plan.cell_height_px),
             centre,
         );
+        // The shadow spans several cells, so the roundness check is not vacuous.
+        assert!(
+            radius_y >= 4.0 * plan.cell_height_px && radius_x >= 4.0 * plan.cell_width_px,
+            "{width}x{height}@{scale}: shadow {radius_x:.1} x {radius_y:.1} px is too small"
+        );
         // ±3% roundness, plus the one-cell quantization of measuring on the glyph grid.
         let tolerance = 0.03 + plan.cell_height_px / radius_y;
         assert!(
@@ -215,7 +233,8 @@ fn event_horizon_shadow_is_round_and_centred_on_named_displays() {
         // The viewport raster is exactly the output and opaque everywhere.
         let raster = rasterize_viewport(&frame, &table, width, height, &budget, &token).unwrap();
         assert_eq!((raster.width(), raster.height()), (width, height));
-        assert!(raster.pixels().chunks_exact(4).all(|pixel| pixel[3] == 255));
+        let (pixels, rest) = raster.pixels().as_chunks::<4>();
+        assert!(rest.is_empty() && pixels.iter().all(|pixel| pixel[3] == 255));
     }
 }
 
@@ -233,15 +252,20 @@ fn four_k_frames_fit_the_presenter_budget_on_every_tier() {
                 .unwrap();
             let frame = live.render(metadata(&table), &budget, &token).unwrap();
             let presenter_bytes = frame.cells().len() as u64 * 16 * 3;
-            assert!(presenter_bytes <= budget.max_frame_bytes(), "{kind:?} {profile:?}");
+            assert!(
+                presenter_bytes <= budget.max_frame_bytes(),
+                "{kind:?} {profile:?}"
+            );
         }
     }
 }
 
 fn fnv(characters: &[char]) -> u64 {
-    characters.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &character| {
-        (hash ^ u64::from(character)).wrapping_mul(0x0100_0000_01b3)
-    })
+    characters
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash, &character| {
+            (hash ^ u64::from(character)).wrapping_mul(0x0100_0000_01b3)
+        })
 }
 
 #[test]
@@ -267,4 +291,38 @@ fn event_horizon_goldens_at_two_resolutions() {
     assert_eq!(hashes, GOLDENS, "{hashes:?}");
 }
 
-const GOLDENS: [(u32, u32, u64); 2] = [(0, 0, 0), (0, 0, 0)];
+/// Captured from the Balanced plan at 1280x720 (landscape) and 720x1280 (portrait).
+const GOLDENS: [(u32, u32, u64); 2] = [
+    (160, 45, 8_282_051_850_471_078_814),
+    (90, 80, 10_133_894_375_552_813_228),
+];
+
+/// The live path draws with the whole preview ramp, not the legacy desktop's four glyphs.
+#[test]
+fn live_scenes_use_the_full_glyph_ramp() {
+    let table = table();
+    let token = CancellationToken::new();
+    let budget = desktop_budget();
+    let mut union = std::collections::BTreeSet::new();
+    for kind in LiveSceneKind::ALL {
+        let mut live = output(
+            &table,
+            kind,
+            OutputMetrics::new(1920, 1080, 100),
+            QualityProfile::Performance,
+        );
+        for _ in 0..60 {
+            live.advance(Duration::from_millis(17), &ApprovedSnapshots::empty())
+                .unwrap();
+        }
+        let frame = live.render(metadata(&table), &budget, &token).unwrap();
+        let used: std::collections::BTreeSet<char> =
+            character_grid(&table, &frame).into_iter().collect();
+        // Every scene shades with at least twice the legacy ` .+*` repertoire.
+        assert!(used.len() >= 8, "{kind:?} used only {used:?}");
+        union.extend(used);
+    }
+    let ramp: std::collections::BTreeSet<char> = LIVE_REPERTOIRE.chars().collect();
+    let missing: String = ramp.difference(&union).collect();
+    assert!(missing.is_empty(), "glyphs never drawn: {missing:?}");
+}
