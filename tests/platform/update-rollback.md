@@ -2,14 +2,18 @@
 
 Status: partial. The replacement/rollback/removal policy is implemented and tested in
 `xtask/src/update.rs` (`cargo test -p xtask --test update_rollback`, 13 tests, run on
-Windows 11 x64 against temp directories). No production signing key exists yet (#36) and no
-installer exists (REL-003), so the real-host rows below are not-run. macOS/Linux deferred by
-user decision.
+Windows 11 x64 against temp directories). The per-user installer now exists (REL-003): uninstall
+of an active or crashed app is applied by `asciiwall-setup.exe uninstall` and exercised end to end
+(see [Windows install](windows-install.md)). Signature state for an update is derived
+cryptographically by `xtask::signing::signature_state` (detached Ed25519 over the exact bytes).
+No production signing key exists yet (#36, a release-owner decision), so the real-host rows below
+are not-run. macOS/Linux deferred by user decision.
 
 ## Policy
 - Updates are explicit manual downloads. Automatic self-update is out of scope.
-- `apply_update` refuses unless the SHA-256 matches and the signature state is `Verified`
-  (cryptographic verification is done by the signing pipeline, REL-004/REL-005, not here).
+- `apply_update` refuses unless the SHA-256 matches and the signature state is `Verified`.
+  `xtask::signing::signature_state(bytes, signature, pinned_key)` is the only producer of
+  `Verified`: it verifies a detached Ed25519 signature over the exact candidate bytes.
   Nothing is written to the install before both checks pass.
 - Replacement stages `<exe>.new`, re-hashes it, preserves the old executable as
   `<exe>.prev` (temp file plus rename), journals `<exe>.update-journal`, then swaps with one
@@ -39,14 +43,23 @@ user decision.
 | Data untouched by update | `executable_update_and_rollback_leave_config_and_library_byte_identical` | pass |
 | Uninstall, external wallpaper change, crash | `uninstall_*` | pass |
 | Originals protected | `data_deletion_never_removes_originals_or_outside_paths` | pass |
+| Signature state from detached Ed25519 verification | `signing::tests::update_signature_state_comes_from_verification` | pass |
+| Real uninstaller, app running (stopped, owned entries removed, previous handler restored, data prompts separate) | `setup_lifecycle::uninstall_while_the_app_is_running_stops_it_and_removes_only_owned_surfaces` | pass |
+| Real uninstaller after a crash, foreign startup entry kept | `setup_lifecycle::uninstall_after_a_crash_with_a_foreign_startup_entry_leaves_that_entry` | pass |
 
-Not run: power-loss on real hardware, real installer uninstall (active and crashed app,
-registry run/association entries), Authenticode verification of a signed build.
+The uninstaller rows run the real `asciiwall-setup.exe` against a private registry hive and
+redirected profile folders; the "running app" is a process started from the install root.
+
+Not run: power-loss on real hardware, Authenticode verification of a signed build, and an
+uninstall on a named clean machine with a real wallpaper changed externally and reviewer sign-off.
 
 ## Manual verification (user, before replacing the app)
 1. Download the binary, its release manifest and the detached signature from the release page.
 2. Verify the signature using the documented tooling (`signtool verify /pa /v asciiwall.exe`
-   once Authenticode signing exists; until then the build is unsigned and says so).
+   once Authenticode signing exists; until then the build is unsigned and says so) and the
+   detached manifest signature: `cargo run -p xtask -- verify-release manifest.json --signature
+   manifest.json.sig --public-key <pinned release key> --root <dir>` (receipt shows
+   `"signature_verified": true`).
 3. Check the digest: `Get-FileHash -Algorithm SHA256 asciiwall.exe` (or `certutil -hashfile
    asciiwall.exe SHA256`) must equal the manifest entry; verify the manifest with
    `cargo run -p xtask -- verify-release manifest.json --root <dir>`.
