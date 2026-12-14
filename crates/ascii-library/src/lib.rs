@@ -34,7 +34,8 @@ pub use catalog::{
 #[cfg(feature = "online-catalog")]
 pub use download::{
     CacheRecord, CancelToken, Consent, ConsentPrompt, DownloadPolicy, Downloader, Fetched,
-    MAX_PREVIEW_BYTES, NETWORK_DISCLOSURE, Request, Response, Transport, TransportError,
+    MAX_PREVIEW_BYTES, MAX_PREVIEW_DECODED_PIXELS, MAX_PREVIEW_DIMENSION, NETWORK_DISCLOSURE,
+    PreviewFormat, PreviewImage, Request, Response, Transport, TransportError, inspect_preview,
 };
 pub use error::{Error, ErrorCode};
 pub use import::{LibraryImport, LibraryImportError, LibraryRecovery};
