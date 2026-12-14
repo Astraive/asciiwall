@@ -1088,6 +1088,11 @@ impl WindowsHost {
         for active in self.surfaces.iter_mut().flatten() {
             active.hosted.shell_hierarchy = target.hierarchy;
         }
+        if self.surfaces.iter().any(Option::is_some) {
+            // Re-seat live surfaces in the fresh slot so the band check below sees them there.
+            let owned_windows = self.owned_windows(None);
+            let _ = native::repair_placement(&target.hierarchy, &owned_windows);
+        }
         let window = self
             .class
             .create_surface_window(
@@ -1626,9 +1631,7 @@ impl WindowsHost {
                 Ok(_) => {}
                 // Not a shell failure: wait for the interactive desktop without spending budget.
                 Err(WindowsHostError::SessionUnavailable | WindowsHostError::SecureDesktop) => {
-                    if !self.session_blocked && self.recovery_circuit == RecoveryCircuit::Closed {
-                        self.recovery_schedule.schedule(Instant::now(), false);
-                    }
+                    self.schedule_recovery(false);
                     return;
                 }
                 Err(_) => {
