@@ -159,7 +159,9 @@ impl CellMap {
     pub(crate) fn cell(&self, col: i64, row: i64) -> CellInput {
         let centre = |c: i64| (c << 16) + (1 << 15);
         let uv = |c: i64, n: i64| sat(i128::from((2 * c + 1) << 16) / i128::from(2 * n.max(1)));
-        let px = |c: i64, axis: usize| sat(i128::from(self.cell_px_q16[axis]) * i128::from(2 * c + 1) >> 1);
+        let px = |c: i64, axis: usize| {
+            sat(i128::from(self.cell_px_q16[axis]) * i128::from(2 * c + 1) >> 1)
+        };
         CellInput {
             pos: [self.world(0, centre(col)), self.world(1, centre(row))],
             uv: [uv(col, self.cols), uv(row, self.rows)],
@@ -262,7 +264,11 @@ impl LayerRuntime {
 /// Resolves program outputs to a glyph-table index and sRGBA8 colours. Without a glyph, the
 /// intensity (default `default_intensity`) selects from the ramp; `alpha` scales both colours'
 /// alpha channels.
-pub(crate) fn resolve_cell(out: &CellOutput, ramp_len: u16, default_intensity: i32) -> (u16, u32, u32) {
+pub(crate) fn resolve_cell(
+    out: &CellOutput,
+    ramp_len: u16,
+    default_intensity: i32,
+) -> (u16, u32, u32) {
     let last = i32::from(ramp_len.max(1)) - 1;
     let glyph = out.glyph.map_or_else(
         || intrinsics::glyph_ramp(out.intensity.unwrap_or(default_intensity), ramp_len),
@@ -416,7 +422,10 @@ mod tests {
             let span_x = f64::from(far.pos[0] - corner.pos[0]) / 65_536.0;
             let span_y = f64::from(far.pos[1] - corner.pos[1]) / 65_536.0;
             let shorter = span_x.min(span_y);
-            assert!((1.8..=2.05).contains(&shorter), "{cols}x{rows}: {span_x} {span_y}");
+            assert!(
+                (1.8..=2.05).contains(&shorter),
+                "{cols}x{rows}: {span_x} {span_y}"
+            );
             // Off-layer positions map to nothing.
             assert_eq!(map.world_to_cell([i32::MAX, 0]), None);
             assert_eq!(map.world_to_cell([0, i32::MIN]), None);

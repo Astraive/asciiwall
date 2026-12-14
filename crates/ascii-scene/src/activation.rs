@@ -243,8 +243,7 @@ impl ProgramActivationOptions {
     }
 }
 
-const _: () =
-    assert!(crate::MAX_CATCH_UP_STEPS == ascii_program::limits::PREFLIGHT_CATCH_UP_STEPS);
+const _: () = assert!(crate::MAX_CATCH_UP_STEPS == ascii_program::limits::PREFLIGHT_CATCH_UP_STEPS);
 
 /// The verified programs of one activated program node.
 #[derive(Clone, Debug)]

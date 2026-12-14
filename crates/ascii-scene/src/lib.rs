@@ -207,13 +207,13 @@ pub use particle_garden::{
 pub use particle_system::{
     PARTICLE_SYSTEM_DESCRIPTOR, ParticleSystemGenerator, ParticleSystemPrograms,
 };
-pub use program_field::{PROGRAM_FIELD_DESCRIPTOR, ProgramFieldGenerator};
-pub use program_layer::{
-    DEFAULT_BACKGROUND, DEFAULT_FOREGROUND, PROGRAM_LAYER_LAYOUT, ProgramFault,
-};
 pub use pointer::{
     MAX_STEP_BUTTON_EVENTS, MAX_TRAIL_POINTS, PointerFeed, PointerInput, PointerReactionConfig,
     PointerReactionError, PointerReactionStats, PointerReactionStep, PointerReactions, TrailReset,
+};
+pub use program_field::{PROGRAM_FIELD_DESCRIPTOR, ProgramFieldGenerator};
+pub use program_layer::{
+    DEFAULT_BACKGROUND, DEFAULT_FOREGROUND, PROGRAM_LAYER_LAYOUT, ProgramFault,
 };
 pub use reaction_nodes::{
     CLICK_RIPPLE_COOLDOWN_MS, CLICK_RIPPLE_MAX_ACTIVE, ClickFeed, PointerFeedSample,

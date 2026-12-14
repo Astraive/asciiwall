@@ -31,7 +31,10 @@ use ascii_scene::{
 use serde_json::{Value, json};
 
 const FRAME: Duration = Duration::from_nanos(16_666_667);
-const GOLDENS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/goldens/program_scenes.txt");
+const GOLDENS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/goldens/program_scenes.txt"
+);
 
 fn table() -> GlyphTable {
     build_glyph_table(
@@ -139,7 +142,9 @@ fn document(mut nodes: Vec<Value>, programs: Vec<Value>) -> ascii_package::Scene
     let layers: Vec<Value> = nodes.iter().map(|node| node["id"].clone()).collect();
     for (index, layer) in layers.iter().enumerate().skip(1) {
         let id = json!(format!("composite-{index}"));
-        nodes.push(json!({ "id": id, "kind": "composite", "params": { "mode": "over", "opacity": 1 } }));
+        nodes.push(
+            json!({ "id": id, "kind": "composite", "params": { "mode": "over", "opacity": 1 } }),
+        );
         edges.push(json!({ "from": output, "to": id, "slot": 0 }));
         edges.push(json!({ "from": layer, "to": id, "slot": 1 }));
         output = id;
@@ -160,7 +165,10 @@ fn field_scene() -> ascii_package::Scene {
 }
 
 fn spark_scene(capacity: u32, emit: u32) -> ascii_package::Scene {
-    document(vec![spark_node("sparks", "spark", capacity, emit)], spark_programs("spark"))
+    document(
+        vec![spark_node("sparks", "spark", capacity, emit)],
+        spark_programs("spark"),
+    )
 }
 
 fn dimensions(columns: u32, rows: u32, viewport: Option<(u32, u32)>) -> SceneDimensions {
@@ -306,7 +314,10 @@ fn golden_frames_match_exactly_across_runs_and_builds() {
             let first = run_golden(kind, columns, rows, &table);
             let second = run_golden(kind, columns, rows, &table);
             assert_eq!(first, second, "{kind} {columns}x{rows} is not repeatable");
-            assert_ne!(first[0], first[2], "{kind} {columns}x{rows} does not animate");
+            assert_ne!(
+                first[0], first[2],
+                "{kind} {columns}x{rows} does not animate"
+            );
             actual.insert(
                 format!("{kind}-{columns}x{rows}"),
                 first
@@ -329,7 +340,11 @@ fn golden_frames_match_exactly_across_runs_and_builds() {
         std::fs::write(GOLDENS, text).unwrap();
         return;
     }
-    assert_eq!(read_goldens(), actual, "goldens differ (UPDATE_GOLDENS=1 to regenerate)");
+    assert_eq!(
+        read_goldens(),
+        actual,
+        "goldens differ (UPDATE_GOLDENS=1 to regenerate)"
+    );
 }
 
 /// A field that paints the world disc `|pos| < 0.5` (contain: `[-1, 1]` spans the shorter
@@ -495,8 +510,12 @@ fn a_4k_grid_at_the_frame_cap_stays_within_the_work_budget() {
     let mut spark_rt = particle_runtime(sparks.particle_generator(&table).unwrap(), dims).unwrap();
     let started = std::time::Instant::now();
     for _ in 0..10 {
-        field_rt.advance(FRAME, &ApprovedSnapshots::empty()).unwrap();
-        spark_rt.advance(FRAME, &ApprovedSnapshots::empty()).unwrap();
+        field_rt
+            .advance(FRAME, &ApprovedSnapshots::empty())
+            .unwrap();
+        spark_rt
+            .advance(FRAME, &ApprovedSnapshots::empty())
+            .unwrap();
         // Measured work never exceeds the verified estimate.
         assert!(field_rt.generator().last_frame_work() <= field_work);
         let (step, draw) = spark_rt.generator().last_work();
@@ -531,8 +550,10 @@ fn heavy_scene(fields: usize, heavy: bool) -> ascii_package::Scene {
         .map(|i| json!({ "id": format!("f{i}"), "kind": "program-field", "params": { "program": format!("p{i}") } }))
         .collect();
     let programs = (0..fields)
-        .map(|i| json!({ "id": format!("p{i}"), "role": "field", "ir_version": 1,
-                         "regs": ["vec2", "fx", "i32"], "consts": [], "ops": ops.clone() }))
+        .map(|i| {
+            json!({ "id": format!("p{i}"), "role": "field", "ir_version": 1,
+                         "regs": ["vec2", "fx", "i32"], "consts": [], "ops": ops.clone() })
+        })
         .collect();
     document(nodes, programs)
 }
@@ -595,7 +616,10 @@ fn cancellation_keeps_the_previous_frame_and_publishes_nothing_partial() {
     token.cancel();
     advance_field(&mut runtime, 20);
     assert_eq!(runtime.generator().fault(), Some(ProgramFault::Cancelled));
-    assert!(runtime.frame() == &before[..], "the last complete frame was replaced");
+    assert!(
+        runtime.frame() == &before[..],
+        "the last complete frame was replaced"
+    );
     assert_eq!(
         hash_frame(
             &runtime
@@ -620,7 +644,10 @@ fn cancellation_keeps_the_previous_frame_and_publishes_nothing_partial() {
     token.cancel();
     advance_particles(&mut runtime, 20);
     assert_eq!(runtime.generator().fault(), Some(ProgramFault::Cancelled));
-    assert!(runtime.frame() == &before[..], "the last complete frame was replaced");
+    assert!(
+        runtime.frame() == &before[..],
+        "the last complete frame was replaced"
+    );
 
     // Cancelled before activation completes: no runtime is built.
     let cancelled = CancellationToken::new();
@@ -678,9 +705,15 @@ fn fuel_exhaustion_keeps_the_previous_frame() {
     // The fault happens once scene time passes one second (frame 61 at 60 Hz).
     assert!(frames > 55, "{frames}");
     assert_eq!(runtime.generator().fault(), Some(ProgramFault::Exhausted));
-    assert!(runtime.frame() == &before[..], "the dropped frame was published");
+    assert!(
+        runtime.frame() == &before[..],
+        "the dropped frame was published"
+    );
     advance_field(&mut runtime, 10);
-    assert!(runtime.frame() == &before[..], "a faulted layer kept running");
+    assert!(
+        runtime.frame() == &before[..],
+        "a faulted layer kept running"
+    );
 
     // The same for a particle update that grows expensive after one second.
     let scene = document(
@@ -721,7 +754,10 @@ fn fuel_exhaustion_keeps_the_previous_frame() {
     }
     assert!(frames > 55, "{frames}");
     assert_eq!(runtime.generator().fault(), Some(ProgramFault::Exhausted));
-    assert!(runtime.frame() == &before[..], "the dropped frame was published");
+    assert!(
+        runtime.frame() == &before[..],
+        "the dropped frame was published"
+    );
 }
 
 #[test]
@@ -747,15 +783,12 @@ fn a_full_pool_that_all_dies_respawns_within_the_emit_bound_without_allocating()
     );
     let run = || {
         let node = activate(&scene, "doom", dims);
-        let mut runtime =
-            particle_runtime(node.particle_generator(&table).unwrap(), dims).unwrap();
+        let mut runtime = particle_runtime(node.particle_generator(&table).unwrap(), dims).unwrap();
         assert_eq!(runtime.generator().live_count(), 20_000);
         let capacity = runtime.frame_storage_capacity();
         let mut trace = Vec::new();
         for _ in 0..5 {
-            runtime
-                .advance(FRAME, &ApprovedSnapshots::empty())
-                .unwrap();
+            runtime.advance(FRAME, &ApprovedSnapshots::empty()).unwrap();
             let generator = runtime.generator();
             // Every live particle recycled; at most 64 respawned, in slot order.
             assert_eq!(generator.live_count(), 64);
@@ -824,7 +857,10 @@ fn pointer_reads_need_the_capability_and_consent() {
         SnapshotCandidates::new(Some(point), None, None, None),
     );
     runtime.advance(FRAME, &denied).unwrap();
-    assert!(runtime.frame() == &centred[..], "the pointer was read without consent");
+    assert!(
+        runtime.frame() == &centred[..],
+        "the pointer was read without consent"
+    );
     assert!(!runtime.generator().uniforms().pointer.active);
 }
 
@@ -844,12 +880,14 @@ fn particle_layers_are_seed_isolated_and_parameters_are_validated() {
     );
     let frames = |scene: &ascii_package::Scene| {
         let node = activate(scene, "sparks", dims);
-        let mut runtime =
-            particle_runtime(node.particle_generator(&table).unwrap(), dims).unwrap();
+        let mut runtime = particle_runtime(node.particle_generator(&table).unwrap(), dims).unwrap();
         advance_particles(&mut runtime, 40);
         runtime.frame().to_vec()
     };
-    assert!(frames(&alone) == frames(&crowded), "another layer perturbed this one");
+    assert!(
+        frames(&alone) == frames(&crowded),
+        "another layer perturbed this one"
+    );
 
     // The active parameter sets the live count; values are validated, never clamped.
     let scene = document(

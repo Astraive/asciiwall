@@ -158,10 +158,15 @@ impl<'a> ParticleSystemGenerator<'a> {
     /// scene particle cap.
     #[must_use]
     pub fn active_count(&self) -> u32 {
-        let requested = self.programs.active_param.map_or(self.programs.capacity, |slot| {
-            u32::try_from(self.runtime.uniforms.param(slot)[0].max(0)).unwrap_or(0)
-        });
-        requested.min(self.programs.capacity).min(self.max_particles)
+        let requested = self
+            .programs
+            .active_param
+            .map_or(self.programs.capacity, |slot| {
+                u32::try_from(self.runtime.uniforms.param(slot)[0].max(0)).unwrap_or(0)
+            });
+        requested
+            .min(self.programs.capacity)
+            .min(self.max_particles)
     }
 
     /// Live particles among the active slots.
@@ -189,8 +194,7 @@ impl<'a> ParticleSystemGenerator<'a> {
     /// The state record of slot `slot`, if it exists.
     #[must_use]
     pub fn particle_state(&self, slot: usize) -> Option<&[i32]> {
-        self.state
-            .get(slot * self.fields..(slot + 1) * self.fields)
+        self.state.get(slot * self.fields..(slot + 1) * self.fields)
     }
 
     #[must_use]

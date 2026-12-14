@@ -249,8 +249,11 @@ impl SceneGenerator for ProgramFieldGenerator<'_> {
         _parameters: &SceneParameters,
         max_catch_up_steps: u8,
     ) -> Result<u64, Error> {
-        Ok(checked_cost(ascii_program::layer_cost(&self.plan(dimensions), max_catch_up_steps))?
-            .frame_work)
+        Ok(checked_cost(ascii_program::layer_cost(
+            &self.plan(dimensions),
+            max_catch_up_steps,
+        ))?
+        .frame_work)
     }
 
     fn prepare(
@@ -267,8 +270,16 @@ impl SceneGenerator for ProgramFieldGenerator<'_> {
             self.glyph_table,
             self.policy,
         )?;
-        alloc(&mut self.front, dimensions.cell_count(), FieldCell::default())?;
-        alloc(&mut self.back, dimensions.cell_count(), FieldCell::default())?;
+        alloc(
+            &mut self.front,
+            dimensions.cell_count(),
+            FieldCell::default(),
+        )?;
+        alloc(
+            &mut self.back,
+            dimensions.cell_count(),
+            FieldCell::default(),
+        )?;
         self.fault = None;
         self.dirty = false;
         self.output_changed = false;
