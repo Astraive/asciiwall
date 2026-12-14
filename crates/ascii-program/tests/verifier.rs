@@ -425,17 +425,18 @@ fn missing_required_outputs_are_rejected() {
     };
     f.accept(&looped(true));
     f.reject(&looped(false), VerifyCode::MissingOutput, None);
-    // A spawn program that forgets a state field.
-    let spawn = program(
-        Role::ParticleSpawn,
-        &["fx"],
-        &[],
-        vec![
-            op("st.state", vec![Operand::State(ident("x")), r(0)]),
-            op("st.state", vec![Operand::State(ident("y")), r(0)]),
-        ],
-    );
-    f.reject(&spawn, VerifyCode::MissingOutput, None);
+    // A spawn program that initialises no state field on one path; one field suffices (the
+    // record starts zeroed).
+    let spawn = |guarded: bool| {
+        let mut ops = vec![op("st.state", vec![Operand::State(ident("y")), r(0)])];
+        if guarded {
+            ops.insert(0, op("if", vec![r(1)]));
+            ops.push(op("end", vec![]));
+        }
+        program(Role::ParticleSpawn, &["fx", "bool"], &[], ops)
+    };
+    f.accept(&spawn(false));
+    f.reject(&spawn(true), VerifyCode::MissingOutput, None);
     // A draw program without a position.
     let draw = program(Role::ParticleDraw, &["fx"], &[], vec![out_intensity(0)]);
     f.reject(&draw, VerifyCode::MissingOutput, None);

@@ -14,8 +14,9 @@
 //!    types, and every op is allowed in the program's role;
 //! 5. capabilities: `ld.pointer` needs the declared pointer capability (rejected, never silently
 //!    zeroed, so a package cannot hide a pointer dependency);
-//! 6. outputs: a `field` program stores a cell output, a `particle-spawn` program stores every
-//!    state field and a `particle-draw` program stores a position, on every path;
+//! 6. outputs: a `field` program stores a cell output, a `particle-spawn` program stores a state
+//!    field (the record starts zeroed) and a `particle-draw` program stores a position, on every
+//!    path;
 //! 7. cost: the exact worst-case work units per invocation (both branches of an `if` at their
 //!    maximum, loop bodies times their trip count), at most [`MAX_STATIC_COST`].
 //!
@@ -1192,6 +1193,8 @@ pub fn verify(
     }
 
     // 6. Role-required outputs on every path.
+    // Spawn starts from a zeroed record, so it must initialise at least one field on every
+    // path; the others stay zero.
     let state_mask = if context.state.is_empty() {
         0
     } else {
@@ -1200,8 +1203,8 @@ pub fn verify(
     let missing = match role {
         Role::Field => (mask & OUT_BIT == 0)
             .then_some("a field program must store a cell output on every path"),
-        Role::ParticleSpawn => (mask & state_mask != state_mask)
-            .then_some("a spawn program must store every state field on every path"),
+        Role::ParticleSpawn => (mask & state_mask == 0)
+            .then_some("a spawn program must store a state field on every path"),
         Role::ParticleDraw => {
             (mask & POS_BIT == 0).then_some("a draw program must store a position on every path")
         }

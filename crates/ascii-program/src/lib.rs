@@ -32,6 +32,7 @@ pub mod limits;
 pub mod noise;
 pub mod opcodes;
 mod preflight;
+mod scene;
 pub mod style;
 pub mod tables;
 mod verify;
@@ -54,6 +55,7 @@ pub use preflight::{
     PreflightError, PreflightErrorKind, ProgramCost, check as check_cost, field_memory, layer_cost,
     particle_memory, preflight,
 };
+pub use scene::{SceneVerifyError, VerifiedLayer, VerifiedScene, verify_scene};
 pub use verify::{
     VerifiedProgram, VerifyCode, VerifyContext, VerifyError, intrinsic_signature, out_type,
     param_type, var_type, verify,

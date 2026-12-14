@@ -635,8 +635,36 @@ fn inferred_capabilities(scene: &Scene) -> BTreeSet<Capability> {
             capabilities.insert(capability);
         }
         capabilities.extend(descriptor.additional_capabilities.iter().copied());
+        if program_node_reads_pointer(scene, node) {
+            capabilities.insert(Capability::PointerPosition);
+        }
     }
     capabilities
+}
+
+/// SDK-002: a program node whose programs use `ld.pointer` needs `pointer-position`, so a
+/// package cannot hide a pointer dependency. Without consent the VM reads it as zero/inactive.
+fn program_node_reads_pointer(scene: &Scene, node: &SceneNode) -> bool {
+    let Some(program) = scene.program.as_deref() else {
+        return false;
+    };
+    let ids: Vec<&str> = match node {
+        SceneNode::ProgramField { params, .. } => vec![params.program.as_str()],
+        SceneNode::ParticleSystem { params, .. } => vec![
+            params.spawn.as_str(),
+            params.update.as_str(),
+            params.draw.as_str(),
+        ],
+        _ => return false,
+    };
+    ids.into_iter()
+        .filter_map(|id| program.program(id))
+        .any(|program| {
+            program
+                .ops
+                .iter()
+                .any(|op| op.opcode == ascii_program::opcodes::Opcode::LdPointer)
+        })
 }
 
 fn validate_feed_status(
