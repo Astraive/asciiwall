@@ -241,6 +241,7 @@ dependencies = [
  "ascii-scene",
  "png",
  "pollster 0.3.0",
+ "serde_json",
  "sha2",
  "tempfile",
  "wgpu",

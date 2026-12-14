@@ -1,13 +1,18 @@
-//! Clip and animated-video producers inside the VID-014 transaction (VID-012/VID-013/VID-014).
+//! Clip, animated-video and `.asciiwall` package producers inside the VID-014 transaction
+//! (VID-012/VID-013/VID-014 with PKG-009/PKG-010).
 //!
 //! Fixture: the in-repo synthetic TrueType font at 8x12 px cells (`support::synthetic_font`),
 //! repertoire `" █⠁"`, and a 4x3 grid whose glyph and colors are a fixed function of the frame
-//! index (`frame_cells`). No external assets or I/O beyond a temporary directory.
+//! index (`frame_cells`). Package exports use the package crate's documentation fixtures
+//! (`crates/ascii-package/tests/fixtures/{manifest,scene}.json`) and a baked clip from this
+//! file. No external assets or I/O beyond a temporary directory.
 
 mod support;
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -19,14 +24,20 @@ use ascii_media::{
     DecodeLimits, DecodeResources, VideoContainer, VideoEncodeCapabilityError, decode_animation,
     parse_ascii_clip,
 };
+use ascii_package::{
+    BlockCode, CancelToken, EditabilityLoss, ExportPurpose, ExtractOptions, ImportOptions,
+    LibraryRoot, Manifest, PackContents, PackError, PackErrorCode, PackOptions, PackageSource,
+    Redistribution, Source, SourceFile, extract_archive, preview_archive,
+};
 use ascii_render::commit::{
     ExportAdmission, ExportFailure, ExportReceipt, ExportRequest, FailureOutcome, FailureReason,
     LocalCommitter, TargetKind, export,
 };
 use ascii_render::{
-    AnimatedContainer, AsciiFrameSequence, ClipExportProducer, SequenceExportSpec,
-    VideoExportError, VideoExportProducer, rasterize_static,
+    AnimatedContainer, AsciiFrameSequence, ClipExportProducer, PackageExportProducer,
+    SequenceExportSpec, VideoExportError, VideoExportProducer, rasterize_static,
 };
+use sha2::{Digest, Sha256};
 use support::synthetic_font::synthetic_font;
 
 const BUDGET: Budget = Budget::new(1 << 22, 1 << 24, 1 << 24);
@@ -138,6 +149,16 @@ fn run(
     overwrite: bool,
     cancel: &CancellationToken,
 ) -> Result<ExportReceipt, ExportFailure> {
+    run_limited(producer, destination, overwrite, cancel, 64 << 20)
+}
+
+fn run_limited(
+    producer: &dyn ascii_render::commit::ExportProducer,
+    destination: &Path,
+    overwrite: bool,
+    cancel: &CancellationToken,
+    max_output_bytes: u64,
+) -> Result<ExportReceipt, ExportFailure> {
     export(
         &ExportRequest {
             destination: destination.to_owned(),
@@ -145,7 +166,7 @@ fn run(
             producer,
             committer: &LocalCommitter,
             admission: &ExportAdmission::new(1),
-            max_output_bytes: 64 << 20,
+            max_output_bytes,
         },
         cancel,
     )
@@ -498,4 +519,370 @@ fn video_cancellation_preserves_existing_output() {
     assert_eq!(failure.outcome, FailureOutcome::Canceled);
     assert_eq!(fs::read(&destination).unwrap(), EXISTING);
     assert_eq!(only_entries(dir.path()), ["out.gif"]);
+}
+
+// -------------------------------------------------------------------------------------------
+// `.asciiwall` packages (TargetKind::Package delegated to PKG-009/PKG-010)
+// -------------------------------------------------------------------------------------------
+
+const SCENE: &[u8] = include_bytes!("../../ascii-package/tests/fixtures/scene.json");
+const MANIFEST: &str = include_str!("../../ascii-package/tests/fixtures/manifest.json");
+const LICENSE: &[u8] = b"CC0 1.0 Universal. Public domain dedication for export fixtures.\n";
+const CLIP_PATH: &str = "media/bake.ascii-clip";
+const CLIP_MEDIA: &str = "application/vnd.asciiwall.ascii-clip";
+
+fn sha_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn source_file(path: &str, media_type: &str, bytes: &[u8]) -> SourceFile {
+    SourceFile {
+        path: path.to_owned(),
+        media_type: media_type.to_owned(),
+        size: bytes.len() as u64,
+        sha256: sha_hex(bytes),
+        license: "CC0-1.0".to_owned(),
+        attribution: None,
+        redistribution: Redistribution::Approved,
+        available: true,
+    }
+}
+
+/// The documentation scene package plus a private setting and an unreferenced neighbour.
+fn scene_package() -> (PackageSource, BTreeMap<String, Vec<u8>>) {
+    let mut manifest: Manifest = serde_json::from_str(MANIFEST).unwrap();
+    manifest.settings.insert(
+        "cache.dir".to_owned(),
+        serde_json::json!("C:\\private\\cache"),
+    );
+    let contents = BTreeMap::from([
+        ("scene.json".to_owned(), SCENE.to_vec()),
+        ("licenses/example.txt".to_owned(), LICENSE.to_vec()),
+        ("neighbor.txt".to_owned(), b"never referenced".to_vec()),
+    ]);
+    let files = vec![
+        source_file("scene.json", "application/json", SCENE),
+        source_file("licenses/example.txt", "text/plain", LICENSE),
+        source_file("neighbor.txt", "text/plain", b"never referenced"),
+    ];
+    (
+        PackageSource {
+            manifest,
+            files,
+            scene_refs: Vec::new(),
+            baked: None,
+            license_texts: BTreeMap::new(),
+        },
+        contents,
+    )
+}
+
+/// A package whose source is a clip baked by `ClipExportProducer`.
+fn clip_package(clip: &[u8]) -> (PackageSource, BTreeMap<String, Vec<u8>>) {
+    let (mut source, _) = scene_package();
+    source.manifest.source = Source::AsciiClip {
+        path: CLIP_PATH.to_owned(),
+    };
+    source.manifest.engine.features_required.clear();
+    source.files = vec![
+        source_file(CLIP_PATH, CLIP_MEDIA, clip),
+        source_file("licenses/example.txt", "text/plain", LICENSE),
+    ];
+    let contents = BTreeMap::from([
+        (CLIP_PATH.to_owned(), clip.to_vec()),
+        ("licenses/example.txt".to_owned(), LICENSE.to_vec()),
+    ]);
+    (source, contents)
+}
+
+/// Runs the library import validator on a committed archive in a fresh root.
+fn import_validates(archive: &Path, scratch: &Path) -> ascii_package::PackageMetadata {
+    let root_dir = scratch.join("fresh-library");
+    fs::create_dir_all(&root_dir).unwrap();
+    let root = LibraryRoot::open(&root_dir).unwrap();
+    let metadata = preview_archive(
+        &mut fs::File::open(archive).unwrap(),
+        &root,
+        &CancelToken::new(),
+        &ImportOptions::default(),
+    )
+    .expect("a fresh import validation accepts the exported package");
+    fs::remove_dir_all(&root_dir).unwrap();
+    metadata
+}
+
+#[test]
+fn package_export_commits_a_validated_reproducible_archive() {
+    let (source, contents) = scene_package();
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let first_path = dir.path().join("a.asciiwall");
+    let producer =
+        PackageExportProducer::new(&source, &contents, PackOptions::default(), &first_path);
+    let first = run(&producer, &first_path, false, &CancellationToken::new()).unwrap();
+    let digest = producer
+        .package_digest()
+        .expect("validated package receipt");
+    let second_path = dir.path().join("b.asciiwall");
+    let second = run(
+        &PackageExportProducer::new(&source, &contents, PackOptions::default(), &second_path),
+        &second_path,
+        false,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+
+    assert_eq!(first.target, TargetKind::Package);
+    assert_eq!(
+        first.output_digest, second.output_digest,
+        "byte-identical archives"
+    );
+    assert_eq!(first.source_digest, second.source_digest);
+    let bytes = fs::read(&first_path).unwrap();
+    assert_eq!(bytes, fs::read(&second_path).unwrap());
+    assert_eq!(bytes.len() as u64, first.output_bytes);
+    assert_eq!(sha_hex(&bytes), digest.sha256, "PKG-010 hash is the committed hash");
+    assert!(digest.validated);
+    assert_eq!(digest.licenses, ["CC0-1.0"]);
+    assert_eq!(digest.excluded_settings, ["cache.dir"]);
+    let entries: Vec<&str> = digest.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(
+        entries,
+        ["licenses/example.txt", "manifest.json", "scene.json"],
+        "manifest-referenced closure only; the neighbour is not packed"
+    );
+    assert_eq!(first.validation.reader, "ascii-package import validator");
+    assert!(first.validation.detail.contains(&digest.sha256));
+    assert!(first.backend.starts_with(ascii_package::PACKER_VERSION));
+    assert!(first.algorithm.contains("PKG-009"));
+    assert!(first.algorithm.contains(ascii_package::TOOLCHAIN_PROFILE));
+    assert_eq!((first.font_fingerprint, first.grid), (None, None));
+    assert!(
+        first
+            .limitations
+            .iter()
+            .any(|note| note.contains("Private settings") && note.contains("cache.dir"))
+    );
+    assert!(
+        !String::from_utf8_lossy(&bytes).contains("private"),
+        "redacted values never reach the archive"
+    );
+    assert!(!first.replaced_existing);
+
+    let metadata = import_validates(&first_path, out.path());
+    assert_eq!(metadata.id, "org.asciiwall.examples.matrix-rain");
+    assert_eq!(
+        only_entries(dir.path()),
+        ["a.asciiwall", "b.asciiwall"],
+        "no staging file or verification root is left behind"
+    );
+}
+
+#[test]
+fn package_export_packages_a_baked_clip_instead_of_renaming_it() {
+    let table = table();
+    let dir = tempfile::tempdir().unwrap();
+    let rendered = Cell::new(0);
+    let clip_path = dir.path().join("bake.ascii-clip");
+    run(
+        &clip_producer(Sequence::new(&table, 4, &rendered), &table),
+        &clip_path,
+        false,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    let clip = fs::read(&clip_path).unwrap();
+
+    let (source, contents) = clip_package(&clip);
+    let destination = dir.path().join("baked.asciiwall");
+    let producer =
+        PackageExportProducer::new(&source, &contents, PackOptions::default(), &destination);
+    let receipt = run(&producer, &destination, false, &CancellationToken::new()).unwrap();
+    let review = producer.review().unwrap();
+    assert_eq!(review.editability_loss, EditabilityLoss::AsciiClip);
+    assert!(
+        receipt
+            .limitations
+            .iter()
+            .any(|note| note.contains("baked ASCII clip"))
+    );
+    let archive = fs::read(&destination).unwrap();
+    assert_ne!(archive, clip, "the package is a real archive, not the clip");
+    assert!(archive.starts_with(b"PK\x03\x04"));
+
+    // The clip travels byte-for-byte inside the package with a manifest that names it.
+    let extract_root = tempfile::tempdir().unwrap();
+    let staged = extract_archive(
+        &mut fs::File::open(&destination).unwrap(),
+        extract_root.path(),
+        &ExtractOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(staged.read(CLIP_PATH).unwrap(), clip);
+    let manifest: Manifest =
+        serde_json::from_slice(&staged.read("manifest.json").unwrap()).unwrap();
+    assert_eq!(
+        manifest.source,
+        Source::AsciiClip {
+            path: CLIP_PATH.to_owned()
+        }
+    );
+    let asset = manifest
+        .assets
+        .iter()
+        .find(|asset| asset.path == CLIP_PATH)
+        .unwrap();
+    assert_eq!(
+        (asset.size, asset.sha256.as_str()),
+        (clip.len() as u64, sha_hex(&clip).as_str())
+    );
+    staged.discard().unwrap();
+    import_validates(&destination, extract_root.path());
+}
+
+/// Cancels the export token when a planned file is read, from inside the packer.
+struct CancellingContents<'a> {
+    inner: BTreeMap<String, Vec<u8>>,
+    cancel: &'a CancellationToken,
+}
+
+impl PackContents for CancellingContents<'_> {
+    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        self.cancel.cancel();
+        self.inner.read(path)
+    }
+}
+
+fn pack_error(failure: ExportFailure) -> PackError {
+    let FailureReason::Producer(error) = failure.reason else {
+        panic!("producer failure expected, got {:?}", failure.reason);
+    };
+    *error.downcast::<PackError>().expect("the package crate's error is preserved")
+}
+
+#[test]
+fn package_export_failures_preserve_existing_output_and_clean_staging() {
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("out.asciiwall");
+    fs::write(&destination, EXISTING).unwrap();
+    let options = PackOptions::default;
+
+    // A missing referenced file blocks the plan with a repair action; nothing is staged.
+    let (mut source, contents) = scene_package();
+    source.files[0].available = false;
+    let producer = PackageExportProducer::new(&source, &contents, options(), &destination);
+    let failure = run(&producer, &destination, true, &CancellationToken::new()).unwrap_err();
+    assert_eq!(failure.outcome, FailureOutcome::Failed);
+    assert!(!failure.committed && failure.existing_output_preserved);
+    let error = pack_error(failure);
+    assert_eq!(error.code, PackErrorCode::Blocked);
+    assert!(
+        error
+            .blocks
+            .iter()
+            .any(|block| block.code == BlockCode::MissingFile && block.path == "scene.json")
+    );
+    assert!(producer.package_digest().is_none());
+
+    // A local backup plan is never published as a portable package.
+    let (source, contents) = scene_package();
+    let backup = PackOptions {
+        purpose: ExportPurpose::LocalBackup,
+        ..PackOptions::default()
+    };
+    let failure = run(
+        &PackageExportProducer::new(&source, &contents, backup, &destination),
+        &destination,
+        true,
+        &CancellationToken::new(),
+    )
+    .unwrap_err();
+    assert_eq!(pack_error(failure).code, PackErrorCode::NotPortable);
+
+    // Bytes that plan cleanly but are not a scene fail the import validator before publish.
+    let (source, mut contents) = scene_package();
+    contents.insert("scene.json".to_owned(), b"{\"not\":\"a scene\"}".to_vec());
+    let producer = PackageExportProducer::new(&source, &contents, options(), &destination);
+    let failure = run(&producer, &destination, true, &CancellationToken::new()).unwrap_err();
+    let FailureReason::Validation(why) = &failure.reason else {
+        panic!("validation failure expected, got {:?}", failure.reason);
+    };
+    assert!(why.contains("import validation failed"), "{why}");
+    assert!(producer.package_digest().is_none());
+
+    // The transaction's size limit applies to the archive bytes.
+    let (source, contents) = scene_package();
+    let failure = run_limited(
+        &PackageExportProducer::new(&source, &contents, options(), &destination),
+        &destination,
+        true,
+        &CancellationToken::new(),
+        64,
+    )
+    .unwrap_err();
+    assert!(matches!(failure.reason, FailureReason::OutputTooLarge(64)));
+
+    // Cancellation observed inside the packer, and cancellation before the export starts.
+    let cancel = CancellationToken::new();
+    let (source, contents) = scene_package();
+    let cancelling = CancellingContents {
+        inner: contents,
+        cancel: &cancel,
+    };
+    let failure = run(
+        &PackageExportProducer::new(&source, &cancelling, options(), &destination),
+        &destination,
+        true,
+        &cancel,
+    )
+    .unwrap_err();
+    assert_eq!(failure.outcome, FailureOutcome::Canceled);
+    let (source, contents) = scene_package();
+    let failure = run(
+        &PackageExportProducer::new(&source, &contents, options(), &destination),
+        &destination,
+        true,
+        &cancel,
+    )
+    .unwrap_err();
+    assert_eq!(failure.outcome, FailureOutcome::Canceled);
+
+    // Overwrite is never implicit.
+    let failure = run(
+        &PackageExportProducer::new(&source, &contents, options(), &destination),
+        &destination,
+        false,
+        &CancellationToken::new(),
+    )
+    .unwrap_err();
+    assert!(matches!(failure.reason, FailureReason::DestinationExists));
+
+    assert_eq!(fs::read(&destination).unwrap(), EXISTING);
+    assert_eq!(
+        only_entries(dir.path()),
+        ["out.asciiwall"],
+        "no staging file or verification root is left behind"
+    );
+
+    // With explicit overwrite a valid package replaces the old bytes.
+    let receipt = run(
+        &PackageExportProducer::new(&source, &contents, options(), &destination),
+        &destination,
+        true,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert!(receipt.replaced_existing);
+    assert_eq!(
+        sha_hex(&fs::read(&destination).unwrap()),
+        receipt
+            .output_digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    assert_eq!(only_entries(dir.path()), ["out.asciiwall"]);
 }
