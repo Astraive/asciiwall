@@ -31,8 +31,8 @@
   ],
   "positive": [
     {
-      "archive_sha256": "b0b9b757544613b45632046fa134a2819f43e50247e05e04ddecc8413e9946ab",
-      "archive_size": 2113,
+      "archive_sha256": "dbf1ef5b71bbf376d648c97d8aa41ed0fcf14b8e25103ad6b1a55a856e70c851",
+      "archive_size": 2132,
       "file_sha256": {
         "licenses/example.txt": "6e208bde6c3e22e5a8c82e8336cf6a1ceec4aa081d673180db38e309efd0104b",
         "scene.json": "b4a12184e6f52544f13d48abe6cce3347b35f027375fa24a6856e0c0196937d3"
@@ -78,8 +78,8 @@
   ],
   "packed": [
     {
-      "archive_sha256": "c1a4be771e6eb2d829a6a419375f6251ff82de7c45df58a2772464f24dd1ffe3",
-      "archive_size": 1472,
+      "archive_sha256": "c5c7511053c9ab3ae9975514ad01d9ce7b4f6c442dc1fd7e666a802a6a2083a8",
+      "archive_size": 1480,
       "source_kind": "scene"
     },
     {

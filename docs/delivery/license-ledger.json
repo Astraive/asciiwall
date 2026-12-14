@@ -2,8 +2,8 @@
   "schema_version": 1,
   "ticket": "REL-002",
   "source": {
-    "git_revision": "5d8348f07013d7c6f27cdb3ccad77537421edd84",
-    "cargo_lock_sha256": "6b74b7e0ccea3a18dbcfad89e31c2b3a4b875fd51685e93282bda4f5c2723b2c",
+    "git_revision": "e911d92d4567e1f043353ee4c7f33387b69d45da",
+    "cargo_lock_sha256": "3fc147712b25f87f8d0269f33afe6087b1b203d97b97007134520f0662fe7338",
     "target": "x86_64-pc-windows-msvc",
     "features": "all-features",
     "note": "git_revision is informational; `check` compares Cargo.lock hash and content, not the revision"
@@ -4157,7 +4157,7 @@
     },
     {
       "path": "crates/ascii-package/tests/fixtures/manifest.json",
-      "sha256": "43a34d18bb55a75df1dcd00aea651f6024c45e45e4a9f6b31ff992a6b4d1a0a7",
+      "sha256": "935845723dca6f9597f3b8153f4a87d0860125f830062dd93ae8a91dd4ce0663",
       "provenance": "repository-authored synthetic content",
       "license": "repository LICENSE (MIT)",
       "shipped": false
@@ -4412,7 +4412,7 @@
     },
     {
       "path": "Cargo.lock",
-      "sha256": "6b74b7e0ccea3a18dbcfad89e31c2b3a4b875fd51685e93282bda4f5c2723b2c"
+      "sha256": "3fc147712b25f87f8d0269f33afe6087b1b203d97b97007134520f0662fe7338"
     },
     {
       "path": "rust-toolchain.toml",

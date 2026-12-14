@@ -102,7 +102,8 @@ The following asset hashes and sizes correspond to the exact example fixture byt
   "capabilities": {
     "required": [],
     "optional": [
-      "pointer-buttons"
+      "pointer-buttons",
+      "pointer-position"
     ]
   },
   "tags": [
