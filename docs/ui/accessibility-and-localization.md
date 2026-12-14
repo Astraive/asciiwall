@@ -41,3 +41,14 @@ Implemented as pure models in `crates/ascii-ui/src/access_policy.rs`, exercised 
 - UI scale is `accessibility.ui-scale` times the monitor factor and has no input to the wallpaper grid; tests show grid and all other effective settings are identical across UI scales. A layout planner keeps Apply and Cancel pinned (row, then stacked, then overflow menu) at 200 percent and narrow widths, or returns an error rather than clipping.
 
 Not verified: native widget rendering, OS preference probes, real assistive-technology (screen reader) behavior, high-contrast rendering on a named host, and the mixed-DPI monitor walkthrough with video or state receipts. The `tests/platform/accessibility.md` walkthrough is a not-run procedure. macOS and Linux are deferred by user decision.
+
+## Implementation status (ACC-001)
+
+Implemented as a pure model in `crates/ascii-ui/src/accessibility/model.rs`, exercised by `cargo test -p ascii-ui --test accessibility_model`:
+
+- `UiAccessibilityModel::validate()` returns `AccessibilityIssue`s for a missing or blank name, missing or wrong role, missing value, missing or invalid bounds (sliders and numeric entries), missing or duplicate focus order, missing keyboard operation for the control class, disabled controls without help, colour-only state, and paths or registered window titles in any accessible text. Tests remove each field for every control class and expect the matching issue.
+- `from_controls` builds nodes for every settings control (label carries the unit, value carries the unit and state); each slider also gets a typed numeric entry. `shell()` covers navigation, search and status with the focused-window-only shortcut labels (no global keyboard monitor). `workflow()` declares the library list (nonanimated), filter, import, preview, Apply, pause-all, stop and export controls plus conflict, error and confirm dialogs; `flow_gaps()` reports any missing step.
+- `FocusManager` models the modal lifecycle: Tab is confined to the top modal only while it is open, nested modals unwind one level per dismissal, and focus returns to the invoker. Dismissal always works at runtime; a modal declared without Escape/Cancel, a focus-restore target or a parent is a validation issue.
+- Helpers for announcements: `exposes_private_text`/`safe_announcement`, `sample_rectangle_description` (generic rectangles) and `neutral_denial_message` (no pressure to grant).
+
+Not verified: this checks model completeness only. The egui/accesskit tree is not bound to it, no keyboard-only native run, screen-reader transcript or visible-focus capture exists, and the "Native keyboard-only" and "AT transcript" acceptance items remain open (see `tests/platform/accessibility.md`). macOS and Linux are deferred by user decision.
