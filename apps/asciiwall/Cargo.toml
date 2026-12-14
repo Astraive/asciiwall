@@ -19,6 +19,7 @@ name = "asciiwall-setup"
 path = "src/bin/asciiwall-setup.rs"
 
 [target.'cfg(windows)'.dependencies]
+ascii-config = { path = "../../crates/ascii-config" }
 ascii-convert = { path = "../../crates/ascii-convert" }
 ascii-core = { path = "../../crates/ascii-core" }
 ascii-ipc = { path = "../../crates/ascii-ipc" }
@@ -29,6 +30,7 @@ ascii-platform = { path = "../../crates/ascii-platform" }
 ascii-render = { path = "../../crates/ascii-render" }
 ascii-runtime = { path = "../../crates/ascii-runtime" }
 ascii-scene = { path = "../../crates/ascii-scene" }
+ascii-ui = { path = "../../crates/ascii-ui" }
 pollster = "=0.4.0"
 serde_json = "=1.0.149"
 windows-sys = { version = "=0.61.2", features = [

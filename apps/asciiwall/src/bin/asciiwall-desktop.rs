@@ -25,6 +25,14 @@ mod library_scenes;
 mod shell_state;
 
 #[cfg(windows)]
+#[path = "../desktop_shell.rs"]
+mod desktop_shell;
+
+#[cfg(windows)]
+#[path = "../tray.rs"]
+mod tray;
+
+#[cfg(windows)]
 #[path = "../shutdown.rs"]
 mod shutdown;
 
