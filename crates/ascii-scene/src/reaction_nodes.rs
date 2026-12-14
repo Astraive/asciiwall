@@ -15,7 +15,8 @@ use ascii_package::{PointerForceMode, SceneNode};
 
 use crate::determinism::derive_effect_seed;
 use crate::effects::{
-    ClickEvent, ClickMode, ClickReactions, ClickReactionsConfig, ClickReactionsParams,
+    CLICK_REACTIONS_BYTES_PER_CELL, POINTER_REACTIONS_REVEAL_MASK_BYTES_PER_CELL,
+    WINDOW_REACTIONS_MAX_BYTES_PER_CELL, WINDOW_REACTIONS_MAX_WINDOWS, ClickEvent, ClickMode, ClickReactions, ClickReactionsConfig, ClickReactionsParams,
     PointerReactionMode, PointerReactionState, PointerReactionsConfig, PointerReactionsParams,
     ReactionSample, WindowFeed, WindowLifecycleEvent, WindowObstacle, WindowReactions,
     WindowReactionsConfig, WindowStepInput,
@@ -88,6 +89,33 @@ impl ReactionConfig {
             }
             _ => return Ok(None),
         }))
+    }
+
+    /// Worst-case bytes per grid cell this node allocates beyond its own output frame (which the
+    /// graph estimate already counts): the pointer reveal mask, the click scratch frame, or the
+    /// window wake and force fields. Used by the compile-time cost estimate.
+    #[must_use]
+    pub const fn state_bytes_per_cell(self) -> u64 {
+        match self {
+            Self::PointerForce(_) => POINTER_REACTIONS_REVEAL_MASK_BYTES_PER_CELL,
+            Self::ClickRipple(_) => {
+                CLICK_REACTIONS_BYTES_PER_CELL.saturating_sub(OUTPUT_FRAME_BYTES_PER_CELL)
+            }
+            Self::WindowAvoid(_) => {
+                WINDOW_REACTIONS_MAX_BYTES_PER_CELL.saturating_sub(OUTPUT_FRAME_BYTES_PER_CELL)
+            }
+        }
+    }
+
+    /// Worst-case grid-independent bytes this node retains: one bookkeeping record per live
+    /// ripple or tracked window, or the pointer spring state.
+    #[must_use]
+    pub const fn state_fixed_bytes(self) -> u64 {
+        match self {
+            Self::PointerForce(_) => INSTANCE_BYTES,
+            Self::ClickRipple(_) => CLICK_RIPPLE_MAX_ACTIVE.unsigned_abs() * INSTANCE_BYTES,
+            Self::WindowAvoid(_) => WINDOW_REACTIONS_MAX_WINDOWS as u64 * INSTANCE_BYTES,
+        }
     }
 
     /// The capability feed this node consumes.
@@ -189,6 +217,8 @@ impl ReactionRuntime {
 }
 
 const INSTANCE_BYTES: u64 = 32;
+/// Bytes of one output character cell, already counted per node by the graph estimate.
+const OUTPUT_FRAME_BYTES_PER_CELL: u64 = core::mem::size_of::<crate::nodes::CharCell>() as u64;
 
 fn invalid() -> Error {
     Error::Malformed(MalformedReason::InvalidConfiguration)

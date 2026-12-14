@@ -474,7 +474,9 @@ mod desktop {
                 self.pointer
                     .interaction
                     .set_global_enabled(false, active.now_ms());
-                self.pointer.policy.set_pointer_reactions(false, active.now_ms());
+                self.pointer
+                    .policy
+                    .set_pointer_reactions(false, active.now_ms());
                 self.pointer.policy.observer_stopped();
                 active.revoke().map_err(observer_error_to_io)?;
             }
@@ -1601,7 +1603,9 @@ mod desktop {
             // The observer runs with exactly the native grants the gate makes effective: a
             // narrower or wider consent replaces it, and nothing effective means no observer.
             let wanted = policy.observer_consent();
-            if observer.as_ref().is_some_and(|active| active.consent() != wanted)
+            if observer
+                .as_ref()
+                .is_some_and(|active| active.consent() != wanted)
                 && let Some(mut active) = observer.take()
             {
                 pointer.set_global_enabled(false, active.now_ms());

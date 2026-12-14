@@ -447,7 +447,12 @@ impl DesktopControl {
                 },
             ]
             .into_iter()
-            .chain(facts.consent.iter().map(|&(name, state)| HostComponent { name, state }))
+            .chain(
+                facts
+                    .consent
+                    .iter()
+                    .map(|&(name, state)| HostComponent { name, state }),
+            )
             .collect(),
         };
         if self.last_report.as_ref() != Some(&report) {
@@ -866,7 +871,10 @@ mod tests {
         let permissions = report["permissions"].to_string();
         assert!(permissions.contains("pointer_observation"), "{permissions}");
         assert!(permissions.contains("reaction_scope"), "{permissions}");
-        assert!(permissions.contains("consent.not-requested"), "{permissions}");
+        assert!(
+            permissions.contains("consent.not-requested"),
+            "{permissions}"
+        );
         assert!(report["workers"].to_string().contains("control_endpoint"));
     }
 

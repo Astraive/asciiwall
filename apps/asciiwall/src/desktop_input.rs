@@ -176,8 +176,8 @@ impl InputPolicy {
 
     /// Whether a legitimate, consented button feed exists for the scope policy.
     fn observer_state(&self, observer_running: bool) -> ascii_platform::ObserverState {
-        use ascii_platform::{ConsentDisabledReason, ConsentFeature, ObserverState};
         use ascii_platform::ObserverUnavailableReason as Reason;
+        use ascii_platform::{ConsentDisabledReason, ConsentFeature, ObserverState};
         let status = self.gate.status(ConsentFeature::PointerButtons);
         match status.reason {
             None if observer_running => ObserverState::Available,
@@ -190,9 +190,9 @@ impl InputPolicy {
             Some(ConsentDisabledReason::Unsupported) => {
                 ObserverState::Unavailable(Reason::Unsupported)
             }
-            Some(
-                ConsentDisabledReason::SessionLocked | ConsentDisabledReason::HostUnhealthy,
-            ) => ObserverState::Unavailable(Reason::NotConsented),
+            Some(ConsentDisabledReason::SessionLocked | ConsentDisabledReason::HostUnhealthy) => {
+                ObserverState::Unavailable(Reason::NotConsented)
+            }
         }
     }
 
@@ -228,6 +228,8 @@ impl InputPolicy {
         }
     }
 
+    /// Qualified/suppressed press counters (tests and future redacted diagnostics only).
+    #[cfg(test)]
     const fn stats(&self) -> ClickPolicyStats {
         self.stats
     }
@@ -276,19 +278,21 @@ impl InputPolicy {
                         // Auxiliary buttons are not selectable reaction buttons.
                         PointerButton::Auxiliary1 | PointerButton::Auxiliary2 => None,
                     };
-                    let decision = reaction_button.zip(event.position).map(|(button, position)| {
-                        self.scope.evaluate(
-                            observer,
-                            ReactionEvent {
-                                button,
-                                position,
-                                observed_at_ms: event.observed_at_ms,
-                                confidence: event.confidence,
-                                hit: self.hit_for(bit, event.observed_at_ms),
-                            },
-                            now_ms,
-                        )
-                    });
+                    let decision = reaction_button
+                        .zip(event.position)
+                        .map(|(button, position)| {
+                            self.scope.evaluate(
+                                observer,
+                                ReactionEvent {
+                                    button,
+                                    position,
+                                    observed_at_ms: event.observed_at_ms,
+                                    confidence: event.confidence,
+                                    hit: self.hit_for(bit, event.observed_at_ms),
+                                },
+                                now_ms,
+                            )
+                        });
                     let react = matches!(decision, Some(ReactionDecision::React(_)));
                     if react {
                         pressed |= bit;
@@ -324,7 +328,9 @@ impl InputPolicy {
             let status = self.gate.status(feature);
             (
                 feature.key(),
-                status.reason.map_or("granted", ascii_platform::ConsentDisabledReason::code),
+                status
+                    .reason
+                    .map_or("granted", ascii_platform::ConsentDisabledReason::code),
             )
         })
     }
@@ -409,7 +415,11 @@ mod input_policy_tests {
     fn press_release(at: u64) -> PointerStep {
         step(&[
             event(PointerEventKind::ButtonPressed, PointerButton::Left, at),
-            event(PointerEventKind::ButtonReleased, PointerButton::Left, at + 5),
+            event(
+                PointerEventKind::ButtonReleased,
+                PointerButton::Left,
+                at + 5,
+            ),
         ])
     }
 
@@ -496,11 +506,29 @@ mod input_policy_tests {
         let mut policy = enabled();
         policy.set_click_scope(ClickScope::Everywhere, 0);
         let available = policy.observer_state(true);
-        let right = step(&[event(PointerEventKind::ButtonPressed, PointerButton::Right, 50)]);
-        assert_eq!(policy.qualify_step(&right, available, 60).transition_count, 0);
-        let left = step(&[event(PointerEventKind::ButtonPressed, PointerButton::Left, 50)]);
-        assert_eq!(policy.qualify_step(&left, available, 60).transition_count, 1);
-        let aux = step(&[event(PointerEventKind::ButtonPressed, PointerButton::Auxiliary1, 50)]);
+        let right = step(&[event(
+            PointerEventKind::ButtonPressed,
+            PointerButton::Right,
+            50,
+        )]);
+        assert_eq!(
+            policy.qualify_step(&right, available, 60).transition_count,
+            0
+        );
+        let left = step(&[event(
+            PointerEventKind::ButtonPressed,
+            PointerButton::Left,
+            50,
+        )]);
+        assert_eq!(
+            policy.qualify_step(&left, available, 60).transition_count,
+            1
+        );
+        let aux = step(&[event(
+            PointerEventKind::ButtonPressed,
+            PointerButton::Auxiliary1,
+            50,
+        )]);
         assert_eq!(policy.qualify_step(&aux, available, 60).transition_count, 0);
     }
 
@@ -511,13 +539,17 @@ mod input_policy_tests {
         let available = policy.observer_state(true);
         // No classification needed in global-observed scope.
         assert_eq!(
-            policy.qualify_step(&press_release(10), available, 20).transition_count,
+            policy
+                .qualify_step(&press_release(10), available, 20)
+                .transition_count,
             2
         );
         let mut unknown = event(PointerEventKind::ButtonPressed, PointerButton::Left, 30);
         unknown.confidence = Confidence::Unknown;
         assert_eq!(
-            policy.qualify_step(&step(&[unknown]), available, 40).transition_count,
+            policy
+                .qualify_step(&step(&[unknown]), available, 40)
+                .transition_count,
             0
         );
         assert_eq!(policy.click_scope().report_name(), "global-observed");
@@ -530,7 +562,12 @@ mod input_policy_tests {
         // Consented but the observer is not running: unavailable, nothing reacts.
         let state = policy.observer_state(false);
         assert!(matches!(state, ObserverState::Unavailable(_)));
-        assert_eq!(policy.qualify_step(&press_release(10), state, 20).transition_count, 0);
+        assert_eq!(
+            policy
+                .qualify_step(&press_release(10), state, 20)
+                .transition_count,
+            0
+        );
 
         // OS revocation maps to a revoked explanation, not an enabled control.
         policy
@@ -540,7 +577,10 @@ mod input_policy_tests {
             policy.observer_state(true),
             ObserverState::Unavailable(ObserverUnavailableReason::Revoked)
         );
-        assert_eq!(policy.consent_report()[1], ("pointer-buttons", "consent.os-revoked"));
+        assert_eq!(
+            policy.consent_report()[1],
+            ("pointer-buttons", "consent.os-revoked")
+        );
     }
 
     #[test]
@@ -552,15 +592,29 @@ mod input_policy_tests {
             100,
         ));
         let available = policy.observer_state(true);
-        let press = step(&[event(PointerEventKind::ButtonPressed, PointerButton::Left, 100)]);
-        assert_eq!(policy.qualify_step(&press, available, 105).transition_count, 1);
+        let press = step(&[event(
+            PointerEventKind::ButtonPressed,
+            PointerButton::Left,
+            100,
+        )]);
+        assert_eq!(
+            policy.qualify_step(&press, available, 105).transition_count,
+            1
+        );
         policy.commit_step();
 
         // Consent revoked mid-drag: the release no longer reaches a scene.
         policy.set_pointer_reactions(false, 110);
-        let release = step(&[event(PointerEventKind::ButtonReleased, PointerButton::Left, 120)]);
+        let release = step(&[event(
+            PointerEventKind::ButtonReleased,
+            PointerButton::Left,
+            120,
+        )]);
         let state = policy.observer_state(false);
-        assert_eq!(policy.qualify_step(&release, state, 125).transition_count, 0);
+        assert_eq!(
+            policy.qualify_step(&release, state, 125).transition_count,
+            0
+        );
 
         // Lock clears recorded classifications; after unlock old clicks cannot qualify.
         let mut policy = enabled();
@@ -582,15 +636,38 @@ mod input_policy_tests {
         let mut policy = enabled();
         policy.set_click_scope(ClickScope::Everywhere, 0);
         let available = policy.observer_state(true);
-        let press = step(&[event(PointerEventKind::ButtonPressed, PointerButton::Left, 10)]);
+        let press = step(&[event(
+            PointerEventKind::ButtonPressed,
+            PointerButton::Left,
+            10,
+        )]);
         policy.qualify_step(&press, available, 12);
         policy.commit_step();
-        let release = step(&[event(PointerEventKind::ButtonReleased, PointerButton::Left, 20)]);
+        let release = step(&[event(
+            PointerEventKind::ButtonReleased,
+            PointerButton::Left,
+            20,
+        )]);
         // The scene did not step: the same release is offered again and must still pass.
-        assert_eq!(policy.qualify_step(&release, available, 22).transition_count, 1);
-        assert_eq!(policy.qualify_step(&release, available, 24).transition_count, 1);
+        assert_eq!(
+            policy
+                .qualify_step(&release, available, 22)
+                .transition_count,
+            1
+        );
+        assert_eq!(
+            policy
+                .qualify_step(&release, available, 24)
+                .transition_count,
+            1
+        );
         policy.commit_step();
-        assert_eq!(policy.qualify_step(&release, available, 26).transition_count, 0);
+        assert_eq!(
+            policy
+                .qualify_step(&release, available, 26)
+                .transition_count,
+            0
+        );
         assert_eq!(policy.stats().qualified, 1);
     }
 

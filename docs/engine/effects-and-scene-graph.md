@@ -215,7 +215,25 @@ Graph order is explicit, stable, and included in cache keys. A temporal effect o
 - **Resources:** disabled, zero-decay and reduced-motion (`TrailConfig::effective(true)`, which leaves the saved decay untouched) configurations create no history. When enabled, one retained frame per trails node is counted in the compile-time cost estimate.
 - **Pointer trail:** `PointerTrail` is a ring buffer (capacity 1..=256, lifetime up to 10 s, spacing and teleport distance in cells, opacity 0..1). Samples closer than the spacing are dropped, a jump beyond the teleport distance or a time reversal restarts interpolation, and callers use `reset()` when a feed resumes. Stamping writes only blank in-bounds cells. A disabled trail allocates nothing.
 - **Evidence:** `cargo test -p ascii-scene --test trails -- --nocapture` replays 4x4 and 240x68 fixtures for 600 steps and prints peak history bytes and p50/p95 per-frame cost. A debug-build run on the Windows 11 development machine measured 240x68 soft trails at 195,840 retained bytes, p50 about 0.35 ms and p95 about 0.8 ms (informational, unoptimised; not a performance claim). Output is CPU/integer so cell hashes are exactly reproducible.
-- **Not yet implemented:** the executor does not skip decoding of hidden zero-contribution sources solely for trails (no such scheduling layer exists yet), live pointer wiring into the `pointer-force` reaction nodes (FX-001 follow-up), and macOS/Linux evidence (deferred by user decision).
+- **Not yet implemented:** the executor does not skip decoding of hidden zero-contribution sources solely for trails (no such scheduling layer exists yet), and macOS/Linux evidence (deferred by user decision). Live pointer feeds into the `pointer-force` node are implemented (see below).
+
+### Live reaction nodes (implemented, FX-001)
+
+`crates/ascii-scene/src/reaction_nodes.rs` runs the three draft-v1 reaction nodes on the bounded effect operators above: `pointer-force` on the pointer-reactions operator (FX-003), `click-ripple` on click-reactions (FX-004) and `window-avoid` on window-reactions (FX-005). Node parameters are converted once at compile time into the operators' validated configurations; out-of-range values fail compilation before allocation.
+
+- **Feeds:** `SceneExecutor::execute_with_feeds` takes `ReactionFeeds` (pointer sample, qualified click events, window obstacles and lifecycle events, reduced motion). The host passes only data the consent gate admitted and, for clicks, the reaction-scope policy qualified (INT-002/INT-005). Feeds are plain values: no callback, handle or event flows back to the host, and packages cannot supply bindings.
+- **Missing-feed pass-through:** a node whose feed is absent copies its input exactly and drops all retained interaction state, so revoking consent never leaves a stale impulse or ripple. `execute` is `execute_with_feeds(ReactionFeeds::NONE)`. `clear_reactions()` drops only reaction state (consent or scope change); `lock()` clears it with trail history.
+- **Accounting:** `live_reactions()` and `reaction_bytes()` report retained state; the compile-time estimate counts each reaction node's frame-sized state.
+- **Defaults:** `window-avoid` decays over `WINDOW_AVOID_DECAY_MS` (250 ms); `click-ripple` uses a 60 ms cooldown and at most 8 simultaneous ripples.
+- **Evidence:** `cargo test -p ascii-scene --test reaction_nodes` covers attract/repel displacement, missing-feed pass-through and state release, ripple bounds and cooldown, window avoidance and decay, reduced motion and determinism across identical feed sequences.
+
+### Bundled source adapters (implemented, FX-001)
+
+`crates/ascii-scene/src/bundled_sources.rs` provides `BundledSources`, the `FrameSourceProvider` that binds every zero-input source node of a compiled scene to engine work.
+
+- **Generators:** `matrix-rain`, `starfield`, `waves`, `noise-field`, `cube-wireframe`, `event-horizon` and `event-horizon-v2` run the first-party generators through the bounded `SceneRuntime`, configured from the node's registry-validated parameters. Generator state is a deterministic function of the execution time sequence: it advances an exact number of fixed steps. A grid or seed change, time running backwards, or a forward jump beyond `MAX_SOURCE_CATCH_UP_STEPS` (600) rebuilds the generator at that time, so a seek never runs unbounded catch-up.
+- **Raster sources:** `image-source` and `video-source` run the shared stage-cached `ascii_convert::ConversionPipeline` over rasters the host already approved and decoded. The graph passes only the manifest's opaque asset handle; the adapter asks the host's `RasterAssets` for it and never opens a file, socket or decoder. `ApprovedRasterAssets` is bounded to 64 assets, 256 MiB of pixels and 4,096 frames per video; each raster node's stage cache retains at most 64 MiB. `NoRasterAssets` refuses every raster request with a typed error.
+- **Evidence:** `cargo test -p ascii-scene --test bundled_sources` checks every generator kind against its direct `SceneRuntime` output, determinism and seek rebuilds, raster conversion through the shared pipeline, unknown and unapproved handles, store bounds and cancellation.
 
 ## Parameter binding
 

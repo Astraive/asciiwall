@@ -431,3 +431,55 @@ fn reduced_motion_keeps_the_frame_still_for_displacement_reactions() {
         assert!(!moved, "reduced motion must not displace glyphs");
     }
 }
+
+#[test]
+fn cost_estimate_counts_worst_case_reaction_state_before_execution() {
+    let grid = GridSize::new(240, 68);
+    let cells = grid.cell_count();
+    let plain = compile_scene(
+        Scene {
+            scene_version: "1.0".into(),
+            seed: 11,
+            nodes: vec![source()],
+            edges: Vec::new(),
+            output: "src".into(),
+            controls: Vec::new(),
+        },
+        &BUDGET,
+    )
+    .unwrap()
+    .estimate(grid)
+    .unwrap();
+    assert_eq!(plain.reaction_bytes, 0);
+    let frame = plain.frame_bytes;
+
+    // Per cell beyond the output frame: reveal mask 2, click scratch frame 12, window wake and
+    // force fields 7; plus bounded per-instance records.
+    for (node, per_cell, fixed) in [
+        (pointer_force(PointerForceMode::Attract), 2, 32),
+        (click_ripple(), 12, 8 * 32),
+        (window_avoid(), 7, 32 * 32),
+    ] {
+        let estimate = compile_scene(graph(node), &BUDGET)
+            .unwrap()
+            .estimate(grid)
+            .unwrap();
+        assert_eq!(estimate.reaction_bytes, cells * per_cell + fixed);
+        assert_eq!(
+            estimate.frame_bytes,
+            2 * frame + estimate.reaction_bytes,
+            "two output frames plus reaction state"
+        );
+    }
+
+    // A budget that fits the frames but not the reaction state rejects at compile time.
+    let window = compile_scene(graph(window_avoid()), &BUDGET)
+        .unwrap()
+        .estimate(GridSize::new(40, 20))
+        .unwrap();
+    let program = compile_scene(graph(window_avoid()), &BUDGET).unwrap();
+    let exact = Budget::new(window.frame_bytes, 1 << 24, 1 << 24);
+    assert!(program.fit(GridSize::new(40, 20), &exact).is_ok());
+    let tight = Budget::new(window.frame_bytes - 1, 1 << 24, 1 << 24);
+    assert!(program.fit(GridSize::new(40, 20), &tight).is_err());
+}
