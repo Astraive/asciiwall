@@ -62,13 +62,10 @@ fn encode<E: FrameEncoder>(
     mut write: impl FnMut(&ascii_media::EncodedPacket),
 ) -> Vec<[u8; 32]> {
     let mut reconstructions = Vec::new();
-    let mut drain = |encoder: &mut E, reconstructions: &mut Vec<[u8; 32]>| loop {
-        match encoder.receive_packet().unwrap() {
-            ReceiveOutcome::Packet(packet) => {
-                reconstructions.push(packet.reconstruction_sha256.unwrap());
-                write(&packet);
-            }
-            ReceiveOutcome::NeedInput | ReceiveOutcome::Finished => break,
+    let mut drain = |encoder: &mut E, reconstructions: &mut Vec<[u8; 32]>| {
+        while let ReceiveOutcome::Packet(packet) = encoder.receive_packet().unwrap() {
+            reconstructions.push(packet.reconstruction_sha256.unwrap());
+            write(&packet);
         }
     };
     for (pts, data) in frames.iter().enumerate() {
@@ -110,6 +107,10 @@ fn apng_bytes(frames: &[Vec<u8>], rate: ExportFrameRate) -> (Vec<u8>, Vec<[u8; 3
 }
 
 fn importer_frames(bytes: &[u8]) -> Vec<(Vec<u8>, Duration)> {
+    importer_frames_sized(bytes, WIDTH, HEIGHT)
+}
+
+fn importer_frames_sized(bytes: &[u8], width: u32, height: u32) -> Vec<(Vec<u8>, Duration)> {
     let limits = DecodeLimits::new(
         Budget::new(1 << 24, 1 << 24, 1 << 24),
         DecodeResources::new(4, 1 << 26),
@@ -125,10 +126,12 @@ fn importer_frames(bytes: &[u8]) -> Vec<(Vec<u8>, Duration)> {
         .iter()
         .map(|frame| {
             let image = frame.image();
-            assert_eq!((image.width(), image.height()), (WIDTH, HEIGHT));
+            assert_eq!((image.width(), image.height()), (width, height));
             let rgb = image
                 .pixels()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
                 .collect();
             (rgb, frame.duration())
@@ -337,6 +340,90 @@ fn gif_quantizes_busy_frames_deterministically_and_decoders_agree() {
             .max()
             .unwrap();
         assert!(max_error <= 48, "median cut error {max_error}");
+    }
+}
+
+/// Multi-sub-block LZW streams across sizes and palette sizes; regression for exports the
+/// importer used to reject with a spurious "end code not found" from gif 0.14.
+#[test]
+fn gif_exports_of_many_sizes_reopen_through_probe_and_importer() {
+    let rate = ExportFrameRate::new(12, 1).unwrap();
+    for (width, height) in [(32_u32, 36_u32), (64, 64), (97, 41), (200, 120)] {
+        for colors in [2_u32, 4, 100, 300, 5_000] {
+            let frames: Vec<Vec<u8>> = (0..3)
+                .map(|seed| {
+                    (0..width * height)
+                        .flat_map(|index| {
+                            let color = (index * 7 + seed) % colors;
+                            [
+                                (color % 256) as u8,
+                                (color / 256 * 40) as u8,
+                                (color * 3) as u8,
+                            ]
+                        })
+                        .collect()
+                })
+                .collect();
+            let mut muxer = GifMuxer::new(Vec::new(), width, height, 3).unwrap();
+            let encoder = GifFrameEncoder::new(width, height, rate).unwrap();
+            let sized = |pts: u64, data: Vec<u8>| EncodeFrame {
+                pts,
+                duration: 1,
+                width,
+                height,
+                format: VideoPixelFormat::Rgb8,
+                data,
+            };
+            let mut encoder = encoder;
+            let mut reconstructions = Vec::new();
+            for (pts, data) in frames.iter().enumerate() {
+                assert!(matches!(
+                    encoder.send_frame(sized(pts as u64, data.clone())).unwrap(),
+                    SendOutcome::Accepted
+                ));
+                while let ReceiveOutcome::Packet(packet) = encoder.receive_packet().unwrap() {
+                    reconstructions.push(packet.reconstruction_sha256.unwrap());
+                    muxer.write_packet(&packet).unwrap();
+                }
+            }
+            muxer.finish().unwrap();
+            let bytes = std::mem::take(muxer.get_mut());
+            let probe = probe_gif(
+                Cursor::new(&bytes),
+                rate,
+                &LIMITS,
+                &CancellationToken::new(),
+            )
+            .unwrap_or_else(|error| panic!("{width}x{height}/{colors}: {error}"));
+            assert_eq!(probe.frame_rgb_sha256, reconstructions);
+            let imported = importer_frames_sized(&bytes, width, height);
+            assert_eq!(imported.len(), 3);
+            for (index, (rgb, _)) in imported.iter().enumerate() {
+                assert_eq!(
+                    <[u8; 32]>::from(Sha256::digest(rgb)),
+                    reconstructions[index],
+                    "{width}x{height}/{colors} frame {index}"
+                );
+                if colors <= 256 {
+                    assert_eq!(rgb, &frames[index], "exact palette is lossless");
+                }
+            }
+            // A stream cut inside the last frame's LZW data is still refused.
+            let limits = DecodeLimits::new(
+                Budget::new(1 << 24, 1 << 24, 1 << 24),
+                DecodeResources::new(4, 1 << 26),
+                256,
+                256,
+                1 << 24,
+                1 << 24,
+            );
+            let cut = &bytes[..bytes.len() - 6];
+            assert!(
+                decode_animation(&mut Cursor::new(cut), &limits, &CancellationToken::new())
+                    .is_err(),
+                "{width}x{height}/{colors}: truncated GIF imported"
+            );
+        }
     }
 }
 

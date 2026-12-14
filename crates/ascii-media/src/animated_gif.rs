@@ -89,7 +89,7 @@ impl FrameEncoder for GifFrameEncoder {
             let at = usize::from(*index) * 3;
             reconstruction.update(&quantized.palette[at..at + 3]);
         }
-        let data = image_block(self.width, self.height, delay, quantized)?;
+        let data = image_block(self.width, self.height, delay, &quantized)?;
         self.ready.push_back(EncodedPacket {
             pts: frame.pts,
             duration: frame.duration,
@@ -113,24 +113,124 @@ impl FrameEncoder for GifFrameEncoder {
     }
 }
 
+/// Builds one GIF image block: graphic control extension (delay, keep disposal), image
+/// descriptor with a local color table, and the LZW-coded indices in data sub-blocks.
 fn image_block(
     width: u16,
     height: u16,
     delay: u16,
-    quantized: Quantized,
+    quantized: &Quantized,
 ) -> Result<Vec<u8>, EncoderFailure> {
-    let failure = |error: gif::EncodingError| EncoderFailure(format!("GIF coding failed: {error}"));
-    let mut frame =
-        gif::Frame::from_palette_pixels(width, height, quantized.indices, quantized.palette, None);
-    frame.delay = delay;
-    frame.dispose = gif::DisposalMethod::Keep;
-    frame.make_lzw_pre_encoded();
-    let mut encoder = gif::Encoder::new(Vec::new(), width, height, &[]).map_err(failure)?;
-    let header = encoder.get_ref().len();
-    encoder
-        .write_lzw_pre_encoded_frame(&frame)
-        .map_err(failure)?;
-    Ok(encoder.get_ref()[header..].to_vec())
+    let colors = quantized.palette.len() / 3;
+    if colors == 0
+        || colors > 256
+        || quantized.indices.len() != usize::from(width) * usize::from(height)
+    {
+        return Err(EncoderFailure(
+            "GIF palette or index count is invalid".to_owned(),
+        ));
+    }
+    let table_bits = colors.next_power_of_two().trailing_zeros().max(1);
+    let table_entries = 1_usize << table_bits;
+    let mut block = Vec::with_capacity(32 + table_entries * 3 + quantized.indices.len());
+    block.extend_from_slice(&[0x21, 0xF9, 0x04, 0x04]);
+    block.extend_from_slice(&delay.to_le_bytes());
+    block.extend_from_slice(&[0x00, 0x00, 0x2C, 0, 0, 0, 0]);
+    block.extend_from_slice(&width.to_le_bytes());
+    block.extend_from_slice(&height.to_le_bytes());
+    block.push(0x80 | (table_bits as u8 - 1));
+    block.extend_from_slice(&quantized.palette);
+    block.resize(block.len() + (table_entries - colors) * 3, 0);
+    let minimum_code_size = table_bits.max(2) as u8;
+    block.push(minimum_code_size);
+    let coded = lzw_encode(&quantized.indices, minimum_code_size);
+    for piece in coded.chunks(255) {
+        block.push(piece.len() as u8);
+        block.extend_from_slice(piece);
+    }
+    block.push(0);
+    Ok(block)
+}
+
+/// Least-significant-bit-first code packer.
+struct BitWriter {
+    bytes: Vec<u8>,
+    pending: u32,
+    bits: u32,
+}
+
+impl BitWriter {
+    fn push(&mut self, code: u16, width: u32) {
+        self.pending |= u32::from(code) << self.bits;
+        self.bits += width;
+        while self.bits >= 8 {
+            self.bytes.push(self.pending as u8);
+            self.pending >>= 8;
+            self.bits -= 8;
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        if self.bits > 0 {
+            self.bytes.push(self.pending as u8);
+        }
+        self.bytes
+    }
+}
+
+/// GIF variable-width LZW (no early change). Mirrors the decoder exactly: the decoder adds a
+/// table entry one code later than the encoder, so the encoder widens codes when the entry it
+/// just added equals `1 << width`, and before the end code it replays the decoder's pending add.
+/// A full 4096-entry table is reset with a clear code.
+fn lzw_encode(indices: &[u8], minimum_code_size: u8) -> Vec<u8> {
+    const MAX_CODES: u16 = 4096;
+    let clear = 1_u16 << minimum_code_size;
+    let end = clear + 1;
+    let initial_width = u32::from(minimum_code_size) + 1;
+    let mut out = BitWriter {
+        bytes: Vec::with_capacity(indices.len()),
+        pending: 0,
+        bits: 0,
+    };
+    let mut table: std::collections::HashMap<u32, u16> = std::collections::HashMap::new();
+    let mut width = initial_width;
+    let mut next = end + 1;
+    let mut emitted_since_clear = 0_u32;
+    out.push(clear, width);
+    let Some((&first, rest)) = indices.split_first() else {
+        out.push(end, width);
+        return out.finish();
+    };
+    let mut prefix = u16::from(first);
+    for &index in rest {
+        let key = (u32::from(prefix) << 8) | u32::from(index);
+        if let Some(&code) = table.get(&key) {
+            prefix = code;
+            continue;
+        }
+        out.push(prefix, width);
+        emitted_since_clear += 1;
+        table.insert(key, next);
+        if next == 1 << width && width < 12 {
+            width += 1;
+        }
+        next += 1;
+        if next == MAX_CODES {
+            out.push(clear, width);
+            table.clear();
+            width = initial_width;
+            next = end + 1;
+            emitted_since_clear = 0;
+        }
+        prefix = u16::from(index);
+    }
+    out.push(prefix, width);
+    emitted_since_clear += 1;
+    if emitted_since_clear >= 2 && next == 1 << width && width < 12 {
+        width += 1;
+    }
+    out.push(end, width);
+    out.finish()
 }
 
 /// A frame reduced to at most 256 colors.
@@ -148,7 +248,7 @@ fn pack(rgb: &[u8]) -> u32 {
 /// Exact palette when the frame has at most 256 colors, otherwise a deterministic median cut.
 fn quantize_rgb(rgb: &[u8]) -> Quantized {
     let mut colors: Vec<u32> = Vec::with_capacity(257);
-    for pixel in rgb.chunks_exact(3) {
+    for pixel in rgb.as_chunks::<3>().0 {
         let key = pack(pixel);
         if let Err(at) = colors.binary_search(&key) {
             if colors.len() == 256 {
@@ -162,7 +262,9 @@ fn quantize_rgb(rgb: &[u8]) -> Quantized {
         .flat_map(|key| [(key >> 16) as u8, (key >> 8) as u8, *key as u8])
         .collect();
     let indices = rgb
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|pixel| colors.binary_search(&pack(pixel)).unwrap_or(0) as u8)
         .collect();
     Quantized { palette, indices }
@@ -263,7 +365,7 @@ fn median_cut(rgb: &[u8]) -> Quantized {
         counts: vec![0; HISTOGRAM_BINS],
         sums: vec![[0; 3]; HISTOGRAM_BINS],
     };
-    for pixel in rgb.chunks_exact(3) {
+    for pixel in rgb.as_chunks::<3>().0 {
         let bin = bin_of(pixel);
         histogram.counts[bin] += 1;
         for channel in 0..3 {
@@ -298,7 +400,7 @@ fn median_cut(rgb: &[u8]) -> Quantized {
     let palette: Vec<[u8; 3]> = boxes.iter().map(|cube| histogram.mean(cube)).collect();
     let mut nearest = vec![u16::MAX; HISTOGRAM_BINS];
     let mut indices = Vec::with_capacity(rgb.len() / 3);
-    for pixel in rgb.chunks_exact(3) {
+    for pixel in rgb.as_chunks::<3>().0 {
         let bin = bin_of(pixel);
         if nearest[bin] == u16::MAX {
             let count = u64::from(histogram.counts[bin]).max(1);
@@ -440,6 +542,12 @@ pub fn probe_gif(
     options.set_memory_limit(gif::MemoryLimit::Bytes(
         std::num::NonZeroU64::new(limits.max_canvas_bytes.max(1)).expect("non-zero"),
     ));
+    options.check_frame_consistency(true);
+    // `check_lzw_end_code` stays off: gif 0.14 reports "End-Code Not Found" for valid streams
+    // whenever the end code was not yet buffered when a frame's pixels filled up, so the result
+    // depends on read chunking. Every frame is instead verified against the encoder's
+    // reconstruction digests, and the encoder's LZW stream is checked by a strict reference
+    // decoder in the unit tests.
     let mut decoder = options.read_info(input).map_err(decode)?;
     let (width, height) = (u32::from(decoder.width()), u32::from(decoder.height()));
     canvas_bytes(width, height, limits)?;
@@ -504,6 +612,169 @@ mod tests {
         let quantized = quantize_rgb(&rgb);
         assert_eq!(quantized.palette, vec![1, 2, 3, 9, 9, 9, 255, 0, 0]);
         assert_eq!(quantized.indices, vec![1, 0, 1, 2]);
+    }
+
+    /// Strict reference GIF LZW decoder: the stream must start with a clear code, end with the
+    /// end code right after the last pixel, and carry only zero padding bits afterwards.
+    fn reference_decode(data: &[u8], minimum_code_size: u8, pixels: usize) -> Vec<u8> {
+        let clear = 1_usize << minimum_code_size;
+        let end = clear + 1;
+        let mut bit = 0_usize;
+        let mut read = |width: usize| {
+            let mut code = 0_usize;
+            for offset in 0..width {
+                let position = bit + offset;
+                let byte = *data
+                    .get(position / 8)
+                    .expect("stream ended before end code");
+                code |= usize::from((byte >> (position % 8)) & 1) << offset;
+            }
+            bit += width;
+            code
+        };
+        let mut width = usize::from(minimum_code_size) + 1;
+        let mut table: Vec<Vec<u8>> = Vec::new();
+        let mut previous: Option<usize> = None;
+        let mut out = Vec::new();
+        let mut first = true;
+        loop {
+            let code = read(width);
+            if first {
+                assert_eq!(code, clear, "stream must start with a clear code");
+                first = false;
+            }
+            if code == clear {
+                table = (0..clear).map(|value| vec![value as u8]).collect();
+                table.push(Vec::new());
+                table.push(Vec::new());
+                width = usize::from(minimum_code_size) + 1;
+                previous = None;
+                continue;
+            }
+            if code == end {
+                break;
+            }
+            let entry = match previous {
+                None => table[code].clone(),
+                Some(prior) => {
+                    let mut entry = if code < table.len() {
+                        table[code].clone()
+                    } else {
+                        assert_eq!(code, table.len(), "code beyond the table");
+                        let mut entry = table[prior].clone();
+                        entry.push(table[prior][0]);
+                        entry
+                    };
+                    if code < table.len() {
+                        let mut added = table[prior].clone();
+                        added.push(entry[0]);
+                        if table.len() < 4096 {
+                            table.push(added);
+                        }
+                    } else {
+                        table.push(entry.clone());
+                        entry = table[code].clone();
+                    }
+                    entry
+                }
+            };
+            out.extend_from_slice(&entry);
+            previous = Some(code);
+            if table.len() == 1 << width && width < 12 {
+                width += 1;
+            }
+            assert!(out.len() <= pixels, "stream decodes past the frame");
+        }
+        assert_eq!(out.len(), pixels, "end code before the last pixel");
+        let total_bits = data.len() * 8;
+        assert!(total_bits - bit < 8, "whole bytes follow the end code");
+        for position in bit..total_bits {
+            assert_eq!(
+                (data[position / 8] >> (position % 8)) & 1,
+                0,
+                "non-zero padding"
+            );
+        }
+        out
+    }
+
+    /// Splits an image block into its minimum code size and joined LZW sub-block data.
+    fn lzw_payload(block: &[u8]) -> (u8, Vec<u8>) {
+        let table_bits = (block[17] & 0x07) + 1;
+        let mut position = 18 + 3 * (1_usize << table_bits);
+        let minimum_code_size = block[position];
+        position += 1;
+        let mut data = Vec::new();
+        loop {
+            let length = usize::from(block[position]);
+            position += 1;
+            if length == 0 {
+                break;
+            }
+            data.extend_from_slice(&block[position..position + length]);
+            position += length;
+        }
+        assert_eq!(position, block.len(), "bytes after the block terminator");
+        (minimum_code_size, data)
+    }
+
+    fn lax_decode(block_width: u16, block_height: u16, block: &[u8]) -> Vec<u8> {
+        let mut file = Vec::new();
+        file.extend_from_slice(b"GIF89a");
+        file.extend_from_slice(&block_width.to_le_bytes());
+        file.extend_from_slice(&block_height.to_le_bytes());
+        file.extend_from_slice(&[0, 0, 0]);
+        file.extend_from_slice(block);
+        file.push(0x3B);
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::Indexed);
+        options.check_frame_consistency(true);
+        let mut decoder = options.read_info(file.as_slice()).unwrap();
+        let frame = decoder.read_next_frame().unwrap().unwrap().buffer.to_vec();
+        assert!(decoder.read_next_frame().unwrap().is_none());
+        frame
+    }
+
+    #[test]
+    fn lzw_round_trips_through_strict_reference_and_gif_decoders() {
+        // Deterministic xorshift data across code-width boundaries and table resets.
+        let mut state = 0x2545_F491_u32;
+        let mut random = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        for (width, height) in [
+            (1_u16, 1_u16),
+            (2, 1),
+            (32, 36),
+            (64, 64),
+            (200, 150),
+            (7, 3),
+        ] {
+            for colors in [1_usize, 2, 3, 4, 5, 16, 17, 100, 128, 129, 256] {
+                let pixels = usize::from(width) * usize::from(height);
+                let runs = random() % 3;
+                let indices: Vec<u8> = (0..pixels)
+                    .map(|position| match runs {
+                        0 => (random() as usize % colors) as u8,
+                        1 => ((position / 7) % colors) as u8,
+                        _ => ((position * 7) % colors) as u8,
+                    })
+                    .collect();
+                let palette: Vec<u8> = (0..colors * 3).map(|byte| byte as u8).collect();
+                let quantized = Quantized { palette, indices };
+                let block = image_block(width, height, 5, &quantized).unwrap();
+                let (minimum_code_size, data) = lzw_payload(&block);
+                assert_eq!(
+                    reference_decode(&data, minimum_code_size, pixels),
+                    quantized.indices,
+                    "{width}x{height} with {colors} colors"
+                );
+                assert_eq!(lax_decode(width, height, &block), quantized.indices);
+            }
+        }
     }
 
     #[test]
