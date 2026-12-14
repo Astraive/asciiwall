@@ -1206,3 +1206,40 @@ fn labels_are_human_and_units_are_separate() {
         assert_ne!(descriptor.scope(), SettingScope::P);
     }
 }
+
+#[test]
+fn cfg_012_preview_edit_storm_renders_only_the_newest_generation() {
+    use std::time::Duration;
+
+    use ascii_ui::preview::{PreviewPolicy, PreviewScheduler};
+
+    let fixture = Fixture::new();
+    let mut page = fixture.page(all_capabilities());
+    page.set("ui.preview-debounce-ms", SettingValue::Integer(200))
+        .unwrap();
+    page.set("ui.preview-fps", SettingValue::Integer(12))
+        .unwrap();
+    page.commit(&fixture.controller).unwrap();
+    let policy = PreviewPolicy::from_effective(&page.effective()).unwrap();
+    assert_eq!(policy.debounce(), Duration::from_millis(200));
+    let mut scheduler = PreviewScheduler::new(policy);
+    let mut last = None;
+    for step in 0..50u64 {
+        let now = Duration::from_millis(step * 10);
+        last = Some(scheduler.edit(now));
+        assert!(scheduler.poll(now).is_none(), "nothing renders mid-storm");
+    }
+    let end = Duration::from_millis(49 * 10);
+    assert!(scheduler.poll(end + Duration::from_millis(199)).is_none());
+    let job = scheduler
+        .poll(end + Duration::from_millis(200))
+        .expect("one job after the debounce");
+    assert_eq!(Some(job.generation()), last);
+    assert!(scheduler.poll(end + Duration::from_millis(400)).is_none());
+    receipt(
+        "CFG-012",
+        "preview edit storm",
+        "50 edits 10 ms apart with debounce 200 ms: no job mid-storm, exactly one job for the \
+         newest generation",
+    );
+}
