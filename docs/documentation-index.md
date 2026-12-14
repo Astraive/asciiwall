@@ -57,7 +57,7 @@ Dependency-aware milestones, 40 work units, packaging, CI, contribution, and ris
 - [License review and redistribution ledger (REL-002)](delivery/license-review.md)
 - [Risk register and proof-of-concept gates](delivery/risks-and-spikes.md)
 
-## Engine (11)
+## Engine (12)
 
 Original conversion algorithms, fonts/colors, media timing, rendering, scenes, clips, exports, quality, and budgets.
 
@@ -71,6 +71,7 @@ Original conversion algorithms, fonts/colors, media timing, rendering, scenes, c
 - [Pre-rendering, baking, and export behavior](engine/pre-rendering-and-export.md)
 - [Procedural scene system](engine/procedural-scenes.md)
 - [ASCII quality evaluation and algorithm tradeoffs](engine/quality-evaluation.md)
+- [TypeScript and CSS scene authoring (design, SDK-EPIC)](engine/ts-css-authoring.md)
 - [Video decoding, timing, and animated image behavior](engine/video-timing-and-decoding.md)
 
 ## Interaction (5)

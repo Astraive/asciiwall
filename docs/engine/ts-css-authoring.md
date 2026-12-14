@@ -1,0 +1,703 @@
+# TypeScript and CSS scene authoring
+
+## Status
+
+**Design, not implemented.** This document is the design for epic [SDK-EPIC](https://github.com/Astraive/asciiwall/issues/618). Nothing here describes shipped behaviour; limits are proposed values for the implementation tickets to confirm or tighten. Delivery is tracked by the ordered tickets in [Delivery plan](#delivery-plan). Windows and portable crates are in scope; macOS and Linux items are deferred by user decision.
+
+User decisions this design implements:
+
+- Authors write scenes in TypeScript plus CSS.
+- TypeScript compiles to safe data. `asciiwall build` turns TypeScript into a declarative scene (scene graph, parameters, bounded deterministic programs) that the engine runs in a small sandboxed VM.
+- Packages contain no executable code. The compiled output is data the engine validates, so [SEC-007](../security/plugin-and-shader-policy.md#stable-v1-data-not-code) and the package trust model are unchanged.
+- CSS is a visual subset mapped onto the character grid: custom properties and cascade over scene layers; calc/clamp/min/max; vw/vh/vmin/vmax/rem/px/% units; @media and @container; colours and gradients; @keyframes, transitions, transforms, opacity and blend modes; flex/grid only for overlay widgets.
+
+The design builds on the responsive layout layer of [MON-004](https://github.com/Astraive/asciiwall/issues/615) (`SceneViewport`, `FitPolicy`, `ViewportMap`, units and breakpoints in `ascii-scene`). CSS units and @media compile onto that layer; this design adds no second layout model.
+
+## Goals and non-goals
+
+Goals:
+
+1. A familiar authoring surface: typed TypeScript functions for procedural content, CSS for styling, responsiveness and motion.
+2. Output that is data: a closed, versioned scene document the engine validates and verifies before it allocates anything.
+3. Determinism: identical inputs give identical cells on every machine, in live wallpaper, preview, thumbnail and export.
+4. Bounded cost known before activation: per-frame work and memory are computed statically and checked against the runtime budgets.
+5. Offline, socket-free, single-binary tooling that fits the existing dependency policy.
+
+Non-goals:
+
+- Running general JavaScript or TypeScript. There is no JS engine anywhere in the product.
+- Full TypeScript type checking in the build. The SDK type declarations give editor checking; the build enforces its own subset rules.
+- Arbitrary CSS. Unsupported syntax is a compile error, never silently ignored.
+- GPU shaders. Programs run on the CPU and produce character cells; the renderer is unchanged.
+- Replacing built-in generators. Built-ins stay, and authored scenes can compose them.
+
+## Decisions at a glance
+
+| Question | Decision |
+| --- | --- |
+| Where does TypeScript run? | Nowhere at runtime. `asciiwall build` compiles it to scene 1.3 data. |
+| What runs in the engine? | Verified programs in an enumerated, structured, fixed-point instruction set, interpreted by a total VM with static cost bounds. |
+| Schema/version | Scene document version `1.3` (scene 1.2 plus new sections and node kinds); engine feature `scene-program-v1`; IR version 1. |
+| Numbers | Q16.16 fixed point (`i32`), saturating, round-half-even; integer literals only in the new JSON sections. |
+| Layout | MON-004's viewport, fit policies, units and breakpoints. CSS lengths, @media and @container compile onto it. |
+| Compiler toolchain | Pure Rust in a new `ascii-author` crate linked only by the CLI: oxc for TypeScript, an in-house CSS Syntax Level 3 subset parser. No Node.js. |
+| Engine-side crates | New leaf crate `ascii-program` (IR types, verifier, VM, fixed-point math), used by `ascii-package` (import) and `ascii-scene` (execution). |
+| Packaging | Only compiled `scene.json` is packed. TypeScript, CSS and source maps are build inputs, like `manifest-source.json`. |
+| Dev loop | `asciiwall dev` watches files and hot-reloads a native preview window. No local web server, no sockets. |
+
+## Pipeline overview
+
+```text
+ author project                         asciiwall build (CLI, ascii-author)                package / engine
+ ----------------                       -----------------------------------                -----------------
+ src/scene.ts  --oxc parse--> subset checker --> typed HIR --+
+                                                             +--> codegen --> scene.json (scene 1.3) --+--> package pack
+ src/style.css --CSS tokenizer/parser--> cascade, values ----+        |            |                   |      (scene.json only)
+                                                                      |            +--> scene.map.json |
+                                                                      v                 (dev only)     v
+                                                    ascii-program verifier (same code    import staging: schema 1.3,
+                                                    the engine runs; must accept)        feature check, verifier,
+                                                                                         budget preflight
+                                                                                                   |
+                                                                                                   v
+                                                         ascii-scene: style evaluator on the MON-004 layout layer
+                                                         (re-layout) + program-field / particle-system / overlay-layout
+                                                         generators running VerifiedProgram in the fixed-point VM
+```
+
+The engine never trusts the compiler. A hand-written `scene.json` goes through exactly the same schema validation, verification and preflight as a compiled one.
+
+## Authoring model
+
+### Project layout
+
+```text
+my-scene/
+  asciiwall.scene.json     # project file: id, title, entry, stylesheet, output dir (data only)
+  tsconfig.json            # extends the SDK base config; editor use only
+  src/scene.ts             # entry module; default-exports defineScene(...)
+  src/style.css            # one stylesheet per scene
+  tests/scene.tests.json   # golden cases for `asciiwall scene test`
+  tests/goldens/           # recorded frames
+  out/scene.json           # build output (packed)
+  out/scene.map.json       # source map (never packed)
+```
+
+`asciiwall init` writes this layout and the SDK type declarations offline from data embedded in the CLI.
+
+### Scene definition
+
+A scene is the default export of `defineScene`. Layers are drawn bottom to top and become scene graph nodes joined by `composite` nodes; CSS `opacity` and `mix-blend-mode` select the composite mode and opacity.
+
+```ts
+import { defineScene, param, field, particles, overlay, builtin } from "@asciiwall/sdk";
+
+export default defineScene({
+  id: "aurora",
+  params: {
+    speed: param.number({ default: 1, min: 0, max: 4, step: 0.1, label: "Speed", group: "Motion" }),
+    tint: param.color({ default: "#7fe0c0ff", label: "Tint" }),
+  },
+  layers: [
+    builtin("sky", "noise-field", { scale: 0.4, speed: 0.2, color: "#10203aff" }),
+    field("aurora", aurora, { class: ["glow"] }),
+    overlay("hud", (o) => o.box({ class: ["corner"] }, [o.clock({ format: "HH:mm" })])),
+  ],
+});
+```
+
+Layer kinds:
+
+| Layer | Compiles to | Notes |
+| --- | --- | --- |
+| `field(id, fn, opts)` | `program-field` node + one `field` program | Pure per-cell function. |
+| `particles(id, spec)` | `particle-system` node + `spawn`/`update`/`draw` programs | Fixed-capacity pool. |
+| `overlay(id, build)` | `overlay-layout` node | Text and clock widgets laid out by the CSS flex/grid subset. |
+| `builtin(id, kind, params)` | An existing registry node (for example `starfield`, `noise-field`, `event-horizon-v2`) | Parameters validated by that node's schema; required features are implied as usual. |
+| `group(id, layers)` | A composite subtree | Gives CSS a box and a cascade scope. |
+
+### Field programs
+
+A field program is a pure function evaluated once per cell:
+
+```ts
+const aurora = (c: Cell, t: Time, p: Params<typeof params>): CellOut => {
+  const band = math.sin(c.pos.x * 3 + t.cycle(20) * math.TAU) * 0.15;
+  const v = math.smoothstep(0.25, 0, math.abs(c.pos.y - band)) * css.number("--glow");
+  return { intensity: v, fg: color.mix(css.color("--base"), p.tint, v) };
+};
+```
+
+Inputs (all read-only):
+
+| Input | Meaning |
+| --- | --- |
+| `c.pos` | `vec2` in MON-004 world units: isotropic, origin at the layer centre, y down. Under `contain`, `[-1, 1]` spans the shorter side. |
+| `c.uv` | `vec2` in `[0, 1)` across the layer box. |
+| `c.col`, `c.row`, `c.cols`, `c.rows` | Integer cell coordinates and grid size. |
+| `c.px` | Cell centre in physical pixels of the viewport. |
+| `t.tick`, `t.dt`, `t.seconds`, `t.cycle(period)` | Fixed-step scene time. `t.cycle(p)` returns an exact phase in `[0, 1)` and is the recommended way to animate. `t.seconds` wraps at 16,384 s. |
+| `ctx.pointer` | Position, `active`, `down`. Zero and inactive unless the package declares the pointer capability and the user consented (INT-002). |
+| `p` | Author parameters, typed from their declarations. |
+| `css.*("--x")` | Computed CSS custom properties of the layer (see [TypeScript and CSS interaction](#typescript-and-css-interaction)). |
+| `noise.*`, `rand.*` | Pinned value/simplex/fbm noise and seeded hash streams derived from the scene seed and layer id. |
+
+Output `CellOut` fields are all optional: `glyph` (a glyph or ramp index), `intensity` (`0..1`, mapped through the layer's glyph ramp when `glyph` is absent), `fg`, `bg`, `alpha`. Unset fields keep the layer's CSS `color`/`background-color`.
+
+### Particle systems
+
+```ts
+interface Star { x: number; y: number; z: number }
+
+particles<Star>("stars", {
+  capacity: 20000,                    // compile-time constant, the pool size
+  active: (p) => p.count,             // parameter-driven live count, clamped to capacity
+  emit: { perStepMax: 64 },           // respawns per fixed step are bounded
+  spawn: (slot, rng, p) => ({ x: rng.range(-1, 1), y: rng.range(-1, 1), z: rng.range(0.1, p.depth) }),
+  update: (s, ctx, p) => (s.z <= 0.1 ? null : { ...s, z: s.z - p.speed * ctx.dt }),   // null recycles the slot
+  draw: (s, ctx, p) => ({ pos: vec2(s.x / s.z, s.y / s.z), intensity: 1 - s.z / p.depth }),
+});
+```
+
+- State is a flat record of up to 16 numeric fields; the pool is allocated once at activation (`capacity x fields x 4` bytes).
+- Update runs in slot order. `spawn` receives a per-slot stream derived from the scene seed, layer id and slot, so adding a layer never perturbs another (SCN-001 seed isolation).
+- `draw` returns a position in world units, mapped to a cell through `ViewportMap`; off-layer positions are skipped; the last particle wins a cell, like the built-in starfield.
+
+### Built-in layers and overlay widgets
+
+Overlay widgets (`box`, `text`, `clock`) are the only place flex and grid layout apply. They render through the SCN-010 clock-typography safe text path: bounded Unicode, deterministic timestamps in export. See [Overlay layout](#overlay-layout).
+
+### Parameters
+
+`param.number/int/bool/color/choice` declare author parameters with type, default, bounds, step, label, group and description. They compile to the scene's `params` section, appear as editable controls through the UIX-008 allowlisted-parameter path, and are exposed to CSS as `--param-<name>`. Parameter values are validated on load and on every edit; a value outside its bounds is rejected, never clamped silently.
+
+## Allowed TypeScript subset
+
+The subset is ordinary TypeScript syntax that editors accept, restricted so every program is a bounded, deterministic, pure computation. The checker runs after parsing with oxc and scope analysis with `oxc_semantic`.
+
+### Accepted constructs
+
+| Construct | Rule |
+| --- | --- |
+| Modules | One entry module. `import` only from `@asciiwall/sdk` (value and type imports). One `export default defineScene(...)`. |
+| Declarations | `const`, `let`, function declarations and arrow functions at module or function scope; `interface` and `type` aliases. |
+| Types | `number` (Q16.16), `int` (branded i32), `boolean`, `vec2`, `vec3`, `Color`, `Glyph`, records and fixed-length tuples of these, string literal unions for `choice` params. |
+| Expressions | Arithmetic, comparison, logical, ternary, object and array literals of fixed shape, spread of records, property access with static names, calls to SDK intrinsics and to author functions. |
+| Loops | `for (let i = 0; i < N; i++)` and `for (const i of range(N))` where `N` folds to an integer constant (literals, `const`s, or a parameter's declared `max`). Nesting at most 3; product of trip counts at most 256. |
+| Control flow | `if`/`else`, early `return`, `break`/`continue` inside bounded loops. |
+| Strings | Only as literals in declarations (ids, labels, CSS variable names, colour literals). |
+
+### Rejected constructs
+
+Each rejection is a compile error with a stable code, the source span and a help line.
+
+| Code | Rejected | Why |
+| --- | --- | --- |
+| SDK-TS001 | `import` from anything but `@asciiwall/sdk`, `require`, dynamic `import()` | No I/O or code loading. |
+| SDK-TS002 | Globals: `Math`, `Date`, `globalThis`, `window`, `process`, `console`, `JSON`, timers | Non-deterministic or I/O. The SDK supplies `math`, `noise`, `rand`. |
+| SDK-TS003 | `eval`, `Function`, `new`, classes, `this`, prototypes | No dynamic code or objects with identity. |
+| SDK-TS004 | `while`, `do`, `for...in`, `for...of` over non-`range` values, labels | Unbounded iteration. |
+| SDK-TS005 | Loop bound that does not fold to a constant, or over the trip limits | Static cost must be computable. |
+| SDK-TS006 | Recursion, direct or mutual (from the call graph) | Bounded inlining. |
+| SDK-TS007 | `async`, `await`, generators, `yield`, promises | No scheduling. |
+| SDK-TS008 | `try`, `throw`, getters/setters, `delete`, `in`, `instanceof`, `typeof` at runtime | No exceptions or reflection. |
+| SDK-TS009 | Computed property access `a[k]` with non-constant `k` on records; arrays of non-constant length | No dynamic memory. Fixed tuples may be indexed by loop counters. |
+| SDK-TS010 | Mutation of captured variables from an inner function; closures stored in data | Pure functions only. |
+| SDK-TS011 | String operations at runtime, template literals with expressions, regular expressions | Strings are not data in programs. |
+| SDK-TY001 | Mixing `int` and `number` without an explicit `int()`/`num()` conversion | Exact integer semantics. |
+| SDK-TY002 | Numeric literal outside Q16.16 range (about +/-32768) | Fixed-point range. |
+
+### Numeric model
+
+`number` is Q16.16 fixed point stored in `i32`: range about +/-32,768 with a resolution of 1/65,536. This matches the engine's existing Q16 conventions (starfield, SCN-011's proposal). Rules:
+
+- Literals convert with round-half-even; out-of-range literals are errors (SDK-TY002).
+- Add, subtract and multiply saturate at the range limits; multiplication rounds half-even.
+- Division by zero yields 0; `x % 0` yields 0; `%` and `math.fract` are Euclidean.
+- `int` is a separate i32 type for ticks, indices and counters; conversions are explicit.
+- Transcendentals (`sin`, `cos`, `atan2`, `exp`, `log`, `pow`, `sqrt`) use pinned tables plus integer interpolation. Out-of-domain inputs return a documented clamp value (`log(x <= 0)` is the minimum value, `sqrt(x < 0)` is 0).
+
+Every operation is total, so a verified program has no runtime error path; the only runtime failure modes are fuel exhaustion (which verification makes unreachable) and cancellation.
+
+### Diagnostics and source maps
+
+Diagnostics carry a code (SDK-TS, SDK-TY, SDK-CSS, SDK-IR for verifier rejections of compiler output, SDK-BG for budgets), a message, primary and secondary spans, notes and a help line. `asciiwall build` renders them with `codespan-reporting` (already in `Cargo.lock`) and as JSON with `--json`. Budget errors name the hot span: for example, a loop whose trip product pushes a field program over its per-cell cost.
+
+The compiler writes `scene.map.json` beside `scene.json`: for each program, op index to source file, line and column. The engine never reads it. `asciiwall dev` uses it to point VM-side reports (cost per program, verifier rejections of hand-edited output) back to source.
+
+## Compiled IR and scene 1.3
+
+### Document shape
+
+Scene 1.3 is scene 1.2 plus four top-level sections and three node kinds. Everything that 1.0 to 1.2 accept keeps its exact meaning, and 1.0 to 1.2 keep rejecting everything new.
+
+```json
+{
+  "scene_version": "1.3",
+  "seed": 1,
+  "authoring": { "compiler": "ascii-author", "compiler_version": "0.1.0", "ir_version": 1, "input_sha256": "..." },
+  "params": [
+    { "id": "speed", "type": "number", "default": 32768, "min": 0, "max": 655360, "step": 6554, "label": "Speed", "group": "Motion" }
+  ],
+  "style": { "properties": [], "conditions": [], "rules": [], "keyframes": [], "animations": [] },
+  "programs": [
+    { "id": "stars-update", "role": "particle-update", "ir_version": 1,
+      "regs": ["fx", "fx", "fx", "bool"], "consts": [6554],
+      "ops": [["ld.state", 0, "z"], ["ld.param", 1, "speed"], ["ld.time", 2, "dt"], ["mul.fx", 1, 1, 2],
+              ["sub.fx", 0, 0, 1], ["ld.const", 2, 0], ["le.fx", 3, 0, 2],
+              ["if", 3], ["recycle"], ["end"], ["st.state", "z", 0]] }
+  ],
+  "nodes": [
+    { "id": "stars", "kind": "particle-system",
+      "params": { "capacity": 20000, "state": ["x", "y", "z"], "spawn": "stars-spawn", "update": "stars-update",
+                  "draw": "stars-draw", "emit_per_step_max": 64, "active_param": "count" } }
+  ],
+  "edges": [], "output": "stars", "controls": []
+}
+```
+
+- `authoring` is provenance only. The engine ignores it for behaviour and never skips a check because of it.
+- `params`, `style` and `programs` use JSON integers only: Q16.16 raw values, i32 or indices. No JSON floats, so encoding is exact and canonical.
+- Identifiers (`id`, state field names, parameter ids, custom property names) follow the existing node id pattern; CSS custom property names keep their `--` prefix.
+- No field in the new sections uses a name from the SEC-007 smuggled list (`wgsl`, `shader`, `source`, `entry_point`, `command`, `script`, `wasm`, `plugin`, `code`, `library`), and those names stay rejected everywhere.
+
+New node kinds, all zero-input sources with a character-frame output:
+
+| Kind | Parameters | Required feature |
+| --- | --- | --- |
+| `program-field` | `program` (a `field` program id) | `scene-program-v1` |
+| `particle-system` | `capacity`, `state`, `spawn`, `update`, `draw`, `emit_per_step_max`, optional `active_param` | `scene-program-v1` |
+| `overlay-layout` | `tree` (widget boxes with ids/classes, text and clock widgets) | `scene-program-v1` |
+
+The layer box, fit policy, opacity, transform and blend mode of every node come from the style tables, so the same CSS machinery positions built-in nodes and authored ones.
+
+### Program encoding
+
+A program is a JSON object with a `role` (`field`, `particle-spawn`, `particle-update`, `particle-draw`), declared register types, a constant pool and an `ops` array. Each op is a tuple `[mnemonic, operands...]`; mnemonics come from a closed table per `ir_version`.
+
+Control flow is structured, as in WebAssembly: `if r` / `else` / `end`, `loop n r` / `end` (constant trip count `n`, counter register `r`), `break_if r`, `continue_if r`. There are no jump targets, no indirect calls and no function table. Author functions are inlined by the compiler, so the IR has no calls other than SDK intrinsics.
+
+Registers are zero-initialised per invocation, so no read is ever undefined; the verifier still checks types.
+
+### Instruction set
+
+| Group | Ops (IR version 1) |
+| --- | --- |
+| Loads | `ld.const`, `ld.param`, `ld.var` (computed CSS custom property of the layer), `ld.cell` (pos, uv, col, row, cols, rows, px), `ld.time` (tick, dt, seconds, cycle), `ld.pointer` (x, y, active, down; capability-gated), `ld.state` (particle field), `ld.slot` |
+| Arithmetic | `add`, `sub`, `mul`, `div`, `mod`, `neg`, `abs`, `min`, `max`, `clamp`, `floor`, `ceil`, `round`, `fract`, `sign`, `mix`, `step`, `smoothstep` (each in `.fx` and `.i32` forms where meaningful) |
+| Compare/logic | `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `and`, `or`, `not`, `select` |
+| Conversions | `i2fx`, `fx2i` (round-half-even, saturating) |
+| Vectors | `vec2`, `vec3`, `x`, `y`, `z`, `dot`, `length`, `normalize`, `rotate2` |
+| Intrinsics | `call` with a closed name: `sin`, `cos`, `atan2`, `sqrt`, `exp`, `log`, `pow`, `noise.value2`, `noise.simplex2`, `noise.simplex3`, `noise.fbm2` (octaves constant <= 6), `rand.hash`, `rand.range`, `color.rgb`, `color.mix.srgb`, `color.mix.oklab`, `glyph.ramp` |
+| Outputs | `st.out` (glyph, intensity, fg, bg, alpha), `st.state` (particle field), `st.pos`, `recycle` |
+| Control | `if`, `else`, `end`, `loop`, `break_if`, `continue_if` |
+
+Each op has a fixed cost in work units (most are 1; table intrinsics 4; noise 16 to 64 by variant), recorded in the opcode table so the verifier and the compiler compute identical costs.
+
+### Versioning and feature flag
+
+- `scene_version: "1.3"` selects the 1.3 validator. As with SCN-012/SCN-013, `PackageFacts::from_manifest` implies `scene-program-v1` from any new node kind or section, and `validate_scene_semantics` rejects a manifest that does not declare it (`UndeclaredExtensionFeature`). Hosts without the feature report `feature-unknown` and use the package fallback.
+- `ir_version` is per program. A new opcode, intrinsic, table change or semantic change creates IR version 2 with a new feature `scene-program-v2`; an engine supporting v2 keeps v1 semantics byte-for-byte for v1 programs.
+- Pinned tables (trig, exp/log, noise gradients, oklab) are part of IR version 1 and are hashed into the scene cache key, so a table change can never silently alter cached output.
+
+## Verifier and VM
+
+Both live in the new leaf crate `ascii-program`, which depends only on `ascii-core`. `ascii-package` calls the verifier during import validation; `ascii-scene` calls it again at activation (defence in depth) and executes the result.
+
+### Verification before execution
+
+`VerifiedProgram` is a typestate: its only constructor is `verify`, and the VM's entry points accept nothing else. Verification steps:
+
+1. Structural: schema 1.3, known `ir_version`, known mnemonics, operand counts, register and constant indices in range, limits below.
+2. Types: register declarations and each op's operand and result types; vector arity; conversions explicit.
+3. Control: balanced `if`/`else`/`end` and `loop`/`end`; loop counts are constants; nesting and trip-product limits; `break_if`/`continue_if` only inside loops.
+4. Bindings: `ld.param` names a declared parameter of the right type; `ld.var` names a declared custom property whose computed type matches; `ld.state`/`st.state` name a declared state field; role-specific loads and outputs only (for example `recycle` only in `particle-update`).
+5. Capabilities: `ld.pointer` requires the node and package to declare the pointer capability; without it the program is rejected, not silently zeroed, so a package cannot hide a pointer dependency.
+6. Cost: exact worst-case work units per invocation (both branches of an `if` counted at their maximum, loop bodies multiplied by trip count).
+
+Then a scene-level preflight, before any allocation:
+
+```text
+frame_work = sum(field_cost * layer_cells)
+           + sum((update_cost + draw_cost) * capacity + spawn_cost * emit_per_step_max) * max_catch_up_steps
+           + style_animation_cost
+```
+
+`frame_work` and memory are checked against the runtime budgets for the activation grid. A scene over budget is rejected (or offered a cheaper preset or smaller grid by the existing quality step-down), never run and killed.
+
+### Budgets
+
+Proposed limits (SDK-001 enforces them in the schema and validator; SDK-002 confirms them with measurements):
+
+| Limit | Value |
+| --- | --- |
+| Programs per scene | 32 |
+| Ops per program / per scene | 4,096 / 16,384 |
+| Registers per program | 256 |
+| Constants per program | 1,024 |
+| Loop nesting / trip-count product | 3 / 256 |
+| Static cost per invocation | 8,192 work units |
+| Particle capacity per system / total | 20,000 / 20,000 (matches `scene.max-particles`) |
+| Particle state fields | 16 |
+| Program memory per scene (pools, registers, uniforms) | 4 MiB, allocated at activation |
+| Worst-case work per frame | 2^25 work units at the activation grid (grid cells are capped at 65,536 by `SceneDimensions`) |
+| Params / custom properties / style rules / keyframes | 64 / 256 / 512 / 32 (16 stops each) |
+
+### Execution and cancellation
+
+- Register-file interpreter over a pre-decoded op array; no allocation after activation; no recursion.
+- Fuel metering is kept even though verification bounds the cost, so a verifier bug cannot become a hang.
+- Cancellation (`ascii-runtime` cancel tokens) is polled at least every 256 cells or 128 particles. A cancelled or over-deadline frame publishes nothing; the last complete frame stays on screen.
+- Uniforms (parameters, computed CSS variables, time, pointer) are read once per layer per step into a small uniform block; `ld.var` and `ld.param` read that block.
+- Field evaluation is independent per cell and may be split across worker threads; results are identical regardless of the split. Particle update is sequential in slot order.
+- Generators plug into the SCN-001 `SceneGenerator` contract (`prepare`, `step`, `render`, `is_static`, `take_output_dirty`), so preview, thumbnail, wallpaper and export share one path.
+
+### Deterministic math
+
+Fixed point removes platform floating-point variation entirely from the VM. Pinned tables are `const` data in `ascii-program` with recorded hashes. Noise reuses the documented `noise-field` algorithm where it overlaps and the SCN-001 SplitMix64 streams with `derive_effect_seed` for hashing, so seeds behave like the rest of the engine. The style evaluator uses the same fixed-point helpers, so a colour folded at compile time equals one computed at runtime.
+
+## CSS on the character grid
+
+CSS is parsed and cascaded by the compiler into style tables; the engine evaluates those tables on the MON-004 layout layer.
+
+### Selectors and cascade
+
+- Selectors: `:root`, `#layer-id`, `.class`, layer-type selectors (`field`, `particles`, `overlay`, `builtin`, `group`, and widget types `box`, `text`, `clock` inside overlays), compound selectors, and descendant/child combinators inside the layer tree. No pseudo-classes other than `:root`, no attribute selectors, no `:hover` (pointer effects go through consent-gated programs instead).
+- Cascade order: SDK defaults, then author rules by specificity and source order, then user parameter overrides from the UI. `!important` is rejected.
+- Inherited properties (`color`, `font-size`, custom properties) inherit along the layer tree: `:root`, groups, layers, overlay boxes.
+- `@property` registers typed custom properties (`<number>`, `<integer>`, `<length>`, `<percentage>`, `<length-percentage>`, `<color>`, `<angle>`, `<time>`), which makes them animatable and readable from TypeScript with a known type.
+
+### Units and the responsive layout layer
+
+Lengths resolve in physical pixels as Q16.16 at re-layout, through MON-004's `SceneViewport` (physical pixel rectangle of the grid) and `ViewportMap` (isotropic world, fit policy). They then snap to cells.
+
+| Unit | Resolves to |
+| --- | --- |
+| `px` | Physical pixels of the viewport (DPI-scaled), not CSS reference pixels. |
+| `vw`, `vh`, `vmin`, `vmax` | 1% of the viewport width, height, shorter or longer side. |
+| `rem` | One cell height in physical pixels (the root font size is the cell). |
+| `em` | Overlay widgets only: the parent's font size in cells. |
+| `ch`, `lh` | One cell width or height. |
+| `%` | Of the containing layer or box. |
+| `cqw`, `cqh`, `cqmin`, `cqmax` | 1% of the queried container (overlay boxes and layer boxes). |
+| `deg`, `rad`, `turn`, `s`, `ms`, `dppx`/`x` | Angles, times, resolution. |
+
+Snapping: positions round half to even to whole cells; sizes floor to whole cells with a minimum of one cell for non-zero sizes. Remainders are not stretched: MON-004 already spreads the sub-cell remainder of the monitor evenly over the cell pitch.
+
+Fit: `object-fit: contain` and `object-fit: cover` select the MON-004 `Contain` and `Cover` policies for a layer's world; `object-fit: contain` together with `overflow: visible` selects the subject-centred fill (`FillSubjectCentred`). `object-fit: fill` is rejected because the engine never stretches. `object-position` sets the anchor.
+
+If MON-004 lands without a breakpoint evaluator or clamp helper, SDK-003 adds them to `ascii-scene::viewport` itself rather than creating a parallel module.
+
+### Values, colours and gradients
+
+- `calc()`, `min()`, `max()`, `clamp()` with compile-time dimensional analysis: length plus length, length times number, angle times number; length times length is an error. Constant subtrees fold at compile time; the rest lowers to small bounded expression tables evaluated at re-layout.
+- `var()` with fallbacks; reference cycles are detected at compile time (CSS's invalid-at-computed-value-time rule is applied statically).
+- Colours: hex, named colours, `rgb()`, `hsl()`, `hwb()`, `oklab()`, `oklch()`, `color-mix(in srgb | oklab | oklch, ...)`, `transparent`, `currentColor`. Results are sRGBA8, matching the cell colour model.
+- Gradients: `linear-gradient`, `radial-gradient`, `conic-gradient` with at most 16 stops, as `background-image` of a layer: they fill cell backgrounds, or the glyph intensity of a layer whose `--glyph-source` is `background`.
+
+### Media and container queries
+
+`@media` features: `width`, `height`, `aspect-ratio`, `orientation`, `resolution` (from the DPI scale), `prefers-reduced-motion` (from the motion policy and `scene.background-motion`), `prefers-contrast` (from the accessibility setting), with range syntax (`(600px <= width < 1200px)`) and `and`/`or`/`not`. Lengths in conditions use the units above. `@container [name] (<size feature>)` queries overlay boxes and layer boxes.
+
+Conditions compile to condition trees and are evaluated by MON-004's breakpoint evaluation on every re-layout (resize, DPI change, rotation, hotplug, motion or contrast setting change), never per frame. A scene with no running animation does no per-frame style work.
+
+### Animations, transitions and transforms
+
+- `@keyframes` (percentages, `from`/`to`) with `animation-name`, `-duration`, `-delay`, `-iteration-count` (finite or `infinite`), `-direction`, `-fill-mode`, `-play-state`, `-timing-function` and the shorthand.
+- Easing: `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `cubic-bezier()` (fixed-iteration fixed-point solver), `steps()`, `linear()` point lists.
+- `transition` on supported and registered properties, triggered by re-layout (a breakpoint flip) or a parameter change.
+- Time is the fixed-step scene clock, never the wall clock, so export and goldens are exact.
+- `transform` (`translate`, `scale`, `rotate`, with `transform-origin`) applies an inverse cell-sampling transform in world units: rotation stays isotropic, glyphs are never stretched.
+- `opacity` and `mix-blend-mode` map onto the FX-007 composite: `normal` to `over`, `plus-lighter` to `add`, `multiply` to `multiply`. Other blend modes are rejected in v1.
+- Reduced motion: animations hold their `animation-fill-mode` end state (or the `from` state for infinite animations) and transitions complete immediately. Authors can refine this with `@media (prefers-reduced-motion: reduce)`.
+- A scene whose animations are all finite becomes static when they finish and reports it through `is_static`/`take_output_dirty`, so it stops redrawing.
+
+### Overlay layout
+
+Inside `overlay-layout` nodes only: `display: flex` (direction, wrap, `justify-content`, `align-items`, `gap`, `flex-grow`/`-shrink`/`-basis`) and `display: grid` (fixed tracks, `fr`, `repeat()` with constant counts, `gap`, line-number placement); `padding`, `margin`, `font-size` (text scale in cells), `text-align`, `letter-spacing` (cells), `white-space: pre`. Everything is computed in whole cells; remainders distribute left to right. Content clips at its box. Layout runs at re-layout and when text content changes (for example the clock minute tick).
+
+### Supported properties
+
+| Property | Applies to | Engine meaning |
+| --- | --- | --- |
+| `--*` custom properties | all | Values for `var()` and TypeScript reads. |
+| `color`, `background-color` | layers, widgets | Default foreground/background colour of cells. |
+| `background-image` | layers | Gradients only. |
+| `opacity`, `mix-blend-mode` | layers | Composite opacity and mode. |
+| `transform`, `transform-origin` | layers, widgets | Inverse cell-sampling transform. |
+| `z-index`, `display: none`, `visibility` | layers | Layer order and presence. |
+| `inset`, `top`, `right`, `bottom`, `left`, `width`, `height` | layers | Layer box within the scene (default: the full viewport). |
+| `object-fit`, `object-position`, `overflow` | layers | MON-004 fit policy and anchor. |
+| `animation*`, `transition*` | all | See above. |
+| `display: flex | grid` and flex/grid properties, `padding`, `margin`, `font-size`, `text-align`, `letter-spacing`, `white-space` | overlay widgets | Overlay layout. |
+| `--glyph-ramp`, `--glyph-set`, `--glyph-source`, `--intensity-gamma` (SDK-registered) | layers | Intensity-to-glyph mapping; repertoire (`ascii`, `blocks`, `braille`) from the measured glyph table. |
+
+Any other property, at-rule (`@import`, `@font-face`, `@layer`, `@supports`, `@page`), function (`url()`, `env()`, `attr()`, `image()`) or selector is a compile error (SDK-CSS codes) with a suggestion when one exists.
+
+## TypeScript and CSS interaction
+
+The two languages meet only through typed custom properties, and data flows one way per frame: **parameters, then style, then programs**.
+
+- **TypeScript parameters as CSS variables.** Every parameter `name` defines a read-only custom property `--param-name` on `:root` with the parameter's type, so CSS can write `color: color-mix(in oklab, var(--param-tint), white 20%)` or `@media` rules and keyframes can be expressed relative to parameters.
+- **CSS variables readable by TypeScript.** `css.number("--x")`, `css.int`, `css.length("--x")` (in world units of the layer), `css.angle`, `css.color("--x")` and `css.ramp("--glyph-ramp")` read the layer's computed custom properties. The compiler checks the property is declared (in a rule or with `@property`) and that its type matches; the reads become `ld.var` uniform loads.
+- **Animation drives programs.** A keyframed registered property (for example `--warp`) changes per step; programs read it as a uniform. This is the main way to add art-directed motion to procedural content without touching TypeScript.
+- **No cycles.** Programs cannot write CSS variables or parameters; CSS can read parameters but not program outputs. The dependency graph is acyclic by construction, and `var()` cycles inside CSS are compile errors.
+- **Cost.** CSS-derived uniforms are evaluated per layer at re-layout, or per step only while animated, never per cell.
+
+Per step the engine: applies parameter values; if the layout changed, re-evaluates conditions, cascade results and lengths; advances animations and transitions; fills each layer's uniform block; runs the layer programs; composites layers.
+
+## Toolchain and dependency choice
+
+**Decision: a pure-Rust compiler in a new `crates/ascii-author` crate, linked only by the CLI (`apps/cli`). TypeScript is parsed with [oxc](https://oxc.rs) (`oxc_parser`, `oxc_semantic`, `oxc_ast`, `oxc_allocator`, `oxc_span`); CSS uses an in-house CSS Syntax Level 3 tokenizer and subset parser.**
+
+Why oxc rather than a Node-based compiler using the official TypeScript compiler:
+
+| Concern | Pure Rust (oxc) | Node + `typescript` |
+| --- | --- | --- |
+| Offline core (ADR 0004) and SEC-006 | Builds from `Cargo.lock` like the rest of the workspace; no network at build or run time; no sockets. | Needs a Node runtime and an npm install, which is a network fetch outside the Cargo graph. |
+| Supply chain and SBOM | One reviewed Rust crate family in `Cargo.lock`, covered by the existing licence ledger and SBOM tooling. | A second ecosystem (npm) with its own lockfile, advisories and notices. |
+| Reproducible builds | Compiler version = CLI version; byte-identical output is testable. | Output depends on Node and TypeScript versions on the author's machine. |
+| Process model | In-process; no child processes from the CLI. | Spawns `node`; extra failure modes on Windows. |
+| Distribution | Ships inside the existing CLI binary. | Users must install Node, or we bundle about 50 MB of runtime. |
+| Type checking | oxc parses and resolves scopes but does not type-check; we implement checking for the small subset. | Full TypeScript type checking. |
+| Library CI (untrusted contributor input) | Parser runs as data processing in-process with size and depth caps; fuzzable with cargo-fuzz. | Runs a large JS toolchain on contributor input. |
+
+Evidence: on 2026-12-14 a scratch crate outside the repository requested `oxc_parser`, `oxc_semantic`, `oxc_allocator`, `oxc_ast` and `oxc_span` (resolved 0.146.0). `cargo metadata` resolved 83 normal-dependency crates: licences `MIT OR Apache-2.0` and its spelling variants (35, two of them combined with `Unicode-3.0`), `MIT` (27), `Unicode-3.0` (18, ICU segmenter data), `Unlicense OR MIT`, `Apache-2.0 WITH LLVM-exception OR BSL-1.0`, and `self_cell` (`Apache-2.0 OR GPL-2.0-only`, permissive option elected). None of the 28 SEC-006 forbidden crates appear and no MPL/GPL-only licence appears. This is a resolution probe only; SDK-006 adds the exact pins, builds and records the compatibility evidence in the dependency policy.
+
+Why an in-house CSS parser: `cssparser` and `lightningcss` are MPL-2.0, which `scripts/license_ledger.py` classifies as `review-required` (copyleft, needs a recorded legal review). `swc_css` is Apache-2.0 but pulls the `swc_common` stack for a small subset. The accepted subset is small and every unsupported construct must be rejected anyway, so a few thousand lines of tokenizer and parser with size and depth caps, fuzzed by SDK-012, is the lower-risk choice.
+
+Trade-offs accepted:
+
+- No full TypeScript type checking in `asciiwall build`. Mitigation: the subset checker types everything it accepts, and the SDK `.d.ts` gives full editor checking; authors with Node can run `tsc --noEmit` optionally.
+- oxc is pre-1.0 and its AST changes. Mitigation: exact `=` pins, oxc confined to `ascii-author/src/ts/parse.rs` and the HIR lowering, upgrades in dedicated dependency PRs with lockfile diffs.
+- New TypeScript syntax lands in oxc with a delay. Acceptable: the subset uses long-stable syntax.
+- oxc's parser recurses. Mitigation: a cheap pre-parse nesting check and a dedicated parse thread with a large stack, plus the 512 KiB source cap.
+
+No engine crate (`ascii-core`, `ascii-program`, `ascii-scene`, `ascii-package`, `ascii-runtime`, `ascii-render`) and not the desktop app depend on `ascii-author` or oxc.
+
+## SDK package and types
+
+`sdk/asciiwall-sdk/` in the repository holds the type package:
+
+- `index.d.ts`, generated by `cargo xtask sdk-types` from the compiler's surface registry (`ascii-author/src/sdk_surface.rs`), with doc comments stating units, domains, saturation behaviour and cost class for every intrinsic. A drift test fails if the checked-in file differs from the registry.
+- `package.json`: private, `types` only, no dependencies, no scripts, no runtime JavaScript.
+- `tsconfig.base.json`: `strict`, `noEmit`, `lib: []` (so DOM and Node globals do not type-check, matching SDK-TS002) and a `paths` entry for `@asciiwall/sdk`.
+- `README.md`: getting started.
+
+The CLI embeds these files and `asciiwall init` writes them into the project, so no package registry is needed. Publishing to npm for discoverability is an open question; it would not change the build, which never reads `node_modules`.
+
+## Dev loop and error reporting
+
+| Command | Behaviour |
+| --- | --- |
+| `asciiwall init <dir>` | Scaffold the project layout and SDK types. |
+| `asciiwall build [--out DIR] [--check] [--json]` | Compile, run the engine verifier on the output, write `scene.json` and `scene.map.json` atomically. `--check` compares with existing output and fails on difference (CI). A failed build never replaces a good `scene.json`. |
+| `asciiwall dev [--size WxH] [--dpr N] [--viewports LIST]` | Watch sources; rebuild, verify and swap into a native preview window on change. |
+| `asciiwall scene test [--update]` | Render golden cases and compare exactly. |
+| `asciiwall package pack <project>` | Build, then pack only the compiled output (see [Packaging into the library format](#packaging-into-the-library-format)). |
+
+`asciiwall dev`:
+
+- Uses the existing preview window, which never starts or claims a desktop host. There is no HTTP server, so nothing opens a socket (the SEC-006 source-token test covers the new code).
+- File watching follows `ascii-runtime::source_watch`: debounce with a quiet period, stable size/modification stamps, a size cap, at most one rebuild in flight plus one queued.
+- On error, the last good scene keeps running, diagnostics print in the terminal and a one-line banner shows in the preview.
+- Hot reload keeps parameter values by id and the scene clock; particle pools keep their state when the pool layout (capacity and state fields) is unchanged, otherwise they reset.
+- `--viewports 1920x1080,3440x1440,1080x1920` plus a hotkey cycles emulated `SceneViewport`s, so breakpoints and fit can be checked without changing the monitor.
+
+Diagnostics example:
+
+```text
+error[SDK-TS005]: loop bound is not a compile-time constant
+  --> src/scene.ts:14:23
+   |
+14 |   for (let i = 0; i < p.count; i++) {
+   |                       ^^^^^^^ `p.count` is a parameter
+   |
+   = help: declare a maximum (`param.int({ max: 64 })`) and loop to `range(64)` with `if (i >= p.count) break`
+```
+
+## Determinism and golden testing
+
+- **Compiler determinism.** Identical sources and compiler version produce byte-identical `scene.json`: sorted keys, integers only in new sections, no timestamps, absolute paths, locale or hash-map order. `asciiwall build --check` and the library rebuild gate rely on this.
+- **Engine determinism.** The VM and style evaluator are fixed point, the clock is the fixed-step scene clock, and randomness comes from seeded streams. Given seed, parameters, viewport, font fingerprint, tick and pointer track, frames are exact on every machine.
+- **Authored scene goldens.** `tests/scene.tests.json` lists cases: viewport (width, height, DPR), font, seed, ticks, parameter overrides and an optional synthetic pointer track. `asciiwall scene test` renders each case and compares glyphs and colours exactly; `--update` rewrites goldens. A font-fingerprint mismatch is reported as an environment error, not a diff.
+- **Engine goldens.** SDK-002 adds reference program goldens at 80x25 and 240x68; SDK-003/004/005 add style and layout goldens at the MON-004 resolution set.
+
+## Packaging into the library format
+
+- The packed scene is the compiled `scene.json` (scene 1.3). `src/`, `*.ts`, `*.css` and `*.map.json` are build inputs like `manifest-source.json`; `package pack` refuses to include them, and the manifest's media-type allowlist would reject them anyway.
+- The manifest declares `scene-program-v1` in `engine.features_required`.
+- `package validate` and import staging run schema 1.3 validation, the program verifier and the budget preflight. A package whose programs fail verification is rejected before activation and the current wallpaper is kept.
+- Older hosts report `feature-unknown` and show the package's fallback image.
+- Library layout: `wallpapers/<slug>/src/` holds the TypeScript and CSS sources next to `manifest-source.json`; `scene.json` is the build output. Curated intake rebuilds from `src/` with the pinned CLI (`asciiwall build --check`) and requires byte equality with the submitted `scene.json`, so reviewers review readable sources and the archive provably matches them. The `authoring` block records compiler version and input hash for that check.
+
+## Security analysis
+
+### Why compiled output stays declarative
+
+SEC-007 forbids executable payloads in packages: native code, JavaScript, shell, WebAssembly, arbitrary WGSL and process commands. Scene 1.3 adds none of them:
+
+- **No source text and no evaluated strings.** Packages contain no TypeScript, CSS or expression strings. Programs are JSON arrays of enumerated mnemonics and integer operands, validated by a closed schema.
+- **A closed, engine-owned instruction set.** Every operation is implemented, reviewed and versioned in engine Rust, like a built-in node. A package selects and parameterises engine operations; it cannot introduce one.
+- **No effects other than cell output.** No op performs I/O, reads the wall clock, queries the OS, allocates, calls back into the host or addresses memory. Inputs are parameters, scene time, computed style values, consent-gated pointer samples and seeded noise; outputs are cells and particle state.
+- **Total and bounded by construction.** Structured control flow with constant trip counts, no recursion, no indirect control flow and total arithmetic make every program a terminating function whose worst-case cost is computed before activation. In expressive power a program is a fixed-size arithmetic circuit over built-in operations: the same class as a finite built-in scene graph, not a general-purpose language.
+- **Verification is the boundary, not the compiler.** The engine verifies every program at import and at activation and executes only `VerifiedProgram`s, so a hand-crafted `scene.json` gains nothing over a compiled one.
+
+This follows ADR 0003's "Revisit when" guidance (extend the declarative registry first) and the SCN-011 decision: scene 1.0 to 1.2 keep rejecting expression fields, and the new capability exists only behind an explicit schema version and engine feature. It is not the future WebAssembly extension ABI from the plugin policy, which remains a separate decision.
+
+### Threats and mitigations
+
+| Threat | Mitigation |
+| --- | --- |
+| Malicious `scene.json` (type confusion, out-of-range indices, unbalanced control flow) | Closed schema, verifier typestate, re-verification at activation, fuzzing (SDK-012). |
+| Resource exhaustion (huge loops, pools, grids) | Static cost and memory preflight before allocation, fuel metering, cancellation, existing quality step-down. |
+| Hidden pointer tracking | `ld.pointer` requires the declared capability and user consent; without consent the uniform is zero; programs have no output channel other than pixels on the user's own screen. |
+| Smuggling code-like fields | SEC-007 smuggled-name tests extended to 1.3 and the new sections; no free-form string fields are interpreted. |
+| Non-determinism as a side channel or bug source | No wall clock, no OS randomness, fixed point only. |
+| Compiler as attack surface in library CI | Size and depth caps, no execution of input, fuzzed front ends, runs in the unprivileged CI job described by the library's privilege-separation rules. |
+| Reviewer cannot read compiled IR | Library intake reviews `src/` and requires a byte-identical rebuild. |
+| Pathological CSS (deep `calc`, `var` cycles) | Size, depth and rule limits; static cycle detection; bounded expression tables. |
+
+### Fuzzing
+
+SDK-012 adds cargo-fuzz targets run with `scripts/run-fuzz-isolated.ps1`:
+
+| Target | Oracle |
+| --- | --- |
+| `author_css` | No panic or stack overflow; diagnostics or a valid style table. |
+| `author_ts` | No panic or stack overflow; diagnostics or a typed HIR. |
+| `scene13_validate_verify` | Arbitrary JSON: validation and verification terminate without panic. |
+| `program_vm` | Structure-aware generation of verified programs: execution never panics, fuel used is at most the static cost, two runs are identical. |
+| `author_pipeline` | Anything the compiler accepts passes validation and verification. |
+
+Seeds come from the examples and fixtures; minimized crashers become regression tests in the owning crate.
+
+## Proof example: starfield port
+
+The built-in starfield (SCN-003) is a depth-projected particle field: count 1 to 20,000, speed 0 to 10, depth 0.1 to 100, one colour, presets ambient, warp and still. The port keeps those parameters and adds CSS-driven warp and responsive tint. SDK-011 implements it under `examples/scenes/starfield-ts/`.
+
+`src/scene.ts`:
+
+```ts
+import { defineScene, param, particles, css, math, vec2, type Rng, type StepCtx, type DrawCtx } from "@asciiwall/sdk";
+
+const params = {
+  count: param.int({ default: 500, min: 1, max: 20000, label: "Stars", group: "Field" }),
+  speed: param.number({ default: 0.5, min: 0, max: 10, step: 0.1, label: "Speed", group: "Motion" }),
+  depth: param.number({ default: 20, min: 0.1, max: 100, step: 0.1, label: "Depth", group: "Field" }),
+  color: param.color({ default: "#d8e8ffff", label: "Star colour", group: "Look" }),
+};
+
+interface Star { x: number; y: number; z: number }
+
+const NEAR = 0.1;
+
+function spawn(_slot: int, rng: Rng, p: typeof params.$values): Star {
+  // Uniform over the world square; depth uniform over (NEAR, depth].
+  return { x: rng.range(-1, 1), y: rng.range(-1, 1), z: rng.range(NEAR, p.depth) };
+}
+
+function project(s: Star, ctx: StepCtx | DrawCtx): vec2 {
+  const k = 1 / s.z;
+  // Parallax towards the pointer; ctx.pointer is zero without consent.
+  return vec2(s.x * k + ctx.pointer.x * 0.04 * k, s.y * k + ctx.pointer.y * 0.04 * k);
+}
+
+function update(s: Star, ctx: StepCtx, p: typeof params.$values): Star | null {
+  const z = s.z - p.speed * css.number("--warp") * ctx.dt;
+  const next = { x: s.x, y: s.y, z };
+  if (z <= NEAR || !ctx.inLayer(project(next, ctx))) return null; // recycle like the built-in
+  return next;
+}
+
+function draw(s: Star, ctx: DrawCtx, p: typeof params.$values) {
+  return { pos: project(s, ctx), intensity: math.clamp(1 - s.z / p.depth, 0, 1) };
+}
+
+export default defineScene({
+  id: "starfield-ts",
+  params,
+  presets: {
+    ambient: { count: 500, speed: 0.5, depth: 20, color: "#d8e8ffff" },
+    warp: { count: 2000, speed: 3, depth: 50, color: "#ffffffff" },
+    still: { count: 500, speed: 0, depth: 20, color: "#d8e8ffff" },
+  },
+  layers: [
+    particles<Star>("stars", { capacity: 20000, active: (p) => p.count, emit: { perStepMax: 256 }, spawn, update, draw }),
+  ],
+});
+```
+
+`src/style.css`:
+
+```css
+@property --warp { syntax: "<number>"; inherits: true; initial-value: 1; }
+
+:root {
+  --star: var(--param-color);
+  --warp: 1;
+}
+
+#stars {
+  object-fit: cover;                       /* MON-004 Cover: same density on any aspect */
+  color: var(--star);
+  --glyph-ramp: " .:+*";                   /* far to near */
+  animation: breathe 16s ease-in-out infinite alternate;
+}
+
+@keyframes breathe {
+  from { --warp: 0.85; }
+  to   { --warp: 1.25; }
+}
+
+/* Tall screens: slightly slower so stars do not streak off the short axis. */
+@media (orientation: portrait) {
+  #stars { --warp: 0.8; animation: none; }
+}
+
+/* Large, dense displays: lift the tint a little. */
+@media (min-width: 2560px) and (min-resolution: 1.5dppx) {
+  :root { --star: color-mix(in oklab, var(--param-color), white 15%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #stars { --warp: 0; animation: none; }
+}
+```
+
+What this exercises: a bounded pool with parameter-driven active count; depth projection in MON-004 world units (stars stay round on every aspect); recycling on near-plane or off-layer; a CSS-animated registered property read as a uniform by the update program; media queries on orientation, size and DPI; reduced motion that freezes motion through CSS; and consent-gated pointer parallax.
+
+Acceptance for the port (SDK-011): at equal parameters, star density per screen ninth within +/-5% of the built-in, a documented brightness-histogram threshold, isotropic sprites at 1920x1080, 3440x1440 and 1080x1920, exact self-goldens, and per-frame cost at 3840x2160 within the runtime budget and within 3x the built-in on the same machine. Exact cell equality with the built-in is not a goal, because the port derives randomness per slot through the SDK streams.
+
+Event Horizon is intentionally not ported: its precomputed geodesic table and per-cell supersampling exceed the program budgets. Authored scenes compose it with `builtin("hole", "event-horizon-v2", {...})` and style it with CSS (layer box, fit, opacity, blend, transforms).
+
+## Delivery plan
+
+Epic [SDK-EPIC #618](https://github.com/Astraive/asciiwall/issues/618), milestone M10 (Post-Launch). Tickets in dependency order:
+
+| Ticket | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| SDK-001 | [#619](https://github.com/Astraive/asciiwall/issues/619) | Scene 1.3 IR, style tables, `scene-program-v1`, `ascii-program` types | MON-004 |
+| SDK-002 | [#620](https://github.com/Astraive/asciiwall/issues/620) | Verifier, fixed-point VM, program-field and particle-system generators | SDK-001 |
+| SDK-003 | [#621](https://github.com/Astraive/asciiwall/issues/621) | CSS parser, cascade, values, @media/@container on the layout layer | SDK-001 |
+| SDK-004 | [#622](https://github.com/Astraive/asciiwall/issues/622) | Keyframes, transitions, easing, transforms, opacity, blend modes | SDK-003 |
+| SDK-005 | [#623](https://github.com/Astraive/asciiwall/issues/623) | Overlay flex/grid layout for clock and text | SDK-003 |
+| SDK-006 | [#624](https://github.com/Astraive/asciiwall/issues/624) | oxc front end and subset checker | SDK-001 |
+| SDK-007 | [#625](https://github.com/Astraive/asciiwall/issues/625) | Codegen, TS/CSS linking, canonical output, source maps | SDK-002, SDK-003, SDK-006 |
+| SDK-008 | [#626](https://github.com/Astraive/asciiwall/issues/626) | `@asciiwall/sdk` .d.ts generated from the surface registry | SDK-006 |
+| SDK-009 | [#627](https://github.com/Astraive/asciiwall/issues/627) | `asciiwall init`, `build`, `dev`, `scene test` | SDK-004, SDK-005, SDK-007, SDK-008 |
+| SDK-010 | [#628](https://github.com/Astraive/asciiwall/issues/628) | Pack, validate, import, reproducible rebuild | SDK-009 |
+| SDK-011 | [#629](https://github.com/Astraive/asciiwall/issues/629) | Starfield port and examples | SDK-010 |
+| SDK-012 | [#630](https://github.com/Astraive/asciiwall/issues/630) | Fuzzing | SDK-009 |
+| SDK-013 | [#631](https://github.com/Astraive/asciiwall/issues/631) | Creator and reviewer documentation | SDK-011, SDK-012 |
+| SDK-014 | [#632](https://github.com/Astraive/asciiwall/issues/632) | End-to-end QA gate for the epic | SDK-013 |
+
+MON-004 is a direct blocker of SDK-001 and reaches every other ticket transitively; the backlog validator rejects transitively redundant blocker edges, so it is not repeated on each ticket.
+
+## Open questions
+
+1. Multi-file author projects: relative imports inside `src/` (bundled by the compiler) would help larger scenes; v1 allows only `@asciiwall/sdk` imports.
+2. Publishing `@asciiwall/sdk` to npm for discoverability, given that the build never needs it.
+3. Applying a dev build to a live monitor from `asciiwall dev` (needs the controller's apply path and a clear "development scene" indicator).
+4. Whether the editor (UIX) should show compiled scenes' CSS breakpoints as previewable presets.
+5. Whether a later IR version should add small fixed-size per-layer scratch buffers (for example blur or feedback), which needs its own cost and memory review.
