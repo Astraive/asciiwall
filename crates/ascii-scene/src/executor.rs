@@ -17,7 +17,7 @@ use crate::reaction_nodes::{ReactionFeeds, ReactionRuntime, run_reaction};
 /// For raster sources `asset` is the package-relative asset path declared in the manifest; it is an
 /// opaque handle the provider resolves against already-approved assets. The graph itself never
 /// opens files or sockets.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct SourceRequest<'a> {
     pub node_id: &'a str,
     pub kind: &'static str,

@@ -176,7 +176,8 @@ pub(crate) enum ReactionRuntime {
 impl ReactionRuntime {
     pub(crate) fn retained_bytes(&self) -> u64 {
         match self {
-            Self::Pointer(state) => state.retained_bytes(),
+            // The spring focus/gain/pull state plus any reveal mask.
+            Self::Pointer(state) => state.retained_bytes().saturating_add(INSTANCE_BYTES),
             Self::Click(state) => {
                 u64::try_from(state.active_count()).unwrap_or(u64::MAX) * INSTANCE_BYTES
             }
