@@ -185,7 +185,7 @@ fn portable(
 fn descriptor_and_presets_are_explicit_and_bounded() {
     let descriptor = EVENT_HORIZON_V2_DESCRIPTOR;
     assert_eq!(descriptor.id, "builtin.event-horizon");
-    assert_eq!(descriptor.version, 2);
+    assert_eq!(descriptor.version, 3);
     assert!(descriptor.supported_signals.is_empty());
     assert!(descriptor.deterministic_export);
     let names: Vec<_> = descriptor.parameters.iter().map(|p| p.name).collect();
@@ -455,8 +455,10 @@ fn invalid_configuration_is_rejected_before_any_reservation() {
 
 /// Pinned implementation output for each preset on the synthetic fixture after 600 steps.
 ///
-/// These are regression goldens captured from implementation version 2, not independent
+/// These are regression goldens captured from implementation version 3, not independent
 /// reference values; any change requires a descriptor version bump and a reviewed update.
+/// Version 3 integrates the photon ring on at least 3 x 3 sub-cell samples, so only the
+/// low-power (1 x 1) and reduced-motion (2 x 2) presets differ from version 2.
 #[test]
 fn preset_timelines_match_pinned_goldens() {
     let table = table();
@@ -630,7 +632,7 @@ fn live_and_exact_step_export_snapshots_are_identical() {
         for step in [0, 1, 299, STEPS] {
             let exported = export(&table, preset.config, step);
             assert_eq!(exported.generator_descriptor().id, "builtin.event-horizon");
-            assert_eq!(exported.generator_descriptor().version, 2);
+            assert_eq!(exported.generator_descriptor().version, 3);
             assert_eq!(exported.step_index(), step);
             let mut live = runtime(preset.config, &table, COLUMNS, ROWS, parameters(60, true));
             advance_to(&mut live, step, 60);
@@ -967,14 +969,14 @@ const GOLDENS: [(&str, u64, u64, u64); 6] = [
     ),
     (
         "low-power",
-        0xd999_5cd1_d6ee_ad2a,
-        0xacee_12a0_52eb_1013,
-        0x306f_1ba0_5545_354c,
+        0x8e93_ca51_c63b_1b5f,
+        0xa391_c427_87bf_b8e4,
+        0x45cd_7d23_afae_9bd1,
     ),
     (
         "reduced-motion",
-        0xd9f9_ff48_474c_9e40,
-        0xd9f9_ff48_474c_9e40,
-        0x26be_c5ad_8898_48fe,
+        0xfaf7_4add_f63b_da1d,
+        0xfaf7_4add_f63b_da1d,
+        0x2590_335c_139b_924f,
     ),
 ];

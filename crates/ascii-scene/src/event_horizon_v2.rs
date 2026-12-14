@@ -108,6 +108,11 @@ const CLASS_HORIZONTAL_HIGH: u8 = 7;
 const CENTROID_SHIFT: f64 = 0.17;
 /// Mean-to-peak gain of the integrated photon ring inside one cell.
 const RING_COVERAGE_GAIN: f64 = 2.5;
+/// Minimum sub-cell samples per axis for the integrated photon ring. The ring is analytic and
+/// much thinner than a cell, so point-sampling it at the low tier (or on a grid large enough to
+/// hit the preparation sample cap) lands on it only in some cells and breaks it into dashes.
+/// Cheaper tiers integrate the ring on this finer grid; only ring hits pay for a geodesic.
+const RING_MIN_SAMPLES_PER_AXIS: u32 = 3;
 const STAR_CHARACTERS: [char; 4] = ['.', '\'', '+', '*'];
 const FLAG_CLASS_MASK: u8 = 0b111;
 const FLAG_STAR: u8 = 1 << 3;
@@ -128,6 +133,10 @@ const FIXED_BYTES: u64 = (RATE_TABLE_LEN * core::mem::size_of::<u32>()
     + core::mem::size_of::<u64>() * 4) as u64;
 const PREPARE_WORK_UNITS_PER_SAMPLE: u64 = 4;
 const PREPARE_WORK_UNITS_PER_CELL: u64 = 16;
+/// Analytic ring test of one finer ring sample on tiers below `RING_MIN_SAMPLES_PER_AXIS`. A
+/// geodesic is traced only for samples on the ring, a band about one cell wide, so that cost
+/// scales with the ring's perimeter rather than the grid's area and stays within this estimate.
+const PREPARE_WORK_UNITS_PER_RING_SAMPLE: u64 = 1;
 const EVENT_HORIZON_V2_PARAMETER_SCHEMA_VERSION: u32 = 1;
 pub const EVENT_HORIZON_V2_NODE_ID: &str = "builtin.event-horizon-v2.default";
 
@@ -328,7 +337,7 @@ const PARAMETERS: &[ParameterDescriptor] = &[
 /// Generator-local metadata only; the portable node is owned by the package scene registry.
 pub const EVENT_HORIZON_V2_DESCRIPTOR: GeneratorDescriptor = GeneratorDescriptor {
     id: "builtin.event-horizon",
-    version: 2,
+    version: 3,
     parameter_schema_version: EVENT_HORIZON_V2_PARAMETER_SCHEMA_VERSION,
     parameters: PARAMETERS,
     limits: GeneratorLimits {
@@ -1247,7 +1256,9 @@ struct Accumulator {
 impl Accumulator {
     /// The integrated photon ring is narrower than a cell; its coverage is boosted (up to its
     /// peak) so it reads as a continuous line instead of fading where it crosses a cell corner.
-    fn add_ring(&mut self, hit: Hit) {
+    /// `weight` is the share of one main sample that this ring sample stands for; the peak
+    /// stays a per-sample value so the full-coverage cap is the same on every tier.
+    fn add_ring(&mut self, hit: Hit, weight: f64) {
         if let Hit::Disk {
             r,
             azimuth,
@@ -1256,7 +1267,7 @@ impl Accumulator {
             ..
         } = hit
         {
-            self.ring_sum += luminance;
+            self.ring_sum += luminance * weight;
             if self.ring.is_none_or(|best| luminance > best.0) {
                 self.ring = Some((luminance, r, temperature, azimuth));
             }
@@ -1266,9 +1277,17 @@ impl Accumulator {
     /// Records where in the cell a lit sample sits (`offset` in cells, down positive).
     fn weigh(&mut self, luminance: f64, offset: f64) {
         if luminance > 0.0 {
+            self.weigh_centroid(luminance, offset);
+            self.lit += 1;
+        }
+    }
+
+    /// Centroid contribution of a finer ring sample, which is not one of the cell's main
+    /// samples and so does not count towards how many of them are lit.
+    fn weigh_centroid(&mut self, luminance: f64, offset: f64) {
+        if luminance > 0.0 {
             self.centroid_sum += luminance * offset;
             self.centroid_weight += luminance;
-            self.lit += 1;
         }
     }
 
@@ -1575,6 +1594,9 @@ impl<'a> EventHorizonV2Generator<'a> {
         };
         let samples = self.samples_per_axis;
         let sample_count = f64::from(samples * samples);
+        let ring_supersampled = samples < RING_MIN_SAMPLES_PER_AXIS;
+        let ring_samples = samples.max(RING_MIN_SAMPLES_PER_AXIS);
+        let ring_weight = sample_count / f64::from(ring_samples * ring_samples);
         let center_x = f64::from(columns) / 2.0;
         let center_y = f64::from(rows) / 2.0;
         let disk_frame = |screen_x: f64, screen_y: f64| {
@@ -1599,18 +1621,43 @@ impl<'a> EventHorizonV2Generator<'a> {
                         let hit = camera.trace(x, y);
                         let offset = (f64::from(sy) + 0.5) / f64::from(samples) - 0.5;
                         // The opaque primary image hides the ring; everything else shows it.
-                        if !matches!(hit, Hit::Disk { order: 0, .. })
+                        if !ring_supersampled
+                            && !matches!(hit, Hit::Disk { order: 0, .. })
                             && let Some(ring) = camera.photon_ring(x, y)
                         {
                             if let Hit::Disk { luminance, .. } = ring {
                                 accumulator.weigh(luminance, offset);
                             }
-                            accumulator.add_ring(ring);
+                            accumulator.add_ring(ring, 1.0);
                         }
                         if let Hit::Disk { luminance, .. } = hit {
                             accumulator.weigh(luminance, offset);
                         }
                         accumulator.add(hit);
+                    }
+                }
+                if ring_supersampled {
+                    // Each finer ring sample stands for `sample_count / ring_count` main samples,
+                    // so the cell's luminance normalisation is unchanged.
+                    for sy in 0..ring_samples {
+                        for sx in 0..ring_samples {
+                            let fx =
+                                f64::from(column) + (f64::from(sx) + 0.5) / f64::from(ring_samples);
+                            let fy =
+                                f64::from(row) + (f64::from(sy) + 0.5) / f64::from(ring_samples);
+                            let (x, y) = image_point(fx, fy);
+                            let Some(ring) = camera.photon_ring(x, y) else {
+                                continue;
+                            };
+                            if matches!(camera.trace(x, y), Hit::Disk { order: 0, .. }) {
+                                continue;
+                            }
+                            let offset = (f64::from(sy) + 0.5) / f64::from(ring_samples) - 0.5;
+                            if let Hit::Disk { luminance, .. } = ring {
+                                accumulator.weigh_centroid(luminance * ring_weight, offset);
+                            }
+                            accumulator.add_ring(ring, ring_weight);
+                        }
                     }
                 }
                 accumulator.finish_ring(sample_count);
@@ -1828,8 +1875,14 @@ impl<'a> EventHorizonV2Generator<'a> {
             self.config.quality,
             dimensions.cell_count(),
         ));
+        let ring = if samples < u64::from(RING_MIN_SAMPLES_PER_AXIS) {
+            u64::from(RING_MIN_SAMPLES_PER_AXIS * RING_MIN_SAMPLES_PER_AXIS)
+                * PREPARE_WORK_UNITS_PER_RING_SAMPLE
+        } else {
+            0
+        };
         let per_cell =
-            samples * samples * PREPARE_WORK_UNITS_PER_SAMPLE + PREPARE_WORK_UNITS_PER_CELL;
+            samples * samples * PREPARE_WORK_UNITS_PER_SAMPLE + PREPARE_WORK_UNITS_PER_CELL + ring;
         cells
             .checked_mul(per_cell)
             .and_then(|work| work.checked_add((LUT_ROWS * LUT_COLUMNS) as u64))
@@ -2183,5 +2236,90 @@ mod tests {
         // The Page-Thorne a = 0 emissivity peaks near r = 9.55 M.
         assert!((peak.0 - 9.55).abs() < 0.3, "{peak:?}");
         assert!(disk_flux(30.0, 6.0) < peak.1 * 0.2);
+    }
+
+    #[allow(dead_code)]
+    mod synthetic_font {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ascii-convert/tests/support/synthetic_font.rs"
+        ));
+    }
+
+    fn glyph_table() -> GlyphTable {
+        use ascii_convert::{GlyphConfig, GlyphRepertoire, build_glyph_table};
+        build_glyph_table(
+            &synthetic_font::synthetic_font(false),
+            &GlyphRepertoire::new("BA ").unwrap(),
+            &GlyphConfig::new(8.0, 8, 16, 9).unwrap(),
+            &ascii_core::Budget::new(1_000_000, 1_000_000, 1_000_000),
+            &ascii_core::CancellationToken::new(),
+        )
+        .unwrap()
+    }
+
+    /// Fraction of the photon ring's upper arch (the half above the shadow, which the opaque
+    /// disk never covers at these inclinations) whose angular bins hold at least one ring cell.
+    fn upper_ring_coverage(config: EventHorizonV2Config, columns: u32, rows: u32) -> (f64, u32) {
+        let glyphs = glyph_table();
+        let mut generator = EventHorizonV2Generator::new(&glyphs, config);
+        let dimensions = SceneDimensions::new(columns, rows).unwrap();
+        generator.samples_per_axis = EventHorizonV2Generator::effective_samples_per_axis(
+            config.quality,
+            dimensions.cell_count(),
+        );
+        generator.build_tables();
+        generator.build_glyphs().unwrap();
+        generator.build_geometry(dimensions, deflection_table().unwrap());
+        let aspect = f64::from(glyphs.cell_width()) / f64::from(glyphs.cell_height());
+        let (center_x, center_y) = (f64::from(columns) / 2.0, f64::from(rows) / 2.0);
+        const BINS: usize = 48;
+        let mut bins = [false; BINS];
+        for (index, cell) in generator.cells.iter().enumerate() {
+            if cell.flags & FLAG_RING == 0 {
+                continue;
+            }
+            let column = (index % columns as usize) as f64 + 0.5;
+            let row = (index / columns as usize) as f64 + 0.5;
+            let (dx, dy) = ((column - center_x) * aspect, center_y - row);
+            if dy <= 0.0 {
+                continue;
+            }
+            let angle = atan2(dy, dx) / PI;
+            bins[((angle * BINS as f64) as usize).min(BINS - 1)] = true;
+        }
+        // The disk crosses the arch's two ends; score the inner 80 percent of the arch.
+        let inner = &bins[BINS / 10..BINS - BINS / 10];
+        let covered = inner.iter().filter(|&&bin| bin).count();
+        (
+            covered as f64 / inner.len() as f64,
+            generator.samples_per_axis,
+        )
+    }
+
+    #[test]
+    fn the_photon_ring_stays_continuous_on_every_quality_tier() {
+        // Regression: the low tier traced one sample per cell, so the sub-cell photon ring was
+        // hit only where a cell centre happened to land on it and broke into dashes.
+        for (name, config) in [
+            ("high", EventHorizonV2Config::default_preset()),
+            ("standard", EventHorizonV2Config::reduced_motion()),
+            ("low", EventHorizonV2Config::low_power()),
+        ] {
+            let (coverage, samples) = upper_ring_coverage(config, 200, 56);
+            assert!(
+                coverage >= 0.9,
+                "{name} ({samples}x{samples}): {coverage:.2}"
+            );
+        }
+        // A grid past the preparation sample cap degrades high quality to fewer samples; the
+        // ring must survive that too.
+        let (coverage, samples) =
+            upper_ring_coverage(EventHorizonV2Config::default_preset(), 480, 135);
+        assert!(samples < EventHorizonQuality::High.samples_per_axis());
+        assert!(
+            coverage >= 0.9,
+            "capped ({samples}x{samples}): {coverage:.2}"
+        );
     }
 }
