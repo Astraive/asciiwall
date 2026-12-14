@@ -486,6 +486,9 @@ pub enum PackageCommand {
     Export {
         /// Installed package id.
         id: String,
+        /// Exact installed version; required when several versions are installed.
+        #[arg(long)]
+        version: Option<String>,
         /// Archive to create.
         #[arg(long, value_name = "FILE")]
         output: PathBuf,
