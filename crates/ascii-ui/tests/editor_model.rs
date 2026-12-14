@@ -1,6 +1,8 @@
 //! UIX-006 evidence: policy, permission, display and effective-setting inspectors.
 //! UIX-002 evidence: revisioned drafts and output-targeted Apply (`draft_apply`).
 //! UIX-005 evidence: Locate and font repair flows (`source_repair`).
+//! UIX-004 evidence: offline library, import receipts, conflicts and safe removal
+//! (`library_import`).
 //! UIX-001 evidence: shell navigation, truthful status, offline first run, tray/close/relaunch,
 //! error categories and phase-based progress (`shell`).
 //! UIX-007 evidence: export review wizard, exact preview and batch receipts (`export_wizard`).
@@ -1704,6 +1706,8 @@ mod preview_contract {
 /// output-targeted transactional Apply against the WPH-002 controller.
 #[path = "editor_model/draft_apply.rs"]
 mod draft_apply;
+#[path = "editor_model/library_import.rs"]
+mod library_import;
 #[path = "editor_model/source_repair.rs"]
 mod source_repair;
 
