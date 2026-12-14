@@ -1,6 +1,6 @@
 # Architecture decision register
 
-This register tracks the four proposed architecture decisions below. An ADR records an intended design, not evidence that code has been built, compiled, tested, or supported on a native host. The ADRs remain **proposed** until a reviewed change links decision-scoped implementation and verification evidence that justifies promotion. A draft package format is likewise not a frozen or implemented format. This policy does not assert that no implementation code exists; it states that these ADRs have no linked promotion evidence recorded here.
+This register tracks the four proposed architecture decisions and the accepted user decision (ADR 0005) below. An ADR records an intended design, not evidence that code has been built, compiled, tested, or supported on a native host. The ADRs remain **proposed** until a reviewed change links decision-scoped implementation and verification evidence that justifies promotion. A draft package format is likewise not a frozen or implemented format. This policy does not assert that no implementation code exists; it states that these ADRs have no linked promotion evidence recorded here.
 
 ## Decisions
 
@@ -8,6 +8,7 @@ This register tracks the four proposed architecture decisions below. An ADR reco
 - [ADR 0002 — Capability-aware native wallpaper hosts](0002-capability-aware-native-hosts.md): native host adapters and explicit, independently reported capabilities.
 - [ADR 0003 — Declarative .asciiwall packages](0003-declarative-portable-packages.md): bounded, versioned data packages and reviewed built-in scene graphs.
 - [ADR 0004 — Offline core and static community library](0004-offline-core-and-static-library.md): offline local operation and separately published static catalog/artifacts.
+- [ADR 0005 — Always-on daemon and Tauri settings app](0005-daemon-and-tauri-settings-app.md): accepted user decision (2026-12-15); supersedes the `egui` settings-UI choice. It states the local-only webview exception required by the boundary rule below.
 
 ## Lifecycle and change record
 

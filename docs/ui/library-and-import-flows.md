@@ -1,5 +1,7 @@
 # Library, import, and export user flows
 
+> **Architecture update (2026-12-15):** these flows are hosted by the Library page of the Tauri 2 settings app; downloads, verification and import run in its Rust backend. See [app design: library download flow](app-design.md#library-download-flow-and-security) and [ADR 0005](../decisions/0005-daemon-and-tauri-settings-app.md).
+
 ## Local library first
 
 The default library is installed packages and personal imports. Filters include source kind, tags, license, compatibility, motion level, low-power suitability, and installed version. Favorite and usage metadata stay local. No popularity ranking or telemetry service is required.
@@ -68,4 +70,4 @@ The export wizard and batch runner are portable models in `crates/ascii-ui/src/e
 - **Batch.** `run_batch` runs each item through the VID-014 transaction (`ascii_render::commit::export` with `LocalCommitter`). Concurrency is bounded by `MAX_BATCH_CONCURRENCY` (4). `batch_destinations` builds per-item names: sanitized stems, mode extensions, case-insensitive `-2` suffixes, and a suffix on Windows device names. Items are refused before any work when a destination is duplicated, exists without per-item consent, has a blocking plan issue, or uses a producer whose kind differs from the plan.
 - **Failure and cancel.** An output whose grid differs from its plan fails before commit. The mixed-batch test covers one item saved, one encoder failure, one refusal (existing file, no consent), one cancel while running, and one item that never started. Only the completed output exists, it matches its receipt digest, the existing file is unchanged, and no `.asciiwall-export-` staging file remains. `BatchReceipt::summary` counts each outcome.
 
-Not implemented or not verified: native egui wizard and keyboard capture (the manual procedure in the UIX-007 test plan is NOT RUN); wiring the PKG-010 packer and the video encoder in as `ExportProducer`s in the desktop app (the tests use the real text producer and scripted producers for portable packages); and evidence on macOS or Linux, which is deferred by user decision.
+Not implemented or not verified: the export wizard in the Tauri settings app and its keyboard capture (the manual procedure in the UIX-007 test plan is NOT RUN); wiring the PKG-010 packer and the video encoder in as `ExportProducer`s in the desktop app (the tests use the real text producer and scripted producers for portable packages); and evidence on macOS or Linux, which is deferred by user decision.

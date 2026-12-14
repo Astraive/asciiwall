@@ -74,3 +74,7 @@ When verifying, disable the tray, hang the native host, and confirm Stop still r
 ### Diagnostics separation
 
 GPU validation layers, profiling, and verbose tracing are developer-only features, enabled explicitly in local development and off by default. Release builds retain structured failures without logging sensitive input or full media paths. Keep profiling and verbose traces in a separate developer location from ordinary support bundles. The default support bundle (`asciiwall doctor --export`) is redacted and must contain no signing secret, private trace, full media path, or hardware serial; users review it before sharing and it is never uploaded automatically.
+
+## Settings app toolchain (ADR 0005)
+
+The Tauri 2 settings app (`apps/asciiwall`, see [ADR 0005](../decisions/0005-daemon-and-tauri-settings-app.md)) adds a frontend toolchain on Windows: **Node 24** and **pnpm** (installed on the development machine), the **WebView2 runtime** (part of Windows 11), and the Tauri CLI pinned as the `@tauri-apps/cli` devDependency in `apps/asciiwall/ui/package.json`. No global npm tools are installed; every tool runs through `pnpm exec` from the committed `pnpm-lock.yaml`. The always-on daemon (`apps/daemon`) needs none of this and builds with Cargo alone. The exact build commands are documented in [development workflow](../development.md#settings-app-frontend-build) once APP-002 lands them.

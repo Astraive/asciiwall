@@ -1,5 +1,7 @@
 # Editor, preview, and customization UX
 
+> **Architecture update (2026-12-15):** the editor and preview are hosted by the Tauri 2 settings app (Scenes and Customize pages) instead of the Win32 controls window; previews are engine `CellGrid` frames drawn on a canvas. See [ADR 0005](../decisions/0005-daemon-and-tauri-settings-app.md) and [app design](app-design.md).
+
 ## Preview fidelity
 
 The preview uses the same conversion algorithms, glyph tables, settings resolver, and scene time model as desktop rendering. It may use a lower temporary grid/FPS for responsiveness, but must show that approximation and offer a full-quality still frame.

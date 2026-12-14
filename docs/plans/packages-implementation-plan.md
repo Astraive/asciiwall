@@ -6,7 +6,7 @@
 
 **Architecture:** Rust libraries own portable algorithms and validation. Executables and native adapters compose them through bounded, versioned contracts; no hosted backend is introduced.
 
-**Tech stack:** Rust Cargo workspace, wgpu/egui where applicable, image/fontdue, replaceable FFmpeg binding, native OS APIs, schema/ZIP tools and local IPC.
+**Tech stack:** Rust Cargo workspace, wgpu in the daemon, a Tauri 2 settings app (TypeScript, Vite, React, plain CSS; [ADR 0005](../decisions/0005-daemon-and-tauri-settings-app.md)) where applicable, image/fontdue, replaceable FFmpeg binding, native OS APIs, schema/ZIP tools and local IPC.
 
 **Spec:** [System overview](../architecture/system-overview.md), [data contracts](../architecture/data-model-and-contracts.md), [package specification](../package/format-specification.md), and the linked subsystem documents.
 
