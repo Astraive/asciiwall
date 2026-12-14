@@ -852,11 +852,17 @@ mod preview_window {
         }
     }
 
-    /// Waits for the preview window, checks it is an ordinary top-level window, then returns it.
+    /// Waits for the preview window to be shown, checks it is an ordinary top-level window,
+    /// then returns it.
+    ///
+    /// The window exists (and `FindWindowExW` can see it) between `CreateWindowExW` and
+    /// `ShowWindow`, so an invisible window means "not opened yet", not a failure.
     fn ordinary_window() -> usize {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            if let Some(hwnd) = own_preview_window() {
+            // SAFETY: Read-only query on a window handle.
+            if let Some(hwnd) = own_preview_window().filter(|&h| unsafe { IsWindowVisible(h) } != 0)
+            {
                 // SAFETY: Read-only queries on a window handle.
                 unsafe {
                     assert!(GetParent(hwnd).is_null(), "no parent window");
@@ -864,12 +870,22 @@ mod preview_window {
                     let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
                     assert_eq!(style & WS_CHILD, 0, "not a child window");
                     assert_eq!(style & WS_OVERLAPPEDWINDOW, WS_OVERLAPPEDWINDOW);
-                    assert_ne!(IsWindowVisible(hwnd), 0);
                 }
                 return hwnd as usize;
             }
             assert!(Instant::now() < deadline, "preview window did not open");
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Cancels the preview when dropped, so a failing assertion closes the window instead of
+    /// leaving it open (the in-process run holds the stdout lock until the window closes, which
+    /// would otherwise block the test harness forever).
+    struct CancelOnDrop(Arc<CancellationToken>);
+
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.cancel();
         }
     }
 
@@ -904,6 +920,7 @@ mod preview_window {
 
         // Closed by the user (WM_CLOSE, as from the title bar): success.
         let token = Arc::new(CancellationToken::new());
+        let guard = CancelOnDrop(Arc::clone(&token));
         let handle = start(arguments(&[]), Arc::clone(&token));
         let hwnd = ordinary_window();
         // Let the animation timer run at least one frame.
@@ -911,10 +928,13 @@ mod preview_window {
         // SAFETY: Posting a close request to a live top-level window.
         assert_ne!(unsafe { PostMessageW(hwnd as Hwnd, WM_CLOSE, 0, 0) }, 0);
         let status = handle.join().unwrap();
+        // The run has already returned, so cancelling now cannot change its status.
+        drop(guard);
         assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::SUCCESS));
 
         // Safe mode, closed by cancellation (Ctrl+C): the window closes, exit 10.
         let token = Arc::new(CancellationToken::new());
+        let _guard = CancelOnDrop(Arc::clone(&token));
         let handle = start(arguments(&["--safe-mode"]), Arc::clone(&token));
         ordinary_window();
         token.cancel();
