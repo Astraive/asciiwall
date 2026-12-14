@@ -165,7 +165,7 @@ pub struct FontInspectArgs {
     pub strict: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 pub struct DoctorArgs {
     /// Diagnose one symptom (for example unexpected-pause, tray-missing).
     #[arg(long, value_name = "ID")]

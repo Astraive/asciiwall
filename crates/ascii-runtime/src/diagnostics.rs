@@ -414,6 +414,9 @@ impl LocalExport {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum EventId {
     DoctorReport,
+    HostStarted,
+    HostStopped,
+    ControlUnavailable,
     SafeModeEntered,
     AutoloadSuppressed,
     HostCrash,
@@ -430,6 +433,9 @@ impl EventId {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::DoctorReport => "diag.doctor.report",
+            Self::HostStarted => "host.started",
+            Self::HostStopped => "host.stopped",
+            Self::ControlUnavailable => "control.endpoint.unavailable",
             Self::SafeModeEntered => "recovery.safe-mode.entered",
             Self::AutoloadSuppressed => "recovery.autoload.suppressed",
             Self::HostCrash => "host.crash",
@@ -533,6 +539,8 @@ pub struct EventLog {
     windows: BTreeMap<EventId, (u64, u32)>,
     suppressed: BTreeMap<EventId, u64>,
     verbose: Option<VerboseSession>,
+    /// Retained lines not yet handed to a persistent sink.
+    unflushed: usize,
 }
 
 impl EventLog {
@@ -545,6 +553,7 @@ impl EventLog {
             windows: BTreeMap::new(),
             suppressed: BTreeMap::new(),
             verbose: None,
+            unflushed: 0,
         }
     }
 
@@ -598,12 +607,27 @@ impl EventLog {
         line.truncate(512);
         self.bytes += line.len();
         self.lines.push_back(line);
+        self.unflushed += 1;
         while self.bytes > self.policy.max_bytes {
             match self.lines.pop_front() {
                 Some(old) => self.bytes -= old.len(),
                 None => break,
             }
         }
+        self.unflushed = self.unflushed.min(self.lines.len());
+    }
+
+    /// Export-form (path-redacted) lines recorded since the previous call, oldest first, for a
+    /// persistent sink such as [`RotatingLogFile`]. Lines rotated out of memory before they were
+    /// taken are lost rather than unbounded.
+    pub fn take_unflushed(&mut self) -> Vec<String> {
+        let start = self.lines.len() - self.unflushed;
+        self.unflushed = 0;
+        self.lines
+            .iter()
+            .skip(start)
+            .map(|line| redact_line(line))
+            .collect()
     }
 
     /// Lines as kept locally.
@@ -615,18 +639,117 @@ impl EventLog {
     /// Lines for export: any native path is replaced.
     #[must_use]
     pub fn export_lines(&self) -> Vec<String> {
-        self.lines
-            .iter()
-            .map(|line| match line.find(" path=") {
-                Some(index) => format!("{} path={REDACTED_PATH}", &line[..index]),
-                None => line.clone(),
-            })
-            .collect()
+        self.lines.iter().map(|line| redact_line(line)).collect()
     }
 
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
         self.bytes
+    }
+}
+
+fn redact_line(line: &str) -> String {
+    match line.find(" path=") {
+        Some(index) => format!("{} path={REDACTED_PATH}", &line[..index]),
+        None => line.to_owned(),
+    }
+}
+
+/// File name of the newest persisted event log.
+pub const EVENT_LOG_FILE: &str = "events.log";
+
+/// Bounded, rotating on-disk event log. Only export-form lines are written (structured fields,
+/// native paths already redacted), so the files can be attached to a bug report as they are.
+/// Disk use is at most `max_file_bytes * (max_rotations + 1)` plus one line.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RotatingLogFile {
+    directory: std::path::PathBuf,
+    max_file_bytes: u64,
+    max_rotations: u32,
+}
+
+impl RotatingLogFile {
+    /// Default bounds: 256 KiB per file, three rotated files.
+    pub const DEFAULT_FILE_BYTES: u64 = 256 * 1024;
+    pub const DEFAULT_ROTATIONS: u32 = 3;
+    const MAX_ROTATIONS: u32 = 16;
+
+    #[must_use]
+    pub fn new(directory: &std::path::Path, max_file_bytes: u64, max_rotations: u32) -> Self {
+        Self {
+            directory: directory.to_path_buf(),
+            max_file_bytes: max_file_bytes.max(512),
+            max_rotations: max_rotations.min(Self::MAX_ROTATIONS),
+        }
+    }
+
+    fn file(&self, rotation: u32) -> std::path::PathBuf {
+        if rotation == 0 {
+            self.directory.join(EVENT_LOG_FILE)
+        } else {
+            self.directory.join(format!("events.{rotation}.log"))
+        }
+    }
+
+    /// Appends `lines`, rotating `events.log` -> `events.1.log` -> ... before a write would
+    /// exceed the per-file bound. The oldest rotation is deleted.
+    pub fn append(&self, lines: &[String]) -> std::io::Result<()> {
+        use std::io::Write;
+        if lines.is_empty() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&self.directory)?;
+        for line in lines {
+            let mut bounded = line.replace(['\r', '\n'], " ");
+            bounded.truncate(512);
+            bounded.push('\n');
+            let current = std::fs::metadata(self.file(0)).map_or(0, |m| m.len());
+            if current > 0 && current + bounded.len() as u64 > self.max_file_bytes {
+                self.rotate()?;
+            }
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.file(0))?
+                .write_all(bounded.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    fn rotate(&self) -> std::io::Result<()> {
+        if self.max_rotations == 0 {
+            return std::fs::remove_file(self.file(0));
+        }
+        match std::fs::remove_file(self.file(self.max_rotations)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        for rotation in (0..self.max_rotations).rev() {
+            match std::fs::rename(self.file(rotation), self.file(rotation + 1)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Up to `max_lines` most recent lines across the rotation set, oldest first.
+    pub fn read_recent(&self, max_lines: usize) -> std::io::Result<Vec<String>> {
+        let mut recent: VecDeque<String> = VecDeque::new();
+        for rotation in (0..=self.max_rotations).rev() {
+            let text = match std::fs::read(self.file(rotation)) {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            for line in text.lines() {
+                recent.push_back(line.to_owned());
+                if recent.len() > max_lines {
+                    recent.pop_front();
+                }
+            }
+        }
+        Ok(recent.into_iter().collect())
     }
 }
 
