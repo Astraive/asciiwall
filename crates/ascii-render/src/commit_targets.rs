@@ -5,14 +5,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::fs::File;
-use std::io::Write;
 
 use ascii_convert::GlyphTable;
 use ascii_core::{AsciiFrame, Budget, CancellationToken, Error as CoreError};
 use sha2::{Digest, Sha256};
 
 use crate::commit::{
-    ExportProducer, ProduceError, ProducedMetadata, TargetKind, ValidationReport, read_bounded,
+    ExportProducer, ExportSink, ProduceError, ProducedMetadata, TargetKind, ValidationReport,
+    read_bounded,
 };
 use crate::export::{AnsiColorMode, ExportTarget, export};
 use crate::png_export::PngExportError;
@@ -85,7 +85,7 @@ impl ExportProducer for TextExportProducer<'_> {
 
     fn produce(
         &self,
-        out: &mut dyn Write,
+        out: &mut dyn ExportSink,
         cancel: &CancellationToken,
     ) -> Result<ProducedMetadata, ProduceError> {
         let exported = export(
@@ -208,7 +208,7 @@ impl ExportProducer for PngExportProducer<'_> {
 
     fn produce(
         &self,
-        out: &mut dyn Write,
+        out: &mut dyn ExportSink,
         _cancel: &CancellationToken,
     ) -> Result<ProducedMetadata, ProduceError> {
         let receipt = self

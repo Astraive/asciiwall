@@ -588,7 +588,10 @@ fn decode_gif_snapshot(
             .ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?,
     ));
     options.check_frame_consistency(true);
-    options.check_lzw_end_code(true);
+    // `check_lzw_end_code` stays off: gif 0.14 reports a missing end code for valid streams
+    // whenever the end code was not yet buffered when the frame's pixels filled up, so the
+    // verdict depends on read chunking rather than on the file. Short streams still fail
+    // through frame-consistency and buffer-fill checks.
     let mut decoder = options
         .read_info(SnapshotReader::new(encoded, cancel))
         .map_err(|error| map_gif_error(error, cancel))?;

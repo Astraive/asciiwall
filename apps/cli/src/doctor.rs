@@ -86,6 +86,8 @@ pub fn report_with(request: &DoctorArgs, live: &LiveHost) -> Result<Report, CliE
             json!({
                 "decoder_built": video.build.decoder_built,
                 "encoders": video.encoders.len(),
+                // Names `bake --encoder` accepts, from the same shipped inventory.
+                "encoder_names": crate::bake::video_encoders(),
                 "zero_copy_interop": video.zero_copy_interop,
                 "lines": video_lines,
             }),

@@ -10,7 +10,7 @@ use super::synthetic_font;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -19,8 +19,8 @@ use ascii_core::{
     AsciiCell, AsciiFrame, Budget, CancellationToken, FrameMetadata, GlyphTableId, GridSize,
 };
 use ascii_render::commit::{
-    ExportAdmission, ExportProducer, ExportRequest, LocalCommitter, ProduceError, ProducedMetadata,
-    TargetKind, ValidationReport, export,
+    ExportAdmission, ExportProducer, ExportRequest, ExportSink, LocalCommitter, ProduceError,
+    ProducedMetadata, TargetKind, ValidationReport, export,
 };
 use ascii_render::{AnsiColorMode, ExportTarget, TextExportProducer};
 use ascii_ui::export::{
@@ -641,7 +641,7 @@ impl ExportProducer for Scripted<'_> {
 
     fn produce(
         &self,
-        out: &mut dyn Write,
+        out: &mut dyn ExportSink,
         _cancel: &CancellationToken,
     ) -> Result<ProducedMetadata, ProduceError> {
         let half = self.bytes.len() / 2;

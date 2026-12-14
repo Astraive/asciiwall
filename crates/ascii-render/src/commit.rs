@@ -272,19 +272,26 @@ pub struct ValidationReport {
     pub detail: String,
 }
 
+/// Seekable staging sink handed to producers. Containers whose index or header is written after
+/// their payload (ASCII clips) seek back and may reread what they wrote; every byte still lands
+/// in the same staged file, under the same size limit and cancellation checks.
+pub trait ExportSink: Read + Write + Seek {}
+
+impl<T: Read + Write + Seek + ?Sized> ExportSink for T {}
+
 /// One export target implementation. `produce` writes the complete artifact; `validate`
 /// reopens it with the target's reader before anything is published.
 pub trait ExportProducer {
     /// The artifact kind produced.
     fn target(&self) -> TargetKind;
 
-    /// Writes the complete artifact to `out`, polling `cancel`.
+    /// Writes the complete artifact to `out` (positioned at its start), polling `cancel`.
     ///
     /// # Errors
     /// Returns [`ProduceError`] when serialization, encoding or writing fails.
     fn produce(
         &self,
-        out: &mut dyn Write,
+        out: &mut dyn ExportSink,
         cancel: &CancellationToken,
     ) -> Result<ProducedMetadata, ProduceError>;
 
@@ -447,33 +454,68 @@ impl StdError for ExportFailure {
     }
 }
 
-struct StagingWriter<'f> {
+struct StagingSink<'f> {
     file: &'f mut File,
     cancel: &'f CancellationToken,
     limit: u64,
-    written: u64,
-    hasher: Sha256,
+    position: u64,
     exceeded: &'f Cell<bool>,
 }
 
-impl Write for StagingWriter<'_> {
+impl Write for StagingSink<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.cancel.is_cancelled() {
             return Err(io::Error::other("export cancelled"));
         }
-        let next = self.written.saturating_add(buf.len() as u64);
-        if next > self.limit {
+        let end = self.position.saturating_add(buf.len() as u64);
+        if end > self.limit {
             self.exceeded.set(true);
             return Err(io::Error::other("export output limit exceeded"));
         }
         let count = self.file.write(buf)?;
-        self.hasher.update(&buf[..count]);
-        self.written += count as u64;
+        self.position += count as u64;
         Ok(count)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
+    }
+}
+
+impl Read for StagingSink<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.is_cancelled() {
+            return Err(io::Error::other("export cancelled"));
+        }
+        let count = self.file.read(buf)?;
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+
+impl Seek for StagingSink<'_> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.position = self.file.seek(position)?;
+        Ok(self.position)
+    }
+}
+
+/// Hashes the staged file from its start, polling cancellation per block.
+fn digest_staged(file: &mut File, cancel: &CancellationToken) -> io::Result<([u8; 32], u64)> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut hasher = Sha256::new();
+    let mut total = 0_u64;
+    let mut block = vec![0_u8; 64 * 1024];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(io::Error::other("export cancelled"));
+        }
+        let count = file.read(&mut block)?;
+        if count == 0 {
+            return Ok((hasher.finalize().into(), total));
+        }
+        hasher.update(&block[..count]);
+        total += count as u64;
     }
 }
 
@@ -525,28 +567,32 @@ pub fn export(
         request.overwrite,
         cancel,
         &mut |file| {
-            let mut writer = StagingWriter {
+            let mut sink = StagingSink {
                 file,
                 cancel,
                 limit: request.max_output_bytes,
-                written: 0,
-                hasher: Sha256::new(),
+                position: 0,
                 exceeded: &exceeded,
             };
-            let metadata = match request.producer.produce(&mut writer, cancel) {
+            let metadata = match request.producer.produce(&mut sink, cancel) {
                 Ok(metadata) => metadata,
                 Err(error) => {
                     producer_failure = Some(error);
                     return Err(io::Error::other("export production failed"));
                 }
             };
-            writer.flush()?;
-            let (written, digest) = (writer.written, writer.hasher.finalize().into());
+            sink.flush()?;
             if cancel.is_cancelled() {
                 return Err(io::Error::other("export cancelled"));
             }
-            if file.metadata()?.len() != written {
-                validation_failure = Some("staged length differs from written length".to_owned());
+            let staged_length = file.metadata()?.len();
+            if staged_length > request.max_output_bytes {
+                exceeded.set(true);
+                return Err(io::Error::other("export output limit exceeded"));
+            }
+            let (digest, written) = digest_staged(file, cancel)?;
+            if written != staged_length {
+                validation_failure = Some("staged length changed while hashing".to_owned());
                 return Err(io::Error::other("export validation failed"));
             }
             file.seek(SeekFrom::Start(0))?;
