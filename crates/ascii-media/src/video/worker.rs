@@ -16,10 +16,11 @@ use std::{
 };
 #[cfg(feature = "worker-boundary-probe")]
 use windows_sys::Win32::Networking::WinSock::{
-    AF_INET, FD_SET, FIONBIO, IN_ADDR, IN_ADDR_0, INVALID_SOCKET, IPPROTO_TCP, SO_ERROR,
-    SOCK_STREAM, SOCKADDR_IN, SOL_SOCKET, TIMEVAL, WSACleanup, WSADATA, WSAEACCES, WSAEALREADY,
-    WSAECONNREFUSED, WSAEINPROGRESS, WSAETIMEDOUT, WSAEWOULDBLOCK, WSAGetLastError, WSAStartup,
-    closesocket, connect, getsockopt, ioctlsocket, select, socket,
+    ADDRINFOW, AF_INET, FD_SET, FIONBIO, FreeAddrInfoW, GetAddrInfoW, IN_ADDR, IN_ADDR_0,
+    INVALID_SOCKET, IPPROTO_TCP, SO_ERROR, SOCK_STREAM, SOCKADDR_IN, SOL_SOCKET, TIMEVAL,
+    WSACleanup, WSADATA, WSAEACCES, WSAEALREADY, WSAECONNREFUSED, WSAEINPROGRESS, WSAETIMEDOUT,
+    WSAEWOULDBLOCK, WSAGetLastError, WSAHOST_NOT_FOUND, WSANO_DATA, WSANO_RECOVERY, WSAStartup,
+    WSATRY_AGAIN, closesocket, connect, getsockopt, ioctlsocket, select, socket,
 };
 #[cfg(feature = "worker-boundary-probe")]
 use windows_sys::Win32::System::{
@@ -209,7 +210,9 @@ fn is_probe_sentinel() -> bool {
 const ERROR_CHILD_PROCESS_BLOCKED: i32 = 367;
 
 #[cfg(feature = "worker-boundary-probe")]
-fn run_boundary_access_probe(mut pipe: impl Read) -> Result<([u8; 24], bool), Error> {
+fn run_boundary_access_probe(
+    mut pipe: impl Read,
+) -> Result<([u8; super::network_probe::REPLY_BYTES], bool), Error> {
     const HEADER: usize = 14;
     const MAX_UNITS: usize = (4096 - HEADER) / 2;
     let mut header = [0u8; HEADER];
@@ -242,7 +245,7 @@ fn run_boundary_access_probe(mut pipe: impl Read) -> Result<([u8; 24], bool), Er
         return Err(UNAVAILABLE);
     }
 
-    let mut reply = [0u8; 24];
+    let mut reply = [0u8; super::network_probe::REPLY_BYTES];
     let mut denied = 0u32;
     match std::fs::File::open(&path) {
         Ok(file) => drop(file),
@@ -282,6 +285,14 @@ fn run_boundary_access_probe(mut pipe: impl Read) -> Result<([u8; 24], bool), Er
             child.wait().map_err(|_| UNAVAILABLE)?;
         }
     }
+    let (status, code) = probe_dns_resolve(super::network_probe::DNS_PROBE_NAME);
+    if record_probe_value(&mut reply, 4, status, code) {
+        denied |= 16;
+    }
+    let (status, code) = probe_nested_media_open(&path);
+    if record_probe_value(&mut reply, 5, status, code) {
+        denied |= 32;
+    }
     reply[..4].copy_from_slice(&denied.to_le_bytes());
     // Statuses 1..=23 refer to connect results or an attempt still pending at the
     // deadline; 24..=28 are setup/observation errors, not a diagnosed connect failure.
@@ -290,12 +301,18 @@ fn run_boundary_access_probe(mut pipe: impl Read) -> Result<([u8; 24], bool), Er
 
 #[cfg(feature = "worker-boundary-probe")]
 fn record_probe_status(
-    reply: &mut [u8; 24],
+    reply: &mut [u8; super::network_probe::REPLY_BYTES],
     index: usize,
     error: Option<&std::io::Error>,
     child_process: bool,
 ) -> bool {
-    let (kind, code) = match error {
+    let (kind, code) = probe_io_outcome(error, child_process);
+    record_probe_value(reply, index, kind, code)
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn probe_io_outcome(error: Option<&std::io::Error>, child_process: bool) -> (u8, u32) {
+    match error {
         None => (0, 0),
         Some(error) => {
             let raw_code = error.raw_os_error();
@@ -312,12 +329,91 @@ fn record_probe_status(
             };
             (kind, raw_code.map_or(u32::MAX, |code| code as u32))
         }
-    };
-    record_probe_value(reply, index, kind, code)
+    }
+}
+
+/// Resolves `name` through the OS resolver. Only an explicit `WSAEACCES` refusal is a
+/// denial; resolution success is an escape, and every other resolver failure
+/// (host not found, try again, no recovery) is inconclusive because it is
+/// indistinguishable from an offline resolver.
+#[cfg(feature = "worker-boundary-probe")]
+fn probe_dns_resolve(name: &str) -> (u8, u32) {
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut started = false;
+    let result = (|| {
+        let mut data: WSADATA = unsafe { std::mem::zeroed() };
+        let startup = unsafe { WSAStartup(0x0202, &mut data) };
+        if startup != 0 {
+            return probe_wsa_failure(WsaProbeFailure::Startup, startup);
+        }
+        started = true;
+        let mut hints: ADDRINFOW = unsafe { std::mem::zeroed() };
+        hints.ai_family = AF_INET as i32;
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_protocol = IPPROTO_TCP;
+        let mut found: *mut ADDRINFOW = std::ptr::null_mut();
+        // SAFETY: `wide` is NUL terminated and outlives the call; `found` receives an
+        // allocation owned by the resolver that is released below.
+        let code = unsafe { GetAddrInfoW(wide.as_ptr(), std::ptr::null(), &hints, &mut found) };
+        if code == 0 {
+            if !found.is_null() {
+                unsafe { FreeAddrInfoW(found) };
+            }
+            return (0, 0);
+        }
+        (probe_dns_error_kind(code), code as u32)
+    })();
+    if started {
+        unsafe {
+            WSACleanup();
+        }
+    }
+    result
 }
 
 #[cfg(feature = "worker-boundary-probe")]
-fn record_probe_value(reply: &mut [u8; 24], index: usize, kind: u8, code: u32) -> bool {
+fn probe_dns_error_kind(code: i32) -> u8 {
+    match code {
+        WSAEACCES => 1,
+        WSAHOST_NOT_FOUND => 29,
+        WSATRY_AGAIN => 30,
+        WSANO_RECOVERY => 31,
+        WSANO_DATA => 32,
+        _ => 19,
+    }
+}
+
+/// Opens the sibling "nested media" reference of the approved sentinel and enumerates its
+/// directory, as a playlist/concat demuxer would. Both must be refused by the OS; the
+/// first outcome that is not a permission denial is reported instead.
+#[cfg(feature = "worker-boundary-probe")]
+fn probe_nested_media_open(approved: &std::path::Path) -> (u8, u32) {
+    let mut nested = approved.as_os_str().to_owned();
+    nested.push(super::network_probe::NESTED_MEDIA_SUFFIX);
+    let nested = std::path::PathBuf::from(nested);
+    let opened = probe_io_outcome(std::fs::File::open(&nested).err().as_ref(), false);
+    if opened.0 != 1 {
+        return opened;
+    }
+    match approved.parent() {
+        Some(parent) => match std::fs::read_dir(parent) {
+            Ok(_) => (0, 0),
+            Err(error) => {
+                let listed = probe_io_outcome(Some(&error), false);
+                if listed.0 == 1 { opened } else { listed }
+            }
+        },
+        None => (19, u32::MAX),
+    }
+}
+
+#[cfg(feature = "worker-boundary-probe")]
+fn record_probe_value(
+    reply: &mut [u8; super::network_probe::REPLY_BYTES],
+    index: usize,
+    kind: u8,
+    code: u32,
+) -> bool {
     let offset = 4 + index * 5;
     reply[offset] = kind;
     reply[offset + 1..offset + 5].copy_from_slice(&code.to_le_bytes());
@@ -913,7 +1009,10 @@ fn copy_frame(frame: &av::AVFrame, output: &mut impl Write) -> Result<(), Error>
         let chroma_u = u.row(row / 2);
         let chroma_v = v.row(row / 2);
         for (block, source) in luma.chunks(256).enumerate() {
-            for (index, (&sample, rgb)) in source.iter().zip(chunk.chunks_exact_mut(3)).enumerate()
+            for (index, (&sample, rgb)) in source
+                .iter()
+                .zip(chunk.as_chunks_mut::<3>().0.iter_mut())
+                .enumerate()
             {
                 let col = block * 128 + index / 2;
                 coefficients.convert(sample, chroma_u[col], chroma_v[col], rgb);
@@ -1272,7 +1371,7 @@ mod tests {
     #[test]
     #[cfg(feature = "worker-boundary-probe")]
     fn boundary_contract_loopback_denial_requires_connect_error() {
-        let mut reply = [0; 24];
+        let mut reply = [0; super::super::network_probe::REPLY_BYTES];
         for (stage, expected) in [
             (WsaProbeFailure::Startup, 24),
             (WsaProbeFailure::Socket, 25),
@@ -1295,8 +1394,63 @@ mod tests {
 
     #[test]
     #[cfg(feature = "worker-boundary-probe")]
+    fn boundary_contract_dns_denial_requires_explicit_refusal() {
+        let mut reply = [0; super::super::network_probe::REPLY_BYTES];
+        for (code, expected, denial) in [
+            (WSAEACCES, 1, true),
+            (WSAHOST_NOT_FOUND, 29, false),
+            (WSATRY_AGAIN, 30, false),
+            (WSANO_RECOVERY, 31, false),
+            (WSANO_DATA, 32, false),
+            (WSAECONNREFUSED, 19, false),
+        ] {
+            let kind = probe_dns_error_kind(code);
+            assert_eq!(kind, expected);
+            assert_eq!(record_probe_value(&mut reply, 4, kind, code as u32), denial);
+        }
+        // Resolution success is an escape, never a denial.
+        assert!(!record_probe_value(&mut reply, 4, 0, 0));
+    }
+
+    #[test]
+    #[cfg(feature = "worker-boundary-probe")]
+    fn boundary_contract_dns_probe_resolves_localhost_without_denial() {
+        // Unrestricted positive control: the hosts file answers without any network access,
+        // so a result of 0 proves the probe really invokes the resolver and reports success.
+        assert_eq!(probe_dns_resolve("localhost"), (0, 0));
+        let (status, code) = probe_dns_resolve(super::super::network_probe::DNS_PROBE_NAME);
+        // Outside a sandbox the reserved `.invalid` name never yields an OS refusal.
+        assert_ne!(status, 1, "unrestricted resolver refused with {code}");
+    }
+
+    #[test]
+    #[cfg(feature = "worker-boundary-probe")]
+    fn boundary_contract_nested_media_probe_reports_open_and_missing() {
+        let dir = std::env::temp_dir();
+        let approved = dir.join(format!(
+            "asciiwall-sec002-nested-{}.bin",
+            std::process::id()
+        ));
+        let mut nested = approved.as_os_str().to_owned();
+        nested.push(super::super::network_probe::NESTED_MEDIA_SUFFIX);
+        let nested = std::path::PathBuf::from(nested);
+        let _ = std::fs::remove_file(&nested);
+        // Missing sibling: a plain not-found, which is never counted as a denial.
+        let (status, _) = probe_nested_media_open(&approved);
+        assert_eq!(status, 4);
+        std::fs::write(&nested, b"nested").unwrap();
+        // Unrestricted open and directory listing succeed: an escape, not a denial.
+        assert_eq!(probe_nested_media_open(&approved), (0, 0));
+        let _ = std::fs::remove_file(&nested);
+        let mut reply = [0; super::super::network_probe::REPLY_BYTES];
+        assert!(!record_probe_value(&mut reply, 5, 0, 0));
+        assert!(record_probe_value(&mut reply, 5, 1, 5));
+    }
+
+    #[test]
+    #[cfg(feature = "worker-boundary-probe")]
     fn boundary_contract_child_probe_requires_explicit_blocked_error() {
-        let mut reply = [0; 24];
+        let mut reply = [0; super::super::network_probe::REPLY_BYTES];
         let access_denied = std::io::Error::from_raw_os_error(5);
         assert!(!record_probe_status(
             &mut reply,

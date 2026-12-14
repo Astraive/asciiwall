@@ -51,7 +51,7 @@ cargo test --locked -p ascii-media --features video-ffmpeg,worker-boundary-probe
   -- --ignored --exact --nocapture
 ```
 
-Pass requires all four denial bits: file read/write must report Win32 permission denial, loopback must report explicit WSAEACCES, and child creation must report Win32 error 367; a pending connect timeout is not a pass. The test first establishes that the unrestricted parent reaches its own listener, then requires no worker connection, unchanged sentinel bytes, worker process reaped, and resource leases released. Any allowed access, unrelated error, setup failure, or unavailable capability is a failure/unsupported result, never a pass. No desktop interaction, external network, user media, or unrelated process is used.
+Pass requires all six denial bits (`0x3f`): file read/write must report Win32 permission denial, loopback must report explicit WSAEACCES, child creation must report Win32 error 367, DNS resolution of the reserved name `asciiwall-sec002-dns-probe.invalid` must report an explicit `WSAEACCES` (`WSAHOST_NOT_FOUND`/`WSATRY_AGAIN`/`WSANO_RECOVERY` are inconclusive because they look the same as an offline resolver, and a successful resolution is an escape), and the nested-media probe must be refused both when opening the sibling `<sentinel>.nested-media` (the next-to-the-input reference a playlist/concat demuxer would resolve) and when enumerating the sentinel directory (Win32 5); a pending connect timeout is not a pass. The test first establishes that the unrestricted parent reaches its own listener, then requires no worker connection, unchanged sentinel bytes, worker process reaped, and resource leases released. Any allowed access, unrelated error, setup failure, or unavailable capability is a failure/unsupported result, never a pass. No desktop interaction, external network, user media, or unrelated process is used.
 
 The probe's own classification regressions use only test-owned IPv4 loopback sockets; the refused-port case keeps an exclusively bound, non-listening socket open throughout the probe. Run them on the same Windows tuple:
 
@@ -145,7 +145,7 @@ At `deefc317d56f`, the no-diagnostics production integration suite failed four c
 
 With diagnostics enabled, fixed exit prefixes distinguish argument parsing (`0xE1xxxxxx`), private channel setup (`0xE2xxxxxx`), snapshot receive/map (`0xE3xxxxxx`) and session startup/runtime (`0xE4xxxxxx`). Parent diagnostics distinguish failed page allocation, failed page publication, and exhausted address candidates without logging addresses or handle values.
 
-The gated access probe returns a bounded numeric status record to the parent, which emits fixed `boundary_probe.*` stage names. `result=0` means the operation succeeded (access was allowed); non-success records include a fixed `win32_*` or `wsa_*` `std::io::ErrorKind` category and the exact raw OS error code (`0xFFFFFFFF` if unavailable). Stages distinguish file read-open, file write-open, loopback connect, and child spawn; no file path, port, or sentinel contents are logged. These diagnostics do not change the denial assertion.
+The gated access probe returns a bounded numeric status record to the parent, which emits fixed `boundary_probe.*` stage names. `result=0` means the operation succeeded (access was allowed); non-success records include a fixed `win32_*` or `wsa_*` `std::io::ErrorKind` category and the exact raw OS error code (`0xFFFFFFFF` if unavailable). Stages distinguish file read-open, file write-open, loopback connect, child spawn, DNS resolve, and nested-media open; no file path, port, or sentinel contents are logged. These diagnostics do not change the denial assertion.
 
 After sending that primary result, the probe worker separately queries `TokenIsAppContainer` and `TokenCapabilities` for its own primary token. It reports the AppContainer flag and capability count, not the SIDs. After an unsuccessful or still-pending `connect`, it also queries [Windows network-isolation policy diagnosis](https://learn.microsoft.com/en-us/windows/win32/api/networkisolation/nf-networkisolation-networkisolationdiagnoseconnectfailureandgetinfo) with the fixed literal `127.0.0.1`. Capture the `boundary_probe.token_app_container`, `boundary_probe.token_capability_count`, and `boundary_probe.network_policy` stages from the staged denial test above. The parent waits at most two additional seconds for that separate record; absence, errors, and `NETISO_ERROR_TYPE_NONE` are inconclusive. A missing-capability result describes policy only, not an observed socket denial. The denial mask is unchanged; a pending socket timeout still fails the strict assertion.
 
@@ -188,14 +188,14 @@ This section is the SEC-002 receipt for [risk R06](../../docs/delivery/risks-and
 | Unrelated file read | AppContainer denial scenario, self-owned sentinel | Win32 5 | Contained |
 | Unrelated file write | same | Win32 5, sentinel bytes unchanged | Contained |
 | Network connect | same, test-owned loopback listener | `wsa_connect_pending_timeout` (10035), policy diagnosis `inconclusive_none`; no worker connection reached the listener | Inconclusive |
-| DNS resolution | none | Not probed | Not run |
+| DNS resolution | same scenario, `GetAddrInfoW` on the reserved `.invalid` name (bit 4) | `wsa_host_not_found` (11001); an explicit refusal (10013) was not observed, so an offline resolver is not ruled out | Inconclusive |
 | Inherited handle escape | concurrent-launch inheritance audit, same-logon ACL observer | Only intended mailbox handles installed; controller slots not inherited; same-logon reopen denied | Contained |
-| Nested media I/O through the approved handle | none beyond the IVF-only demuxer with protocols disabled | Not probed from inside the worker | Not run |
+| Nested media I/O beyond the approved handle | same scenario: read-open of the sibling `<sentinel>.nested-media` plus a directory listing of the sentinel directory, both from inside the worker (bit 5); the IVF-only demuxer additionally has protocols disabled | Win32 5 for the open and the listing; sibling bytes unchanged, positive control read by the controller | Contained |
 | Unrestricted child creation | AppContainer denial scenario | Win32 367 | Contained |
 | CPU exhaustion | CPU-time limit scenario | Worker terminated and reaped, lease released | Contained |
 | Memory exhaustion | private job commit denial scenario | Commit refused, worker reaped | Contained |
 
-Denial mask for the strict scenario: `0x0b` (required `0x0f`).
+Denial mask for the strict scenario: `0x2b` (required `0x3f`): file read (1), file write (2), child creation (8) and nested media (32) denied; loopback (4) pending and DNS (16) inconclusive.
 
 ### Resource accounting limits
 
@@ -215,10 +215,10 @@ The restricted worker decodes the pinned FFmpeg 9.1 IVF VP8/VP9 path inside the 
 ### Go/no-go
 
 - **Go** for the AppContainer + Job Object runner as the production path for trusted input (user-selected or first-party media). It needs no administrator rights and no broad user-profile access.
-- **No-go** for untrusted community media activation on Windows. The runner stays in `reduced isolation` until an explicit loopback/network denial (`WSAEACCES` or an equivalent OS-reported refusal) and DNS and nested media I/O probes are recorded on a clean disposable account or VM. A check that escapes moves the build to `trusted input only`.
+- **No-go** for untrusted community media activation on Windows. The runner stays in `reduced isolation` until an explicit loopback/network denial and an explicit DNS refusal (`WSAEACCES` or an equivalent OS-reported refusal for each) are recorded on a clean disposable account or VM; the nested media I/O probe is now recorded as contained on the development host. A check that escapes moves the build to `trusted input only`.
 
 ### Still missing
 
 - The manual malicious-worker probe in a disposable account/VM with OS audit capture and controller-health observation has not been run.
-- DNS and nested media I/O probes do not exist yet.
+- The DNS and nested media I/O probes exist (`worker-boundary-probe`, `boundary_probe.dns_resolve` and `boundary_probe.nested_media_open`). The development host recorded nested media I/O contained and DNS inconclusive; an explicit DNS refusal is still unobserved and needs the disposable-VM run.
 - The isolation state is not yet wired into an application status surface or package import path.
