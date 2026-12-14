@@ -186,9 +186,9 @@ pub(crate) fn op_for(scene_seed: u32, node: &SceneNode) -> Result<NodeOp, Error>
         | SceneNode::CubeWireframe { .. }
         | SceneNode::EventHorizon { .. }
         | SceneNode::EventHorizonV2 { .. }
-        // Scene 1.4 program nodes resolve through the source provider like every generator;
-        // until the SDK-002 VM registers them, providers report them as unsupported and hosts
-        // do not advertise `scene-program-v1`.
+        // Scene 1.4 program nodes resolve through the source provider like every generator.
+        // Their generators are built by `activate_program_from_scene` (SDK-002); the graph
+        // key also hashes the compiled program sections (see `graph::program_sections_key`).
         | SceneNode::ProgramField { .. }
         | SceneNode::ParticleSystem { .. }
         | SceneNode::OverlayLayout { .. } => NodeOp::GeneratorSource {

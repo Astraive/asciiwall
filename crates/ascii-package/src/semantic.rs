@@ -643,7 +643,8 @@ fn inferred_capabilities(scene: &Scene) -> BTreeSet<Capability> {
 }
 
 /// SDK-002: a program node whose programs use `ld.pointer` needs `pointer-position`, so a
-/// package cannot hide a pointer dependency. Without consent the VM reads it as zero/inactive.
+/// package cannot hide a pointer dependency. Activation re-verifies with the granted
+/// capability and rejects (`pointer-capability`) a pointer-reading program without it.
 fn program_node_reads_pointer(scene: &Scene, node: &SceneNode) -> bool {
     let Some(program) = scene.program.as_deref() else {
         return false;
@@ -659,12 +660,7 @@ fn program_node_reads_pointer(scene: &Scene, node: &SceneNode) -> bool {
     };
     ids.into_iter()
         .filter_map(|id| program.program(id))
-        .any(|program| {
-            program
-                .ops
-                .iter()
-                .any(|op| op.opcode == ascii_program::opcodes::Opcode::LdPointer)
-        })
+        .any(ascii_program::Program::reads_pointer)
 }
 
 fn validate_feed_status(

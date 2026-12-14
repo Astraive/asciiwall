@@ -909,3 +909,41 @@ fn particle_layers_are_seed_isolated_and_parameters_are_validated() {
     assert_eq!(runtime.generator().live_count(), 250);
     let _ = ONE;
 }
+
+#[test]
+fn graph_cache_identity_covers_the_compiled_program_sections() {
+    let budget = Budget::new(64 * 1024 * 1024, 0, u64::MAX);
+    let key = |scene: ascii_package::Scene| {
+        let program = ascii_scene::compile_scene(scene, &budget).unwrap();
+        program.structure_key()
+    };
+    let base = key(field_scene());
+    assert_eq!(base, key(field_scene()), "identity must be deterministic");
+
+    // Same node params (they only name the program), different ops: a different identity.
+    let mut edited = plasma_program("plasma");
+    edited["consts"][0] = json!(262_144);
+    let edited_scene = document(
+        vec![json!({ "id": "plasma", "kind": "program-field", "params": { "program": "plasma" } })],
+        vec![edited],
+    );
+    assert_ne!(
+        base,
+        key(edited_scene),
+        "an edited program reused the cached identity"
+    );
+
+    // A different parameter default changes what `ld.param` reads, so it changes identity too.
+    let mut scene = field_scene();
+    let mut sections = scene.program.as_deref().unwrap().clone();
+    match &mut sections.params.as_mut().unwrap()[0].kind {
+        ascii_program::ParamKind::Number { default, .. } => *default = 131_072,
+        other => panic!("unexpected speed parameter {other:?}"),
+    }
+    scene.program = Some(std::sync::Arc::new(sections));
+    assert_ne!(
+        base,
+        key(scene),
+        "a parameter default change reused the cached identity"
+    );
+}
