@@ -173,7 +173,7 @@ pub use graph::{
 pub use layout_document::{
     DocumentLayout, OwnedBreakpoint, OwnedBreakpoints, OwnedOverride, document_layout,
 };
-pub use live::{LIVE_REPERTOIRE, LiveScene, LiveSceneKind};
+pub use live::{LIVE_REPERTOIRE, LiveScene, LiveSceneKind, LiveSource};
 pub use matrix_rain::{
     MATRIX_RAIN_DESCRIPTOR, MATRIX_RAIN_PRESETS, MatrixRainConfig, MatrixRainGenerator,
     MatrixRainPresetDescriptor,
