@@ -4,7 +4,7 @@ mod support;
 use ascii_convert::{
     ColorNormalizationError, ConversionSettings, CropRect, DensityConversionError, FitMode,
     GlyphConfig, GlyphRepertoire, GlyphTable, GridSizing, LinearRgb, PatchDimensions,
-    SamplingFilter, SamplingOptions, UnsupportedColorReason, build_glyph_table,
+    SamplingFilter, SamplingOptions, UnsupportedColorReason, build_glyph_table, convert_density,
     convert_density_detailed, normalize_raster,
 };
 use ascii_core::{
@@ -112,6 +112,30 @@ fn ec_006_unsupported_hdr_and_profile_return_typed_reasons() {
             ))
         );
         assert_eq!(error.to_string(), expected_message);
+
+        let convenience_error = convert_density(
+            RasterFrameView::new(
+                1,
+                1,
+                source.len(),
+                PixelFormat::rgb8(),
+                color,
+                RasterOrientation::TopDown,
+                &source,
+            ),
+            &table,
+            &settings,
+            &conversion_budget(),
+        )
+        .expect_err("convenience conversion must retain actionable unsupported-color text");
+        assert_eq!(
+            convenience_error,
+            Error::Unsupported(ascii_core::UnsupportedReason::ColorDescription)
+        );
+        assert_eq!(
+            convenience_error.to_string(),
+            "unsupported color profile: provide SDR sRGB input; HDR tone mapping and wide-gamut conversion are not supported"
+        );
     }
 }
 
