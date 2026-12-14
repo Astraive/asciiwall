@@ -285,3 +285,209 @@ fn normalize(path: &Path) -> PathBuf {
 fn path_starts_with(path: &Path, prefix: &Path) -> bool {
     path.starts_with(prefix)
 }
+
+/// Why [`UninstallPlan::execute`] stopped.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ResetError {
+    /// A planned removal now contains or lies inside a referenced original (the plan is
+    /// stale). Nothing was deleted.
+    StalePlan {
+        /// The removal root that would have deleted the original.
+        root: PathBuf,
+        /// The original it covers.
+        original: PathBuf,
+    },
+    /// A filesystem operation failed; earlier deletions are kept, originals were never
+    /// touched.
+    Io {
+        /// The path being removed.
+        path: PathBuf,
+        /// The failure kind.
+        kind: std::io::ErrorKind,
+    },
+    /// A referenced original present before the reset is missing or changed afterwards.
+    OriginalChanged(PathBuf),
+}
+
+impl fmt::Display for ResetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::StalePlan { .. } => {
+                f.write_str("reset plan would delete a referenced original; nothing was deleted")
+            }
+            Self::Io { kind, .. } => write!(f, "reset could not remove app data: {kind:?}"),
+            Self::OriginalChanged(_) => f.write_str("a referenced original changed during reset"),
+        }
+    }
+}
+
+impl std::error::Error for ResetError {}
+
+/// What [`UninstallPlan::execute`] did.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ResetReport {
+    /// Whole app-owned roots that were deleted.
+    pub removed_roots: Vec<PathBuf>,
+    /// Files, links and folders removed (inside removed and protected roots).
+    pub removed_entries: u64,
+    /// Protected roots that were cleared around the originals they hold.
+    pub cleared_protected_roots: Vec<PathBuf>,
+    /// Referenced originals verified present and unchanged after the reset.
+    pub kept_originals: Vec<PathBuf>,
+}
+
+impl UninstallPlan {
+    /// Executes the plan: deletes every planned app-owned root and clears each protected
+    /// root except the referenced originals inside it (and the folders leading to them).
+    ///
+    /// Safety rules:
+    /// * Every removal is re-checked against `referenced_originals` before anything is
+    ///   deleted; a stale plan fails with [`ResetError::StalePlan`] and deletes nothing.
+    /// * Links (symlinks, junctions) are removed as links and never followed, so nothing
+    ///   outside the planned roots can be reached.
+    /// * Each original's size and modification time are captured before and verified after.
+    ///
+    /// # Errors
+    ///
+    /// [`ResetError::StalePlan`], [`ResetError::Io`], [`ResetError::OriginalChanged`].
+    pub fn execute(&self, referenced_originals: &[PathBuf]) -> Result<ResetReport, ResetError> {
+        let originals: Vec<(PathBuf, PathBuf)> = referenced_originals
+            .iter()
+            .map(|original| (original.clone(), normalize(original)))
+            .collect();
+        for removal in &self.removals {
+            let root = normalize(&removal.path);
+            if let Some((original, _)) = originals.iter().find(|(_, normalized)| {
+                path_starts_with(normalized, &root) || path_starts_with(&root, normalized)
+            }) {
+                return Err(ResetError::StalePlan {
+                    root: removal.path.clone(),
+                    original: original.clone(),
+                });
+            }
+        }
+        let before: Vec<(PathBuf, Option<Fingerprint>)> = originals
+            .iter()
+            .map(|(original, _)| (original.clone(), fingerprint(original)))
+            .collect();
+
+        let mut report = ResetReport::default();
+        for removal in &self.removals {
+            match std::fs::symlink_metadata(&removal.path) {
+                Ok(_) => {
+                    report.removed_entries += remove_no_follow(&removal.path)?;
+                    report.removed_roots.push(removal.path.clone());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io_failure(&removal.path, &error)),
+            }
+        }
+        for protected in &self.protected {
+            let keep: Vec<PathBuf> = originals
+                .iter()
+                .map(|(_, normalized)| normalized.clone())
+                .collect();
+            match std::fs::symlink_metadata(&protected.path) {
+                Ok(meta) if meta.is_dir() && !is_link(&meta) => {
+                    report.removed_entries += clear_around(&protected.path, &keep)?;
+                    report.cleared_protected_roots.push(protected.path.clone());
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io_failure(&protected.path, &error)),
+            }
+        }
+        for (original, fingerprint_before) in before {
+            if fingerprint_before.is_some() {
+                if fingerprint(&original) != fingerprint_before {
+                    return Err(ResetError::OriginalChanged(original));
+                }
+                report.kept_originals.push(original);
+            }
+        }
+        Ok(report)
+    }
+}
+
+/// Size and modification time of an original, captured before and verified after a reset.
+type Fingerprint = (u64, Option<std::time::SystemTime>);
+
+fn fingerprint(path: &Path) -> Option<Fingerprint> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| (meta.len(), meta.modified().ok()))
+}
+
+fn io_failure(path: &Path, error: &std::io::Error) -> ResetError {
+    ResetError::Io {
+        path: path.to_path_buf(),
+        kind: error.kind(),
+    }
+}
+
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT: junctions and other reparse points.
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Removes a link itself (never its target).
+fn remove_link(path: &Path) -> Result<(), ResetError> {
+    std::fs::remove_dir(path)
+        .or_else(|_| std::fs::remove_file(path))
+        .map_err(|error| io_failure(path, &error))
+}
+
+/// Recursively removes `path` without following links. Returns the entries removed.
+fn remove_no_follow(path: &Path) -> Result<u64, ResetError> {
+    let meta = std::fs::symlink_metadata(path).map_err(|error| io_failure(path, &error))?;
+    if is_link(&meta) {
+        remove_link(path)?;
+        return Ok(1);
+    }
+    if !meta.is_dir() {
+        std::fs::remove_file(path).map_err(|error| io_failure(path, &error))?;
+        return Ok(1);
+    }
+    let mut removed = 0;
+    for entry in std::fs::read_dir(path).map_err(|error| io_failure(path, &error))? {
+        let entry = entry.map_err(|error| io_failure(path, &error))?;
+        removed += remove_no_follow(&entry.path())?;
+    }
+    std::fs::remove_dir(path).map_err(|error| io_failure(path, &error))?;
+    Ok(removed + 1)
+}
+
+/// Removes everything inside `dir` except the normalized `keep` paths and the folders that
+/// lead to them. Never removes `dir` itself and never follows links.
+fn clear_around(dir: &Path, keep: &[PathBuf]) -> Result<u64, ResetError> {
+    let mut removed = 0;
+    for entry in std::fs::read_dir(dir).map_err(|error| io_failure(dir, &error))? {
+        let entry = entry.map_err(|error| io_failure(dir, &error))?;
+        let path = entry.path();
+        let normalized = normalize(&path);
+        if keep.contains(&normalized) {
+            continue;
+        }
+        let leads_to_original = keep
+            .iter()
+            .any(|original| path_starts_with(original, &normalized));
+        let meta = std::fs::symlink_metadata(&path).map_err(|error| io_failure(&path, &error))?;
+        if leads_to_original && meta.is_dir() && !is_link(&meta) {
+            removed += clear_around(&path, keep)?;
+        } else if !leads_to_original {
+            removed += remove_no_follow(&path)?;
+        }
+        // A link that leads to an original is kept as is (never followed, never removed).
+    }
+    Ok(removed)
+}
