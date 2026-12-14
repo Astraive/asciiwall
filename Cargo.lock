@@ -277,6 +277,7 @@ dependencies = [
  "ascii-convert",
  "ascii-core",
  "ascii-package",
+ "serde_json",
 ]
 
 [[package]]

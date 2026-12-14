@@ -7,14 +7,15 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ascii_core::CancellationToken;
+use ascii_library::{RemoveOptions, RemoveOutcome, TreeDisposition};
 use ascii_runtime::catalog::{
     ApprovedOrigin, CancelFlag, CatalogClient, CatalogError, CatalogLimits, CatalogPolicy,
     CatalogRequest, CatalogTransport, CatalogUrl, PackageId, TransportFailure, UserAction,
 };
-use ascii_runtime::storage::{Storage, StorageRoots};
+use ascii_runtime::storage::StorageRoots;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -66,15 +67,6 @@ fn io_error(message: &'static str, error: &io::Error) -> CliError {
     }
 }
 
-fn storage_error(error: &ascii_runtime::storage::StorageError) -> CliError {
-    CliError::dynamic(
-        8,
-        "library.storage",
-        "io",
-        format!("local library storage failed: {error}"),
-    )
-}
-
 fn catalog_error(error: CatalogError) -> CliError {
     match error {
         CatalogError::Cancelled => CliError::cancelled("catalog request cancelled"),
@@ -110,12 +102,6 @@ pub struct InstalledPackage {
     pub provenance_base: Option<(String, String)>,
 }
 
-fn installed_tree(roots: &StorageRoots, relative: &str) -> PathBuf {
-    relative
-        .split('/')
-        .fold(roots.library.clone(), |path, part| path.join(part))
-}
-
 fn read_bounded(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
     use std::io::Read;
     let file = match fs::File::open(path) {
@@ -134,21 +120,22 @@ fn read_bounded(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// Lists installed packages from the authoritative registry, reading each installed manifest.
+/// Lists installed packages from the shared library index, reading each installed manifest.
 pub fn installed(roots: &StorageRoots) -> Result<Vec<InstalledPackage>, CliError> {
-    let storage = Storage::new(roots.clone());
-    let registry = storage
-        .load_registry()
-        .map_err(|error| storage_error(&error))?;
+    let Some(library) = package::open_existing_library(roots)? else {
+        return Ok(Vec::new());
+    };
+    let base = library.root().path().to_path_buf();
     let mut list = Vec::new();
-    for (id, entry) in &registry.packages {
-        let manifest = read_bounded(
-            &installed_tree(roots, &entry.relative_path).join("manifest.json"),
-            1_048_576,
-        )
-        .ok()
-        .flatten()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    for entry in library.entries() {
+        let tree = entry
+            .location
+            .split('/')
+            .fold(base.clone(), |path, part| path.join(part));
+        let manifest = read_bounded(&tree.join("manifest.json"), 1_048_576)
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let text = |key: &str| manifest.as_ref()?.get(key)?.as_str().map(clip);
         let strings = |key: &str, field: Option<&str>| -> Vec<String> {
             manifest
@@ -176,10 +163,10 @@ pub fn installed(roots: &StorageRoots) -> Result<Vec<InstalledPackage>, CliError
             ))
         });
         list.push(InstalledPackage {
-            id: id.clone(),
-            version: entry.package_version.clone(),
-            sha256: entry.sha256.clone(),
-            name: text("name"),
+            id: entry.id.clone(),
+            version: entry.version.clone(),
+            sha256: entry.archive_sha256.clone(),
+            name: text("name").or_else(|| Some(clip(&entry.name))),
             summary: text("summary"),
             tags: strings("tags", None),
             authors: strings("authors", Some("name")),
@@ -556,13 +543,10 @@ pub fn download<T: CatalogTransport>(
         .ok_or_else(|| CliError::validation("cached catalog entry has no valid size"))?;
 
     // Already installed with the cataloged digest: nothing to fetch.
-    let storage = Storage::new(roots.clone());
-    let registry = storage
-        .load_registry()
-        .map_err(|error| storage_error(&error))?;
-    if let Some(existing) = registry.packages.get(id)
-        && existing.package_version == version
-        && existing.sha256 == expected_sha
+    if let Some(library) = package::open_existing_library(roots)?
+        && library
+            .get(id, version)
+            .is_some_and(|existing| existing.archive_sha256 == expected_sha)
     {
         return Ok(Report {
             command: "library.download",
@@ -610,14 +594,14 @@ pub fn download<T: CatalogTransport>(
     };
     write().map_err(|error| io_error("cannot stage the downloaded package", &error))?;
     let outcome = (|| {
-        let (validated, plan, mut file) = package::validate_archive(&temp, token)?;
+        let (validated, _plan, mut file) = package::validate_archive(&temp, token)?;
         if validated.manifest.id != id || validated.manifest.version != version {
             return Err(CliError::integrity(
                 "library.download-identity",
                 "package identity differs from the catalog entry; nothing was installed",
             ));
         }
-        package::install_validated(roots, &validated, &plan, &mut file, &actual, token)
+        package::install_validated(roots, &validated, &mut file, &actual, token)
     })();
     let _ = fs::remove_file(&temp);
     let mut report = outcome?;
@@ -635,23 +619,22 @@ pub fn download<T: CatalogTransport>(
 // remove
 // ---------------------------------------------------------------------------------------------
 
-/// `library remove`: removes a managed package after active-reference and dependency checks.
+/// `library remove`: removes one managed version after active-reference and dependency checks.
+/// The shared library deletes the app-owned tree only after the index entry is durably gone;
+/// a user's referenced original is never touched.
 pub fn remove(roots: &StorageRoots, id: &str, version: &str) -> Result<Report, CliError> {
-    let storage = Storage::new(roots.clone());
-    let registry = storage
-        .load_registry()
-        .map_err(|error| storage_error(&error))?;
-    let entry = match registry.packages.get(id) {
-        Some(entry) if entry.package_version == version => entry.clone(),
-        _ => {
-            return Err(CliError::dynamic(
-                3,
-                "library.not-installed",
-                "validation",
-                "that package version is not installed",
-            ));
-        }
+    let not_installed = || {
+        CliError::dynamic(
+            3,
+            "library.not-installed",
+            "validation",
+            "that package version is not installed",
+        )
     };
+    let mut library = package::open_existing_library(roots)?.ok_or_else(not_installed)?;
+    if library.get(id, version).is_none() {
+        return Err(not_installed());
+    }
     if active_references(roots)?
         .iter()
         .any(|(active_id, active_version)| active_id == id && active_version == version)
@@ -675,31 +658,30 @@ pub fn remove(roots: &StorageRoots, id: &str, version: &str) -> Result<Report, C
             ),
         ));
     }
-
-    package::prepare_roots(roots)?;
-    let tree = installed_tree(roots, &entry.relative_path);
-    let trash = roots
-        .staging
-        .join(format!("removed-{}", package::unique_suffix()));
-    match fs::rename(&tree, &trash) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(io_error("cannot remove the package directory", &error)),
+    let outcome = library
+        .remove_entry(id, version, &RemoveOptions::default())
+        .map_err(|error| package::library_error(&error))?;
+    match outcome {
+        RemoveOutcome::Refused { dependencies } => Err(CliError::conflict(
+            "library.dependency",
+            format!(
+                "{} assignment(s) or variant(s) still use this package; reassign or detach them first",
+                dependencies.len()
+            ),
+        )),
+        RemoveOutcome::Removed(report) => {
+            let tree = match report.tree {
+                TreeDisposition::Deleted => "deleted",
+                TreeDisposition::Shared => "shared",
+                TreeDisposition::Absent => "absent",
+                TreeDisposition::Kept => "kept",
+                TreeDisposition::DeleteFailed => "delete-failed",
+            };
+            Ok(Report {
+                command: "library.remove",
+                human: format!("removed {} {}\n", clip(id), clip(version)),
+                json: json!({ "id": id, "version": version, "removed": true, "tree": tree }),
+            })
+        }
     }
-    let key = id.to_owned();
-    if let Err(error) = storage.update_registry(|registry| {
-        registry.packages.remove(&key);
-    }) {
-        let _ = fs::rename(&trash, &tree);
-        return Err(storage_error(&error));
-    }
-    let _ = fs::remove_dir_all(&trash);
-    if let Some(parent) = tree.parent() {
-        let _ = fs::remove_dir(parent);
-    }
-    Ok(Report {
-        command: "library.remove",
-        human: format!("removed {} {}\n", clip(id), clip(version)),
-        json: json!({ "id": id, "version": version, "removed": true }),
-    })
 }

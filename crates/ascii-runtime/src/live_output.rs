@@ -12,8 +12,8 @@ use std::time::Duration;
 use ascii_convert::GlyphTable;
 use ascii_core::{AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, MalformedReason};
 use ascii_scene::{
-    AdvanceReport, ApprovedSnapshots, Insets, LiveScene, LiveSceneKind, SceneDimensions,
-    SceneParameters, SceneResourceBudget, SceneViewport,
+    AdvanceReport, ApprovedSnapshots, Insets, LiveScene, LiveSceneKind, LiveSource,
+    SceneDimensions, SceneParameters, SceneResourceBudget, SceneViewport,
 };
 
 use crate::quality::QualityProfile;
@@ -74,6 +74,8 @@ pub struct LiveOutput<'a> {
     config: LiveOutputConfig,
     metrics: OutputMetrics,
     plan: GridPlan,
+    /// What the output plays; a re-layout rebuilds exactly this source for the new grid.
+    source: LiveSource<'a>,
     scene: LiveScene<'a>,
     debouncer: RelayoutDebouncer,
     ladder: TierLadder,
@@ -81,16 +83,17 @@ pub struct LiveOutput<'a> {
 }
 
 impl<'a> LiveOutput<'a> {
-    /// Plans and prepares `kind` for `metrics`.
+    /// Plans and prepares `source` (a built-in kind or an activated package node) for `metrics`.
     pub fn new(
         table: &'a GlyphTable,
-        kind: LiveSceneKind,
+        source: impl Into<LiveSource<'a>>,
         metrics: OutputMetrics,
         config: LiveOutputConfig,
         budget: &SceneResourceBudget,
     ) -> Result<Self, Error> {
+        let source = source.into();
         let ladder = TierLadder::new(config.profile, TierLadderConfig::DEFAULT);
-        let (plan, scene) = Self::build(table, kind, metrics, &config, ladder.current(), budget)?;
+        let (plan, scene) = Self::build(table, source, metrics, &config, ladder.current(), budget)?;
         let mut debouncer = RelayoutDebouncer::new(config.quiet_ms, config.max_delay_ms);
         debouncer.set_applied(metrics);
         Ok(Self {
@@ -98,6 +101,7 @@ impl<'a> LiveOutput<'a> {
             config,
             metrics,
             plan,
+            source,
             scene,
             debouncer,
             ladder,
@@ -107,7 +111,7 @@ impl<'a> LiveOutput<'a> {
 
     fn build(
         table: &'a GlyphTable,
-        kind: LiveSceneKind,
+        source: LiveSource<'a>,
         metrics: OutputMetrics,
         config: &LiveOutputConfig,
         tier: QualityProfile,
@@ -116,7 +120,7 @@ impl<'a> LiveOutput<'a> {
         let plan = plan_grid(metrics, config.font, tier)
             .map_err(|_| Error::Malformed(MalformedReason::InvalidConfiguration))?;
         let dimensions = scene_dimensions(&plan, metrics)?;
-        let scene = LiveScene::new(kind, table, dimensions, config.parameters, budget)?;
+        let scene = LiveScene::from_source(source, table, dimensions, config.parameters, budget)?;
         Ok((plan, scene))
     }
 
@@ -138,6 +142,12 @@ impl<'a> LiveOutput<'a> {
     #[must_use]
     pub fn kind(&self) -> LiveSceneKind {
         self.scene.kind()
+    }
+
+    /// The source the output plays.
+    #[must_use]
+    pub const fn source(&self) -> LiveSource<'a> {
+        self.source
     }
 
     #[must_use]
@@ -188,7 +198,7 @@ impl<'a> LiveOutput<'a> {
     ) -> Result<(), Error> {
         let (plan, scene) = Self::build(
             self.table,
-            self.scene.kind(),
+            self.source,
             metrics,
             &self.config,
             self.ladder.current(),
@@ -219,16 +229,23 @@ impl<'a> LiveOutput<'a> {
         Ok(true)
     }
 
-    /// Replaces the scene on the current grid.
+    /// Replaces the scene on the current grid. On failure the current scene stays.
     pub fn switch_scene(
         &mut self,
-        kind: LiveSceneKind,
+        source: impl Into<LiveSource<'a>>,
         budget: &SceneResourceBudget,
     ) -> Result<(), Error> {
+        let source = source.into();
         let dimensions = self.scene.dimensions();
-        let replacement =
-            LiveScene::new(kind, self.table, dimensions, self.config.parameters, budget)?;
+        let replacement = LiveScene::from_source(
+            source,
+            self.table,
+            dimensions,
+            self.config.parameters,
+            budget,
+        )?;
         self.scene = replacement;
+        self.source = source;
         Ok(())
     }
 
