@@ -144,6 +144,7 @@ impl DesktopShell {
         !self.state.first_run_completed
     }
 
+    #[cfg(test)]
     pub(crate) fn close_preference(&self) -> ClosePreference {
         self.close
     }
@@ -234,6 +235,7 @@ impl DesktopShell {
         self.shell.relaunched(&mut self.editor)
     }
 
+    #[cfg(test)]
     pub(crate) fn controls_visible(&self) -> bool {
         self.shell.controls_visible()
     }

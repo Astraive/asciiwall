@@ -196,13 +196,25 @@ mod desktop {
 
         // SEC-001: one authenticated controller endpoint per user, logon session and integrity
         // level. It also makes the desktop single-instance and lets `asciiwall` discover it.
-        // UIX-001: persisted shell preferences (last scene, close behaviour, first run).
+        // UIX-001: persisted shell preferences (last scene, first run).
         let mut desktop_shell = super::desktop_shell::DesktopShell::load(
             super::shell_state::ShellStateFile::in_data_root(&location.roots.data),
         );
-        let packages: Vec<String> = SCENE_PACKAGES
-            .iter()
-            .map(|(_, package)| (*package).to_owned())
+        // INT-007: installed library scenes that verify, are compatible with this host's engine
+        // profile and activate into a generator. Safe mode loads none: a package may be the
+        // cause of the crash loop.
+        let library = if options.safe_mode {
+            super::library_scenes::LibraryScan::default()
+        } else {
+            super::library_scenes::scan(
+                &location.roots.library,
+                &super::library_scenes::desktop_host_profile(),
+            )
+        };
+        install_library_scan(library);
+        let packages: Vec<String> = offered_scenes()
+            .into_iter()
+            .map(|choice| scene_package(choice).to_owned())
             .collect();
         let restored_scene = desktop_shell.startup_scene(options.safe_mode, |package| {
             scene_from_package(package).is_some()
@@ -396,6 +408,7 @@ mod desktop {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_wallpaper(
         font_path: &Path,
         restore: StaticWallpaperConsent,
@@ -494,6 +507,10 @@ mod desktop {
             {
                 controls.set_notice("AsciiWall runs locally: no account, network or downloads.");
             }
+        } else if let Some(issue) = desktop_shell.issue().and_then(shell_record_notice) {
+            controls.set_notice(issue);
+        } else if let Some(notice) = library_notice() {
+            controls.set_notice(&notice);
         }
         let mut shell = ShellRuntime {
             desktop: desktop_shell,
@@ -2484,24 +2501,65 @@ mod desktop {
     ];
 
     fn scene_package(choice: SceneChoice) -> &'static str {
+        if let SceneChoice::Library(index) = choice {
+            return library_scenes()
+                .get(usize::from(index))
+                .map_or("scene.particles", |scene| scene.package_id.as_str());
+        }
         SCENE_PACKAGES
             .iter()
             .find(|(candidate, _)| *candidate == choice)
             .map_or("scene.particles", |(_, package)| package)
     }
 
+    /// Built-in packages, then the installed library scenes this run offers. Anything else
+    /// (incompatible, not activatable, damaged or unknown) has no choice and is never played.
     fn scene_from_package(package: &str) -> Option<SceneChoice> {
         SCENE_PACKAGES
             .iter()
             .find(|(_, candidate)| *candidate == package)
             .map(|(choice, _)| *choice)
+            .or_else(|| {
+                library_scenes()
+                    .iter()
+                    .position(|scene| scene.package_id == package)
+                    .and_then(|index| u8::try_from(index).ok())
+                    .map(SceneChoice::Library)
+            })
+    }
+
+    /// Why the last scene was not restored, when the shell record could not be trusted.
+    fn shell_record_notice(issue: super::shell_state::ShellStateIssue) -> Option<&'static str> {
+        use super::shell_state::ShellStateIssue;
+        match issue {
+            ShellStateIssue::Missing => None,
+            ShellStateIssue::NewerVersion => Some(
+                "Preferences were saved by a newer AsciiWall; the safe built-in scene is used.",
+            ),
+            ShellStateIssue::Unreadable
+            | ShellStateIssue::TooLarge
+            | ShellStateIssue::Malformed => {
+                Some("Saved preferences could not be read; the safe built-in scene is used.")
+            }
+        }
+    }
+
+    /// Every choice the controller publishes: built-ins first, then library scenes.
+    fn offered_scenes() -> Vec<SceneChoice> {
+        SCENE_PACKAGES
+            .iter()
+            .map(|(choice, _)| *choice)
+            .chain(
+                (0..library_scenes().len())
+                    .filter_map(|index| u8::try_from(index).ok())
+                    .map(SceneChoice::Library),
+            )
+            .collect()
     }
 
     /// Display titles of the built-in scenes, in the order the controls window lists them.
     fn scene_title(choice: SceneChoice) -> &'static str {
-        scene_label(choice)
-            .strip_prefix("Current scene: ")
-            .unwrap_or("Scene")
+        scene_display_name(choice)
     }
 
     /// The reactions each built-in scene really implements (MON-004), in the portable
@@ -2509,6 +2567,18 @@ mod desktop {
     /// reacts to other windows.
     fn scene_reactions(choice: SceneChoice) -> [(ascii_ui::reaction::Reaction, &'static str); 3] {
         use ascii_ui::reaction::Reaction;
+        // A library scene runs the generator of its kind, so it has that generator's reactions.
+        let choice = match choice.source().kind() {
+            ascii_scene::LiveSceneKind::Matrix => SceneChoice::Matrix,
+            ascii_scene::LiveSceneKind::Starfield => SceneChoice::Starfield,
+            ascii_scene::LiveSceneKind::Waves => SceneChoice::Wave,
+            ascii_scene::LiveSceneKind::Noise => SceneChoice::Noise,
+            ascii_scene::LiveSceneKind::EventHorizon
+            | ascii_scene::LiveSceneKind::EventHorizonClassic => SceneChoice::EventHorizon,
+            ascii_scene::LiveSceneKind::Particles | ascii_scene::LiveSceneKind::Fire => {
+                SceneChoice::Particles
+            }
+        };
         let (pointer, click) = match choice {
             // A press pushes the particles away from the cursor.
             SceneChoice::Particles => ("none", "burst"),
@@ -2522,6 +2592,7 @@ mod desktop {
             SceneChoice::Noise => ("reveal", "none"),
             // The cursor is a small lensing mass that bends the disk toward it.
             SceneChoice::EventHorizon => ("attract", "none"),
+            SceneChoice::Library(_) => ("none", "none"),
         };
         [
             (Reaction::Pointer, pointer),
@@ -2538,12 +2609,12 @@ mod desktop {
         budget: Budget,
         current: SceneChoice,
     ) -> super::desktop_ui::UiContext {
-        let scenes = SCENE_PACKAGES
-            .iter()
-            .map(|(choice, package)| super::desktop_ui::SceneEntry {
-                package: (*package).to_owned(),
-                title: scene_title(*choice).to_owned(),
-                reactions: scene_reactions(*choice)
+        let scenes = offered_scenes()
+            .into_iter()
+            .map(|choice| super::desktop_ui::SceneEntry {
+                package: scene_package(choice).to_owned(),
+                title: scene_title(choice).to_owned(),
+                reactions: scene_reactions(choice)
                     .into_iter()
                     .map(|(reaction, mode)| (reaction, mode.to_owned()))
                     .collect(),
@@ -2584,8 +2655,8 @@ mod desktop {
             .map_err(|error| error.to_string())?;
             let scene_budget = SceneResourceBudget::new(OUTPUT_SCENE_BYTES);
             // Stills come from the same live scene the wallpaper runs, without pointer data.
-            let mut scene = ascii_scene::LiveScene::new(
-                choice.kind(),
+            let mut scene = ascii_scene::LiveScene::from_source(
+                choice.source(),
                 &self.table,
                 dimensions,
                 SceneParameters::DEFAULT,
@@ -2635,21 +2706,23 @@ mod desktop {
             .unwrap_or("unknown")
     }
 
+    /// Display name: the built-in title, or the library package's bounded, display-safe name.
     fn scene_display_name(choice: SceneChoice) -> &'static str {
-        scene_label(choice)
-            .strip_prefix("Current scene: ")
-            .unwrap_or("Unknown")
+        match choice {
+            SceneChoice::Particles => "Particles",
+            SceneChoice::Matrix => "Matrix",
+            SceneChoice::Starfield => "Starfield",
+            SceneChoice::Wave => "Wave",
+            SceneChoice::Noise => "Noise",
+            SceneChoice::EventHorizon => "Event Horizon",
+            SceneChoice::Library(index) => library_scenes()
+                .get(usize::from(index))
+                .map_or("Unknown", |scene| scene.name.as_str()),
+        }
     }
 
-    fn scene_label(choice: SceneChoice) -> &'static str {
-        match choice {
-            SceneChoice::Particles => "Current scene: Particles",
-            SceneChoice::Matrix => "Current scene: Matrix",
-            SceneChoice::Starfield => "Current scene: Starfield",
-            SceneChoice::Wave => "Current scene: Wave",
-            SceneChoice::Noise => "Current scene: Noise",
-            SceneChoice::EventHorizon => "Current scene: Event Horizon",
-        }
+    fn scene_label(choice: SceneChoice) -> String {
+        format!("Current scene: {}", scene_display_name(choice))
     }
 
     impl ControlWindow {
@@ -2847,7 +2920,7 @@ mod desktop {
         fn scene_selection_result(&mut self, choice: SceneChoice, success: bool) {
             self.pages.scene_result(scene_package(choice), success);
             if success {
-                let label = wide(scene_label(choice));
+                let label = wide(&scene_label(choice));
                 unsafe { SetWindowTextW(self.state.scene_label, label.as_ptr()) };
             }
             let notice = wide(if success {

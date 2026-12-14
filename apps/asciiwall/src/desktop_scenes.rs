@@ -9,18 +9,63 @@ enum SceneChoice {
     Wave,
     Noise,
     EventHorizon,
+    /// An installed library scene package (INT-007): an index into [`library_scenes`].
+    Library(u8),
+}
+
+/// Installed library scenes that passed every check at startup (receipt re-verification, the
+/// shared scene validator, `stored: valid, activation: live` against this host's profile and
+/// generator activation). Set once, before the controller publishes its packages.
+static LIBRARY_SCAN: std::sync::OnceLock<super::library_scenes::LibraryScan> =
+    std::sync::OnceLock::new();
+
+/// The library scenes this run offers (empty until [`install_library_scan`]).
+fn library_scenes() -> &'static [super::library_scenes::LibraryScene] {
+    LIBRARY_SCAN.get().map_or(&[], |scan| scan.scenes.as_slice())
+}
+
+/// Offers the scan's scenes for this run; at most `u8::MAX` entries are kept. Only the first
+/// call wins.
+fn install_library_scan(mut scan: super::library_scenes::LibraryScan) {
+    scan.scenes.truncate(usize::from(u8::MAX));
+    let _ = LIBRARY_SCAN.set(scan);
+}
+
+/// One bounded line about installed packages that are not offered, or `None`.
+fn library_notice() -> Option<String> {
+    let skipped = &LIBRARY_SCAN.get()?.skipped;
+    let (label, reason) = skipped.first()?;
+    let more = skipped.len() - 1;
+    Some(if more == 0 {
+        format!("Library: {label} is not offered: {}.", reason.describe())
+    } else {
+        format!(
+            "Library: {label} is not offered: {} ({more} more not offered).",
+            reason.describe()
+        )
+    })
 }
 
 impl SceneChoice {
-    const fn kind(self) -> ascii_scene::LiveSceneKind {
-        match self {
-            Self::Particles => ascii_scene::LiveSceneKind::Particles,
-            Self::Matrix => ascii_scene::LiveSceneKind::Matrix,
-            Self::Starfield => ascii_scene::LiveSceneKind::Starfield,
-            Self::Wave => ascii_scene::LiveSceneKind::Waves,
-            Self::Noise => ascii_scene::LiveSceneKind::Noise,
-            Self::EventHorizon => ascii_scene::LiveSceneKind::EventHorizon,
-        }
+    /// What every display plays for this choice. A library entry plays its activated output
+    /// node on the generator of its kind, with the document's own parameters and seed.
+    fn source(self) -> ascii_scene::LiveSource<'static> {
+        use ascii_scene::{LiveSceneKind, LiveSource};
+        LiveSource::Builtin(match self {
+            Self::Particles => LiveSceneKind::Particles,
+            Self::Matrix => LiveSceneKind::Matrix,
+            Self::Starfield => LiveSceneKind::Starfield,
+            Self::Wave => LiveSceneKind::Waves,
+            Self::Noise => LiveSceneKind::Noise,
+            Self::EventHorizon => LiveSceneKind::EventHorizon,
+            Self::Library(index) => {
+                return library_scenes()
+                    .get(usize::from(index))
+                    .map_or(LiveSource::Builtin(LiveSceneKind::Particles), |scene| {
+                        LiveSource::Package(&scene.node)
+                    });
+            }
+        })
     }
 }
 
@@ -173,7 +218,7 @@ impl<'a> DesktopOutputs<'a> {
             let budget = SceneResourceBudget::new(OUTPUT_SCENE_BYTES);
             let output = ascii_runtime::live_output::LiveOutput::new(
                 self.table,
-                self.choice.kind(),
+                self.choice.source(),
                 metrics,
                 ascii_runtime::live_output::LiveOutputConfig::new(self.font, self.profile),
                 &budget,
@@ -255,9 +300,9 @@ impl<'a> DesktopOutputs<'a> {
         let previous = self.choice;
         for index in 0..self.slots.len() {
             let slot = &mut self.slots[index];
-            if let Err(error) = slot.output.switch_scene(choice.kind(), &slot.budget) {
+            if let Err(error) = slot.output.switch_scene(choice.source(), &slot.budget) {
                 for slot in &mut self.slots[..index] {
-                    let _ = slot.output.switch_scene(previous.kind(), &slot.budget);
+                    let _ = slot.output.switch_scene(previous.source(), &slot.budget);
                 }
                 return Err(error.into());
             }

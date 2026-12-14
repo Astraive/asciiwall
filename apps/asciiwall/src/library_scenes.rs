@@ -46,7 +46,6 @@ pub(crate) struct LibraryScene {
     pub(crate) version: String,
     /// Display-safe, bounded name.
     pub(crate) name: String,
-    pub(crate) archive_sha256: String,
     pub(crate) node: ActivatedNode,
 }
 
@@ -95,6 +94,7 @@ pub(crate) struct LibraryScan {
 }
 
 impl LibraryScan {
+    #[cfg(test)]
     pub(crate) fn find(&self, package_id: &str) -> Option<&LibraryScene> {
         self.scenes
             .iter()
@@ -182,7 +182,6 @@ fn inspect(
         package_id: manifest.id.clone(),
         version: manifest.version.clone(),
         name: bounded_name(&manifest.name),
-        archive_sha256: digest.to_owned(),
         node,
     })
 }

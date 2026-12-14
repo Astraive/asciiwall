@@ -74,6 +74,7 @@ pub(crate) struct LoadedShellState {
 
 impl LoadedShellState {
     /// No usable record existed: this launch is a clean first run.
+    #[cfg(test)]
     pub(crate) fn is_first_run(&self) -> bool {
         !self.state.first_run_completed
     }
@@ -152,6 +153,7 @@ impl ShellStateFile {
         Self::at(data.join(SHELL_STATE_FILE))
     }
 
+    #[cfg(test)]
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
