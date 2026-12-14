@@ -1,4 +1,4 @@
-use ascii_convert::{GlyphTable, match_coverage};
+use ascii_convert::GlyphTable;
 use ascii_core::{
     AsciiCell, AsciiFrame, Budget, BudgetKind, CancellationToken, Error, FrameMetadata,
     GlyphTableId, MalformedReason, validate_grid_budget,
@@ -256,6 +256,7 @@ pub struct WaveFieldGenerator<'a> {
     ripples: [Option<Ripple>; RIPPLE_POOL],
     step_index: u64,
     simulation_hz: u16,
+    coverage: crate::coverage_index::CoverageIndex,
 }
 
 /// Per-render responsive geometry: hosted grids sample the field in isotropic world space.
@@ -277,7 +278,16 @@ impl<'a> WaveFieldGenerator<'a> {
             ripples: [None; RIPPLE_POOL],
             step_index: 0,
             simulation_hz: 60,
+            coverage: crate::coverage_index::CoverageIndex::empty(),
         }
+    }
+
+    fn coverage_index_bytes(&self) -> Result<u64, Error> {
+        u64::try_from(self.glyph_table.glyphs().len())
+            .ok()
+            .and_then(|glyphs| glyphs.checked_mul(crate::coverage_index::COVERAGE_INDEX_BYTES_PER_GLYPH))
+            .and_then(|bytes| bytes.checked_add(WAVE_FIXED_BYTES))
+            .ok_or(Error::SizeOverflow)
     }
 
     #[must_use]
@@ -364,7 +374,7 @@ impl<'a> WaveFieldGenerator<'a> {
             let (x, y) = geometry.layout.cell_center_px(column, row);
             coverage = (coverage + self.ripple_coverage(&geometry.layout, x, y)).clamp(0.0, 1.0);
         }
-        match_coverage(self.glyph_table, coverage)
+        self.coverage.nearest_or_scan(self.glyph_table, coverage)
     }
 
     pub(crate) fn render_ascii_frame(
@@ -425,8 +435,7 @@ impl crate::generator::sealed::Sealed for WaveFieldGenerator<'_> {
         simulation_steps: u64,
     ) -> Result<Option<u64>, Error> {
         let cells = u64::try_from(dimensions.cell_count()).map_err(|_| Error::SizeOverflow)?;
-        let glyphs =
-            u64::try_from(self.glyph_table.glyphs().len()).map_err(|_| Error::SizeOverflow)?;
+        let glyphs = crate::coverage_index::CoverageIndex::query_cost(self.glyph_table.glyphs().len());
         cells
             .checked_mul(glyphs)
             .and_then(|work| work.checked_mul(1 + u64::from(simulation_steps != 0)))
@@ -481,7 +490,7 @@ impl SceneGenerator for WaveFieldGenerator<'_> {
     }
 
     fn scratch_bytes(&self, _parameters: &SceneParameters) -> Result<u64, Error> {
-        Ok(WAVE_FIXED_BYTES)
+        self.coverage_index_bytes()
     }
 
     fn scratch_bytes_for_dimensions(
@@ -489,7 +498,7 @@ impl SceneGenerator for WaveFieldGenerator<'_> {
         _parameters: &SceneParameters,
         _dimensions: SceneDimensions,
     ) -> Result<u64, Error> {
-        Ok(WAVE_FIXED_BYTES)
+        self.coverage_index_bytes()
     }
 
     fn additional_work_units_per_advance(
@@ -499,8 +508,7 @@ impl SceneGenerator for WaveFieldGenerator<'_> {
         _max_catch_up_steps: u8,
     ) -> Result<u64, Error> {
         let cells = u64::try_from(dimensions.cell_count()).map_err(|_| Error::SizeOverflow)?;
-        let glyphs =
-            u64::try_from(self.glyph_table.glyphs().len()).map_err(|_| Error::SizeOverflow)?;
+        let glyphs = crate::coverage_index::CoverageIndex::query_cost(self.glyph_table.glyphs().len());
         cells.checked_mul(glyphs).ok_or(Error::SizeOverflow)
     }
 
@@ -519,6 +527,7 @@ impl SceneGenerator for WaveFieldGenerator<'_> {
         {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
+        self.coverage = crate::coverage_index::CoverageIndex::build(self.glyph_table)?;
         self.phase_q16 = 0;
         self.ripples = [None; RIPPLE_POOL];
         self.step_index = 0;

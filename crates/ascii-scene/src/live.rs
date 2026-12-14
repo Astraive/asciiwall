@@ -20,9 +20,11 @@ use crate::{
     WaveFieldGenerator,
 };
 
-/// Glyph repertoire for live rendering: every printable ASCII character, so density, edge and
-/// streak matching can use the full engine glyph table instead of a handful of dots.
-pub const LIVE_REPERTOIRE: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+/// Glyph repertoire for live rendering: the density, edge and streak ramp the shipped engine
+/// previews use (`ascii-render/examples/support/cell_font.rs`, v2), so a live wallpaper matches
+/// its preview glyph for glyph. Letters and digits are left out on purpose: the matchers pick
+/// them for their stroke direction, and they then read as text instead of texture.
+pub const LIVE_REPERTOIRE: &str = " .-=#/\\|+*'~:;,_\"ox";
 
 /// The built-in live scenes.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

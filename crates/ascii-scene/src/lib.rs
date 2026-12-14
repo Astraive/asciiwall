@@ -7,6 +7,7 @@
 mod activation;
 mod calibration;
 mod clock_typography;
+mod coverage_index;
 mod cube_wireframe;
 mod descriptor;
 mod determinism;

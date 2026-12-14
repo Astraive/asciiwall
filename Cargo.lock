@@ -244,6 +244,7 @@ dependencies = [
  "ascii-media",
  "ascii-package",
  "ascii-platform",
+ "ascii-scene",
  "base64",
  "ed25519-dalek",
  "gif",
