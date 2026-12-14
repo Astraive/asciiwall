@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod activation;
+mod bundled_sources;
 mod calibration;
 mod clock_typography;
 mod coverage_index;
@@ -54,6 +55,11 @@ pub use cube_wireframe::{
     CubeWireframeControls, CubeWireframeGenerator, CubeWireframePresetDescriptor,
 };
 
+pub use bundled_sources::{
+    ApprovedRaster, ApprovedRasterAssets, BundledSources, MAX_APPROVED_ASSETS,
+    MAX_APPROVED_RASTER_BYTES, MAX_APPROVED_VIDEO_FRAMES, MAX_SOURCE_CATCH_UP_STEPS,
+    NoRasterAssets, RASTER_PIPELINE_RETAINED_BYTES, RasterAssets, RasterKind, RasterRequest,
+};
 pub use descriptor::{
     GENERATOR_DESCRIPTOR, GeneratorDescriptor, GeneratorLimits, MotionPolicy, ParameterDefault,
     ParameterDescriptor, ParameterKind, PresetDescriptor, PresetMotion, ResourceEstimate,

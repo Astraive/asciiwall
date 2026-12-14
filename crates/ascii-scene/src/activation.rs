@@ -90,7 +90,21 @@ pub fn activate_from_scene(scene: &Scene, node_id: &str) -> Result<ActivatedNode
         .iter()
         .find(|node| crate::nodes::node_id(node) == node_id)
         .ok_or(ActivationError::UnknownNode)?;
-    let config = match node {
+    let config =
+        procedural_config(node)?.ok_or_else(|| ActivationError::NotProcedural(node.kind_name()))?;
+    Ok(ActivatedNode {
+        node_id: node_id.to_owned(),
+        seed: scene.seed,
+        config,
+    })
+}
+
+/// Converts one registry-validated node into its procedural generator configuration; other node
+/// kinds return `None`. Shared by activation and the bundled graph source adapters.
+pub(crate) fn procedural_config(
+    node: &SceneNode,
+) -> Result<Option<ProceduralNodeConfig>, ActivationError> {
+    Ok(Some(match node {
         SceneNode::MatrixRain { params, .. } => ProceduralNodeConfig::MatrixRain(
             MatrixRainConfig::from_hex_rgba(
                 narrow(params.density),
@@ -126,13 +140,8 @@ pub fn activate_from_scene(scene: &Scene, node_id: &str) -> Result<ActivatedNode
             )
             .map_err(ActivationError::Config)?,
         ),
-        other => return Err(ActivationError::NotProcedural(other.kind_name())),
-    };
-    Ok(ActivatedNode {
-        node_id: node_id.to_owned(),
-        seed: scene.seed,
-        config,
-    })
+        _ => return Ok(None),
+    }))
 }
 
 fn invalid() -> ActivationError {

@@ -165,8 +165,8 @@ impl ReactionFeeds<'_> {
 /// Retained state of one reaction node between frames.
 #[derive(Clone, Debug)]
 pub(crate) enum ReactionRuntime {
-    Pointer(PointerReactionState),
-    Click(ClickReactions),
+    Pointer(Box<PointerReactionState>),
+    Click(Box<ClickReactions>),
     Window {
         state: Box<WindowReactions>,
         last_ms: Option<u64>,
@@ -217,7 +217,9 @@ pub(crate) fn run_reaction(
             let runtime = match state {
                 Some(ReactionRuntime::Pointer(runtime)) => runtime,
                 _ => {
-                    *state = Some(ReactionRuntime::Pointer(PointerReactionState::new(config)));
+                    *state = Some(ReactionRuntime::Pointer(Box::new(
+                        PointerReactionState::new(config),
+                    )));
                     let Some(ReactionRuntime::Pointer(runtime)) = state else {
                         return Err(invalid());
                     };
@@ -239,7 +241,9 @@ pub(crate) fn run_reaction(
             let runtime = match state {
                 Some(ReactionRuntime::Click(runtime)) => runtime,
                 _ => {
-                    *state = Some(ReactionRuntime::Click(ClickReactions::new(config)));
+                    *state = Some(ReactionRuntime::Click(Box::new(ClickReactions::new(
+                        config,
+                    ))));
                     let Some(ReactionRuntime::Click(runtime)) = state else {
                         return Err(invalid());
                     };
