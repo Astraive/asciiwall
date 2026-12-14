@@ -384,6 +384,27 @@ impl StorageRoots {
         ))
     }
 
+    /// Portable-mode roots: every storage class beneath one explicit absolute `root`, so a portable
+    /// copy writes nothing to the user profile (REL-003).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::InvalidDirectories`] for a relative root.
+    pub fn portable(root: &Path) -> Result<Self, StorageError> {
+        require_absolute(root)?;
+        Ok(Self {
+            config: root.join("config"),
+            data: root.join("data"),
+            library: root.join("data").join("library"),
+            projects: root.join("data").join("projects"),
+            catalog: root.join("data").join("catalogs"),
+            cache: root.join("cache"),
+            staging: root.join("data").join("staging"),
+            logs: root.join("logs"),
+            runtime: root.join("runtime"),
+        })
+    }
+
     /// Creates each app-owned storage root with owner-only Unix permissions.
     pub fn create_all(&self) -> Result<(), StorageError> {
         let paths = [

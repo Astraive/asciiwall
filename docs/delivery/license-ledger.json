@@ -2,8 +2,8 @@
   "schema_version": 1,
   "ticket": "REL-002",
   "source": {
-    "git_revision": "d7b070850bb59e9e86b4fd430b4bc16958b30d34",
-    "cargo_lock_sha256": "0db755e232e18cff4c989d0eed0aafb03beaa6927e5396ddff91a56c4e931053",
+    "git_revision": "e911d92d4567e1f043353ee4c7f33387b69d45da",
+    "cargo_lock_sha256": "3fc147712b25f87f8d0269f33afe6087b1b203d97b97007134520f0662fe7338",
     "target": "x86_64-pc-windows-msvc",
     "features": "all-features",
     "note": "git_revision is informational; `check` compares Cargo.lock hash and content, not the revision"
@@ -4412,7 +4412,7 @@
     },
     {
       "path": "Cargo.lock",
-      "sha256": "0db755e232e18cff4c989d0eed0aafb03beaa6927e5396ddff91a56c4e931053"
+      "sha256": "3fc147712b25f87f8d0269f33afe6087b1b203d97b97007134520f0662fe7338"
     },
     {
       "path": "rust-toolchain.toml",

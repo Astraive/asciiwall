@@ -676,6 +676,29 @@ impl EditorModel {
         ))
     }
 
+    /// Connected outputs and their saved assignments, in host order.
+    pub fn outputs(&self) -> impl Iterator<Item = (MonitorId, &SavedAssignment)> {
+        self.outputs.iter().map(|(output, saved)| (*output, saved))
+    }
+
+    /// The registry drafts are validated against.
+    #[must_use]
+    pub const fn registry(&self) -> &Arc<Registry> {
+        &self.registry
+    }
+
+    /// The policy constraints drafts are resolved with.
+    #[must_use]
+    pub const fn constraints(&self) -> &Constraints {
+        &self.constraints
+    }
+
+    /// The host capability facts last reported.
+    #[must_use]
+    pub const fn capabilities(&self) -> &HostCapabilities {
+        &self.capabilities
+    }
+
     /// Effective explanation of the capability the content needs, while it is missing.
     #[must_use]
     pub fn capability_explanation(&self) -> Option<String> {

@@ -344,17 +344,19 @@ mod tests {
     /// The SEC-002 Windows run recorded in `tests/platform/windows-worker-confinement.md`
     /// (Windows 11 Home 10.0.26300 x64, unelevated): file read/write and child creation were
     /// denied, the launch-side handle-inheritance audit and the CPU/job-commit lifecycle scenarios
-    /// passed, loopback stayed pending, and DNS and nested media I/O were not probed.
+    /// passed, loopback stayed pending, DNS resolution of a reserved `.invalid` name reported
+    /// `WSAHOST_NOT_FOUND` (indistinguishable from an offline resolver, so inconclusive), and the
+    /// sibling nested-media open and directory listing were both denied with Win32 5.
     #[test]
     fn recorded_windows_spike_tuple_is_reduced_isolation() {
-        use CheckOutcome::{Contained, Inconclusive, NotRun};
+        use CheckOutcome::{Contained, Inconclusive};
         let evidence = ConfinementEvidence::not_run()
             .with(ConfinementCheck::UnrelatedFileRead, Contained)
             .with(ConfinementCheck::UnrelatedFileWrite, Contained)
             .with(ConfinementCheck::NetworkConnect, Inconclusive)
-            .with(ConfinementCheck::DnsResolution, NotRun)
+            .with(ConfinementCheck::DnsResolution, Inconclusive)
             .with(ConfinementCheck::InheritedHandleEscape, Contained)
-            .with(ConfinementCheck::NestedMediaIo, NotRun)
+            .with(ConfinementCheck::NestedMediaIo, Contained)
             .with(ConfinementCheck::ChildProcessCreation, Contained)
             .with(ConfinementCheck::CpuExhaustion, Contained)
             .with(ConfinementCheck::MemoryExhaustion, Contained);
@@ -367,7 +369,7 @@ mod tests {
                 .unproven()
                 .map(|(check, _)| check.id())
                 .collect::<Vec<_>>(),
-            ["network_connect", "dns_resolution", "nested_media_io"]
+            ["network_connect", "dns_resolution"]
         );
     }
 
