@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license = "MIT"
+publish = false
 
 [features]
 # Declares and decodes optional codec=1 (zstd) clip frames; without it such clips are refused.

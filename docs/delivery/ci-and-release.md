@@ -28,7 +28,17 @@ Feature jobs: only the default feature set is compiled per target. Backends such
 
 The reproducibility figure is measured by diffing manifests from independent builds; the manifest records toolchain, `Cargo.lock` hash, features, targets and per-file SHA-256.
 
-Environments (`protected-integration`, `release-preparation`, `release-signing`, `library-release`) and their required reviewers must be configured in repository settings by a maintainer; the workflows name them but do not create them. Not yet done: pinned cargo-audit/cargo-deny with an advisory DB timestamp (REL-002/REL-009) and the sandbox fork-PR exercise.
+Environments (`protected-integration`, `release-preparation`, `release-signing`, `library-release`) and their required reviewers must be configured in repository settings by a maintainer; the workflows name them but do not create them. Not yet done: the sandbox fork-PR exercise.
+
+Rust advisory and license gate (REL-001, REL-002, REL-009). The untrusted `security-analysis.yml` job `rust-advisories-and-licenses` installs exactly `cargo-deny 0.20.2` and `cargo-audit 0.22.2` (`cargo install --locked --version`). It then runs `scripts/advisory_receipt.py --fetch` and uploads `advisory-receipt.json`. The policy is in `deny.toml`:
+
+- vulnerabilities and yanked versions fail;
+- unmaintained notices fail for direct workspace dependencies, except the reviewed `ttf-parser` exception;
+- licenses outside the ledger-reviewed allowlist fail;
+- crates.io is the only source, with no git dependencies;
+- wildcard versions fail.
+
+The receipt records both tool versions, the revision and commit time of each advisory database, the `Cargo.lock` and `deny.toml` digests, and every finding id. A clean scan against a database older than 7 days is `stale`, not `pass`. Offline local run against the databases already on disk: `python scripts/advisory_receipt.py --allow-stale`. Policy and parser tests: `python scripts/test_advisory_receipt.py`. A clean receipt means no match in that database snapshot, not that no vulnerability exists.
 
 ## Suggested development commands
 

@@ -37,6 +37,34 @@ jobs:
         run: pip-audit
       - name: Report actual workflow Python dependency licenses
         run: pip-licenses --format=markdown --with-urls
-      # Third-party Rust dependencies currently exist in ascii-convert and ascii-media; a reviewed
-      # Rust crate/license audit policy is still pending. Add pinned Rust audit gates only after those
-      # prerequisites land under SEC-EPIC, REL-002, and REL-009.
+
+  rust-advisories-and-licenses:
+    name: Rust advisories, licenses and sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        # No cache: this untrusted job must never seed caches a privileged job could restore.
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: false
+      - name: Install the reviewed audit tool versions
+        run: |
+          cargo install --locked cargo-deny --version 0.20.2
+          cargo install --locked cargo-audit --version 0.22.2
+      - name: Exercise the receipt parser and policy
+        run: python scripts/test_advisory_receipt.py
+      - name: Scan Cargo.lock against deny.toml and record the advisory database receipt
+        # Fetches the advisory databases; the receipt records their revision and commit time.
+        run: python scripts/advisory_receipt.py --fetch --out advisory-receipt.json
+      - name: Keep the advisory receipt with the run
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: advisory-receipt
+          path: advisory-receipt.json
+          if-no-files-found: warn

@@ -1,0 +1,67 @@
+# cargo-deny policy (REL-001, REL-002, REL-009). Pinned tool: cargo-deny 0.20.2.
+#
+# Run: `cargo deny --locked check` (CI, fetches the advisory database) or
+# `cargo deny --offline --locked check` against an existing local database. The scan result is
+# only as current as the advisory database revision recorded by `scripts/advisory_receipt.py`;
+# it does not prove the absence of unknown vulnerabilities or review license texts.
+
+[graph]
+# Every target the project builds or plans to ship; macOS/Linux stay in the graph so a new
+# dependency there is still policy-checked even though those hosts are deferred.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+]
+# Optional features (zstd clips, the FFmpeg worker, diagnostics) ship in some builds.
+all-features = true
+
+[advisories]
+# Vulnerabilities and yanked versions fail the check; informational notices are reported.
+yanked = "deny"
+# Unmaintained notices fail only for crates the workspace depends on directly; transitive ones
+# (for example `paste` through the graphics family) are reported by `cargo audit`.
+unmaintained = "workspace"
+ignore = [
+    # ttf-parser: unmaintained; reached through the font stack. Tracked under FNT/REL-009.
+    { id = "RUSTSEC-2026-0192", reason = "unmaintained font parser in the glyph pipeline; replacement tracked under REL-009" },
+]
+
+[licenses]
+# The redistribution allowlist reviewed in docs/delivery/license-ledger.json, limited to licenses
+# that occur in the shipped graph (dev-only IJG fixtures are outside it). A new license fails.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "WTFPL",
+    "Zlib",
+]
+confidence-threshold = 0.93
+
+[licenses.private]
+# Unpublished workspace crates are the project's own code (see LICENSE and LEG-001).
+ignore = true
+
+[bans]
+# Moving targets are rejected: no wildcard versions; duplicates are visible but allowed
+# because the graphics family pins its own transitive versions.
+wildcards = "deny"
+allow-wildcard-paths = true
+multiple-versions = "warn"
+highlight = "all"
+
+[sources]
+# Only the crates.io index; no git dependencies or alternate registries.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -12,8 +12,8 @@ Every refresh opens one tracking PR whose description records:
 
 | Item | Record |
 | --- | --- |
-| Tool snapshot | `rust-toolchain.toml` channel, `cargo --version`, versions of `cargo-audit`/`cargo-deny` if used, Python tool pins from `.github/requirements-security.txt` |
-| Advisory DB snapshot | Commit hash and date of the RustSec database actually used; an audit without a recorded snapshot is not evidence |
+| Tool snapshot | `rust-toolchain.toml` channel, `cargo --version`, pinned `cargo-audit 0.22.2`/`cargo-deny 0.20.2` (from the `scripts/advisory_receipt.py` receipt), Python tool pins from `.github/requirements-security.txt` |
+| Advisory DB snapshot | Commit hash and date of the RustSec database actually used, as recorded in `advisory-receipt.json` by `scripts/advisory_receipt.py`; an audit without a recorded snapshot is not evidence, and a receipt with status `stale` is not a clean scan |
 | Lockfile/source/config review | `git diff Cargo.lock`, new or changed registry/git sources, `Cargo.toml` feature changes, build scripts, `.cargo` and toolchain config |
 | Architecture/feature inventory | `cargo tree --workspace --locked --target x86_64-pc-windows-msvc -e features` and duplicate report (`cargo tree -d`); the workflow uploads both |
 | License | `python scripts/license_ledger.py check` must pass; regenerate with `generate` and review the diff |
