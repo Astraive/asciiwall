@@ -1344,6 +1344,12 @@ mod panel {
             "retaining never applies"
         );
         rig.print_trace("editor panel switch prompt");
+        println!(
+            "QA-124 receipt ec=EC-118 level=model result=pass outcome=unsaved draft then output \
+             switch prompts Apply then switch / Discard / Keep as draft / Stay; Apply is blocked \
+             while the prompt is open; Apply then switch targets only the draft's own output \
+             (WPH-002 transaction); Keep as draft never applies and marks the original tab"
+        );
     }
 
     #[test]
