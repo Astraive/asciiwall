@@ -618,21 +618,13 @@ impl Worker {
         // controller handle and cannot signal or access the parent through this protocol.
         worker.request(&payload, cancel)?;
         let process = duplicate(worker.reaper.process(), 0, DUPLICATE_SAME_ACCESS)?;
-        let mut response = [0u8; 24];
+        let mut response = [0u8; super::network_probe::REPLY_BYTES];
         worker.read(&mut response, cancel)?;
         let denied = u32::from_le_bytes(response[..4].try_into().map_err(|_| UNAVAILABLE)?);
-        if denied & !0x0f != 0 {
+        if denied & !super::network_probe::DENIAL_MASK != 0 {
             return Err(UNAVAILABLE);
         }
-        for (index, (stage, platform)) in [
-            ("boundary_probe.file_read_open", "win32"),
-            ("boundary_probe.file_write_open", "win32"),
-            ("boundary_probe.loopback_connect", "wsa"),
-            ("boundary_probe.child_spawn", "win32"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, (stage, platform)) in super::network_probe::PROBES.into_iter().enumerate() {
             let offset = 4 + index * 5;
             let status = response[offset];
             let code = u32::from_le_bytes(
@@ -1107,6 +1099,10 @@ fn probe_status_name(status: u8, platform: &str) -> Option<&'static str> {
         (26, "wsa") => "wsa_nonblocking_failed",
         (27, "wsa") => "wsa_select_failed",
         (28, "wsa") => "wsa_so_error_query_failed",
+        (29, "wsa") => "wsa_host_not_found",
+        (30, "wsa") => "wsa_try_again",
+        (31, "wsa") => "wsa_no_recovery",
+        (32, "wsa") => "wsa_no_data",
         _ => return None,
     })
 }

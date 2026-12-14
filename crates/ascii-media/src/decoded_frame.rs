@@ -204,4 +204,93 @@ mod tests {
         drop(frame);
         assert_eq!(resources.cpu_bytes_in_use(), 0);
     }
+
+    fn decoded_rgb(pixels: &[u8], row_stride: usize, resources: &DecodeResources) -> DecodedFrame {
+        let pixels = pixels.to_vec();
+        let capacity = u64::try_from(pixels.capacity()).unwrap();
+        DecodedFrame::new(
+            DecodedFrameData {
+                width: 3,
+                height: 2,
+                row_stride,
+                channels: PixelChannels::Rgb,
+                color: ColorDescription::srgb(AlphaMode::Opaque),
+                pixels,
+                memory_permit: resources.try_reserve_memory(capacity).unwrap(),
+            },
+            &Budget::new(1_000, 1_000, 1_000),
+            &CancellationToken::new(),
+        )
+        .unwrap()
+    }
+
+    /// EC-008 (QA-102): a decoder that pads each row beyond `width * channels` (as native
+    /// video decoders do) must hand the converter a frame whose active pixels match the
+    /// tightly packed equivalent, whatever bytes occupy the padding, including the padding
+    /// that trails the final row.
+    #[test]
+    fn decoder_added_row_padding_is_ignored_by_normalization() {
+        use ascii_convert::{LinearPremultipliedRgba, NormalizedRasterResources, normalize_raster};
+
+        // Visible rows: black, white, mid-red / white, black, mid-blue.
+        let tight = [
+            0, 0, 0, 255, 255, 255, 200, 0, 0, //
+            255, 255, 255, 0, 0, 0, 0, 0, 200,
+        ];
+        // Stride 12 leaves three padding bytes after every row, the last row included.
+        let padded = |poison: [u8; 3]| {
+            let mut bytes = Vec::new();
+            for row in tight.as_chunks::<9>().0 {
+                bytes.extend_from_slice(row.as_slice());
+                bytes.extend_from_slice(&poison);
+            }
+            bytes
+        };
+        let resources = DecodeResources::new(4, 4096);
+        let reference = decoded_rgb(&tight, 9, &resources);
+        let first = decoded_rgb(&padded([0x7C, 0xE1, 0x33]), 12, &resources);
+        let second = decoded_rgb(&padded([0x00, 0xFF, 0x80]), 12, &resources);
+
+        for frame in [&first, &second] {
+            assert_eq!(frame.view().row_stride(), 12);
+            assert_eq!(frame.view().pixels().len(), 24);
+            assert_eq!((frame.width(), frame.height()), (3, 2));
+        }
+
+        let budget = Budget::new(1_000_000, 2_000_000, 2_000_000);
+        let cancel = CancellationToken::new();
+        let normalized_resources = NormalizedRasterResources::new(
+            u64::try_from(3 * 6 * std::mem::size_of::<LinearPremultipliedRgba>()).unwrap(),
+        );
+        let expected = normalize_raster(reference.view(), &budget, &cancel, &normalized_resources)
+            .expect("tight reference normalizes");
+        for frame in [&first, &second] {
+            let actual = normalize_raster(frame.view(), &budget, &cancel, &normalized_resources)
+                .expect("padded decoder output normalizes with its stride");
+            assert_eq!(actual, expected);
+            assert_eq!(actual.pixels().len(), 6);
+        }
+    }
+
+    /// A stride that cannot hold one visible row is a typed refusal, not a misread.
+    #[test]
+    fn decoder_stride_shorter_than_a_visible_row_is_rejected() {
+        let resources = DecodeResources::new(1, 4096);
+        let pixels = vec![0u8; 18];
+        let capacity = u64::try_from(pixels.capacity()).unwrap();
+        let result = DecodedFrame::new(
+            DecodedFrameData {
+                width: 3,
+                height: 2,
+                row_stride: 8,
+                channels: PixelChannels::Rgb,
+                color: ColorDescription::srgb(AlphaMode::Opaque),
+                pixels,
+                memory_permit: resources.try_reserve_memory(capacity).unwrap(),
+            },
+            &Budget::new(1_000, 1_000, 1_000),
+            &CancellationToken::new(),
+        );
+        assert!(result.is_err());
+    }
 }
