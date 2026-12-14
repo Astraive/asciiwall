@@ -329,11 +329,11 @@ impl LibraryRoot {
         &self.path
     }
 
-    fn packages(&self) -> PathBuf {
+    pub(crate) fn packages(&self) -> PathBuf {
         self.path.join(PACKAGES_DIR)
     }
 
-    fn package_dir(&self, sha256: &str) -> PathBuf {
+    pub(crate) fn package_dir(&self, sha256: &str) -> PathBuf {
         self.packages().join(sha256)
     }
 }
