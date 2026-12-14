@@ -282,7 +282,7 @@ Each wireframe lists the layout from top to bottom. Every page uses `PageHeader`
 
 ### Branding
 
-The source files are in `E:\astraive\asciiwall\brand` and are committed under `assets/branding/` (APP-002):
+The source files are in `E:\astraive\asciiwall\brand`. APP-001 commits them under `assets/branding/` for the daemon's exe and tray icon, and APP-002 wires them into the Tauri app:
 
 - `asciiwall-logo-{16,24,32,48,64,128,256,512,1024}.png`
 - `asciiwall.ico` (16 to 256 px)
@@ -353,7 +353,7 @@ GPU dedicated memory comes from `IDXGIAdapter3::QueryVideoMemoryInfo` in the dae
 
 1. Build the release daemon. Create a temporary data root.
 2. Launch `asciiwall-daemon.exe --data-root <tmp> --no-tray --measure-surface cloaked`. The daemon then renders into its own cloaked top-level window (`DWMWA_CLOAK`), so it never attaches to WorkerW, never changes the real desktop or registry, and never touches the running wallpaper in `D:\asciiwall-run`.
-3. For each scene and state (animating, user-paused, simulated covered via a test-only IPC visibility override, battery-simulated via a test-only power override), drive the daemon over `ascii-ipc` and sample `GetProcessTimes`, `GetProcessMemoryInfo` (`PrivateUsage`, `WorkingSetSize`, `PeakWorkingSetSize`), `GetProcessHandleCount` and the daemon's reported frames-presented and wakeup counters once per second for 60 s after a 5 s settle.
+3. For each scene and state (animating, user-paused, simulated covered via a test-only IPC visibility override, battery-simulated via a test-only power override), drive the daemon over `ascii-ipc` and sample `GetProcessTimes`, `GetProcessMemoryInfo` (`PrivateUsage`, `WorkingSetSize`, `PeakWorkingSetSize`), `GetProcessHandleCount` and the daemon's reported frames-presented and wakeup counters once per second for 60 s after a 5 s settle. Each scene and state runs at least five trials. The report gives p50 and p95 of the per-trial averages, the warmup policy and the thermal and power state, following the [benchmark plan](../quality/benchmark-plan.md#benchmark-procedure), because one Task Manager figure is not enough evidence.
 4. Write `tests/evidence/daemon-efficiency/<date>-<rev>.json` with the machine facts, and print a Markdown table. The table is committed into `docs/quality/daemon-efficiency.md`, together with the before (≈ 720 MB) and after numbers.
 5. `--check` mode exits non-zero when any E-budget is exceeded, so the harness can gate merges locally.
 
@@ -368,18 +368,18 @@ The cloaked surface still presents through DXGI and DWM. Real-desktop numbers (W
 
 ## Delivery plan
 
-Epic **APP-EPIC** (#646) holds one ticket per area. GitHub numbers are listed here because the local mirror keeps `github` fields null.
+Epic **APP-EPIC** ([#650](https://github.com/Astraive/asciiwall/issues/650)) holds one ticket per area. GitHub numbers are listed here because the local mirror keeps `github` fields null.
 
 | Ticket | GitHub | Area | Summary | Depends on |
 |---|---|---|---|---|
-| APP-001 | #647 | daemon | Extract `apps/daemon` from `asciiwall-desktop`, remove the controls window, tray-only, IPC additions, efficiency budgets and measurement harness | — |
-| APP-002 | #648 | shell | Tauri 2 app foundation: theme tokens, rounded component kit, sidebar, routing, IPC client and mock, branding, snapshot harness, licence gate | APP-001 (IPC additions) |
-| APP-003 | #649 | home | Home / now playing | APP-002 |
-| APP-004 | #650 | scenes | Scenes and Customize pages with honest previews | APP-002 |
-| APP-005 | #651 | library | Library: installed, online catalog, verified download, install, update, remove, import | APP-002 |
-| APP-006 | #652 | transitions | Transitions & Playlists, including daemon playlist runtime and tray Next | APP-002 |
-| APP-007 | #653 | settings | Settings (full registry), Displays and About pages | APP-002 |
-| APP-008 | #654 | templates | Templates / Create: variants, custom controls and export | APP-004 |
-| APP-009 | #655 | polish | Accessibility, high contrast, reduced motion, installer/portable integration, end-to-end evidence | APP-003 … APP-008 |
+| APP-001 | [#651](https://github.com/Astraive/asciiwall/issues/651) | daemon | Extract `apps/daemon` from `asciiwall-desktop`, remove the controls window, tray-only, IPC additions, efficiency budgets and measurement harness | — |
+| APP-002 | [#652](https://github.com/Astraive/asciiwall/issues/652) | shell | Tauri 2 app foundation: theme tokens, rounded component kit, sidebar, routing, IPC client and mock, branding, snapshot harness, licence gate | APP-001 (IPC additions) |
+| APP-003 | [#653](https://github.com/Astraive/asciiwall/issues/653) | home | Home / now playing | APP-002 |
+| APP-004 | [#654](https://github.com/Astraive/asciiwall/issues/654) | scenes | Scenes and Customize pages with honest previews | APP-002 |
+| APP-005 | [#655](https://github.com/Astraive/asciiwall/issues/655) | library | Library: installed, online catalog, verified download, install, update, remove, import | APP-002 |
+| APP-006 | [#656](https://github.com/Astraive/asciiwall/issues/656) | transitions | Transitions & Playlists, including daemon playlist runtime and tray Next | APP-002 |
+| APP-007 | [#657](https://github.com/Astraive/asciiwall/issues/657) | settings | Settings (full registry), Displays and About pages | APP-002 |
+| APP-008 | [#658](https://github.com/Astraive/asciiwall/issues/658) | templates | Templates / Create: variants, custom controls and export | APP-004 |
+| APP-009 | [#659](https://github.com/Astraive/asciiwall/issues/659) | polish | Accessibility, high contrast, reduced motion, installer/portable integration, end-to-end evidence | APP-003 … APP-008 |
 
 The tickets supersede or complete UIX-001 (shell and tray parts), UIX-002 (desktop binding), the desktop-binding halves of CFG-010 to CFG-016, ACC-001/ACC-002 (rendering surface), and the PRJ-002 UI-family record. Those issues stay open, with criteria rewritten for the Tauri app plus `apps/daemon`, and each one names the APP ticket that delivers its UI part.
