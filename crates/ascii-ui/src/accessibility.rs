@@ -3,6 +3,10 @@
 //! These are pure models: they decide what a control announces, how a long (translated or RTL)
 //! label wraps without truncation, and in which order focus moves. A native front end binds them;
 //! no screen-reader or window-capture evidence is produced here.
+//!
+//! [`model`] (ACC-001) adds the control-semantics completeness model and modal focus lifecycle.
+
+pub mod model;
 
 use crate::locale::{Arg, Locale, MessageKey, ValidName, format_message};
 

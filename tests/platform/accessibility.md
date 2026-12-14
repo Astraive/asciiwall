@@ -25,11 +25,21 @@ user decision.
   narrow width and 200 percent scale; `visual_index` keeps focus order logical under RTL.
 - `explain_artwork_glyph` explains v1 artwork limits without restricting translated UI text.
 
+## ACC-001 model checks (automated)
+
+`cargo test -p ascii-ui --test accessibility_model -- --nocapture` also runs the `semantics::*` tests
+(17 tests total): `UiAccessibilityModel::validate` detects removed name/role/value/bounds/focus/keyboard
+metadata per control class, colour-only state, disabled controls without help and paths/window titles in
+accessible text; `FocusManager` shows a modal traps focus only while open and restores the invoker. This is
+model completeness, not screen-reader certification.
+
 ## Not verified (draft)
 
 | Item | Status |
 | --- | --- |
-| Native keyboard-only import/edit/apply/export at 200 percent and narrow width | NOT RUN |
+| Native keyboard-only import/edit/apply/export at 200 percent and narrow width (ACC-001 receipt) | NOT RUN |
+| Screen-reader transcript of missing-file, denied-observer and sample-rectangle flows | NOT RUN |
+| Binding of the model to the egui accessibility tree | Not landed |
 | Screen-reader announcement transcript and host captures | NOT RUN |
 | Complete translations; the catalogs are small in-source fixtures | Draft |
 | Wiring of the catalog into the native front end | Not landed |
