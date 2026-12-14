@@ -44,6 +44,7 @@ Four proposed architecture decisions with alternatives, rationale, consequences,
 - [ADR 0002 - Capability-aware native wallpaper hosts](decisions/0002-capability-aware-native-hosts.md)
 - [ADR 0003 - Declarative .asciiwall packages](decisions/0003-declarative-portable-packages.md)
 - [ADR 0004 - Offline core and static community library](decisions/0004-offline-core-and-static-library.md)
+- [ADR 0005 - Always-on daemon and Tauri settings app](decisions/0005-daemon-and-tauri-settings-app.md)
 
 ## Delivery (6)
 
@@ -206,6 +207,7 @@ Selected technologies, dependency compatibility policy, and build environment.
 
 Navigation, preview/editor transactions, library flows, accessibility, and localization.
 
+- [AsciiWall app design: daemon and Tauri settings app](ui/app-design.md)
 - [Accessibility, motion, and localization](ui/accessibility-and-localization.md)
 - [Editor, preview, and customization UX](ui/editor-and-preview.md)
 - [Desktop application information architecture](ui/information-architecture.md)

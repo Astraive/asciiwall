@@ -1,5 +1,7 @@
 # Desktop application information architecture
 
+> **Architecture update (2026-12-15):** the settings surface is now a separate Tauri 2 app and the wallpaper runs in an always-on daemon with no settings UI ([ADR 0005](../decisions/0005-daemon-and-tauri-settings-app.md)). The sidebar, page set, tray menu and visual design are specified in [app design](app-design.md), which takes precedence over the navigation described below. Sections that describe the Win32 controls window record what was built before the decision; that window is removed by APP-001.
+
 ## Primary navigation
 
 Library contains installed packages, user imports, favorites, tags, compatibility filters, and optional online catalog. Editor contains preview, source/conversion, style, scene/effects, interaction, transitions, and export. Displays contains assignments, mirror/span/sync, scale diagnostics, and per-output status. Settings contains performance/power, permissions, storage, accessibility, startup, and advanced diagnostics.
@@ -30,7 +32,7 @@ Show progress for long work with cancel. Progress is phase-based when exact dura
 
 Closing a panel preserves a draft only after explaining that it is not applied. Switching output in the editor should prompt to save/discard an unsaved assignment draft, not apply it to the next output accidentally. Keyboard shortcuts have visible labels and never require global keyboard monitoring.
 
-No remote webview is required. The selected UI stack is native Rust egui with explicit accessibility testing; use shared engine previews rather than a separate web-only ASCII renderer.
+No remote content is ever loaded. The selected UI stack is a Tauri 2 settings app with a local-only WebView2 (strict CSP, bundled assets only) and explicit accessibility testing ([ADR 0005](../decisions/0005-daemon-and-tauri-settings-app.md)); previews are shared engine output drawn on a canvas, never a separate web-only ASCII renderer.
 
 ## Implementation status (UIX-006)
 

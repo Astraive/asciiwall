@@ -2,7 +2,7 @@
 
 ## Accessibility is a release gate
 
-Every control needs an accessible name, role, current value, bounds, focus order, and keyboard operation. egui has accessibility integration, but that does not establish that this application works with screen readers without testing. [S49](../research/source-register.md#s49) Test the selected version and platform combinations with real assistive technology.
+Every control needs an accessible name, role, current value, bounds, focus order, and keyboard operation. The settings app is a Tauri 2 app whose WebView2 exposes semantic HTML and ARIA through UI Automation ([ADR 0005](../decisions/0005-daemon-and-tauri-settings-app.md), [app design accessibility plan](app-design.md#accessibility-plan)); that integration does not establish that this application works with screen readers without testing. (The earlier plan named egui, whose accessibility notes remain the cited source below.) [S49](../research/source-register.md#s49) Test the selected version and platform combinations with real assistive technology.
 
 Provide a nonanimated list view of the library, keyboard-navigable settings, visible focus, scalable text, high-contrast UI, and numeric alternatives to sliders. Color must not be the only signal for success, incompatibility, or an unsaved change.
 

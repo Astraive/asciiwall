@@ -267,3 +267,9 @@ Run this recipe with a trusted Cargo, toolchain, and checkout. Cargo JSON report
  ```
 
 The build script emits exact artifact byte counts and hashes rather than relying on estimates. The LLVM download is approximately 896 MB compressed (as reported on its upstream release); extracted bindgen resources and all generated FFmpeg artifacts are measured in their manifests. No native build or decode test result is implied by this recipe.
+
+## Settings app dependency family (ADR 0005)
+
+[ADR 0005](../decisions/0005-daemon-and-tauri-settings-app.md) replaces the `egui` UI family above with Tauri 2. The family to record together is `tauri` 2.x and `tauri-build` (crates), `@tauri-apps/api` and `@tauri-apps/cli` (npm), the system WebView2 runtime, Vite, React and TypeScript. The earlier `egui`/`egui-wgpu`/`egui-winit` record stays as history only and no longer gates anything; `wgpu` remains a daemon renderer dependency.
+
+Licence gates: new crates go through `scripts/license_ledger.py` (MPL stays blocked). npm **production** dependencies must be MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause or ISC; APP-002 adds an equivalent stdlib-only checker over `pnpm licenses list --prod --json` that fails on anything else, and devDependencies are recorded but not shipped. Pin exact versions (`save-exact`), commit `pnpm-lock.yaml`, and keep the webview free of remote code (strict CSP, bundled assets only).

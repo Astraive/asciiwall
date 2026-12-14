@@ -6,7 +6,7 @@
 
 **Architecture:** Rust libraries own portable algorithms and validation. Executables and native adapters compose them through bounded, versioned contracts; no hosted backend is introduced.
 
-**Tech stack:** Rust Cargo workspace, wgpu/egui where applicable, image/fontdue, replaceable FFmpeg binding, native OS APIs, schema/ZIP tools and local IPC.
+**Tech stack:** Rust Cargo workspace, wgpu in the daemon, a Tauri 2 settings app (TypeScript, Vite, React, plain CSS; [ADR 0005](../decisions/0005-daemon-and-tauri-settings-app.md)) where applicable, image/fontdue, replaceable FFmpeg binding, native OS APIs, schema/ZIP tools and local IPC.
 
 **Spec:** [System overview](../architecture/system-overview.md), [data contracts](../architecture/data-model-and-contracts.md), [package specification](../package/format-specification.md), and the linked subsystem documents.
 
@@ -208,7 +208,9 @@ The [repository layout](../architecture/repository-structure.md) defines crate b
 
 ## D12: Native editor vertical slice
 
-**Files:** Create or modify `crates/ascii-ui/src/{library.rs,editor.rs,preview.rs,settings.rs}; apps/desktop/src/app.rs`. Test file: `crates/ascii-ui/tests/editor_model.rs`. Any necessary crate manifest/setup belongs to this unit, not an untestable separate scaffold ticket.
+> **Superseded host (2026-12-15):** the vertical slice is now hosted by the Tauri 2 settings app (`apps/asciiwall/src-tauri`, frontend in `apps/asciiwall/ui`) talking to the always-on `apps/daemon` over `ascii-ipc`; see [ADR 0005](../decisions/0005-daemon-and-tauri-settings-app.md) and [app design](../ui/app-design.md). The `crates/ascii-ui` models below are unchanged and are exposed as Tauri commands.
+
+**Files:** Create or modify `crates/ascii-ui/src/{library.rs,editor.rs,preview.rs,settings.rs}; apps/asciiwall/src-tauri/src/commands/; apps/asciiwall/ui/src/pages/`. Test file: `crates/ascii-ui/tests/editor_model.rs`. Any necessary crate manifest/setup belongs to this unit, not an untestable separate scaffold ticket.
 
 **Consumes and owns:** D10 P01 P05; draft/undo/effective settings and shared-engine preview.
 
