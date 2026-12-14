@@ -53,7 +53,7 @@ const HIERARCHY_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const REPAIR_GRACE: Duration = Duration::from_secs(3);
 /// Cadence of automatic half-open recovery probes once the circuit breaker opened.
 const HALF_OPEN_PROBE_INTERVAL: Duration = Duration::from_secs(2);
-/// Consecutive lost/outdated/suboptimal presents repaired by reconfiguring before rebuilding.
+/// Consecutive outdated/suboptimal presents repaired by reconfiguring before rebuilding.
 const MAX_IN_PLACE_RECONFIGURES: u8 = 3;
 
 static NEXT_HOST_ID: AtomicU64 = AtomicU64::new(1);
@@ -887,9 +887,17 @@ impl WindowsHost {
             self.current_frame = base;
         }
         match outcome {
+            // A lost surface must be recreated (ascii-render's own recovery contract).
             ascii_render::PresentOutcome::Recoverable(
-                ascii_render::RecoverableReason::SurfaceLost
-                | ascii_render::RecoverableReason::SurfaceOutdated,
+                ascii_render::RecoverableReason::SurfaceLost,
+            ) => {
+                self.retire_for_recovery(index, SurfaceRetirementReason::SurfaceRecreated);
+                self.renderer.invalidate();
+                self.schedule_recovery(true);
+            }
+            // Outdated or suboptimal only needs a reconfigure of the still-valid surface.
+            ascii_render::PresentOutcome::Recoverable(
+                ascii_render::RecoverableReason::SurfaceOutdated,
             )
             | ascii_render::PresentOutcome::Presented { suboptimal: true } => {
                 self.renderer.invalidate();
