@@ -337,6 +337,12 @@ impl ConsentState {
         )
     }
 
+    /// Every feature that is effective now.
+    #[must_use]
+    pub fn effective_features(&self) -> FeatureSet {
+        self.effective_set()
+    }
+
     fn effective_set(&self) -> FeatureSet {
         let mut set = FeatureSet::empty();
         for feature in ConsentFeature::ALL {
@@ -573,6 +579,50 @@ impl ConsentGate {
         }
         self.history.record(event);
         Admission::Accepted
+    }
+
+    /// The feed source was replaced by a fresh instance whose clock reads `now_ms` (a new
+    /// observer starts at zero). Every effective feature's enable epoch moves to `now_ms` in the
+    /// new clock domain. The caller must already have revoked the previous instance, so none of
+    /// its queued events can reach [`Self::admit`]. Requested, OS, lock and health state and the
+    /// transient history are unchanged.
+    pub fn restart_clock(&mut self, now_ms: u64) {
+        for feature in self.state.effective_set().iter() {
+            self.enabled_since_ms[feature as usize] = now_ms;
+        }
+    }
+
+    /// Whether an observation of `feature` made at `observed_at_ms` would be admitted now: the
+    /// feature is effective and the observation postdates its current enable epoch. Used for
+    /// adapter-local observations (for example desktop-click classifications) that are not
+    /// shared feed events.
+    #[must_use]
+    pub fn admits_at(&self, feature: ConsentFeature, observed_at_ms: u64) -> bool {
+        self.state.is_effective(feature)
+            && observed_at_ms >= self.enabled_since_ms[feature as usize]
+    }
+
+    /// Filters a polled batch in place: disabled or stale private feed events are removed and
+    /// never recorded; capability, health and surface events pass untouched. The returned batch
+    /// is the only one the event loop may read.
+    pub fn filter_batch(
+        &mut self,
+        mut batch: HostEventBatch,
+    ) -> (HostEventBatch, AdmissionSummary) {
+        let mut summary = AdmissionSummary::default();
+        batch.retain(|event| {
+            let admitted = match event {
+                HostEvent::Feed(feed) => self.admit(*feed) == Admission::Accepted,
+                _ => true,
+            };
+            if admitted {
+                summary.accepted += 1;
+            } else {
+                summary.discarded += 1;
+            }
+            admitted
+        });
+        (batch, summary)
     }
 
     /// Filters a polled batch; capability, health and surface events pass untouched.

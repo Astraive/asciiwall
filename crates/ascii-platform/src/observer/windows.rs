@@ -4,11 +4,11 @@ use super::{
     ObservedWindowBounds, WindowBoundsSource, WindowsObserverConsent, WindowsObserverSnapshot,
 };
 use crate::{
-    AdapterVersion, CapabilityAvailability, CapabilityFeature, CapabilityReason, CapabilityRecord,
-    CapabilityScope, CapabilitySet, CapabilitySnapshot, Confidence, FeedEvent, Freshness,
-    HostAdapter, HostEvent, HostEventQueue, HostHealth, HostIdentity, HostRestrictions,
-    HostStateSnapshot, PointerButtons, PointerButtonsUpdate, PointerPosition, WindowIdentity,
-    WindowRectangle, WindowState,
+    AdapterVersion, AdmissionSummary, CapabilityAvailability, CapabilityFeature, CapabilityReason,
+    CapabilityRecord, CapabilityScope, CapabilitySet, CapabilitySnapshot, Confidence,
+    ConsentFeature, ConsentGate, FeedEvent, Freshness, HostAdapter, HostEvent, HostEventBatch,
+    HostEventQueue, HostHealth, HostIdentity, HostRestrictions, HostStateSnapshot, PointerButtons,
+    PointerButtonsUpdate, PointerPosition, WindowIdentity, WindowRectangle, WindowState,
 };
 use ascii_core::{Generation, MonitorFallbackMatch, MonitorId, MonitorIdentity};
 use std::cell::RefCell;
@@ -320,6 +320,58 @@ impl WindowsObserver {
             worker: Some(worker),
             worker_thread_id,
         })
+    }
+
+    /// Starts exactly the native feeds the consent gate currently makes effective
+    /// ([`WindowsObserverConsent::from_consent`]). Returns `Ok(None)` when nothing is effective,
+    /// so no worker, hook or Raw Input registration exists without consent.
+    pub fn start_consented(gate: &ConsentGate) -> Result<Option<Self>, WindowsObserverError> {
+        let consent = WindowsObserverConsent::from_consent(gate.state());
+        if consent.is_disabled() {
+            return Ok(None);
+        }
+        Self::start(consent).map(Some)
+    }
+
+    /// The native grants this instance was started with.
+    #[must_use]
+    pub fn consent(&self) -> WindowsObserverConsent {
+        self.shared.consent
+    }
+
+    /// Whether this instance's native grants still match the gate's effective consent. A
+    /// mismatch means the caller must revoke it (and restart from the gate if anything remains).
+    #[must_use]
+    pub fn matches_consent(&self, gate: &ConsentGate) -> bool {
+        self.shared.consent == WindowsObserverConsent::from_consent(gate.state())
+    }
+
+    /// Polls the observer through the consent gate: private feed events of features that are
+    /// not effective, or that were queued before the feature's current enable epoch, are
+    /// discarded without being recorded. Times are in this observer's clock ([`Self::now_ms`]).
+    pub fn poll_consented(&mut self, gate: &mut ConsentGate) -> (HostEventBatch, AdmissionSummary) {
+        let batch = self.poll();
+        gate.filter_batch(batch)
+    }
+
+    /// Drains desktop-click classifications, keeping only clicks the gate admits: pointer
+    /// buttons and window rectangles effective, observed after both were last enabled.
+    #[must_use]
+    pub fn drain_desktop_clicks_consented(&self, gate: &ConsentGate) -> DesktopClickBatch {
+        let mut batch = self.drain_desktop_clicks();
+        let mut kept = [None; MAX_DESKTOP_CLICK_OBSERVATIONS];
+        let mut len = 0;
+        for click in batch.clicks[..batch.len].iter().flatten() {
+            if gate.admits_at(ConsentFeature::PointerButtons, click.observed_at_ms)
+                && gate.admits_at(ConsentFeature::WindowRectangles, click.observed_at_ms)
+            {
+                kept[len] = Some(*click);
+                len += 1;
+            }
+        }
+        batch.clicks = kept;
+        batch.len = len;
+        batch
     }
 
     /// Permanently revokes this observer instance and synchronously clears retained observations.

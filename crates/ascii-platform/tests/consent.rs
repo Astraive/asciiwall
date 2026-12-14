@@ -249,3 +249,113 @@ fn history_is_bounded_and_reasons_map_to_capability_states() {
         (A::Unsupported, R::UnsupportedByHost)
     );
 }
+
+#[test]
+fn filtered_batches_contain_only_admitted_feed_events_in_order() {
+    let mut gate = ConsentGate::new();
+    gate.set_requested(ConsentFeature::PointerButtons, true, 5);
+    let mut queue = HostEventQueue::new();
+    queue.push(HostEvent::Feed(pointer(6)), 1); // position not consented
+    queue.push(HostEvent::Feed(buttons(4)), 1); // queued before the enable epoch
+    queue.push(HostEvent::Feed(buttons(7)), 1);
+    queue.push(HostEvent::Feed(window(1, 8)), 1); // windows not consented
+    queue.push(HostEvent::Feed(buttons(9)), 1);
+    let (batch, summary) = gate.filter_batch(queue.drain());
+    assert_eq!(summary.accepted, 2);
+    assert_eq!(summary.discarded, 3);
+    let kept: Vec<_> = batch.iter().copied().collect();
+    assert_eq!(
+        kept,
+        vec![HostEvent::Feed(buttons(7)), HostEvent::Feed(buttons(9))]
+    );
+    assert_eq!(batch.len(), 2);
+    assert!(gate.history().pointer().is_none());
+    assert!(gate.history().windows().is_empty());
+
+    // Revocation: the next batch carries no private event at all and history is gone.
+    gate.set_requested(ConsentFeature::PointerButtons, false, 10);
+    let mut queue = HostEventQueue::new();
+    queue.push(HostEvent::Feed(buttons(11)), 1);
+    let (batch, summary) = gate.filter_batch(queue.drain());
+    assert!(batch.is_empty());
+    assert_eq!(summary.discarded, 1);
+    assert!(gate.history().buttons().is_none());
+}
+
+#[test]
+fn admits_at_follows_effective_state_and_enable_epoch() {
+    let mut gate = ConsentGate::new();
+    assert!(!gate.admits_at(ConsentFeature::PointerButtons, 100));
+    gate.set_requested(ConsentFeature::PointerButtons, true, 50);
+    assert!(!gate.admits_at(ConsentFeature::PointerButtons, 49));
+    assert!(gate.admits_at(ConsentFeature::PointerButtons, 50));
+    gate.set_session_locked(true, 60);
+    assert!(!gate.admits_at(ConsentFeature::PointerButtons, 61));
+    gate.set_session_locked(false, 70);
+    // Unlock re-subscribes with a new epoch: clicks queued during the lock stay out.
+    assert!(!gate.admits_at(ConsentFeature::PointerButtons, 65));
+    assert!(gate.admits_at(ConsentFeature::PointerButtons, 70));
+}
+
+#[cfg(windows)]
+#[test]
+fn observer_grants_derive_only_from_effective_consent() {
+    use ascii_platform::WindowsObserverConsent;
+
+    let mut gate = ConsentGate::new();
+    let none = WindowsObserverConsent::from_consent(gate.state());
+    assert!(none.is_disabled());
+
+    gate.set_requested(ConsentFeature::PointerPosition, true, 0);
+    let pointer_only = WindowsObserverConsent::from_consent(gate.state());
+    assert!(pointer_only.pointer_buttons());
+    assert!(!pointer_only.window_metadata());
+    assert!(!pointer_only.desktop_click_classification());
+
+    gate.set_requested(ConsentFeature::PointerButtons, true, 0);
+    gate.set_requested(ConsentFeature::WindowRectangles, true, 0);
+    let classified = WindowsObserverConsent::from_consent(gate.state());
+    assert!(classified.pointer_buttons());
+    assert!(classified.window_metadata());
+    assert!(classified.desktop_click_classification());
+
+    // OS revocation of window access removes window metadata and classification at once.
+    gate.report_os(ConsentFeature::WindowRectangles, OsGrant::Revoked, 1);
+    let revoked = WindowsObserverConsent::from_consent(gate.state());
+    assert!(revoked.pointer_buttons());
+    assert!(!revoked.window_metadata());
+    assert!(!revoked.desktop_click_classification());
+
+    // A locked session grants nothing.
+    gate.set_session_locked(true, 2);
+    assert!(WindowsObserverConsent::from_consent(gate.state()).is_disabled());
+}
+
+#[test]
+fn non_private_host_events_pass_the_filter_untouched() {
+    let mut gate = ConsentGate::new();
+    let health = HostEvent::HealthChanged {
+        previous: ascii_platform::HostHealth::Healthy,
+        current: ascii_platform::HostHealth::Degraded,
+        revision: 3,
+    };
+    let mut queue = HostEventQueue::new();
+    queue.push(HostEvent::Feed(pointer(1)), 1);
+    queue.push(health, 1);
+    let (batch, summary) = gate.filter_batch(queue.drain());
+    assert_eq!(batch.iter().copied().collect::<Vec<_>>(), vec![health]);
+    assert_eq!((summary.accepted, summary.discarded), (1, 1));
+}
+
+#[test]
+fn restart_clock_rebases_epochs_for_a_fresh_feed_instance() {
+    let mut gate = ConsentGate::new();
+    gate.set_requested(ConsentFeature::PointerButtons, true, 5_000);
+    assert!(!gate.admits_at(ConsentFeature::PointerButtons, 10));
+    // A fresh observer whose clock starts at zero replaced the old one.
+    gate.restart_clock(0);
+    assert!(gate.admits_at(ConsentFeature::PointerButtons, 10));
+    assert_eq!(gate.admit(buttons(10)), Admission::Accepted);
+    // Features that are not effective stay closed.
+    assert!(!gate.admits_at(ConsentFeature::PointerPosition, 10));
+}
