@@ -148,6 +148,7 @@ fn single(node: SceneNode, seed: u32) -> Scene {
         edges: Vec::new(),
         output,
         controls: Vec::new(),
+        program: None,
     }
 }
 
@@ -561,6 +562,7 @@ fn composed_graph_runs_generators_rasters_and_reactions_end_to_end() {
         ],
         output: "force".into(),
         controls: Vec::new(),
+        program: None,
     };
     let mut sources = BundledSources::new(&scene, &table, budget(), assets).unwrap();
     assert_eq!(sources.source_count(), 2);
