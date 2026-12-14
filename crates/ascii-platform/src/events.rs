@@ -473,6 +473,23 @@ impl HostEventBatch {
     pub fn iter(&self) -> impl Iterator<Item = &HostEvent> {
         self.events[..usize::from(self.length)].iter().flatten()
     }
+
+    /// Keeps only events for which `keep` returns true, preserving FIFO order and the
+    /// reconciliation revision. Used by the consent gate to drop private events in place.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&HostEvent) -> bool) {
+        let length = usize::from(self.length);
+        let mut write = 0;
+        for read in 0..length {
+            if let Some(event) = self.events[read].take()
+                && keep(&event)
+            {
+                self.events[write] = Some(event);
+                write += 1;
+            }
+        }
+        // `write <= length <= MAX_HOST_EVENTS`, which fits the u8 length.
+        self.length = u8::try_from(write).unwrap_or(self.length);
+    }
 }
 
 /// Fixed-size queue suitable for adapter callbacks that cannot allocate or block on growth.

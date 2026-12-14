@@ -76,6 +76,10 @@ pub(crate) struct LiveFacts {
     pub scene: &'static str,
     pub pointer_observation: bool,
     pub observer_running: bool,
+    /// INT-002: `desktop-only` or `global-observed`.
+    pub reaction_scope: &'static str,
+    /// INT-005: `(feature key, granted | disabled-reason code)`; never observed data.
+    pub consent: [(&'static str, &'static str); 3],
 }
 
 pub(crate) struct DesktopControl {
@@ -437,7 +441,19 @@ impl DesktopControl {
                     name: "interactive_session",
                     state: state_of(self.session_locked, "locked", "unlocked"),
                 },
-            ],
+                HostComponent {
+                    name: "reaction_scope",
+                    state: facts.reaction_scope,
+                },
+            ]
+            .into_iter()
+            .chain(
+                facts
+                    .consent
+                    .iter()
+                    .map(|&(name, state)| HostComponent { name, state }),
+            )
+            .collect(),
         };
         if self.last_report.as_ref() != Some(&report) {
             if let Some(mut state) = self.state() {
@@ -893,6 +909,12 @@ mod tests {
                 scene: "particles",
                 pointer_observation: false,
                 observer_running: false,
+                reaction_scope: "desktop-only",
+                consent: [
+                    ("pointer-position", "consent.not-requested"),
+                    ("pointer-buttons", "consent.not-requested"),
+                    ("window-rectangles", "consent.not-requested"),
+                ],
             },
         );
         let report = Remote::discover(&application).status()["host_report"].clone();
@@ -901,6 +923,11 @@ mod tests {
         assert_eq!(report["displays"][1]["surface"], "pending");
         let permissions = report["permissions"].to_string();
         assert!(permissions.contains("pointer_observation"), "{permissions}");
+        assert!(permissions.contains("reaction_scope"), "{permissions}");
+        assert!(
+            permissions.contains("consent.not-requested"),
+            "{permissions}"
+        );
         assert!(report["workers"].to_string().contains("control_endpoint"));
     }
 
