@@ -1,15 +1,15 @@
 mod support;
 
 use ascii_convert::{
-    ColorNormalizationError, ColorNormalizationWarning, ConversionSettings, DensityConversionError,
-    FitMode, GlyphConfig, GlyphTable, GridSizing, LinearRgb, PatchDimensions, SamplingFilter,
-    SamplingOptions, UnsupportedColorReason, build_glyph_table, convert_density,
-    convert_density_detailed,
+    ColorNormalizationError, ConversionSettings, CropRect, DensityConversionError, FitMode,
+    FitTransform, GlyphConfig, GlyphTable, GridSizing, LinearPremultipliedRgba, LinearRgb,
+    PatchDescriptors, PatchDimensions, QualityPatches, SamplingFilter, SamplingOptions,
+    UnsupportedColorReason, build_glyph_table, convert_density, convert_density_detailed,
 };
 use ascii_core::{
-    AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, Error, FrameMetadata,
-    GlyphTableId, GridSize, MalformedReason, PixelChannels, PixelFormat, RasterFrameView,
-    RasterOrientation, TransferFunction,
+    AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, ColorNormalizationWarning,
+    Error, FrameMetadata, GlyphTableId, GridSize, MalformedReason, PixelChannels, PixelFormat,
+    RasterFrameView, RasterOrientation, TransferFunction,
 };
 use support::synthetic_font::synthetic_font;
 
@@ -32,12 +32,7 @@ fn budget() -> Budget {
     Budget::new(8_000_000, 64_000_000, 16_000_000)
 }
 
-fn raster(
-    pixels: &[u8],
-    width: u32,
-    height: u32,
-    row_stride: usize,
-) -> RasterFrameView<'_> {
+fn raster(pixels: &[u8], width: u32, height: u32, row_stride: usize) -> RasterFrameView<'_> {
     RasterFrameView::new(
         width,
         height,
@@ -125,13 +120,75 @@ fn column_geometry_rounds_half_rows_and_accounts_for_glyph_aspect() {
 }
 
 #[test]
+fn narrow_custom_crop_preserves_source_to_display_mapping() {
+    let crop = CropRect::new(0.5, 0.0, 0.5000001, 1.0).expect("normalized crop is valid");
+    let transform = FitTransform::new(10_000_000, 1, 1, 1, FitMode::CustomCrop(crop))
+        .expect("a narrow crop remains representable at a large source origin");
+    let source_rect = transform.source_rect();
+
+    assert_eq!(source_rect.x(), 5_000_000.0);
+    assert!((source_rect.width() - 1.0).abs() <= 1.0e-8);
+    assert_eq!(
+        transform.map_source_to_display(source_rect.x(), source_rect.y()),
+        Some((0.0, 0.0))
+    );
+    assert_eq!(
+        transform.map_source_to_display(
+            source_rect.x() + source_rect.width(),
+            source_rect.y() + source_rect.height(),
+        ),
+        Some((1.0, 1.0))
+    );
+    let midpoint = transform
+        .map_display_to_source(0.5, 0.5)
+        .expect("the crop interior maps to its source midpoint");
+    assert!((midpoint.0 - 5_000_000.5).abs() <= 1.0e-8);
+    assert!((midpoint.1 - 0.5).abs() <= 1.0e-8);
+}
+
+#[test]
+fn custom_crop_aspect_drives_column_sizing() {
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let crop = CropRect::new(0.0, 0.0, 0.5, 1.0).expect("left-half crop is valid");
+    let conversion_settings = settings(
+        &table,
+        &cancellation,
+        GridSizing::columns(100),
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .with_sampling(SamplingOptions::new(
+        FitMode::CustomCrop(crop),
+        SamplingFilter::Box,
+        None,
+    ));
+    let source = vec![128_u8; 100 * 100];
+    let result = convert_density_detailed(
+        raster(&source, 100, 100, 100),
+        &table,
+        &conversion_settings,
+        &budget(),
+    )
+    .expect("custom-crop geometry fits the conversion budget");
+
+    assert_eq!(result.frame().size(), GridSize::new(100, 133));
+    assert_eq!(result.transform().display_dimensions(), (800, 1_596));
+    assert_eq!(result.transform().source_rect().width(), 50.0);
+    assert_eq!(result.transform().source_rect().height(), 100.0);
+}
+
+#[test]
 fn fixed_surface_floors_grid_and_reports_right_bottom_leftovers() {
     let sizing = GridSizing::fixed_pixel_surface(19, 29);
     assert_eq!(
         sizing.resolve(1920, 1080, CELL_WIDTH, CELL_HEIGHT),
         Ok(GridSize::new(2, 2))
     );
-    assert_eq!(sizing.fixed_surface_leftovers(CELL_WIDTH, CELL_HEIGHT), Some((3, 5)));
+    assert_eq!(
+        sizing.fixed_surface_leftovers(CELL_WIDTH, CELL_HEIGHT),
+        Some((3, 5))
+    );
     assert_eq!(GridSizing::columns(10).fixed_surface_leftovers(8, 12), None);
 }
 
@@ -141,59 +198,76 @@ fn endpoints_and_both_luminance_polarities_match_space_and_ink() {
     let black = [0_u8; 6];
     let white = [u8::MAX; 6];
     let normal = CancellationToken::new();
-    let dark_space = convert_density_detailed(raster(&black, 2, 3, 2),
-    &table,
-    &settings(
+    let dark_space = convert_density_detailed(
+        raster(&black, 2, 3, 2),
         &table,
-        &normal,
-        GridSizing::fixed_pixel_surface(8, 12),
-        LinearRgb::WHITE,
-        LinearRgb::BLACK,
-    ),
-    &budget(),)
+        &settings(
+            &table,
+            &normal,
+            GridSizing::fixed_pixel_surface(8, 12),
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+        ),
+        &budget(),
+    )
     .expect("black sample converts");
-    let light_ink = convert_density_detailed(raster(&white, 2, 3, 2),
-    &table,
-    &settings(
+    let light_ink = convert_density_detailed(
+        raster(&white, 2, 3, 2),
         &table,
-        &normal,
-        GridSizing::fixed_pixel_surface(8, 12),
-        LinearRgb::WHITE,
-        LinearRgb::BLACK,
-    ),
-    &budget(),)
+        &settings(
+            &table,
+            &normal,
+            GridSizing::fixed_pixel_surface(8, 12),
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+        ),
+        &budget(),
+    )
     .expect("white sample converts");
     assert_eq!(dark_space.frame().cells()[0].glyph(), slot(&table, ' '));
     assert_eq!(light_ink.frame().cells()[0].glyph(), slot(&table, 'A'));
-    assert_eq!(dark_space.frame().cells()[0].fg_srgba8(), [255, 255, 255, 255]);
+    assert_eq!(
+        dark_space.frame().cells()[0].fg_srgba8(),
+        [255, 255, 255, 255]
+    );
     assert_eq!(dark_space.frame().cells()[0].bg_srgba8(), [0, 0, 0, 255]);
 
-    let reversed_black = convert_density_detailed(raster(&black, 2, 3, 2),
-    &table,
-    &settings(
+    let reversed_black = convert_density_detailed(
+        raster(&black, 2, 3, 2),
         &table,
-        &normal,
-        GridSizing::fixed_pixel_surface(8, 12),
-        LinearRgb::BLACK,
-        LinearRgb::WHITE,
-    ),
-    &budget(),)
+        &settings(
+            &table,
+            &normal,
+            GridSizing::fixed_pixel_surface(8, 12),
+            LinearRgb::BLACK,
+            LinearRgb::WHITE,
+        ),
+        &budget(),
+    )
     .expect("dark-on-light sample converts");
-    let reversed_white = convert_density_detailed(raster(&white, 2, 3, 2),
-    &table,
-    &settings(
+    let reversed_white = convert_density_detailed(
+        raster(&white, 2, 3, 2),
         &table,
-        &normal,
-        GridSizing::fixed_pixel_surface(8, 12),
-        LinearRgb::BLACK,
-        LinearRgb::WHITE,
-    ),
-    &budget(),)
+        &settings(
+            &table,
+            &normal,
+            GridSizing::fixed_pixel_surface(8, 12),
+            LinearRgb::BLACK,
+            LinearRgb::WHITE,
+        ),
+        &budget(),
+    )
     .expect("light background sample converts");
     assert_eq!(reversed_black.frame().cells()[0].glyph(), slot(&table, 'A'));
     assert_eq!(reversed_white.frame().cells()[0].glyph(), slot(&table, ' '));
-    assert_eq!(reversed_black.frame().cells()[0].fg_srgba8(), [0, 0, 0, 255]);
-    assert_eq!(reversed_black.frame().cells()[0].bg_srgba8(), [255, 255, 255, 255]);
+    assert_eq!(
+        reversed_black.frame().cells()[0].fg_srgba8(),
+        [0, 0, 0, 255]
+    );
+    assert_eq!(
+        reversed_black.frame().cells()[0].bg_srgba8(),
+        [255, 255, 255, 255]
+    );
 }
 
 #[test]
@@ -214,8 +288,10 @@ fn equal_coverage_ties_use_font_index_and_repeat_deterministically() {
     let second = convert_density_detailed(raster(&source, 1, 1, 1), &table, &settings, &budget())
         .expect("repeat conversion succeeds");
 
-    assert_eq!(table.glyphs()[slot(&table, 'A') as usize].mean_coverage(),
-        table.glyphs()[slot(&table, 'B') as usize].mean_coverage());
+    assert_eq!(
+        table.glyphs()[slot(&table, 'A') as usize].mean_coverage(),
+        table.glyphs()[slot(&table, 'B') as usize].mean_coverage()
+    );
     assert_eq!(first.frame().cells()[0].glyph(), slot(&table, 'A'));
     assert_eq!(first.frame().cells(), second.frame().cells());
 }
@@ -239,10 +315,12 @@ fn box_sampling_integrates_cell_footprint_and_never_reads_stride_padding() {
         Some(PatchDimensions::new(1, 1).expect("one-sample patch is valid")),
     ));
     let mixed = [0, 255, 0, 255, 0, 255];
-    let mixed_result = convert_density_detailed(linear_gray_raster(&mixed, 2, 3, 2),
-    &table,
-    &area_settings,
-    &budget(),)
+    let mixed_result = convert_density_detailed(
+        linear_gray_raster(&mixed, 2, 3, 2),
+        &table,
+        &area_settings,
+        &budget(),
+    )
     .expect("fractional-area conversion succeeds");
     let patch = mixed_result
         .patches()
@@ -253,15 +331,19 @@ fn box_sampling_integrates_cell_footprint_and_never_reads_stride_padding() {
 
     let padded_rows = [255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0];
     let tightly_packed = [255, 255, 255, 255, 255, 255];
-    let padded_result = convert_density_detailed(raster(&padded_rows, 2, 3, 4),
-    &table,
-    &conversion_settings,
-    &budget(),)
+    let padded_result = convert_density_detailed(
+        raster(&padded_rows, 2, 3, 4),
+        &table,
+        &conversion_settings,
+        &budget(),
+    )
     .expect("padded rows normalize successfully");
-    let packed_result = convert_density_detailed(raster(&tightly_packed, 2, 3, 2),
-    &table,
-    &conversion_settings,
-    &budget(),)
+    let packed_result = convert_density_detailed(
+        raster(&tightly_packed, 2, 3, 2),
+        &table,
+        &conversion_settings,
+        &budget(),
+    )
     .expect("packed rows normalize successfully");
     assert_eq!(padded_result.frame().cells(), packed_result.frame().cells());
     assert_eq!(padded_result.frame().cells()[0].glyph(), slot(&table, 'A'));
@@ -273,16 +355,18 @@ fn source_metadata_is_propagated_exactly_and_mismatched_identity_is_rejected() {
     let cancellation = CancellationToken::new();
     let source = [128];
     let expected_metadata = metadata(&table);
-    let frame = convert_density(raster(&source, 1, 1, 1),
-    &table,
-    &settings(
+    let frame = convert_density(
+        raster(&source, 1, 1, 1),
         &table,
-        &cancellation,
-        GridSizing::fixed_pixel_surface(8, 12),
-        LinearRgb::WHITE,
-        LinearRgb::BLACK,
-    ),
-    &budget(),)
+        &settings(
+            &table,
+            &cancellation,
+            GridSizing::fixed_pixel_surface(8, 12),
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+        ),
+        &budget(),
+    )
     .expect("matching glyph identity converts");
     assert_eq!(frame.metadata(), expected_metadata);
     assert_eq!(frame.generation(), expected_metadata.generation());
@@ -321,7 +405,12 @@ fn cancellation_and_output_budgets_fail_before_publishing_a_frame() {
     );
     cancelled.cancel();
     assert_eq!(
-        convert_density_detailed(raster(&source, 1, 1, 1), &table, &cancelled_settings, &budget()),
+        convert_density_detailed(
+            raster(&source, 1, 1, 1),
+            &table,
+            &cancelled_settings,
+            &budget()
+        ),
         Err(DensityConversionError::Core(Error::Cancelled))
     );
 
@@ -344,7 +433,12 @@ fn cancellation_and_output_budgets_fail_before_publishing_a_frame() {
     );
     let no_frame_budget = Budget::new(0, 64_000_000, 16_000_000);
     assert_eq!(
-        convert_density_detailed(unsupported_format, &table, &conversion_settings, &no_frame_budget),
+        convert_density_detailed(
+            unsupported_format,
+            &table,
+            &conversion_settings,
+            &no_frame_budget
+        ),
         Err(DensityConversionError::Core(Error::BudgetExceeded(
             BudgetKind::FrameBytes
         )))
@@ -362,6 +456,152 @@ fn cancellation_and_output_budgets_fail_before_publishing_a_frame() {
             BudgetKind::WorkUnits
         )))
     );
+}
+
+#[test]
+fn work_preflight_includes_frame_validation_at_the_exact_boundary() {
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let conversion_settings = settings(
+        &table,
+        &cancellation,
+        GridSizing::fixed_pixel_surface(8, 12),
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .with_sampling(SamplingOptions::new(
+        FitMode::Contain,
+        SamplingFilter::Box,
+        Some(PatchDimensions::new(1, 1).expect("one-sample patch is valid")),
+    ));
+    let source = [128];
+    let raster = raster(&source, 1, 1, 1);
+
+    // Source normalization (1) + matching (3) + box taps (4) + patch descriptors (3) +
+    // patch initialization (1) + final frame validation (1) totals 13 work units.
+    let insufficient = Budget::new(8_000_000, 64_000_000, 12);
+    assert_eq!(
+        convert_density_detailed(raster, &table, &conversion_settings, &insufficient),
+        Err(DensityConversionError::Core(Error::BudgetExceeded(
+            BudgetKind::WorkUnits
+        )))
+    );
+
+    let exact_boundary = Budget::new(8_000_000, 64_000_000, 13);
+    convert_density_detailed(raster, &table, &conversion_settings, &exact_boundary)
+        .expect("the complete job fits exactly at the work-unit boundary");
+}
+
+#[test]
+fn raster_budget_preflight_counts_input_and_exact_readable_extent() {
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let conversion_settings = settings(
+        &table,
+        &cancellation,
+        GridSizing::fixed_pixel_surface(8, 12),
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .with_sampling(SamplingOptions::new(
+        FitMode::Contain,
+        SamplingFilter::Box,
+        Some(PatchDimensions::new(1, 1).expect("one-sample patch is valid")),
+    ));
+    let normalized_bytes = 64_u64
+        .checked_mul(
+            u64::try_from(std::mem::size_of::<LinearPremultipliedRgba>())
+                .expect("normalized pixel size fits u64"),
+        )
+        .expect("normalized raster size fits u64");
+    let patch_bytes = [
+        std::mem::size_of::<f32>(),
+        std::mem::size_of::<PatchDescriptors>(),
+        std::mem::size_of::<QualityPatches>(),
+    ]
+    .into_iter()
+    .try_fold(0_u64, |total, bytes| {
+        total.checked_add(u64::try_from(bytes).ok()?)
+    })
+    .expect("one-cell retained patch storage fits u64");
+    let pairwise_bytes = normalized_bytes
+        .checked_add(patch_bytes)
+        .expect("normalized and patch storage fit u64");
+    let packed_total = 192_u64
+        .checked_add(pairwise_bytes)
+        .expect("packed input and retained raster storage fit u64");
+    assert!(pairwise_bytes < packed_total - 1);
+
+    // On x64, the packed 8x8 RGB input (192) + normalized raster (2048) + patches (72)
+    // totals 2312 bytes; a 2300-byte ceiling is below the aggregate but above either pair.
+    let packed = [0_u8; 8 * 8 * 3];
+    let packed_view = RasterFrameView::new(
+        8,
+        8,
+        8 * 3,
+        PixelFormat::rgb8(),
+        ColorDescription::srgb(AlphaMode::Opaque),
+        RasterOrientation::TopDown,
+        &packed,
+    );
+    for raster_budget in [packed_total - 12, packed_total - 1] {
+        assert!(
+            raster_budget > pairwise_bytes,
+            "each pairwise footprint remains within the ceiling"
+        );
+        let budget = Budget::new(8_000_000, raster_budget, 16_000_000);
+        assert_eq!(
+            convert_density_detailed(packed_view, &table, &conversion_settings, &budget),
+            Err(DensityConversionError::Core(Error::BudgetExceeded(
+                BudgetKind::RasterBytes
+            )))
+        );
+    }
+    let exact_packed_budget = Budget::new(8_000_000, packed_total, 16_000_000);
+    convert_density_detailed(
+        packed_view,
+        &table,
+        &conversion_settings,
+        &exact_packed_budget,
+    )
+    .expect("the complete packed raster job fits at its aggregate boundary");
+
+    let padded = [0_u8; 8 * 27];
+    let padded_view = RasterFrameView::new(
+        8,
+        8,
+        27,
+        PixelFormat::rgb8(),
+        ColorDescription::srgb(AlphaMode::Opaque),
+        RasterOrientation::TopDown,
+        &padded,
+    );
+    // Seven rows include three bytes of inter-row padding each; the final row contributes pixels
+    // only, while its three trailing backing bytes are not part of the readable extent.
+    let padded_readable_extent = 7_u64 * 27 + 24;
+    let padded_total = padded_readable_extent
+        .checked_add(pairwise_bytes)
+        .expect("padded input and retained raster storage fit u64");
+    let below_padded_boundary = Budget::new(8_000_000, padded_total - 1, 16_000_000);
+    assert_eq!(
+        convert_density_detailed(
+            padded_view,
+            &table,
+            &conversion_settings,
+            &below_padded_boundary,
+        ),
+        Err(DensityConversionError::Core(Error::BudgetExceeded(
+            BudgetKind::RasterBytes
+        )))
+    );
+    let exact_padded_budget = Budget::new(8_000_000, padded_total, 16_000_000);
+    convert_density_detailed(
+        padded_view,
+        &table,
+        &conversion_settings,
+        &exact_padded_budget,
+    )
+    .expect("final-row padding is excluded from the exact readable extent");
 }
 
 #[test]
@@ -419,7 +659,7 @@ fn shared_normalizer_failures_keep_their_typed_color_reason() {
 }
 
 #[test]
-fn conversion_preserves_unknown_profile_warning() {
+fn both_conversion_entry_points_preserve_unknown_profile_warning() {
     let table = build_table();
     let cancellation = CancellationToken::new();
     let conversion_settings = settings(
@@ -442,13 +682,16 @@ fn conversion_preserves_unknown_profile_warning() {
         RasterOrientation::TopDown,
         &[128],
     );
+    let warning = Some(ColorNormalizationWarning::AssumedSrgbForUnknownProfile);
     let result = convert_density_detailed(raster, &table, &conversion_settings, &budget())
         .expect("unknown profile is converted with an explicit warning");
 
-    assert_eq!(
-        result.normalization_warning(),
-        Some(ColorNormalizationWarning::AssumedSrgbForUnknownProfile)
-    );
+    assert_eq!(result.normalization_warning(), warning);
+    assert_eq!(result.frame().metadata().normalization_warning(), warning);
+    let frame = convert_density(raster, &table, &conversion_settings, &budget())
+        .expect("the required frame-only API keeps material color warnings in metadata");
+    assert_eq!(frame.metadata().normalization_warning(), warning);
+    assert_eq!(frame.normalization_warning(), warning);
 }
 
 #[test]

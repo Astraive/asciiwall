@@ -44,6 +44,32 @@ fn make_frame(
     Ok(frame)
 }
 
+#[test]
+fn frame_metadata_warning_survives_frame_construction_and_parts() {
+    let warning = ascii_core::ColorNormalizationWarning::AssumedSrgbForUnknownProfile;
+    let initial_metadata = ascii_core::FrameMetadata::new(table_id(1), 42, 7, -123_456, 33_333);
+    assert_eq!(initial_metadata.normalization_warning(), None);
+    let metadata = initial_metadata.with_normalization_warning(warning);
+    let frame = AsciiFrame::try_new(
+        GridSize::new(1, 1),
+        metadata,
+        cells(1, 0),
+        1,
+        &budget(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+
+    assert_eq!(frame.normalization_warning(), Some(warning));
+    let (_, recovered_metadata, _) = frame.into_parts();
+    assert_eq!(recovered_metadata.normalization_warning(), Some(warning));
+    assert_eq!(recovered_metadata.glyph_table_id(), table_id(1));
+    assert_eq!(recovered_metadata.frame_id(), 42);
+    assert_eq!(recovered_metadata.generation(), 7);
+    assert_eq!(recovered_metadata.pts_us(), -123_456);
+    assert_eq!(recovered_metadata.duration_us(), 33_333);
+}
+
 fn raster<'a>(pixels: &'a [u8]) -> RasterFrameView<'a> {
     RasterFrameView::new(
         3,

@@ -64,8 +64,11 @@ glyph bounds, actual vector capacity, cancellation, and explicit byte/work budge
 allocating. Consumers use `validate_frame` to compare the declared table identity with the expected
 table. Producers call the allocation-free `validate_grid_budget` before allocation; it checks the
 minimum storage and Rust's `isize::MAX` allocation-layout bound. `into_parts` returns the original
-cell vector for reuse without copying. Grid work is one unit per cell; raster work is one unit per
-pixel. Budgets are explicit; there is no implicit unlimited default.
+cell vector for reuse without copying and keeps its metadata, including any normalization warning.
+`FrameMetadata::new` defaults that typed color warning to `None`; conversion attaches material
+unknown-profile sRGB assumptions with `with_normalization_warning`. Normalization work charges one
+unit per input pixel per pass, including the pre-allocation validation pass for premultiplied input.
+Budgets are explicit; there is no implicit unlimited default.
 
 A frame's `pts_us` is signed media presentation time and `duration_us` is media duration. `AsciiFrame` contains no monotonic runtime clock; pacing time belongs to the runtime contract and must not be encoded as media PTS.
 

@@ -8,21 +8,69 @@
 use core::fmt;
 
 use ascii_core::{
-    AsciiCell, AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, GridSize, GlyphTableId,
-    MalformedReason, RasterFrameView, UnsupportedReason, validate_grid_budget,
+    AlphaMode, AsciiCell, AsciiFrame, Budget, CancellationToken, ColorNormalizationWarning,
+    ColorPrimaries, Error, FrameMetadata, GlyphTableId, GridSize, MalformedReason, PixelChannels,
+    RasterFrameView, RasterOrientation, TransferFunction, UnsupportedReason, validate_grid_budget,
 };
 
 use crate::color::{
-    ColorNormalizationError, ColorNormalizationWarning, LinearRgb, OutputEncoding, encode_output,
-    normalize_raster,
+    ColorNormalizationError, LinearRgb, OutputEncoding, encode_output, normalize_raster,
 };
 use crate::font::GlyphTable;
 use crate::sampling::{
-    FitTransform, QualityPatches, SamplingIdentity, SamplingOptions, prepare_sampling,
+    FitMode, FitTransform, QualityPatches, SamplingContext, SamplingIdentity, SamplingOptions,
+    SamplingRequest, prepare_sampling,
 };
 
 const CANCELLATION_CELL_INTERVAL: usize = 32;
 const CANCELLATION_GLYPH_INTERVAL: usize = 64;
+/// Returns the extent normalization will read for a supported, well-formed raster view.
+///
+/// If input metadata or layout is unsupported, normalization retains responsibility for its typed
+/// error; independent grid/work preflights may still fail first as before.
+fn readable_input_extent(input: RasterFrameView<'_>) -> Option<u64> {
+    if input.width() == 0
+        || input.height() == 0
+        || input.orientation() != RasterOrientation::TopDown
+    {
+        return None;
+    }
+    let channels = input.format().channels();
+    let bytes_per_pixel = match (channels, input.format().sample_depth_bits()) {
+        (PixelChannels::Gray, 8) => 1,
+        (PixelChannels::Rgb, 8) => 3,
+        (PixelChannels::Rgba, 8) => 4,
+        _ => return None,
+    };
+    match (channels, input.color().alpha_mode()) {
+        (PixelChannels::Gray | PixelChannels::Rgb, AlphaMode::Opaque)
+        | (PixelChannels::Rgba, AlphaMode::Straight | AlphaMode::Premultiplied) => {}
+        _ => return None,
+    }
+    if matches!(
+        input.color().transfer(),
+        TransferFunction::Pq | TransferFunction::Hlg
+    ) || matches!(
+        input.color().primaries(),
+        ColorPrimaries::DisplayP3 | ColorPrimaries::Rec2020
+    ) {
+        return None;
+    }
+
+    let width = usize::try_from(u64::from(input.width())).ok()?;
+    let prior_rows = usize::try_from(u64::from(input.height() - 1)).ok()?;
+    let row_bytes = width.checked_mul(bytes_per_pixel)?;
+    if input.row_stride() < row_bytes {
+        return None;
+    }
+    let required_extent = prior_rows
+        .checked_mul(input.row_stride())?
+        .checked_add(row_bytes)?;
+    if input.pixels().len() < required_extent {
+        return None;
+    }
+    u64::try_from(required_extent).ok()
+}
 
 /// How an output cell grid is sized before density matching.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -116,6 +164,47 @@ impl GridSizing {
         Ok(size)
     }
 
+    /// Resolves output geometry, using the custom-crop source aspect for column sizing.
+    fn resolve_for_sampling(
+        self,
+        source_width: u32,
+        source_height: u32,
+        cell_width: u32,
+        cell_height: u32,
+        sampling: SamplingOptions,
+    ) -> Result<GridSize, Error> {
+        let (Self::Columns(columns), FitMode::CustomCrop(crop)) = (self, sampling.fit()) else {
+            return self.resolve(source_width, source_height, cell_width, cell_height);
+        };
+        if source_width == 0
+            || source_height == 0
+            || cell_width == 0
+            || cell_height == 0
+            || columns == 0
+        {
+            return Err(Error::Malformed(MalformedReason::EmptyDimensions));
+        }
+        let rows = f64::from(columns)
+            * f64::from(source_height)
+            / f64::from(source_width)
+            * f64::from(cell_width)
+            / f64::from(cell_height)
+            * (crop.bottom() - crop.top())
+            / (crop.right() - crop.left());
+        if !rows.is_finite() {
+            return Err(Error::SizeOverflow);
+        }
+        let rounded_rows = rows.round();
+        if rounded_rows > f64::from(u32::MAX) {
+            return Err(Error::SizeOverflow);
+        }
+        let size = GridSize::new(columns, rounded_rows as u32);
+        if size.is_empty() {
+            return Err(Error::Malformed(MalformedReason::EmptyDimensions));
+        }
+        Ok(size)
+    }
+
     /// Returns right and bottom leftover pixels for a fixed surface, if cell dimensions are valid.
     #[must_use]
     pub const fn fixed_surface_leftovers(
@@ -125,9 +214,7 @@ impl GridSizing {
     ) -> Option<(u32, u32)> {
         match self {
             Self::Columns(_) => None,
-            Self::FixedPixelSurface { width, height }
-                if cell_width != 0 && cell_height != 0 =>
-            {
+            Self::FixedPixelSurface { width, height } if cell_width != 0 && cell_height != 0 => {
                 Some((width % cell_width, height % cell_height))
             }
             Self::FixedPixelSurface { .. } => None,
@@ -163,8 +250,7 @@ impl<'a> ConversionSettings<'a> {
         foreground: LinearRgb,
         background: LinearRgb,
     ) -> Result<Self, Error> {
-        if !sizing.is_nonempty()
-            || foreground.luminance().value() == background.luminance().value()
+        if !sizing.is_nonempty() || foreground.luminance().value() == background.luminance().value()
         {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
@@ -237,7 +323,10 @@ impl fmt::Display for DensityConversionError {
         match self {
             Self::Core(error) => write!(formatter, "density conversion failed: {error}"),
             Self::ColorNormalization(error) => {
-                write!(formatter, "density conversion color normalization failed: {error}")
+                write!(
+                    formatter,
+                    "density conversion color normalization failed: {error}"
+                )
             }
         }
     }
@@ -252,7 +341,6 @@ impl From<Error> for DensityConversionError {
 }
 
 impl From<ColorNormalizationError> for DensityConversionError {
-
     fn from(error: ColorNormalizationError) -> Self {
         Self::ColorNormalization(error)
     }
@@ -260,9 +348,8 @@ impl From<ColorNormalizationError> for DensityConversionError {
 impl DensityConversionError {
     fn into_core(self) -> Error {
         match self {
-            Self::Core(error) | Self::ColorNormalization(ColorNormalizationError::Raster(error)) => {
-                error
-            }
+            Self::Core(error)
+            | Self::ColorNormalization(ColorNormalizationError::Raster(error)) => error,
             Self::ColorNormalization(ColorNormalizationError::UnsupportedColor(_)) => {
                 Error::Unsupported(UnsupportedReason::ColorDescription)
             }
@@ -272,21 +359,22 @@ impl DensityConversionError {
         }
     }
 }
+
 /// The complete result of one density conversion.
 ///
 /// The transform is the exact mapping used to produce `frame`; optional quality patches contain
-/// row-major per-cell linear-luminance samples and finite-difference descriptors.
+/// row-major per-cell linear-luminance samples and finite-difference descriptors. Color warnings
+/// are attached to the frame's metadata so they remain available from both conversion entry points.
 #[derive(Debug, PartialEq)]
 pub struct DensityConversion {
     frame: AsciiFrame,
     transform: FitTransform,
     patches: Option<QualityPatches>,
     sampling_identity: SamplingIdentity,
-    normalization_warning: Option<ColorNormalizationWarning>,
 }
 
 impl DensityConversion {
-    /// Returns the converted ASCII frame with the caller's original metadata.
+    /// Returns the converted ASCII frame with the caller's original identity and timing metadata.
     #[must_use]
     pub const fn frame(&self) -> &AsciiFrame {
         &self.frame
@@ -311,9 +399,11 @@ impl DensityConversion {
     }
 
     /// Returns any warning emitted when unknown input color metadata was assumed to be sRGB.
+    ///
+    /// The warning is also available through the returned frame's metadata.
     #[must_use]
     pub const fn normalization_warning(&self) -> Option<ColorNormalizationWarning> {
-        self.normalization_warning
+        self.frame.metadata().normalization_warning()
     }
 
     /// Consumes the result and returns its ASCII frame.
@@ -323,11 +413,11 @@ impl DensityConversion {
     }
 }
 
-
 /// Converts a raster into the caller-owned ASCII frame without desktop or GPU dependencies.
 ///
+/// Any material color-normalization warning is attached to the returned frame's `FrameMetadata`.
 /// Use [`convert_density_detailed`] when the caller also needs the exact sampling transform,
-/// retained quality patches, a normalization warning, or a more specific color-normalization failure.
+/// retained quality patches, or a more specific color-normalization failure.
 pub fn convert_density(
     input: RasterFrameView<'_>,
     glyphs: &GlyphTable,
@@ -346,9 +436,10 @@ pub fn convert_density(
 /// alpha over the configured background, and matches the result to measured glyph mean coverage.
 /// Exact coverage-distance ties use font glyph index, Unicode scalar, then table position.
 ///
-/// Grid, work, normalized-raster, and optional whole-grid patch budgets are checked before their
-/// corresponding allocations. Fixed-surface pixels not covered by the floor-sized grid remain
-/// explicit right/bottom leftovers and are not part of the returned display transform.
+/// Input readable extent, normalized-raster storage, and optional whole-grid patch storage share
+/// the raster-byte ceiling and are checked together before allocation. Output cells are governed
+/// by their separate frame-byte ceiling. Fixed-surface pixels not covered by the floor-sized grid
+/// remain explicit right/bottom leftovers and are not part of the returned display transform.
 pub fn convert_density_detailed(
     input: RasterFrameView<'_>,
     glyphs: &GlyphTable,
@@ -368,11 +459,12 @@ pub fn convert_density_detailed(
         return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
     }
     let glyph_count = u32::try_from(glyph_records.len()).map_err(|_| Error::SizeOverflow)?;
-    let size = settings.sizing.resolve(
+    let size = settings.sizing.resolve_for_sampling(
         input.width(),
         input.height(),
         glyphs.cell_width(),
         glyphs.cell_height(),
+        settings.sampling,
     )?;
     let grid_budget = validate_grid_budget(size, budget, settings.cancellation)?;
     let glyph_count_u64 = u64::try_from(glyph_records.len()).map_err(|_| Error::SizeOverflow)?;
@@ -380,26 +472,48 @@ pub fn convert_density_detailed(
         .cell_count()
         .checked_mul(glyph_count_u64)
         .ok_or(Error::SizeOverflow)?;
+    let source_pixel_count = u64::from(input.width())
+        .checked_mul(u64::from(input.height()))
+        .ok_or(Error::SizeOverflow)?;
+    let normalization_passes = if input.color().alpha_mode() == AlphaMode::Premultiplied {
+        2
+    } else {
+        1
+    };
+    let normalization_work = source_pixel_count
+        .checked_mul(normalization_passes)
+        .ok_or(Error::SizeOverflow)?;
     let sampling = prepare_sampling(
-        input.width(),
-        input.height(),
-        size,
-        glyphs.cell_width(),
-        glyphs.cell_height(),
-        settings.sampling,
-        matching_work,
+        SamplingRequest {
+            source_width: input.width(),
+            source_height: input.height(),
+            grid: size,
+            cell_width: glyphs.cell_width(),
+            cell_height: glyphs.cell_height(),
+            options: settings.sampling,
+            readable_input_bytes: readable_input_extent(input).unwrap_or(0),
+            normalization_work,
+            matching_work,
+        },
         budget,
     )?;
 
     let normalized = normalize_raster(input, budget, settings.cancellation)?;
     let normalization_warning = normalized.warning();
-    let mut patches = sampling.allocate_patches(grid_budget.cell_count_usize())?;
+    let mut patches =
+        sampling.allocate_patches(grid_budget.cell_count_usize(), settings.cancellation)?;
+    let sample_context = SamplingContext {
+        raster: &normalized,
+        cell_width: glyphs.cell_width(),
+        cell_height: glyphs.cell_height(),
+        background: settings.background,
+        cancellation: settings.cancellation,
+    };
     let foreground_luminance = settings.foreground.luminance().value();
     let background_luminance = settings.background.luminance().value();
     let luminance_span = foreground_luminance - background_luminance;
     let foreground = output_color(settings.foreground);
     let background = output_color(settings.background);
-
     let mut cells = Vec::new();
     cells
         .try_reserve_exact(grid_budget.cell_count_usize())
@@ -408,43 +522,29 @@ pub fn convert_density_detailed(
     for row in 0..size.rows() {
         for column in 0..size.columns() {
             let index = cells.len();
-            if index % CANCELLATION_CELL_INTERVAL == 0
+            if index.is_multiple_of(CANCELLATION_CELL_INTERVAL)
                 && settings.cancellation.is_cancelled()
             {
                 return Err(Error::Cancelled.into());
             }
             let (target_luminance, descriptors) = if let Some(patches) = patches.as_mut() {
                 let patch_output = patches.luminance_for_cell_mut(index)?;
-                sampling.sample_cell(
-                    &normalized,
-                    column,
-                    row,
-                    glyphs.cell_width(),
-                    glyphs.cell_height(),
-                    settings.background,
-                    settings.cancellation,
-                    Some(patch_output),
-                )?
+                sampling.sample_cell(&sample_context, column, row, Some(patch_output))?
             } else {
-                sampling.sample_cell(
-                    &normalized,
-                    column,
-                    row,
-                    glyphs.cell_width(),
-                    glyphs.cell_height(),
-                    settings.background,
-                    settings.cancellation,
-                    None,
-                )?
+                sampling.sample_cell(&sample_context, column, row, None)?
             };
             if let (Some(patches), Some(descriptor)) = (patches.as_mut(), descriptors) {
                 patches.push_descriptor(descriptor);
             }
             let target_coverage =
                 ((target_luminance - background_luminance) / luminance_span).clamp(0.0, 1.0);
-            let glyph = best_glyph(glyph_records, target_coverage, || {
-                settings.cancellation.is_cancelled()
-            })?;
+            let glyph = best_glyph(
+                glyph_records
+                    .iter()
+                    .map(|glyph| (glyph.glyph_index(), glyph.character(), glyph.mean_coverage())),
+                target_coverage,
+                || settings.cancellation.is_cancelled(),
+            )?;
             cells.push(AsciiCell::new(glyph, foreground, background));
         }
     }
@@ -452,9 +552,13 @@ pub fn convert_density_detailed(
     if settings.cancellation.is_cancelled() {
         return Err(Error::Cancelled.into());
     }
+    let frame_metadata = match normalization_warning {
+        Some(warning) => settings.metadata.with_normalization_warning(warning),
+        None => settings.metadata,
+    };
     let frame = AsciiFrame::try_new(
         size,
-        settings.metadata,
+        frame_metadata,
         cells,
         glyph_count,
         budget,
@@ -465,7 +569,6 @@ pub fn convert_density_detailed(
         transform: sampling.transform(),
         patches,
         sampling_identity: sampling.identity(),
-        normalization_warning,
     })
 }
 
@@ -475,21 +578,23 @@ fn output_color(color: LinearRgb) -> [u8; 4] {
 }
 
 fn best_glyph(
-    glyphs: &[crate::font::GlyphRecord],
+    glyphs: impl IntoIterator<Item = (u16, char, f32)>,
     target_coverage: f64,
     mut is_cancelled: impl FnMut() -> bool,
 ) -> Result<u32, Error> {
     let mut best: Option<(usize, f64, u16, u32)> = None;
-    for (table_position, glyph) in glyphs.iter().enumerate() {
-        if table_position % CANCELLATION_GLYPH_INTERVAL == 0 && is_cancelled() {
+    for (table_position, (glyph_index, character, mean_coverage)) in
+        glyphs.into_iter().enumerate()
+    {
+        if table_position.is_multiple_of(CANCELLATION_GLYPH_INTERVAL) && is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let coverage = f64::from(glyph.mean_coverage());
+        let coverage = f64::from(mean_coverage);
         if !coverage.is_finite() || !(0.0..=1.0).contains(&coverage) {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
         let distance = (coverage - target_coverage).abs();
-        let key = (glyph.glyph_index(), glyph.character() as u32);
+        let key = (glyph_index, character as u32);
         let replace = match best {
             None => true,
             Some((_, best_distance, best_glyph_index, best_scalar)) => {
@@ -498,48 +603,26 @@ fn best_glyph(
             }
         };
         if replace {
-            best = Some((
-                table_position,
-                distance,
-                glyph.glyph_index(),
-                glyph.character() as u32,
-            ));
+            best = Some((table_position, distance, glyph_index, character as u32));
         }
     }
-    let (table_position, _, _, _) = best.ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
+    let (table_position, _, _, _) =
+        best.ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
     u32::try_from(table_position).map_err(|_| Error::SizeOverflow)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{CANCELLATION_GLYPH_INTERVAL, best_glyph};
-    use crate::font::{GlyphConfig, build_glyph_table};
-    use ascii_core::{Budget, CancellationToken, Error};
-
-    #[path = "../tests/support/synthetic_font.rs"]
-    mod synthetic_font;
+    use ascii_core::Error;
 
     #[test]
     fn cancellation_interrupts_a_large_glyph_scan() {
-        let font = synthetic_font::synthetic_font(false);
-        let table = build_glyph_table(
-            &font,
-            "BA ",
-            &GlyphConfig::new(8.0, 8, 12, 9).unwrap(),
-            &Budget::new(1_000_000, 2_000_000, 2_000_000),
-            &CancellationToken::new(),
-        )
-        .unwrap();
-        let glyphs = table
-            .glyphs()
-            .iter()
-            .cycle()
-            .take(CANCELLATION_GLYPH_INTERVAL * 4)
-            .cloned()
-            .collect::<Vec<_>>();
+        let glyphs = (0..CANCELLATION_GLYPH_INTERVAL * 4)
+            .map(|index| (u16::try_from(index).unwrap(), 'A', 0.5));
         let mut cancellation_checks = 0;
 
-        let result = best_glyph(&glyphs, 0.5, || {
+        let result = best_glyph(glyphs, 0.5, || {
             cancellation_checks += 1;
             cancellation_checks == 2
         });

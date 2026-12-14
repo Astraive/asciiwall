@@ -62,7 +62,14 @@ impl AsciiCell {
     }
 }
 
-/// Immutable identity and media timing attached to one ASCII frame.
+/// Material color-policy warning attached to a converted frame's metadata.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ColorNormalizationWarning {
+    /// One or both source profile fields were unknown and treated as sRGB.
+    AssumedSrgbForUnknownProfile,
+}
+
+/// Immutable identity, media timing, and conversion diagnostics attached to one ASCII frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FrameMetadata {
     glyph_table_id: GlyphTableId,
@@ -70,10 +77,14 @@ pub struct FrameMetadata {
     generation: u64,
     pts_us: i64,
     duration_us: u64,
+    normalization_warning: Option<ColorNormalizationWarning>,
 }
 
 impl FrameMetadata {
     /// Creates metadata with its glyph-table identity and media timing.
+    ///
+    /// No color-normalization warning is present unless added with
+    /// [`Self::with_normalization_warning`].
     #[must_use]
     pub const fn new(
         glyph_table_id: GlyphTableId,
@@ -88,7 +99,24 @@ impl FrameMetadata {
             generation,
             pts_us,
             duration_us,
+            normalization_warning: None,
         }
+    }
+
+    /// Adds a material color-normalization warning without changing frame identity or timing.
+    #[must_use]
+    pub const fn with_normalization_warning(
+        mut self,
+        warning: ColorNormalizationWarning,
+    ) -> Self {
+        self.normalization_warning = Some(warning);
+        self
+    }
+
+    /// Returns any material color-normalization warning for the frame.
+    #[must_use]
+    pub const fn normalization_warning(self) -> Option<ColorNormalizationWarning> {
+        self.normalization_warning
     }
 
     /// Returns the immutable glyph-table identity bound to this frame.
@@ -212,6 +240,12 @@ impl AsciiFrame {
     #[must_use]
     pub const fn duration_us(&self) -> u64 {
         self.metadata.duration_us()
+    }
+
+    /// Returns any material color-normalization warning attached to the frame metadata.
+    #[must_use]
+    pub const fn normalization_warning(&self) -> Option<ColorNormalizationWarning> {
+        self.metadata.normalization_warning()
     }
 
     /// Returns the immutable cell slice in row-major order: `row * columns + column`.
