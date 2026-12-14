@@ -1,6 +1,7 @@
 use ascii_core::{Budget, BudgetKind, Error, GridSize, MalformedReason};
 
 use crate::descriptor::ResourceEstimate;
+use crate::viewport::SceneViewport;
 
 pub const MAX_GRID_DIMENSION: u32 = 1_024;
 pub const MAX_GRID_CELLS: u64 = 65_536;
@@ -19,6 +20,7 @@ pub(crate) const MAX_PARTICLE_LIFETIME_TICKS: u32 = 7_200;
 pub struct SceneDimensions {
     size: GridSize,
     cell_count: usize,
+    viewport: Option<SceneViewport>,
 }
 
 impl SceneDimensions {
@@ -36,7 +38,51 @@ impl SceneDimensions {
             return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
         }
         let cell_count = usize::try_from(cell_count).map_err(|_| Error::SizeOverflow)?;
-        Ok(Self { size, cell_count })
+        Ok(Self {
+            size,
+            cell_count,
+            viewport: None,
+        })
+    }
+
+    /// Attaches the physical presentation viewport this grid fills exactly (MON-004).
+    ///
+    /// The grid is stretched uniformly over `viewport`, so the physical cell pitch is
+    /// `width_px / columns` by `height_px / rows` and scenes derive their exact cell aspect from
+    /// it. Without a viewport, generators keep their legacy cell-space layout unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a viewport whose implied cell aspect lies outside
+    /// [`crate::MIN_CELL_ASPECT`]`..=`[`crate::MAX_CELL_ASPECT`].
+    pub fn with_viewport(mut self, viewport: SceneViewport) -> Result<Self, Error> {
+        let aspect = viewport.cell_aspect(self.columns(), self.rows());
+        if !(crate::viewport::MIN_CELL_ASPECT..=crate::viewport::MAX_CELL_ASPECT).contains(&aspect)
+        {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        self.viewport = Some(viewport);
+        Ok(self)
+    }
+
+    /// The physical viewport this grid fills, when the host supplied one.
+    #[must_use]
+    pub const fn viewport(self) -> Option<SceneViewport> {
+        self.viewport
+    }
+
+    /// Physical cell width divided by height, when a viewport is attached.
+    #[must_use]
+    pub fn cell_aspect(self) -> Option<f64> {
+        self.viewport
+            .map(|viewport| viewport.cell_aspect(self.columns(), self.rows()))
+    }
+
+    /// Physical cell aspect, or `fallback` (for example the glyph table's cell aspect) without a
+    /// viewport.
+    #[must_use]
+    pub fn cell_aspect_or(self, fallback: f64) -> f64 {
+        self.cell_aspect().unwrap_or(fallback)
     }
 
     #[must_use]

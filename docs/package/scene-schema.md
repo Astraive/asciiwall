@@ -795,6 +795,49 @@ All ten parameters are required and no others are allowed. The node is a zero-in
 
 All thirteen parameters are required and no others are allowed. The schema cannot express the cross-field rule, so `validate_scene` reports `disk_outer < disk_inner + 4` as a structural error at `$.nodes[i].params.disk_outer`. The registry descriptor names scene version `1.2` and the feature `scene-event-horizon-v2`, which is implied by the node and must be declared in `engine.features_required` exactly like the v1 feature. The node is motion-sensitive.
 
+## Scene 1.3: declarative responsive layout (MON-004)
+
+[`scene-1.3.json`](../../crates/ascii-package/schemas/scene-1.3.json) (`urn:asciiwall:schema:scene:1.3`) is scene 1.2 plus one optional top-level `layout` object. It adds no node kinds; `crates/ascii-package/tests/scene_layout.rs` fails if the 1.3 schema drifts from 1.2 anywhere other than `layout`. Scenes 1.0, 1.1 and 1.2 reject `layout` as an unknown field, and a 1.3 document without `layout` validates and renders exactly like the same document at 1.2. Layout values work like CSS: the engine resolves them against each output's viewport (physical size, DPI scale, safe area), so one document adapts to every screen without per-resolution code. Units, `clamp()`, fit, anchoring and media-query resolution are explained in the [responsive layout reference](../engine/responsive-layout.md) and implemented by the engine layout layer in [`crates/ascii-scene/src/viewport.rs`](../../crates/ascii-scene/src/viewport.rs).
+
+```json
+{
+  "layout": {
+    "fit": "contain",
+    "anchor": { "x": "center", "y": "40%" },
+    "breakpoints": [
+      { "when": { "min_aspect": 2.0 }, "set": { "hole.disk_outer": 26, "sky.count": 900 } },
+      { "when": { "orientation": "portrait", "max_width": "1200px" }, "set": { "hole.horizon": 0.3 } },
+      { "when": { "min_scale": 1.5, "min_height": "60rem" }, "set": { "sky.speed": 2 } }
+    ]
+  }
+}
+```
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `fit` | string | `contain`, `cover`, `fill`, `none` or `scale-down`, like CSS `object-fit`. Omitted: the scene's declared default. `fill` is the only non-uniform fit; avoid it for round subjects. |
+| `anchor` | object | `{ "x", "y" }`, each `start`, `center`, `end` or `0%`..`100%`, like `object-position`. Omitted: the scene's declared default. |
+| `breakpoints` | array | At most 16 entries, applied in order. Later matching entries override earlier ones, like the CSS cascade. |
+| `breakpoints[].when` | object | At least one condition; all present conditions must match. `min_aspect`/`max_aspect` (width / height, `0 < a <= 64`), `orientation` (`landscape` or `portrait`; a square viewport matches both), `min_width`/`max_width`/`min_height`/`max_height` as absolute lengths (`px`, `dp`, `rem`, `cells`, for example `"1600px"` or `"120rem"`), and `min_scale`/`max_scale` (DPI scale, 0.5..5, where 1.0 = 96 DPI). Viewport-relative units (`vw`, `vh`, `vmin`, `vmax`, `%`) are rejected, because a query cannot measure the viewport in units of itself. |
+| `breakpoints[].set` | object | 1 to 32 overrides of `"<node-id>.<param>": <number>`. |
+
+`validate_scene_document` returns the scene together with its layout (`validate_scene` validates the layout and returns only the scene). Beyond the schema it rejects, as `ErrorKind::Semantic` at `$.layout.breakpoints[i]...`:
+
+- overrides that name an unknown node id, an unknown parameter, or a non-numeric parameter (strings such as colours and enums cannot be overridden);
+- values outside the parameter's schema bounds, or non-integral values for integer parameters;
+- `min_aspect > max_aspect` or `min_scale > max_scale`;
+- `event-horizon-v2` disk overrides where any cascade combination could leave `disk_outer < disk_inner + 4`.
+
+The engine converts the validated layout with `ascii_scene::document_layout`, which returns the effective `SceneLayoutPolicy` (document `fit`/`anchor` over the scene default) and `OwnedBreakpoints::resolve(&layout, "<node-id>.<param>", base)`. Layout adds no capability or engine feature: it never reads pointer, window or system data, and only selects among values the scene schema already admits.
+
+### Migrating from 1.2 to 1.3
+
+1. Change `scene_version` from `"1.2"` to `"1.3"`. Nodes, edges, controls and features are unchanged, and the document renders exactly as before.
+2. Optionally add `layout`. Prefer the scene's default fit, and use breakpoints for density or extent changes (for example more stars on ultrawide, or a larger shadow on portrait) instead of separate per-resolution presets.
+3. Regenerate previews and receipts if a breakpoint matches the preview layouts.
+
+A host that supports only scenes up to 1.2 reports `scene-version-unsupported` for a 1.3 package. It never ignores `layout` silently. To stay installable on such hosts, keep publishing a 1.2 variant.
+
 ## Graph semantics
 
 All node IDs are unique. Every edge references existing nodes; the output references one existing node. Graphs must be acyclic after sorting and all nodes must contribute to the selected output, preventing hidden unreachable work. Resource allocation is computed before execution.

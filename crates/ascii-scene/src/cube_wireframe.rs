@@ -25,6 +25,9 @@ use crate::simulation::FixedStepContext;
 use crate::snapshots::{ApprovedSnapshots, SignalKind};
 use crate::waves::sine_q15;
 
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::CONTAIN_CENTER;
+
 const Q16: i64 = 1 << 16;
 const MAX_SPEED_Q16: u32 = 10 << 16;
 const MIN_SCALE_Q16: u32 = 3_277; // 0.05 rounded
@@ -352,7 +355,14 @@ impl<'a> CubeWireframeGenerator<'a> {
             let z2 = (y * sin_pitch + z1 * cos_pitch) >> 15;
             *point = [x1, y2, z2 + camera];
         }
-        let view = View::new(dimensions, self.controls, camera);
+        // Hosted grids use the measured physical cell aspect from the layout layer (MON-004);
+        // the configured aspect remains the native-cell fallback.
+        let layout = crate::viewport::Layout::for_table(dimensions, self.glyph_table);
+        let view = if layout.is_hosted() {
+            View::from_frame(dimensions, &layout, LAYOUT.frame(&layout), camera)
+        } else {
+            View::new(dimensions, i64::from(self.controls.cell_aspect_q16), camera)
+        };
         for from in 0..8_usize {
             for bit in [1_usize, 2, 4] {
                 let to = from ^ bit;
@@ -453,13 +463,15 @@ struct View {
     focal_q16: i64,
     half_x_q16: i64,
     half_y_q16: i64,
+    center_x_q16: i64,
+    center_y_q16: i64,
 }
 
 impl View {
-    fn new(dimensions: SceneDimensions, controls: CubeWireframeControls, camera: i64) -> Self {
+    fn new(dimensions: SceneDimensions, aspect_q16: i64, camera: i64) -> Self {
         let columns = dimensions.columns();
         let rows = dimensions.rows();
-        let aspect = i64::from(controls.cell_aspect_q16);
+        let aspect = aspect_q16;
         // Physical viewport in height units (Q16): width is columns * aspect.
         let width = i64::from(columns) * aspect;
         let height = i64::from(rows) * Q16;
@@ -470,6 +482,28 @@ impl View {
             focal_q16: camera,
             half_y_q16: half_y,
             half_x_q16: half_y * Q16 / aspect,
+            center_x_q16: i64::from(columns) * Q16 / 2,
+            center_y_q16: i64::from(rows) * Q16 / 2,
+        }
+    }
+
+    /// Hosted view: the declared contain frame (safe-area aware) in measured physical cells.
+    fn from_frame(
+        dimensions: SceneDimensions,
+        layout: &crate::viewport::Layout,
+        frame: crate::viewport::WorldFrame,
+        camera: i64,
+    ) -> Self {
+        let q16 = Q16 as f64;
+        let (origin_x, origin_y) = frame.origin_px();
+        Self {
+            columns: dimensions.columns(),
+            rows: dimensions.rows(),
+            focal_q16: camera,
+            half_x_q16: ((frame.unit_px() / layout.cell_width_px() * q16).round() as i64).max(1),
+            half_y_q16: ((frame.unit_px() / layout.cell_height_px() * q16).round() as i64).max(1),
+            center_x_q16: (origin_x / layout.cell_width_px() * q16).round() as i64,
+            center_y_q16: (origin_y / layout.cell_height_px() * q16).round() as i64,
         }
     }
 
@@ -477,8 +511,8 @@ impl View {
     fn project(&self, point: [i64; 3]) -> (i64, i64) {
         let ndc_x = point[0] * self.focal_q16 / point[2];
         let ndc_y = point[1] * self.focal_q16 / point[2];
-        let x = i64::from(self.columns) * Q16 / 2 + ndc_x * self.half_x_q16 / Q16;
-        let y = i64::from(self.rows) * Q16 / 2 - ndc_y * self.half_y_q16 / Q16;
+        let x = self.center_x_q16 + ndc_x * self.half_x_q16 / Q16;
+        let y = self.center_y_q16 - ndc_y * self.half_y_q16 / Q16;
         (x, y)
     }
 

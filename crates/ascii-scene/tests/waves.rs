@@ -6,6 +6,9 @@ mod synthetic_font {
     ));
 }
 
+#[path = "support/generated_viewports.rs"]
+mod viewports;
+
 use std::time::{Duration, Instant};
 
 use ascii_convert::{GlyphConfig, GlyphRepertoire, build_glyph_table};
@@ -16,8 +19,9 @@ use ascii_core::{
 use ascii_scene::{
     ApprovedSnapshots, ExportContext, ExportSignalTrack, NormalizedButtonEvent, NormalizedPoint,
     ParameterDefault, ParameterKind, RecordedEvent, RecordedEventKind, SceneDimensions,
-    SceneParameters, SceneResourceBudget, SceneRuntime, SnapshotCandidates, SnapshotCapabilities,
-    WAVE_FIELD_DESCRIPTOR, WAVE_FIELD_PRESETS, WaveFieldConfig, WaveFieldGenerator,
+    SceneParameters, SceneResourceBudget, SceneRuntime, SignalKind, SnapshotCandidates,
+    SnapshotCapabilities, WAVE_FIELD_DESCRIPTOR, WAVE_FIELD_PRESETS, WaveFieldConfig,
+    WaveFieldGenerator,
 };
 
 fn table() -> ascii_convert::GlyphTable {
@@ -101,7 +105,11 @@ fn preset_bounds_and_exact_values_are_explicit() {
         ]
     );
     assert_eq!(WAVE_FIELD_DESCRIPTOR.id, "builtin.wave-field");
-    assert!(WAVE_FIELD_DESCRIPTOR.supported_signals.is_empty());
+    // MON-004: click ripples consume the consented pointer position and buttons.
+    assert_eq!(
+        WAVE_FIELD_DESCRIPTOR.supported_signals,
+        &[SignalKind::PointerPosition, SignalKind::PointerButtons]
+    );
     assert!(WAVE_FIELD_DESCRIPTOR.presets.is_empty());
     assert_eq!(WAVE_FIELD_DESCRIPTOR.parameters.len(), 4);
     assert_eq!(WAVE_FIELD_PRESETS.len(), 3);
@@ -299,36 +307,49 @@ fn deterministic_seed_and_unsupported_inputs_do_not_create_ripples() {
 }
 
 #[test]
-fn approved_button_batches_do_not_become_wave_impulses() {
-    let glyphs = table();
-    let mut observed = runtime(WaveFieldConfig::contour(), &glyphs, 32, 16, 60);
-    let mut idle = runtime(WaveFieldConfig::contour(), &glyphs, 32, 16, 60);
-    let events = [
-        NormalizedButtonEvent::new(1, true),
-        NormalizedButtonEvent::new(1, false),
-    ];
-    let snapshots = ApprovedSnapshots::filter(
-        SnapshotCapabilities::new(true, true, false, false),
-        SnapshotCandidates::new(
-            Some(NormalizedPoint::new(32_768, 32_768)),
-            Some(&events),
-            None,
-            None,
-        ),
+fn only_approved_button_presses_spawn_wave_ripples() {
+    // MON-004 replaces the former "buttons never become impulses" rule: a consented press now
+    // spawns a click ripple, while releases, positions alone and denied input change nothing.
+    let glyphs = viewports::fine_table();
+    let config = WaveFieldConfig::new(0.0001, 2.0, 0.5, 0xffff_ffff).unwrap();
+    let centre = Some(NormalizedPoint::new(32_768, 32_768));
+    let approve = |buttons: Option<&'static [NormalizedButtonEvent]>| {
+        ApprovedSnapshots::filter(
+            SnapshotCapabilities::new(true, true, false, false),
+            SnapshotCandidates::new(centre, buttons, None, None),
+        )
+    };
+    let denied = ApprovedSnapshots::filter(
+        SnapshotCapabilities::new(false, false, false, false),
+        SnapshotCandidates::new(centre, Some(&PRESS), None, None),
     );
-    assert_eq!(snapshots.pointer_buttons(), Some(events.as_slice()));
-    for frame in 0..60 {
-        let elapsed = elapsed_for_frame(frame, 60);
-        observed.advance(elapsed, &snapshots).unwrap();
-        idle.advance(elapsed, &ApprovedSnapshots::empty()).unwrap();
-        assert_eq!(observed.frame(), idle.frame());
-        assert_eq!(
-            observed.simulation_step_count(),
-            idle.simulation_step_count()
-        );
-    }
-    assert_eq!(observed.simulation_step_count(), 60);
+    let run = |first: &ApprovedSnapshots<'_>| {
+        let mut scene = runtime(config, &glyphs, 96, 48, 60);
+        scene.advance(elapsed_for_frame(0, 60), first).unwrap();
+        for frame in 1..30 {
+            scene
+                .advance(elapsed_for_frame(frame, 60), &ApprovedSnapshots::empty())
+                .unwrap();
+        }
+        scene.frame().to_vec()
+    };
+    let idle = run(&ApprovedSnapshots::empty());
+    assert_eq!(run(&approve(None)), idle, "position alone never ripples");
+    assert_eq!(
+        run(&approve(Some(&RELEASE))),
+        idle,
+        "a release never ripples"
+    );
+    assert_eq!(run(&denied), idle, "denied input is never read");
+    assert_ne!(
+        run(&approve(Some(&PRESS))),
+        idle,
+        "a consented press ripples"
+    );
 }
+
+const PRESS: [NormalizedButtonEvent; 1] = [NormalizedButtonEvent::new(1, true)];
+const RELEASE: [NormalizedButtonEvent; 1] = [NormalizedButtonEvent::new(1, false)];
 
 #[test]
 fn still_and_reduced_motion_do_not_evolve() {
@@ -383,10 +404,10 @@ fn wave_export_validates_tracks_and_identifies_descriptor_and_schema() {
             descriptor.version,
             descriptor.parameter_schema_version
         ),
-        ("builtin.wave-field", 2, 1)
+        ("builtin.wave-field", 3, 1)
     );
     assert!(descriptor.deterministic_export);
-    assert!(descriptor.supported_signals.is_empty());
+    assert_eq!(descriptor.supported_signals.len(), 2);
     let schema: Vec<_> = descriptor
         .parameters
         .iter()
@@ -458,7 +479,7 @@ fn wave_export_validates_tracks_and_identifies_descriptor_and_schema() {
             pressed: false,
         },
     ] {
-        // Events beyond the requested frame must not evade track validation.
+        // Pointer events before and beyond the requested frame are both accepted.
         for step in [0, 61] {
             let events = [RecordedEvent::new(step, kind)];
             let export = ExportContext::new(
@@ -469,17 +490,28 @@ fn wave_export_validates_tracks_and_identifies_descriptor_and_schema() {
                 ExportSignalTrack::Recorded(&events),
             )
             .unwrap();
-            let before = budget.reserved_bytes();
-            assert!(matches!(
-                export.execute_frame_with(
+            // MON-004: recorded pointer tracks are supported and replay deterministically.
+            let first = export
+                .execute_frame_with(
                     dimensions,
                     60,
                     &budget,
                     WaveFieldGenerator::new(&glyphs, WaveFieldConfig::calm()),
-                ),
-                Err(Error::Malformed(MalformedReason::InvalidConfiguration))
-            ));
-            assert_eq!(budget.reserved_bytes(), before);
+                )
+                .unwrap()
+                .cells()
+                .to_vec();
+            let again = export
+                .execute_frame_with(
+                    dimensions,
+                    60,
+                    &budget,
+                    WaveFieldGenerator::new(&glyphs, WaveFieldConfig::calm()),
+                )
+                .unwrap()
+                .cells()
+                .to_vec();
+            assert_eq!(first, again);
         }
     }
 }
@@ -725,4 +757,143 @@ fn config_and_grid_reject_before_runtime_reservation() {
         .is_err()
     );
     assert_eq!(budget.reserved_bytes(), 0);
+}
+
+fn hosted_frame(
+    glyphs: &ascii_convert::GlyphTable,
+    config: WaveFieldConfig,
+    dimensions: SceneDimensions,
+    script: &[ApprovedSnapshots<'_>],
+    frames: u32,
+) -> Vec<char> {
+    let parameters = SceneParameters::new(0x0155, 1.0, 0, 60, true).unwrap();
+    let mut scene = SceneRuntime::try_new(
+        parameters,
+        dimensions,
+        WaveFieldGenerator::new(glyphs, config),
+        &SceneResourceBudget::default(),
+    )
+    .unwrap();
+    for frame in 0..frames {
+        let snapshots = script
+            .get(frame as usize)
+            .copied()
+            .unwrap_or_else(ApprovedSnapshots::empty);
+        scene
+            .advance(elapsed_for_frame(frame, 60), &snapshots)
+            .unwrap();
+    }
+    scene.frame().to_vec()
+}
+
+#[test]
+fn hosted_waves_sample_square_physical_pixels_on_generated_viewports() {
+    // MON-004: on a hosted viewport the field is a function of physical pixels only. Doubling
+    // the columns (or rows) over the same output halves the cell pitch, and every shared pixel
+    // edge then shows exactly the same glyph: no stretch with the cell aspect or grid tier.
+    let glyphs = viewports::fine_table();
+    let config = WaveFieldConfig::contour();
+    let position_only = [ApprovedSnapshots::filter(
+        SnapshotCapabilities::new(true, true, false, false),
+        SnapshotCandidates::new(Some(NormalizedPoint::new(9_000, 51_000)), None, None, None),
+    )];
+    for output in viewports::generated(24, 0x0004_0001, 4_096, 256) {
+        let (columns, rows) = (output.columns, output.rows);
+        let base = hosted_frame(&glyphs, config, output.dimensions(), &[], 2);
+        let wide = hosted_frame(&glyphs, config, output.grid(columns * 2, rows), &[], 2);
+        let tall = hosted_frame(&glyphs, config, output.grid(columns, rows * 2), &[], 2);
+        for row in 0..rows as usize {
+            for column in 0..columns as usize {
+                let expected = base[row * columns as usize + column];
+                assert_eq!(
+                    wide[row * 2 * columns as usize + 2 * column],
+                    expected,
+                    "{output:?}"
+                );
+                assert_eq!(
+                    tall[2 * row * columns as usize + column],
+                    expected,
+                    "{output:?}"
+                );
+            }
+        }
+        // A consented position without a press is not a reaction: frames stay bit-identical.
+        let observed = hosted_frame(&glyphs, config, output.dimensions(), &position_only, 2);
+        assert_eq!(observed, base, "{output:?}");
+    }
+}
+
+#[test]
+fn hosted_wavelength_is_a_fixed_fraction_of_the_longer_side_on_any_aspect() {
+    // Same pixel pitch and the same longer side, different shorter side: the cover frame keeps
+    // one world unit at half the longer side, so the shared top rows are identical.
+    let glyphs = viewports::fine_table();
+    let config = WaveFieldConfig::contour();
+    for (columns, tall_rows, short_rows) in [(240, 67, 40), (120, 90, 31)] {
+        let tall = SceneDimensions::new(columns, tall_rows)
+            .unwrap()
+            .with_viewport(ascii_scene::SceneViewport::new(columns * 8, tall_rows * 16).unwrap())
+            .unwrap();
+        let short = SceneDimensions::new(columns, short_rows)
+            .unwrap()
+            .with_viewport(ascii_scene::SceneViewport::new(columns * 8, short_rows * 16).unwrap())
+            .unwrap();
+        let tall = hosted_frame(&glyphs, config, tall, &[], 3);
+        let short = hosted_frame(&glyphs, config, short, &[], 3);
+        assert_eq!(&tall[..short.len()], short.as_slice());
+    }
+}
+
+#[test]
+fn click_ripples_stay_round_in_physical_pixels_on_generated_viewports() {
+    let glyphs = viewports::fine_table();
+    // Near-zero amplitude leaves a uniform field, so the ripple is the only structure.
+    let config = WaveFieldConfig::new(0.0001, 2.0, 0.5, 0xffff_ffff).unwrap();
+    for output in viewports::generated(6, 0x0004_0002, 65_536, 1_024) {
+        let pointer = NormalizedPoint::new(31_000, 34_000);
+        let click = [ApprovedSnapshots::filter(
+            SnapshotCapabilities::new(true, true, false, false),
+            SnapshotCandidates::new(Some(pointer), Some(&PRESS), None, None),
+        )];
+        // Measure on the finest grid the output admits, keeping its cell aspect.
+        let refine = (40_000.0 / f64::from(output.columns * output.rows)).sqrt();
+        let columns = ((f64::from(output.columns) * refine) as u32).min(1_024);
+        let rows = ((f64::from(output.rows) * refine) as u32)
+            .min(1_024)
+            .min(40_000 / columns);
+        let output = viewports::GeneratedViewport {
+            columns,
+            rows,
+            ..output
+        };
+        let dimensions = output.dimensions();
+        let idle = hosted_frame(&glyphs, config, dimensions, &[], 60);
+        let rippled = hosted_frame(&glyphs, config, dimensions, &click, 60);
+        let (cell_w, cell_h) = output.cell_px();
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for (index, (a, b)) in idle.iter().zip(&rippled).enumerate() {
+            if a != b {
+                let column = (index % output.columns as usize) as f64;
+                let row = (index / output.columns as usize) as f64;
+                let (x, y) = ((column + 0.5) * cell_w, (row + 0.5) * cell_h);
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+        assert!(max_x > min_x, "the ripple is visible on {output:?}");
+        let (width, height) = (max_x - min_x + cell_w, max_y - min_y + cell_h);
+        let roundness = width / height;
+        assert!(
+            (roundness - 1.0).abs() <= 0.03,
+            "ripple {width:.1}x{height:.1} px is not round on {output:?}"
+        );
+        // One second at 30vmin/s plus the band: the ring is sized in vmin, not cells.
+        let diameter_vmin = width / output.vmin() * 100.0;
+        assert!(
+            (65.0..=75.0).contains(&diameter_vmin),
+            "{diameter_vmin} on {output:?}"
+        );
+    }
 }

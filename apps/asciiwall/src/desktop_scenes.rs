@@ -1,4 +1,6 @@
-// The desktop owns one shared scene. Generators borrow the presenter's immutable glyph table.
+// Responsive per-monitor scenes (MON-004). Each display gets its own grid, planned from its
+// physical size, DPI and work area, and its own engine `LiveOutput`; no frame is shared or
+// stretched across outputs. Generators borrow the presenter's immutable glyph table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SceneChoice {
     Particles,
@@ -9,166 +11,304 @@ enum SceneChoice {
     EventHorizon,
 }
 
-enum DesktopScene<'a> {
-    Particles(SceneRuntime<ParticleFieldGenerator<'static>>),
-    Matrix(SceneRuntime<ascii_scene::MatrixRainGenerator<'a>>),
-    Starfield(SceneRuntime<ascii_scene::StarfieldGenerator<'a>>),
-    Wave(SceneRuntime<ascii_scene::WaveFieldGenerator<'a>>),
-    Noise(SceneRuntime<ascii_scene::NoiseFieldGenerator<'a>>),
-    // Boxed: the generator keeps its colour, tone and glyph tables inline.
-    EventHorizon(Box<SceneRuntime<ascii_scene::EventHorizonV2Generator<'a>>>),
+impl SceneChoice {
+    const fn kind(self) -> ascii_scene::LiveSceneKind {
+        match self {
+            Self::Particles => ascii_scene::LiveSceneKind::Particles,
+            Self::Matrix => ascii_scene::LiveSceneKind::Matrix,
+            Self::Starfield => ascii_scene::LiveSceneKind::Starfield,
+            Self::Wave => ascii_scene::LiveSceneKind::Waves,
+            Self::Noise => ascii_scene::LiveSceneKind::Noise,
+            Self::EventHorizon => ascii_scene::LiveSceneKind::EventHorizon,
+        }
+    }
 }
 
-impl<'a> DesktopScene<'a> {
-    fn new(
-        choice: SceneChoice,
-        table: &'a GlyphTable,
-        dimensions: SceneDimensions,
-        budget: &SceneResourceBudget,
-    ) -> Result<Self, ascii_core::Error> {
-        let parameters = SceneParameters::DEFAULT;
-        Ok(match choice {
-            SceneChoice::Particles => Self::Particles(SceneRuntime::try_new(
-                parameters, dimensions, ParticleFieldGenerator::default(), budget,
-            )?),
-            SceneChoice::Matrix => Self::Matrix(SceneRuntime::try_new(
-                parameters, dimensions,
-                ascii_scene::MatrixRainGenerator::new(
-                    "desktop.matrix",
-                    ascii_scene::MatrixRainConfig::new(1.0, 10.0, 20, 0x00ff_66ff)?,
-                    table,
-                ),
-                budget,
-            )?),
-            SceneChoice::Starfield => Self::Starfield(SceneRuntime::try_new(
-                parameters, dimensions,
-                ascii_scene::StarfieldGenerator::new("desktop.starfield", ascii_scene::StarfieldConfig::ambient(), table),
-                budget,
-            )?),
-            SceneChoice::Wave => Self::Wave(SceneRuntime::try_new(
-                parameters, dimensions,
-                ascii_scene::WaveFieldGenerator::new(
-                    table, ascii_scene::WaveFieldConfig::new(10.0, 2.0, 0.5, 0x66cc_ffff)?,
-                ),
-                budget,
-            )?),
-            SceneChoice::Noise => Self::Noise(SceneRuntime::try_new(
-                parameters, dimensions,
-                ascii_scene::NoiseFieldGenerator::new(table, ascii_scene::NoiseFieldConfig::cloud()),
-                budget,
-            )?),
-            // Ray-traced black hole (SCN-013): the default preset, prepared once per grid.
-            SceneChoice::EventHorizon => Self::EventHorizon(Box::new(SceneRuntime::try_new(
-                parameters, dimensions,
-                ascii_scene::EventHorizonV2Generator::new(table, ascii_scene::EventHorizonV2Config::default_preset())
-                    .with_node_id("desktop.event-horizon"),
-                budget,
-            )?)),
+/// Logical scene bytes per display. A re-layout builds the replacement while the current scene
+/// is alive, so this admits two scenes at the largest profile's grid.
+const OUTPUT_SCENE_BYTES: u64 = 64 * 1024 * 1024;
+
+struct OutputSlot<'a> {
+    display: ascii_core::MonitorIdentity,
+    output: ascii_runtime::live_output::LiveOutput<'a>,
+    budget: SceneResourceBudget,
+    frame: Arc<AsciiFrame>,
+}
+
+/// The per-display scene set driven by the desktop loop.
+struct DesktopOutputs<'a> {
+    table: &'a GlyphTable,
+    font: ascii_runtime::responsive::FontCell,
+    profile: ascii_runtime::quality::QualityProfile,
+    choice: SceneChoice,
+    slots: Vec<OutputSlot<'a>>,
+}
+
+/// A pointer sample routed to one display, only ever built while the user's consent is on.
+#[derive(Clone, Copy)]
+struct RoutedPointer {
+    monitor: MonitorId,
+    position: Option<ascii_scene::NormalizedPoint>,
+    buttons: [ascii_scene::NormalizedButtonEvent; ascii_platform::MAX_POINTER_TRANSITIONS],
+    button_count: usize,
+}
+
+impl RoutedPointer {
+    fn from_step(step: &ascii_platform::PointerStep) -> Option<Self> {
+        let monitor = step.output?;
+        let mut buttons = [ascii_scene::NormalizedButtonEvent::new(0, false);
+            ascii_platform::MAX_POINTER_TRANSITIONS];
+        let mut button_count = 0;
+        for event in step.transitions[..step.transition_count].iter().flatten() {
+            let pressed = match event.kind {
+                ascii_platform::PointerEventKind::ButtonPressed => true,
+                ascii_platform::PointerEventKind::ButtonReleased => false,
+                _ => continue,
+            };
+            let Some(button) = event.button else { continue };
+            let index = match button {
+                ascii_platform::PointerButton::Left => 0,
+                ascii_platform::PointerButton::Right => 1,
+                ascii_platform::PointerButton::Middle => 2,
+                ascii_platform::PointerButton::Auxiliary1 => 3,
+                ascii_platform::PointerButton::Auxiliary2 => 4,
+            };
+            buttons[button_count] = ascii_scene::NormalizedButtonEvent::new(index, pressed);
+            button_count += 1;
+        }
+        Some(Self {
+            monitor,
+            position: step
+                .position
+                .map(|point| ascii_scene::NormalizedPoint::new(point.x_q16(), point.y_q16())),
+            buttons,
+            button_count,
         })
     }
 
-    fn dimensions(&self) -> SceneDimensions {
-        match self {
-            Self::Particles(scene) => scene.dimensions(),
-            Self::Matrix(scene) => scene.dimensions(),
-            Self::Starfield(scene) => scene.dimensions(),
-            Self::Wave(scene) => scene.dimensions(),
-            Self::Noise(scene) => scene.dimensions(),
-            Self::EventHorizon(scene) => scene.dimensions(),
-        }
-    }
-
-    fn simulation_step_count(&self) -> u64 {
-        match self {
-            Self::Particles(scene) => scene.simulation_step_count(),
-            Self::Matrix(scene) => scene.simulation_step_count(),
-            Self::Starfield(scene) => scene.simulation_step_count(),
-            Self::Wave(scene) => scene.simulation_step_count(),
-            Self::Noise(scene) => scene.simulation_step_count(),
-            Self::EventHorizon(scene) => scene.simulation_step_count(),
-        }
-    }
-
-    fn advance(&mut self, elapsed: Duration) -> Result<ascii_scene::AdvanceReport, ascii_core::Error> {
-        let snapshots = ApprovedSnapshots::empty();
-        match self {
-            Self::Particles(scene) => scene.advance(elapsed, &snapshots),
-            Self::Matrix(scene) => scene.advance(elapsed, &snapshots),
-            Self::Starfield(scene) => scene.advance(elapsed, &snapshots),
-            Self::Wave(scene) => scene.advance(elapsed, &snapshots),
-            Self::Noise(scene) => scene.advance(elapsed, &snapshots),
-            Self::EventHorizon(scene) => scene.advance(elapsed, &snapshots),
-        }
-    }
-
-    fn render(&self, context: &FrameContext<'_>, frame_id: u64) -> Result<Arc<AsciiFrame>, Box<dyn Error>> {
-        if let Self::Particles(scene) = self {
-            return build_ascii_frame(scene.frame(), scene.dimensions(), None, context, frame_id, scene.simulation_step_count());
-        }
-        let hz = u64::from(SceneParameters::DEFAULT.simulation_hz());
-        let pts = self.simulation_step_count().checked_mul(1_000_000)
-            .and_then(|value| value.checked_div(hz))
-            .and_then(|value| i64::try_from(value).ok())
-            .ok_or(ascii_core::Error::SizeOverflow)?;
-        let metadata = FrameMetadata::new(
-            GlyphTableId::new(*context.glyph_table.fingerprint()), frame_id, 1, pts, 1_000_000 / hz,
-        );
-        let frame = match self {
-            Self::Matrix(scene) => scene.render_ascii_frame(metadata, &context.budget, context.cancellation)?,
-            Self::Starfield(scene) => scene.render_ascii_frame(metadata, &context.budget, context.cancellation)?,
-            Self::Wave(scene) => scene.render_ascii_frame(metadata, &context.budget, context.cancellation)?,
-            Self::Noise(scene) => scene.render_ascii_frame(metadata, &context.budget, context.cancellation)?,
-            Self::EventHorizon(scene) => scene.render_ascii_frame(metadata, &context.budget, context.cancellation)?,
-            Self::Particles(_) => unreachable!(),
-        };
-        Ok(Arc::new(frame))
+    fn snapshots(&self) -> ApprovedSnapshots<'_> {
+        ApprovedSnapshots::filter(
+            ascii_scene::SnapshotCapabilities::new(true, true, false, false),
+            ascii_scene::SnapshotCandidates::new(
+                self.position,
+                (self.button_count > 0).then(|| &self.buttons[..self.button_count]),
+                None,
+                None,
+            ),
+        )
     }
 }
 
-// Keep the previous runtime and frame alive until the native presenter accepts the replacement.
-fn switch_scene<'a>(
-    choice: SceneChoice,
-    scene: &mut DesktopScene<'a>,
-    context: &FrameContext<'a>,
-    budget: &SceneResourceBudget,
-    current_frame: &mut Arc<AsciiFrame>,
-    next_frame_id: &mut u64,
-    present: impl FnOnce(&Arc<AsciiFrame>) -> Result<bool, Box<dyn Error>>,
-) -> Result<bool, Box<dyn Error>> {
-    let id = next_frame_id.checked_add(1).ok_or(ascii_core::Error::SizeOverflow)?;
-    let replacement = DesktopScene::new(choice, context.glyph_table, scene.dimensions(), budget)?;
-    let frame = replacement.render(context, id)?;
-    if !present(&frame)? {
-        return Ok(false);
+impl<'a> DesktopOutputs<'a> {
+    fn new(
+        table: &'a GlyphTable,
+        font: ascii_runtime::responsive::FontCell,
+        profile: ascii_runtime::quality::QualityProfile,
+        choice: SceneChoice,
+    ) -> io::Result<Self> {
+        let mut slots = Vec::new();
+        slots
+            .try_reserve_exact(MAX_WINDOWS_HOST_DISPLAYS)
+            .map_err(|_| io::Error::other("unable to reserve display outputs"))?;
+        Ok(Self { table, font, profile, choice, slots })
     }
-    *scene = replacement;
-    *current_frame = frame;
-    *next_frame_id = id;
-    Ok(true)
+
+    #[cfg(test)]
+    fn choice(&self) -> SceneChoice {
+        self.choice
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    fn slot_for(&self, display: ascii_core::MonitorIdentity) -> Option<&OutputSlot<'a>> {
+        self.slots.iter().find(|slot| slot.display == display)
+    }
+
+    /// The current frame for a display, or `None` until its output exists.
+    fn frame_for(&self, display: ascii_core::MonitorIdentity) -> Option<&Arc<AsciiFrame>> {
+        self.slot_for(display).map(|slot| &slot.frame)
+    }
+
+    #[cfg(test)]
+    fn plan_for(
+        &self,
+        display: ascii_core::MonitorIdentity,
+    ) -> Option<ascii_runtime::responsive::GridPlan> {
+        self.slot_for(display).map(|slot| slot.output.plan())
+    }
+
+    /// Reconciles outputs with the current displays: new displays are planned and rendered
+    /// immediately, removed displays release their scenes, and changed metrics are queued for a
+    /// debounced re-layout. Returns true when the set or any frame changed.
+    fn sync(
+        &mut self,
+        displays: &[(ascii_core::MonitorIdentity, ascii_runtime::responsive::OutputMetrics)],
+        context: &FrameContext<'_>,
+        frame_id: &mut u64,
+        now_ms: u64,
+    ) -> Result<bool, Box<dyn Error>> {
+        let before = self.slots.len();
+        self.slots
+            .retain(|slot| displays.iter().any(|(display, _)| *display == slot.display));
+        let mut changed = self.slots.len() != before;
+        for &(display, metrics) in displays {
+            if let Some(slot) = self.slots.iter_mut().find(|slot| slot.display == display) {
+                if slot.output.metrics() != metrics {
+                    slot.output.notify(
+                        ascii_runtime::responsive::DisplayChanges::RESIZE
+                            .union(ascii_runtime::responsive::DisplayChanges::DPI)
+                            .union(ascii_runtime::responsive::DisplayChanges::WORK_AREA),
+                        metrics,
+                        now_ms,
+                    );
+                }
+                continue;
+            }
+            if self.slots.len() == MAX_WINDOWS_HOST_DISPLAYS {
+                return Err(io::Error::other("Windows display capacity exceeded").into());
+            }
+            let budget = SceneResourceBudget::new(OUTPUT_SCENE_BYTES);
+            let output = ascii_runtime::live_output::LiveOutput::new(
+                self.table,
+                self.choice.kind(),
+                metrics,
+                ascii_runtime::live_output::LiveOutputConfig::new(self.font, self.profile),
+                &budget,
+            )?;
+            let id = next_id(frame_id)?;
+            let frame = Arc::new(output.render(metadata(context, id, &output), &context.budget, context.cancellation)?);
+            self.slots.push(OutputSlot { display, output, budget, frame });
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    /// Applies settled re-layouts and renders their first frame at the new grid.
+    fn poll_relayouts(
+        &mut self,
+        context: &FrameContext<'_>,
+        frame_id: &mut u64,
+        now_ms: u64,
+    ) -> Result<bool, Box<dyn Error>> {
+        let mut changed = false;
+        for slot in &mut self.slots {
+            if slot.output.poll_relayout(now_ms, &slot.budget)? {
+                let id = next_id(frame_id)?;
+                slot.frame = Arc::new(slot.output.render(
+                    metadata(context, id, &slot.output),
+                    &context.budget,
+                    context.cancellation,
+                )?);
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Advances every output; only the display under a consented pointer sees pointer data.
+    fn advance(
+        &mut self,
+        elapsed: Duration,
+        pointer: Option<&RoutedPointer>,
+        context: &FrameContext<'_>,
+        frame_id: &mut u64,
+    ) -> Result<(bool, bool), Box<dyn Error>> {
+        let mut stepped = false;
+        let mut changed = false;
+        for slot in &mut self.slots {
+            let routed = pointer.filter(|pointer| pointer.monitor == slot.display.id());
+            let report = match routed {
+                Some(pointer) => slot.output.advance(elapsed, &pointer.snapshots())?,
+                None => slot.output.advance(elapsed, &ApprovedSnapshots::empty())?,
+            };
+            stepped |= report.simulation_steps() > 0;
+            if !report.output_refreshed() {
+                continue;
+            }
+            let started = Instant::now();
+            let id = next_id(frame_id)?;
+            let candidate = slot.output.render(metadata(context, id, &slot.output), &context.budget, context.cancellation)?;
+            let cost = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            if slot.output.observe_frame_time(cost, &slot.budget)? {
+                // The tier changed: the grid was re-planned, so render at the new grid now.
+                let id = next_id(frame_id)?;
+                slot.frame = Arc::new(slot.output.render(metadata(context, id, &slot.output), &context.budget, context.cancellation)?);
+                changed = true;
+            } else if candidate.cells() != slot.frame.cells() {
+                slot.frame = Arc::new(candidate);
+                changed = true;
+            }
+        }
+        Ok((stepped, changed))
+    }
+
+    /// Switches every display. On failure the previous scenes stay current.
+    fn switch(
+        &mut self,
+        choice: SceneChoice,
+        context: &FrameContext<'_>,
+        frame_id: &mut u64,
+    ) -> Result<(), Box<dyn Error>> {
+        let previous = self.choice;
+        for index in 0..self.slots.len() {
+            let slot = &mut self.slots[index];
+            if let Err(error) = slot.output.switch_scene(choice.kind(), &slot.budget) {
+                for slot in &mut self.slots[..index] {
+                    let _ = slot.output.switch_scene(previous.kind(), &slot.budget);
+                }
+                return Err(error.into());
+            }
+        }
+        self.choice = choice;
+        for slot in &mut self.slots {
+            let id = next_id(frame_id)?;
+            slot.frame = Arc::new(slot.output.render(metadata(context, id, &slot.output), &context.budget, context.cancellation)?);
+        }
+        Ok(())
+    }
 }
 
-// A complete lease-local frame preserves the chosen scene's colors outside the halo.
-fn build_halo_frame(
-    base: &AsciiFrame,
-    halo: CursorHalo,
+fn next_id(frame_id: &mut u64) -> Result<u64, ascii_core::Error> {
+    *frame_id = frame_id.checked_add(1).ok_or(ascii_core::Error::SizeOverflow)?;
+    Ok(*frame_id)
+}
+
+fn metadata(
     context: &FrameContext<'_>,
     frame_id: u64,
-) -> Result<Arc<AsciiFrame>, Box<dyn Error>> {
-    ascii_core::validate_grid_budget(base.size(), &context.budget, context.cancellation)?;
-    let mut cells = Vec::new();
-    cells.try_reserve_exact(base.cells().len()).map_err(|_| ascii_core::Error::AllocationFailed)?;
-    let columns = base.size().columns() as usize;
-    let accent = AsciiCell::new(context.glyphs.plus, [80, 255, 229, 255], [0, 50, 59, 255]);
-    for (index, &cell) in base.cells().iter().enumerate() {
-        if index % 256 == 0 && context.cancellation.is_cancelled() {
-            return Err(ascii_core::Error::Cancelled.into());
-        }
-        cells.push(if halo.covers(index % columns, index / columns) { accent } else { cell });
-    }
-    let metadata = FrameMetadata::new(base.glyph_table_id(), frame_id, base.generation(), base.pts_us(), base.duration_us());
+    output: &ascii_runtime::live_output::LiveOutput<'_>,
+) -> FrameMetadata {
+    let hz = u64::from(SceneParameters::DEFAULT.simulation_hz());
+    let pts = output.scene().simulation_step_count().saturating_mul(1_000_000) / hz;
+    FrameMetadata::new(
+        GlyphTableId::new(*context.glyph_table.fingerprint()),
+        frame_id,
+        1,
+        i64::try_from(pts).unwrap_or(i64::MAX),
+        1_000_000 / hz,
+    )
+}
+
+/// A one-cell blank frame shown while the hidden surfaces are created, before any display has a
+/// planned grid.
+fn blank_frame(context: &FrameContext<'_>) -> Result<Arc<AsciiFrame>, Box<dyn Error>> {
+    let space = context
+        .glyph_table
+        .glyphs()
+        .iter()
+        .position(|glyph| glyph.character() == ' ')
+        .and_then(|position| u32::try_from(position).ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "glyph table has no space"))?;
+    let metadata = FrameMetadata::new(GlyphTableId::new(*context.glyph_table.fingerprint()), 0, 1, 0, 16_666);
     Ok(Arc::new(AsciiFrame::try_new(
-        base.size(), metadata, cells,
+        ascii_core::GridSize::new(1, 1),
+        metadata,
+        vec![AsciiCell::new(space, [0, 0, 0, 255], [0, 0, 0, 255])],
         u32::try_from(context.glyph_table.glyphs().len()).map_err(|_| ascii_core::Error::SizeOverflow)?,
-        &context.budget, context.cancellation,
+        &context.budget,
+        context.cancellation,
     )?))
 }

@@ -652,3 +652,171 @@ fn benchmark_27_cases_for_sixty_second_timelines() {
         }
     }
 }
+
+/// Deterministic generator for responsive property tests (MON-004); no external crates.
+struct Lcg(u64);
+
+impl Lcg {
+    fn unit(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 11) as f64 / (1_u64 << 53) as f64
+    }
+}
+
+/// A random hosted grid: viewports from 640x480-class to 7680x4320-class, aspects 9:21 to 32:9,
+/// DPI 100-300%, with an 8x16 logical cell scaled uniformly until at most `max_cells` cells.
+fn random_hosted_dimensions(random: &mut Lcg, max_cells: u32) -> ascii_scene::SceneDimensions {
+    let aspect = ((9.0_f64 / 21.0).ln()
+        + random.unit() * ((32.0_f64 / 9.0).ln() - (9.0_f64 / 21.0).ln()))
+    .exp();
+    let long = 640.0 + random.unit() * (7_680.0 - 640.0);
+    let (width, height) = if aspect >= 1.0 {
+        (long, (long / aspect).max(240.0))
+    } else {
+        ((long * aspect).max(240.0), long)
+    };
+    let scale = 100 + (random.unit() * 200.0) as u16;
+    let mut cell = (
+        8.0 * f64::from(scale) / 100.0,
+        16.0 * f64::from(scale) / 100.0,
+    );
+    let grid = |cell: (f64, f64)| {
+        (
+            ((width / cell.0) as u32).clamp(1, 1_024),
+            ((height / cell.1) as u32).clamp(1, 1_024),
+        )
+    };
+    while grid(cell).0 * grid(cell).1 > max_cells {
+        cell = (cell.0 * 1.1, cell.1 * 1.1);
+    }
+    let (columns, rows) = grid(cell);
+    let viewport = ascii_scene::SceneViewport::new(width as u32, height as u32)
+        .unwrap()
+        .with_scale_percent(scale)
+        .unwrap();
+    ascii_scene::SceneDimensions::new(columns, rows)
+        .unwrap()
+        .with_viewport(viewport)
+        .unwrap()
+}
+
+/// Physical cell pitch `(width, height)` of a hosted grid.
+fn cell_pitch(dimensions: ascii_scene::SceneDimensions) -> (f64, f64) {
+    let viewport = dimensions.viewport().unwrap();
+    (
+        f64::from(viewport.width_px()) / f64::from(dimensions.columns()),
+        f64::from(viewport.height_px()) / f64::from(dimensions.rows()),
+    )
+}
+
+fn hosted_starfield<'a>(
+    dimensions: SceneDimensions,
+    glyphs: &'a ascii_convert::GlyphTable,
+) -> SceneRuntime<StarfieldGenerator<'a>> {
+    SceneRuntime::try_new(
+        SceneParameters::new(0x154, 1.0, 2_000, 60, true).unwrap(),
+        dimensions,
+        StarfieldGenerator::new("starfield", StarfieldConfig::ambient(), glyphs),
+        &SceneResourceBudget::default(),
+    )
+    .unwrap()
+}
+
+fn pointer_snapshots(x: f64, y: f64) -> ascii_scene::ApprovedSnapshots<'static> {
+    ascii_scene::ApprovedSnapshots::filter(
+        ascii_scene::SnapshotCapabilities::new(true, false, false, false),
+        ascii_scene::SnapshotCandidates::new(
+            Some(ascii_scene::NormalizedPoint::new(
+                (x * 65_535.0) as u16,
+                (y * 65_535.0) as u16,
+            )),
+            None,
+            None,
+            None,
+        ),
+    )
+}
+
+fn advance_steps(
+    scene: &mut SceneRuntime<StarfieldGenerator<'_>>,
+    steps: u32,
+    snapshots: &ascii_scene::ApprovedSnapshots<'_>,
+) {
+    for _ in 0..steps {
+        scene
+            .advance(Duration::from_nanos(16_666_667), snapshots)
+            .unwrap();
+    }
+}
+
+/// Mean painted position in physical pixels.
+fn painted_centroid(frame: &[char], dimensions: SceneDimensions) -> (f64, f64, usize) {
+    let (cell_w, cell_h) = cell_pitch(dimensions);
+    let columns = dimensions.columns() as usize;
+    let (mut x, mut y, mut count) = (0.0, 0.0, 0);
+    for (index, &cell) in frame.iter().enumerate() {
+        if cell != ' ' {
+            x += ((index % columns) as f64 + 0.5) * cell_w;
+            y += ((index / columns) as f64 + 0.5) * cell_h;
+            count += 1;
+        }
+    }
+    (x / count.max(1) as f64, y / count.max(1) as f64, count)
+}
+
+#[test]
+fn hosted_starfield_fills_every_quadrant_on_any_viewport_and_replays_without_pointer() {
+    let glyphs = table();
+    let mut random = Lcg(0x0005_7a12);
+    let empty = ascii_scene::ApprovedSnapshots::empty();
+    for _ in 0..24 {
+        let dimensions = random_hosted_dimensions(&mut random, 12_000);
+        let mut scene = hosted_starfield(dimensions, &glyphs);
+        let mut replay = hosted_starfield(dimensions, &glyphs);
+        advance_steps(&mut scene, 120, &empty);
+        advance_steps(&mut replay, 60, &empty);
+        advance_steps(&mut replay, 60, &ascii_scene::ApprovedSnapshots::default());
+        assert_eq!(
+            scene.frame(),
+            replay.frame(),
+            "no pointer: identical frames"
+        );
+        let columns = dimensions.columns() as usize;
+        let rows = dimensions.rows() as usize;
+        let mut quadrants = [0_usize; 4];
+        for (index, &cell) in scene.frame().iter().enumerate() {
+            if cell != ' ' {
+                let right = usize::from(index % columns >= columns / 2);
+                let lower = usize::from(index / columns >= rows / 2);
+                quadrants[lower * 2 + right] += 1;
+            }
+        }
+        assert!(
+            quadrants.iter().all(|&count| count > 0),
+            "{columns}x{rows}: {quadrants:?}"
+        );
+    }
+}
+
+#[test]
+fn pointer_parallax_pulls_the_field_toward_the_cursor() {
+    let glyphs = table();
+    let mut random = Lcg(0x9a2a_11a7);
+    for _ in 0..8 {
+        let dimensions = random_hosted_dimensions(&mut random, 12_000);
+        let mut still = hosted_starfield(dimensions, &glyphs);
+        let mut reacting = hosted_starfield(dimensions, &glyphs);
+        advance_steps(&mut still, 240, &ascii_scene::ApprovedSnapshots::empty());
+        advance_steps(&mut reacting, 240, &pointer_snapshots(0.1, 0.1));
+        let (base_x, base_y, _) = painted_centroid(still.frame(), dimensions);
+        let (x, y, painted) = painted_centroid(reacting.frame(), dimensions);
+        assert!(painted > 0);
+        assert!(
+            x < base_x && y < base_y,
+            "({x}, {y}) vs ({base_x}, {base_y})"
+        );
+    }
+}

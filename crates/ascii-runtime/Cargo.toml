@@ -13,6 +13,7 @@ catalog = []
 [dependencies]
 ascii-convert = { path = "../ascii-convert" }
 ascii-core = { path = "../ascii-core" }
+ascii-scene = { path = "../ascii-scene" }
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
 icu_properties = "=2.4.0"
 serde = { version = "=1.0.228", features = ["derive"] }

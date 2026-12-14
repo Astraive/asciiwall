@@ -39,7 +39,9 @@ use crate::descriptor::{
     ParameterKind, PresetMotion, ResourceEstimatePolicy,
 };
 use crate::determinism::{MAX_NODE_ID_BYTES, derive_node_seed};
-use crate::event_horizon::{cos_small, degrees_to_radians, mix, sin_small, turns, value_noise};
+use crate::event_horizon::{
+    PointerLens, SubjectGeometry, cos_small, degrees_to_radians, mix, sin_small, turns, value_noise,
+};
 use crate::generator::SceneGenerator;
 use crate::params::{
     MAX_CATCH_UP_STEPS, MAX_GRID_CELLS, MAX_GRID_DIMENSION, MAX_RUNTIME_RESOURCE_BYTES,
@@ -48,6 +50,9 @@ use crate::params::{
 use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
 use crate::snapshots::ApprovedSnapshots;
+
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::CONTAIN_CENTER;
 
 const PI: f64 = core::f64::consts::PI;
 const Q16: f64 = 65_536.0;
@@ -1347,6 +1352,7 @@ pub struct EventHorizonV2Generator<'a> {
     srgb: [u8; SRGB_ENTRIES],
     glyphs: [[u32; LEVELS]; GLYPH_CLASSES],
     characters: [[char; LEVELS]; GLYPH_CLASSES],
+    lens: Option<PointerLens>,
 }
 
 impl<'a> EventHorizonV2Generator<'a> {
@@ -1367,6 +1373,7 @@ impl<'a> EventHorizonV2Generator<'a> {
             srgb: [0; SRGB_ENTRIES],
             glyphs: [[0; LEVELS]; GLYPH_CLASSES],
             characters: [[' '; LEVELS]; GLYPH_CLASSES],
+            lens: None,
         }
     }
 
@@ -1544,15 +1551,9 @@ impl<'a> EventHorizonV2Generator<'a> {
     fn build_geometry(&mut self, dimensions: SceneDimensions, table: &DeflectionTable) {
         let columns = dimensions.columns();
         let rows = dimensions.rows();
-        let aspect = f64::from(self.glyph_table.cell_width().max(1))
-            / f64::from(self.glyph_table.cell_height().max(1));
-        let visual_width = f64::from(columns) * aspect;
-        let shorter = if visual_width < f64::from(rows) {
-            visual_width
-        } else {
-            f64::from(rows)
-        };
-        let shadow_rows = shorter * f64::from(self.config.horizon_q16) / Q16;
+        let subject = SubjectGeometry::new(dimensions, self.glyph_table);
+        let aspect = subject.aspect;
+        let shadow_rows = subject.shorter_rows * f64::from(self.config.horizon_q16) / Q16;
         // Gravitational radii per row and per column.
         let scale = CRITICAL_IMPACT / shadow_rows.max(0.25);
         let column_scale = scale * aspect;
@@ -1597,8 +1598,7 @@ impl<'a> EventHorizonV2Generator<'a> {
         let ring_supersampled = samples < RING_MIN_SAMPLES_PER_AXIS;
         let ring_samples = samples.max(RING_MIN_SAMPLES_PER_AXIS);
         let ring_weight = sample_count / f64::from(ring_samples * ring_samples);
-        let center_x = f64::from(columns) / 2.0;
-        let center_y = f64::from(rows) / 2.0;
+        let (center_x, center_y) = (subject.center_x, subject.center_y);
         let disk_frame = |screen_x: f64, screen_y: f64| {
             (
                 screen_x * roll_cos + screen_y * roll_sin,
@@ -1845,11 +1845,11 @@ impl<'a> EventHorizonV2Generator<'a> {
         cells
             .try_reserve_exact(grid.cell_count_usize())
             .map_err(|_| Error::AllocationFailed)?;
-        for (index, &cell) in self.cells.iter().enumerate() {
+        for index in 0..self.cells.len() {
             if index % 1_024 == 0 && cancellation.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            let (glyph, _, color) = self.shade(cell);
+            let (glyph, _, color) = self.shade(self.lensed_cell(index));
             cells.push(AsciiCell::new(glyph, color, BACKGROUND));
         }
         AsciiFrame::try_new(
@@ -1860,6 +1860,12 @@ impl<'a> EventHorizonV2Generator<'a> {
             budget,
             cancellation,
         )
+    }
+
+    /// The record shown at `index`, after the optional pointer lens warp.
+    fn lensed_cell(&self, index: usize) -> CellRecord {
+        let source = self.lens.map_or(index, |lens| lens.source(index));
+        self.cells[source]
     }
 
     fn per_refresh_work(&self, dimensions: SceneDimensions) -> Result<u64, Error> {
@@ -2012,6 +2018,7 @@ impl SceneGenerator for EventHorizonV2Generator<'_> {
         let table = deflection_table()?;
         self.build_tables();
         self.build_glyphs()?;
+        self.lens = None;
         self.cells.clear();
         self.cells
             .try_reserve_exact(dimensions.cell_count())
@@ -2023,10 +2030,13 @@ impl SceneGenerator for EventHorizonV2Generator<'_> {
     fn step(
         &mut self,
         context: FixedStepContext,
-        _dimensions: SceneDimensions,
+        dimensions: SceneDimensions,
         parameters: &SceneParameters,
-        _snapshots: &ApprovedSnapshots<'_>,
+        snapshots: &ApprovedSnapshots<'_>,
     ) {
+        // MON-004: the cursor is a small lensing mass, only while pointer consent is granted.
+        // A per-frame remap of precomputed records: the ray-traced geometry is never rebuilt.
+        self.lens = PointerLens::from_snapshots(dimensions, self.glyph_table, snapshots);
         if parameters.time_scale_q16() == 0 || !parameters.background_motion() {
             return;
         }
@@ -2042,8 +2052,8 @@ impl SceneGenerator for EventHorizonV2Generator<'_> {
             output.fill(' ');
             return;
         }
-        for (slot, &cell) in output.iter_mut().zip(&self.cells) {
-            *slot = self.shade(cell).1;
+        for (index, slot) in output.iter_mut().enumerate() {
+            *slot = self.shade(self.lensed_cell(index)).1;
         }
     }
 }

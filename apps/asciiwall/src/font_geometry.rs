@@ -41,6 +41,29 @@ pub fn default_glyph_config(
     )
 }
 
+/// The default cell rasterized for a display scale (`100` = 96 DPI), so a high-DPI monitor
+/// samples a sharp atlas (MON-004). Height and baseline scale with the raster; the width is
+/// measured from the font at the scaled raster size.
+#[allow(dead_code)]
+pub fn scaled_glyph_config(
+    font_bytes: &[u8],
+    repertoire: &GlyphRepertoire,
+    scale_percent: u16,
+    budget: &Budget,
+    cancellation: &CancellationToken,
+) -> Result<GlyphConfig, Error> {
+    let scale = f32::from(scale_percent.clamp(100, 300)) / 100.0;
+    let raster = DEFAULT_RASTER_SIZE * scale;
+    let cell_width = measure_cell_width(font_bytes, repertoire, raster, budget, cancellation)?;
+    let scaled = |value: u32| (value as f32 * scale).round() as u32;
+    GlyphConfig::new(
+        raster,
+        cell_width,
+        scaled(DEFAULT_CELL_HEIGHT),
+        scaled(DEFAULT_BASELINE),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DEFAULT_BASELINE, DEFAULT_CELL_HEIGHT, DEFAULT_RASTER_SIZE, default_glyph_config};

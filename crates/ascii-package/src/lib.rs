@@ -10,6 +10,7 @@ mod manifest;
 mod manifest_semantics;
 mod migrate;
 mod pack;
+mod scene_layout;
 mod scene_registry;
 mod semantic;
 mod settings;
@@ -60,6 +61,10 @@ pub use pack::{
     DirContents, PACKER_VERSION, PackContents, PackControl, PackError, PackErrorCode,
     PackageDigest, PackedEntry, TOOLCHAIN_PROFILE, pack, pack_controlled,
 };
+pub use scene_layout::{
+    LayoutAnchor, LayoutBreakpoint, LayoutMediaQuery, MAX_LAYOUT_BREAKPOINTS, MAX_LAYOUT_OVERRIDES,
+    SCENE_LAYOUT_VERSION, SceneLayout, ValidatedSceneDocument,
+};
 pub use scene_registry::{
     EVENT_HORIZON_FEATURE, EVENT_HORIZON_V2_FEATURE, SCENE_EXTENSION_DESCRIPTORS,
     SCENE_EXTENSION_V2_VERSION, SCENE_EXTENSION_VERSION, SCENE_NODE_DESCRIPTORS,
@@ -87,5 +92,5 @@ pub use validate_resources::{
 };
 pub use validation::{
     Error, ErrorKind, MAX_JSON_DEPTH, MAX_MANIFEST_BYTES, MAX_SCENE_BYTES, validate_manifest,
-    validate_scene,
+    validate_scene, validate_scene_document,
 };
