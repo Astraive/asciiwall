@@ -155,7 +155,11 @@ pub struct Scene {
     /// Scene 1.4 program sections (`authoring`, `params`, `style`, `programs`), decoded and
     /// validated by `ascii-program` rather than serde. Serialized flattened at the top level,
     /// so a scene 1.4 document round-trips; `None` for every older document.
-    #[serde(skip_deserializing, flatten, serialize_with = "serialize_program_sections")]
+    #[serde(
+        skip_deserializing,
+        flatten,
+        serialize_with = "serialize_program_sections"
+    )]
     pub program: Option<std::sync::Arc<ascii_program::SceneProgram>>,
 }
 

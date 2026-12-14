@@ -819,11 +819,19 @@ fn estimate_resources(
                     .checked_add(u64::from(params.count))
                     .ok_or(SceneSemanticError::ResourceOverflow("particles"))?
             }
-            // The whole pool is allocated at activation, whatever the live count.
+            // The whole pool (capacity x state fields x one Q16.16 word) is allocated at
+            // activation, whatever the live count.
             SceneNode::ParticleSystem { params, .. } => {
                 particles = particles
                     .checked_add(u64::from(params.capacity))
-                    .ok_or(SceneSemanticError::ResourceOverflow("particles"))?
+                    .ok_or(SceneSemanticError::ResourceOverflow("particles"))?;
+                let pool_bytes = u64::from(params.capacity)
+                    .checked_mul(params.state.len() as u64)
+                    .and_then(|words| words.checked_mul(4))
+                    .ok_or(SceneSemanticError::ResourceOverflow("particle pool memory"))?;
+                source_bytes = source_bytes
+                    .checked_add(pool_bytes)
+                    .ok_or(SceneSemanticError::ResourceOverflow("particle pool memory"))?;
             }
             SceneNode::MatrixRain { params, .. } => {
                 let count = ceil_scaled(cells, params.density)?;

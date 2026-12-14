@@ -49,7 +49,14 @@ fn output<'a>(
     profile: QualityProfile,
 ) -> LiveOutput<'a> {
     let budget = SceneResourceBudget::new(64 << 20);
-    LiveOutput::new(table, kind, metrics, LiveOutputConfig::new(FONT, profile), &budget).unwrap()
+    LiveOutput::new(
+        table,
+        kind,
+        metrics,
+        LiveOutputConfig::new(FONT, profile),
+        &budget,
+    )
+    .unwrap()
 }
 
 /// Deterministic generator over 640x480..7680x4320, aspect 9:21..32:9, scale 100..300%.
@@ -97,8 +104,14 @@ fn every_scene_fills_generated_outputs_without_stretch_within_budget() {
         // The grid covers the output exactly and cells keep the font's proportions.
         let covered_w = f64::from(plan.columns) * plan.cell_width_px;
         let covered_h = f64::from(plan.rows) * plan.cell_height_px;
-        assert!((covered_w - f64::from(metrics.width_px)).abs() < 1e-6, "{metrics:?}");
-        assert!((covered_h - f64::from(metrics.height_px)).abs() < 1e-6, "{metrics:?}");
+        assert!(
+            (covered_w - f64::from(metrics.width_px)).abs() < 1e-6,
+            "{metrics:?}"
+        );
+        assert!(
+            (covered_h - f64::from(metrics.height_px)).abs() < 1e-6,
+            "{metrics:?}"
+        );
         assert!(
             (plan.cell_aspect / FONT.aspect() - 1.0).abs() <= 0.03,
             "{kind:?} {metrics:?} {plan:?}"
@@ -233,15 +246,20 @@ fn four_k_frames_fit_the_presenter_budget_on_every_tier() {
                 .unwrap();
             let frame = live.render(metadata(&table), &budget, &token).unwrap();
             let presenter_bytes = frame.cells().len() as u64 * 16 * 3;
-            assert!(presenter_bytes <= budget.max_frame_bytes(), "{kind:?} {profile:?}");
+            assert!(
+                presenter_bytes <= budget.max_frame_bytes(),
+                "{kind:?} {profile:?}"
+            );
         }
     }
 }
 
 fn fnv(characters: &[char]) -> u64 {
-    characters.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &character| {
-        (hash ^ u64::from(character)).wrapping_mul(0x0100_0000_01b3)
-    })
+    characters
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash, &character| {
+            (hash ^ u64::from(character)).wrapping_mul(0x0100_0000_01b3)
+        })
 }
 
 #[test]

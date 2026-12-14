@@ -182,7 +182,10 @@ fn full_fixture_decodes_binds_and_round_trips_canonically() {
 
 #[test]
 fn documents_without_sections_decode_to_none_and_each_kind_has_a_minimal_document() {
-    assert_eq!(decode_sections(&json!({"scene_version": "1.4"})).unwrap(), None);
+    assert_eq!(
+        decode_sections(&json!({"scene_version": "1.4"})).unwrap(),
+        None
+    );
     accepts(&field_doc(simple_ops()));
     accepts(&particle_doc());
     accepts(&overlay_doc(json!([{"id": "root", "type": "box"}])));
@@ -207,16 +210,28 @@ fn float_literals_and_out_of_range_integers_are_rejected_with_pointers() {
     doc["programs"][0]["consts"] = json!([i32::MIN, i32::MAX]);
     accepts(&doc);
 
-    let doc = field_doc(json!([["ld.time", 0.0, "seconds"], ["st.out", "intensity", 0]]));
+    let doc = field_doc(json!([
+        ["ld.time", 0.0, "seconds"],
+        ["st.out", "intensity", 0]
+    ]));
     rejects(&doc, ErrorCode::FloatLiteral, "/programs/0/ops/0/1");
 
     let mut doc = field_doc(simple_ops());
-    doc["params"] = json!([{"id": "p", "type": "number", "default": 0.5, "min": 0, "max": 1, "label": "P"}]);
+    doc["params"] =
+        json!([{"id": "p", "type": "number", "default": 0.5, "min": 0, "max": 1, "label": "P"}]);
     rejects(&doc, ErrorCode::FloatLiteral, "/params/0/default");
 
-    let doc = style_doc(json!({"rules": [{"decls": [{"prop": "--intensity-gamma", "value": {"num": 1.5}}]}]}));
-    rejects(&doc, ErrorCode::FloatLiteral, "/style/rules/0/decls/0/value/num");
-    let doc = style_doc(json!({"rules": [{"decls": [{"prop": "--intensity-gamma", "value": {"num": 98304}}]}]}));
+    let doc = style_doc(
+        json!({"rules": [{"decls": [{"prop": "--intensity-gamma", "value": {"num": 1.5}}]}]}),
+    );
+    rejects(
+        &doc,
+        ErrorCode::FloatLiteral,
+        "/style/rules/0/decls/0/value/num",
+    );
+    let doc = style_doc(
+        json!({"rules": [{"decls": [{"prop": "--intensity-gamma", "value": {"num": 98304}}]}]}),
+    );
     accepts(&doc);
 }
 
@@ -249,7 +264,11 @@ fn unknown_mnemonics_intrinsics_and_operand_shapes_are_rejected() {
     rejects(&doc, ErrorCode::WrongType, "/programs/0/ops");
     let mut doc = field_doc(simple_ops());
     doc["programs"][0]["ir_version"] = json!(2);
-    rejects(&doc, ErrorCode::UnsupportedIrVersion, "/programs/0/ir_version");
+    rejects(
+        &doc,
+        ErrorCode::UnsupportedIrVersion,
+        "/programs/0/ir_version",
+    );
     doc["programs"][0]["ir_version"] = json!(1);
     doc["programs"][0]["regs"] = json!(["f64"]);
     rejects(&doc, ErrorCode::UnknownKeyword, "/programs/0/regs/0");
@@ -261,22 +280,51 @@ fn control_flow_must_balance_and_loops_need_constant_bounded_trips() {
         ops.push(json!(["st.out", "intensity", 0]));
         field_doc(Value::Array(ops))
     };
-    rejects(&tail(vec![json!(["if", 3])]), ErrorCode::UnbalancedControl, "/programs/0/ops/0");
-    rejects(&tail(vec![json!(["end"])]), ErrorCode::UnbalancedControl, "/programs/0/ops/0");
-    rejects(&tail(vec![json!(["else"])]), ErrorCode::UnbalancedControl, "/programs/0/ops/0");
     rejects(
-        &tail(vec![json!(["if", 3]), json!(["else"]), json!(["else"]), json!(["end"])]),
+        &tail(vec![json!(["if", 3])]),
+        ErrorCode::UnbalancedControl,
+        "/programs/0/ops/0",
+    );
+    rejects(
+        &tail(vec![json!(["end"])]),
+        ErrorCode::UnbalancedControl,
+        "/programs/0/ops/0",
+    );
+    rejects(
+        &tail(vec![json!(["else"])]),
+        ErrorCode::UnbalancedControl,
+        "/programs/0/ops/0",
+    );
+    rejects(
+        &tail(vec![
+            json!(["if", 3]),
+            json!(["else"]),
+            json!(["else"]),
+            json!(["end"]),
+        ]),
         ErrorCode::UnbalancedControl,
         "/programs/0/ops/2",
     );
-    rejects(&tail(vec![json!(["break_if", 3])]), ErrorCode::UnbalancedControl, "/programs/0/ops/0");
     rejects(
-        &tail(vec![json!(["if", 3]), json!(["continue_if", 3]), json!(["end"])]),
+        &tail(vec![json!(["break_if", 3])]),
+        ErrorCode::UnbalancedControl,
+        "/programs/0/ops/0",
+    );
+    rejects(
+        &tail(vec![
+            json!(["if", 3]),
+            json!(["continue_if", 3]),
+            json!(["end"]),
+        ]),
         ErrorCode::UnbalancedControl,
         "/programs/0/ops/1",
     );
     rejects(
-        &tail(vec![json!(["loop", 4, 2]), json!(["if", 3]), json!(["end"])]),
+        &tail(vec![
+            json!(["loop", 4, 2]),
+            json!(["if", 3]),
+            json!(["end"]),
+        ]),
         ErrorCode::UnbalancedControl,
         "/programs/0/ops/0",
     );
@@ -311,7 +359,12 @@ fn control_flow_must_balance_and_loops_need_constant_bounded_trips() {
         json!(["end"]),
     ]));
     rejects(
-        &tail(vec![json!(["loop", 16, 2]), json!(["loop", 17, 2]), json!(["end"]), json!(["end"])]),
+        &tail(vec![
+            json!(["loop", 16, 2]),
+            json!(["loop", 17, 2]),
+            json!(["end"]),
+            json!(["end"]),
+        ]),
         ErrorCode::LimitExceeded,
         "/programs/0/ops/1/1",
     );
@@ -329,7 +382,11 @@ fn control_flow_must_balance_and_loops_need_constant_bounded_trips() {
         tail(ops)
     };
     accepts(&nested(MAX_LOOP_NESTING));
-    rejects(&nested(MAX_LOOP_NESTING + 1), ErrorCode::LimitExceeded, "/programs/0/ops/6");
+    rejects(
+        &nested(MAX_LOOP_NESTING + 1),
+        ErrorCode::LimitExceeded,
+        "/programs/0/ops/6",
+    );
     rejects(
         &tail(vec![
             json!(["loop", 8, 2]),
@@ -349,7 +406,11 @@ fn control_flow_must_balance_and_loops_need_constant_bounded_trips() {
         tail(ops)
     };
     accepts(&ifs(MAX_BLOCK_NESTING));
-    rejects(&ifs(MAX_BLOCK_NESTING + 1), ErrorCode::LimitExceeded, "/programs/0/ops/64");
+    rejects(
+        &ifs(MAX_BLOCK_NESTING + 1),
+        ErrorCode::LimitExceeded,
+        "/programs/0/ops/64",
+    );
 }
 
 #[test]
@@ -377,17 +438,27 @@ fn role_specific_loads_and_outputs_are_enforced() {
 #[test]
 fn dangling_and_mistyped_references_are_rejected() {
     // Program -> parameter and custom property.
-    let doc = field_doc(json!([["ld.param", 0, "speed"], ["st.out", "intensity", 0]]));
+    let doc = field_doc(json!([
+        ["ld.param", 0, "speed"],
+        ["st.out", "intensity", 0]
+    ]));
     rejects(&doc, ErrorCode::DanglingReference, "/programs/0/ops/0/2");
     let doc = field_doc(json!([["ld.var", 0, "--warp"], ["st.out", "intensity", 0]]));
     rejects(&doc, ErrorCode::DanglingReference, "/programs/0/ops/0/2");
     // Node -> program.
     let mut doc = field_doc(simple_ops());
     doc["nodes"][0]["params"]["program"] = json!("missing");
-    rejects(&doc, ErrorCode::DanglingReference, "/nodes/0/params/program");
+    rejects(
+        &doc,
+        ErrorCode::DanglingReference,
+        "/nodes/0/params/program",
+    );
     // A field program used as a particle updater.
     let mut doc = particle_doc();
-    doc["programs"].as_array_mut().unwrap().push(field_program("f", simple_ops()));
+    doc["programs"]
+        .as_array_mut()
+        .unwrap()
+        .push(field_program("f", simple_ops()));
     doc["nodes"][0]["params"]["update"] = json!("f");
     rejects(&doc, ErrorCode::ReferenceKind, "/nodes/0/params/update");
     // Program -> state field of the node.
@@ -397,21 +468,38 @@ fn dangling_and_mistyped_references_are_rejected() {
     // Node -> int parameter.
     let mut doc = particle_doc();
     doc["nodes"][0]["params"]["active_param"] = json!("count");
-    rejects(&doc, ErrorCode::DanglingReference, "/nodes/0/params/active_param");
-    doc["params"] = json!([{"id": "count", "type": "number", "default": 0, "min": 0, "max": 1, "label": "C"}]);
-    rejects(&doc, ErrorCode::ReferenceKind, "/nodes/0/params/active_param");
-    doc["params"] = json!([{"id": "count", "type": "int", "default": 0, "min": 0, "max": 1, "label": "C"}]);
+    rejects(
+        &doc,
+        ErrorCode::DanglingReference,
+        "/nodes/0/params/active_param",
+    );
+    doc["params"] =
+        json!([{"id": "count", "type": "number", "default": 0, "min": 0, "max": 1, "label": "C"}]);
+    rejects(
+        &doc,
+        ErrorCode::ReferenceKind,
+        "/nodes/0/params/active_param",
+    );
+    doc["params"] =
+        json!([{"id": "count", "type": "int", "default": 0, "min": 0, "max": 1, "label": "C"}]);
     accepts(&doc);
     // Unreferenced and duplicate programs.
     let mut doc = field_doc(simple_ops());
-    doc["programs"].as_array_mut().unwrap().push(field_program("g", simple_ops()));
+    doc["programs"]
+        .as_array_mut()
+        .unwrap()
+        .push(field_program("g", simple_ops()));
     rejects(&doc, ErrorCode::Unreferenced, "/programs/1");
     doc["programs"][1]["id"] = json!("f");
     rejects(&doc, ErrorCode::DuplicateId, "/programs/1/id");
     // Style -> node and widget.
-    let doc = style_doc(json!({"rules": [{"node": "nope", "decls": [{"prop": "opacity", "value": {"num": 0}}]}]}));
+    let doc = style_doc(
+        json!({"rules": [{"node": "nope", "decls": [{"prop": "opacity", "value": {"num": 0}}]}]}),
+    );
     rejects(&doc, ErrorCode::DanglingReference, "/style/rules/0/node");
-    let doc = style_doc(json!({"rules": [{"node": "n", "widget": "nope", "decls": [{"prop": "gap", "value": {"num": 0}}]}]}));
+    let doc = style_doc(
+        json!({"rules": [{"node": "n", "widget": "nope", "decls": [{"prop": "gap", "value": {"num": 0}}]}]}),
+    );
     rejects(&doc, ErrorCode::DanglingReference, "/style/rules/0/widget");
     let mut doc = field_doc(simple_ops());
     doc["style"] = json!({"properties": [], "conditions": [], "keyframes": [], "animations": [], "transitions": [],
@@ -420,21 +508,53 @@ fn dangling_and_mistyped_references_are_rejected() {
     let doc = style_doc(json!({
         "conditions": [{"container": {"node": "n", "widget": "x"}, "feature": "width", "cmp": "lt", "value": {"len": 65536, "unit": "cells"}}],
         "rules": [{"when": 0, "decls": [{"prop": "color", "value": {"color": "#00000000"}}]}]}));
-    rejects(&doc, ErrorCode::DanglingReference, "/style/conditions/0/container/widget");
+    rejects(
+        &doc,
+        ErrorCode::DanglingReference,
+        "/style/conditions/0/container/widget",
+    );
     // Style -> parameters, properties, conditions, animations, transitions.
-    let doc = style_doc(json!({"rules": [{"decls": [{"prop": "color", "value": {"param": "tint"}}]}]}));
-    rejects(&doc, ErrorCode::DanglingReference, "/style/rules/0/decls/0/value/param");
-    let doc = style_doc(json!({"rules": [{"decls": [{"prop": "color", "value": {"var": "--x"}}]}]}));
-    rejects(&doc, ErrorCode::DanglingReference, "/style/rules/0/decls/0/value/var");
+    let doc =
+        style_doc(json!({"rules": [{"decls": [{"prop": "color", "value": {"param": "tint"}}]}]}));
+    rejects(
+        &doc,
+        ErrorCode::DanglingReference,
+        "/style/rules/0/decls/0/value/param",
+    );
+    let doc =
+        style_doc(json!({"rules": [{"decls": [{"prop": "color", "value": {"var": "--x"}}]}]}));
+    rejects(
+        &doc,
+        ErrorCode::DanglingReference,
+        "/style/rules/0/decls/0/value/var",
+    );
     let doc = style_doc(json!({"rules": [{"decls": [{"prop": "--x", "value": {"num": 0}}]}]}));
-    rejects(&doc, ErrorCode::DanglingReference, "/style/rules/0/decls/0/prop");
-    let doc = style_doc(json!({"rules": [{"when": 0, "decls": [{"prop": "color", "value": {"color": "#00000000"}}]}]}));
+    rejects(
+        &doc,
+        ErrorCode::DanglingReference,
+        "/style/rules/0/decls/0/prop",
+    );
+    let doc = style_doc(
+        json!({"rules": [{"when": 0, "decls": [{"prop": "color", "value": {"color": "#00000000"}}]}]}),
+    );
     rejects(&doc, ErrorCode::DanglingReference, "/style/rules/0/when");
-    let doc = style_doc(json!({"rules": [{"node": "n", "decls": [{"prop": "animation", "value": {"anims": [0]}}]}]}));
-    rejects(&doc, ErrorCode::DanglingReference, "/style/rules/0/decls/0/value/anims/0");
+    let doc = style_doc(
+        json!({"rules": [{"node": "n", "decls": [{"prop": "animation", "value": {"anims": [0]}}]}]}),
+    );
+    rejects(
+        &doc,
+        ErrorCode::DanglingReference,
+        "/style/rules/0/decls/0/value/anims/0",
+    );
     let doc = style_doc(json!({"conditions": [{"not": 0}]}));
-    rejects(&doc, ErrorCode::DanglingReference, "/style/conditions/0/not");
-    let doc = style_doc(json!({"conditions": [{"feature": "orientation", "cmp": "eq", "value": {"kw": "portrait"}}]}));
+    rejects(
+        &doc,
+        ErrorCode::DanglingReference,
+        "/style/conditions/0/not",
+    );
+    let doc = style_doc(
+        json!({"conditions": [{"feature": "orientation", "cmp": "eq", "value": {"kw": "portrait"}}]}),
+    );
     rejects(&doc, ErrorCode::Unreferenced, "/style/conditions/0");
 }
 
@@ -448,7 +568,9 @@ fn style_tables_reject_misapplied_properties_and_values() {
         "/style/rules/0/decls/0/prop",
     );
     rejects(
-        &decl(json!({"node": "n", "widget": "root", "decls": [{"prop": "object-fit", "value": {"kw": "cover"}}]})),
+        &decl(
+            json!({"node": "n", "widget": "root", "decls": [{"prop": "object-fit", "value": {"kw": "cover"}}]}),
+        ),
         ErrorCode::Inconsistent,
         "/style/rules/0/decls/0/prop",
     );
@@ -474,7 +596,9 @@ fn style_tables_reject_misapplied_properties_and_values() {
         "/style/rules/0/decls/0/value/kw",
     );
     rejects(
-        &decl(json!({"node": "n", "decls": [{"prop": "opacity", "value": {"num": 0}}, {"prop": "opacity", "value": {"num": 1}}]})),
+        &decl(
+            json!({"node": "n", "decls": [{"prop": "opacity", "value": {"num": 0}}, {"prop": "opacity", "value": {"num": 1}}]}),
+        ),
         ErrorCode::DuplicateId,
         "/style/rules/0/decls/1/prop",
     );
@@ -484,12 +608,16 @@ fn style_tables_reject_misapplied_properties_and_values() {
         "/style/rules/0/decls/0/value/color",
     );
     rejects(
-        &decl(json!({"node": "n", "decls": [{"prop": "color", "value": {"len": 1, "unit": "px"}}]})),
+        &decl(
+            json!({"node": "n", "decls": [{"prop": "color", "value": {"len": 1, "unit": "px"}}]}),
+        ),
         ErrorCode::WrongType,
         "/style/rules/0/decls/0/value",
     );
     rejects(
-        &decl(json!({"node": "n", "decls": [{"prop": "width", "value": {"len": 1, "unit": "furlong"}}]})),
+        &decl(
+            json!({"node": "n", "decls": [{"prop": "width", "value": {"len": 1, "unit": "furlong"}}]}),
+        ),
         ErrorCode::UnknownKeyword,
         "/style/rules/0/decls/0/value/unit",
     );
@@ -499,27 +627,37 @@ fn style_tables_reject_misapplied_properties_and_values() {
         "/style/rules/0/decls/0/value/unit",
     );
     rejects(
-        &decl(json!({"node": "n", "decls": [{"prop": "width", "value": {"len": 1, "unit": "px", "num": 2}}]})),
+        &decl(
+            json!({"node": "n", "decls": [{"prop": "width", "value": {"len": 1, "unit": "px", "num": 2}}]}),
+        ),
         ErrorCode::UnknownField,
         "/style/rules/0/decls/0/value/num",
     );
     rejects(
-        &decl(json!({"node": "n", "decls": [{"prop": "width", "value": {"expr": [{"len": 1, "unit": "px"}, "add"]}}]})),
+        &decl(
+            json!({"node": "n", "decls": [{"prop": "width", "value": {"expr": [{"len": 1, "unit": "px"}, "add"]}}]}),
+        ),
         ErrorCode::Inconsistent,
         "/style/rules/0/decls/0/value/expr/1",
     );
     rejects(
-        &decl(json!({"node": "n", "decls": [{"prop": "width", "value": {"expr": [{"len": 1, "unit": "px"}, {"len": 1, "unit": "px"}]}}]})),
+        &decl(
+            json!({"node": "n", "decls": [{"prop": "width", "value": {"expr": [{"len": 1, "unit": "px"}, {"len": 1, "unit": "px"}]}}]}),
+        ),
         ErrorCode::Inconsistent,
         "/style/rules/0/decls/0/value/expr",
     );
     rejects(
-        &decl(json!({"node": "n", "decls": [{"prop": "transform", "value": {"call": "rotate", "args": [{"len": 1, "unit": "px"}]}}]})),
+        &decl(
+            json!({"node": "n", "decls": [{"prop": "transform", "value": {"call": "rotate", "args": [{"len": 1, "unit": "px"}]}}]}),
+        ),
         ErrorCode::WrongType,
         "/style/rules/0/decls/0/value/args/0",
     );
     rejects(
-        &decl(json!({"node": "n", "decls": [{"prop": "transform", "value": {"call": "skew", "args": [{"angle": 1}]}}]})),
+        &decl(
+            json!({"node": "n", "decls": [{"prop": "transform", "value": {"call": "skew", "args": [{"angle": 1}]}}]}),
+        ),
         ErrorCode::UnknownKeyword,
         "/style/rules/0/decls/0/value/call",
     );
@@ -531,12 +669,22 @@ fn style_tables_reject_misapplied_properties_and_values() {
     // var(--param-*) is reserved; parameters are read with `param`.
     let mut doc = decl(json!({"decls": [{"prop": "color", "value": {"var": "--param-tint"}}]}));
     doc["params"] = json!([{"id": "tint", "type": "color", "default": "#00000000", "label": "T"}]);
-    rejects(&doc, ErrorCode::InvalidName, "/style/rules/0/decls/0/value/var");
-    let doc = style_doc(json!({"properties": [{"name": "--param-x", "syntax": "number", "inherits": false, "initial": {"num": 0}}]}));
+    rejects(
+        &doc,
+        ErrorCode::InvalidName,
+        "/style/rules/0/decls/0/value/var",
+    );
+    let doc = style_doc(
+        json!({"properties": [{"name": "--param-x", "syntax": "number", "inherits": false, "initial": {"num": 0}}]}),
+    );
     rejects(&doc, ErrorCode::InvalidName, "/style/properties/0/name");
-    let doc = style_doc(json!({"properties": [{"name": "--glyph-ramp", "syntax": "glyphs", "inherits": true, "initial": {"glyphs": [32]}}]}));
+    let doc = style_doc(
+        json!({"properties": [{"name": "--glyph-ramp", "syntax": "glyphs", "inherits": true, "initial": {"glyphs": [32]}}]}),
+    );
     rejects(&doc, ErrorCode::InvalidName, "/style/properties/0/name");
-    let doc = style_doc(json!({"properties": [{"name": "--x", "syntax": "length", "inherits": false, "initial": {"color": "#00000000"}}]}));
+    let doc = style_doc(
+        json!({"properties": [{"name": "--x", "syntax": "length", "inherits": false, "initial": {"color": "#00000000"}}]}),
+    );
     rejects(&doc, ErrorCode::WrongType, "/style/properties/0/initial");
     let doc = style_doc(json!({"properties": [
         {"name": "--x", "syntax": "number", "inherits": false, "initial": {"num": 0}},
@@ -544,7 +692,9 @@ fn style_tables_reject_misapplied_properties_and_values() {
     rejects(&doc, ErrorCode::Inconsistent, "/style/properties/1/initial");
     // Conditions: keyword features compare with eq; lengths must be absolute.
     let cond = |condition: Value| {
-        style_doc(json!({"conditions": [condition], "rules": [{"when": 0, "decls": [{"prop": "color", "value": {"color": "#00000000"}}]}]}))
+        style_doc(
+            json!({"conditions": [condition], "rules": [{"when": 0, "decls": [{"prop": "color", "value": {"color": "#00000000"}}]}]}),
+        )
     };
     rejects(
         &cond(json!({"feature": "orientation", "cmp": "lt", "value": {"kw": "portrait"}})),
@@ -562,7 +712,9 @@ fn style_tables_reject_misapplied_properties_and_values() {
         "/style/conditions/0/value",
     );
     rejects(
-        &cond(json!({"container": {"node": "n"}, "feature": "resolution", "cmp": "gt", "value": {"num": 1}})),
+        &cond(
+            json!({"container": {"node": "n"}, "feature": "resolution", "cmp": "gt", "value": {"num": 1}}),
+        ),
         ErrorCode::Inconsistent,
         "/style/conditions/0/feature",
     );
@@ -571,7 +723,9 @@ fn style_tables_reject_misapplied_properties_and_values() {
         ErrorCode::UnknownKeyword,
         "/style/conditions/0/feature",
     );
-    accepts(&cond(json!({"feature": "aspect-ratio", "cmp": "gt", "value": {"num": 116508}})));
+    accepts(&cond(
+        json!({"feature": "aspect-ratio", "cmp": "gt", "value": {"num": 116508}}),
+    ));
     // Keyframe offsets increase strictly; only animatable properties animate.
     let frames = |stops: Value| {
         style_doc(json!({
@@ -580,10 +734,14 @@ fn style_tables_reject_misapplied_properties_and_values() {
                 "direction": "normal", "fill_mode": "both", "play_state": "running", "easing": {"kw": "linear"}}],
             "rules": [{"node": "n", "decls": [{"prop": "animation", "value": {"anims": [0]}}]}]}))
     };
-    accepts(&frames(json!([{"at": 0, "decls": [{"prop": "opacity", "value": {"num": 0}}]}])));
+    accepts(&frames(
+        json!([{"at": 0, "decls": [{"prop": "opacity", "value": {"num": 0}}]}]),
+    ));
     rejects(
-        &frames(json!([{"at": 0, "decls": [{"prop": "opacity", "value": {"num": 0}}]},
-                       {"at": 0, "decls": [{"prop": "opacity", "value": {"num": 1}}]}])),
+        &frames(
+            json!([{"at": 0, "decls": [{"prop": "opacity", "value": {"num": 0}}]},
+                       {"at": 0, "decls": [{"prop": "opacity", "value": {"num": 1}}]}]),
+        ),
         ErrorCode::Inconsistent,
         "/style/keyframes/0/stops/1/at",
     );
@@ -598,8 +756,10 @@ fn style_tables_reject_misapplied_properties_and_values() {
         "/style/keyframes/0/stops/0/decls/0/prop",
     );
     rejects(
-        &frames(json!([{"at": 0, "easing": {"call": "cubic-bezier", "args": [{"num": 70000}, {"num": 0}, {"num": 0}, {"num": 0}]},
-                        "decls": [{"prop": "opacity", "value": {"num": 0}}]}])),
+        &frames(
+            json!([{"at": 0, "easing": {"call": "cubic-bezier", "args": [{"num": 70000}, {"num": 0}, {"num": 0}, {"num": 0}]},
+                        "decls": [{"prop": "opacity", "value": {"num": 0}}]}]),
+        ),
         ErrorCode::OutOfRange,
         "/style/keyframes/0/stops/0/easing/args/0",
     );
@@ -609,7 +769,11 @@ fn style_tables_reject_misapplied_properties_and_values() {
 fn node_parameters_and_widgets_are_closed_and_bounded() {
     let mut doc = particle_doc();
     doc["nodes"][0]["params"]["emit_per_step_max"] = json!(101);
-    rejects(&doc, ErrorCode::OutOfRange, "/nodes/0/params/emit_per_step_max");
+    rejects(
+        &doc,
+        ErrorCode::OutOfRange,
+        "/nodes/0/params/emit_per_step_max",
+    );
     let mut doc = particle_doc();
     doc["nodes"][0]["params"]["state"] = json!(["x", "x"]);
     rejects(&doc, ErrorCode::DuplicateId, "/nodes/0/params/state/1");
@@ -633,23 +797,31 @@ fn node_parameters_and_widgets_are_closed_and_bounded() {
         "/nodes/0/params/widgets/1/parent",
     );
     rejects(
-        &overlay_doc(json!([{"id": "r", "type": "box"}, {"id": "t", "type": "text", "parent": 1, "text": "a"}])),
+        &overlay_doc(
+            json!([{"id": "r", "type": "box"}, {"id": "t", "type": "text", "parent": 1, "text": "a"}]),
+        ),
         ErrorCode::DanglingReference,
         "/nodes/0/params/widgets/1/parent",
     );
     rejects(
-        &overlay_doc(json!([{"id": "r", "type": "box"}, {"id": "t", "type": "text", "parent": 0, "text": "a"},
-                            {"id": "u", "type": "text", "parent": 1, "text": "b"}])),
+        &overlay_doc(
+            json!([{"id": "r", "type": "box"}, {"id": "t", "type": "text", "parent": 0, "text": "a"},
+                            {"id": "u", "type": "text", "parent": 1, "text": "b"}]),
+        ),
         ErrorCode::ReferenceKind,
         "/nodes/0/params/widgets/2/parent",
     );
     rejects(
-        &overlay_doc(json!([{"id": "r", "type": "box"}, {"id": "c", "type": "clock", "parent": 0, "format": "%H:%M"}])),
+        &overlay_doc(
+            json!([{"id": "r", "type": "box"}, {"id": "c", "type": "clock", "parent": 0, "format": "%H:%M"}]),
+        ),
         ErrorCode::UnknownKeyword,
         "/nodes/0/params/widgets/1/format",
     );
     rejects(
-        &overlay_doc(json!([{"id": "r", "type": "box"}, {"id": "t", "type": "text", "parent": 0, "text": "a\u{202e}b"}])),
+        &overlay_doc(
+            json!([{"id": "r", "type": "box"}, {"id": "t", "type": "text", "parent": 0, "text": "a\u{202e}b"}]),
+        ),
         ErrorCode::InvalidName,
         "/nodes/0/params/widgets/1/text",
     );
@@ -667,24 +839,35 @@ fn node_parameters_and_widgets_are_closed_and_bounded() {
 
 /// A document with `count` field programs of `ops_each` ops, each run by its own node.
 fn many_programs(count: usize, ops_each: usize) -> Value {
-    let ops: Vec<Value> = std::iter::repeat_n(json!(["ld.time", 0, "seconds"]), ops_each.max(2) - 1)
-        .chain([json!(["st.out", "intensity", 0])])
-        .collect();
+    let ops: Vec<Value> =
+        std::iter::repeat_n(json!(["ld.time", 0, "seconds"]), ops_each.max(2) - 1)
+            .chain([json!(["st.out", "intensity", 0])])
+            .collect();
     let nodes: Vec<Value> = (0..count)
         .map(|i| json!({"id": format!("n{i}"), "kind": "program-field", "params": {"program": format!("p{i}")}}))
         .collect();
     let mut doc = base(Value::Array(nodes));
-    doc["programs"] = (0..count).map(|i| field_program(&format!("p{i}"), json!(ops.clone()))).collect();
+    doc["programs"] = (0..count)
+        .map(|i| field_program(&format!("p{i}"), json!(ops.clone())))
+        .collect();
     doc
 }
 
 #[test]
 fn program_limits_have_just_inside_and_just_outside_fixtures() {
     accepts(&many_programs(MAX_PROGRAMS, 2));
-    rejects(&many_programs(MAX_PROGRAMS + 1, 2), ErrorCode::LimitExceeded, "/programs");
+    rejects(
+        &many_programs(MAX_PROGRAMS + 1, 2),
+        ErrorCode::LimitExceeded,
+        "/programs",
+    );
 
     accepts(&many_programs(1, MAX_OPS_PER_PROGRAM));
-    rejects(&many_programs(1, MAX_OPS_PER_PROGRAM + 1), ErrorCode::LimitExceeded, "/programs/0/ops");
+    rejects(
+        &many_programs(1, MAX_OPS_PER_PROGRAM + 1),
+        ErrorCode::LimitExceeded,
+        "/programs/0/ops",
+    );
 
     accepts(&many_programs(4, MAX_OPS_PER_SCENE / 4));
     let mut over = many_programs(5, MAX_OPS_PER_SCENE / 4);
@@ -704,7 +887,11 @@ fn program_limits_have_just_inside_and_just_outside_fixtures() {
     rejects(&doc, ErrorCode::LimitExceeded, "/programs/0/consts");
 
     for (octaves, ok) in [(1, true), (6, true), (0, false), (7, false)] {
-        let mut doc = field_doc(json!([["ld.cell", 0, "pos"], ["call", 1, "noise.fbm2", 0, octaves], ["st.out", "intensity", 1]]));
+        let mut doc = field_doc(json!([
+            ["ld.cell", 0, "pos"],
+            ["call", 1, "noise.fbm2", 0, octaves],
+            ["st.out", "intensity", 1]
+        ]));
         doc["programs"][0]["regs"] = json!(["vec2", "fx"]);
         if ok {
             accepts(&doc);
@@ -716,7 +903,12 @@ fn program_limits_have_just_inside_and_just_outside_fixtures() {
 
 #[test]
 fn particle_limits_have_just_inside_and_just_outside_fixtures() {
-    for (capacity, ok) in [(1, true), (MAX_PARTICLE_CAPACITY, true), (0, false), (MAX_PARTICLE_CAPACITY + 1, false)] {
+    for (capacity, ok) in [
+        (1, true),
+        (MAX_PARTICLE_CAPACITY, true),
+        (0, false),
+        (MAX_PARTICLE_CAPACITY + 1, false),
+    ] {
         let mut doc = particle_doc();
         doc["nodes"][0]["params"]["capacity"] = json!(capacity);
         if ok {
@@ -751,11 +943,18 @@ fn particle_limits_have_just_inside_and_just_outside_fixtures() {
 fn widget_limits_have_just_inside_and_just_outside_fixtures() {
     let flat = |count: usize| {
         let mut widgets = vec![json!({"id": "root", "type": "box"})];
-        widgets.extend((1..count).map(|i| json!({"id": format!("w{i}"), "type": "text", "parent": 0, "text": "x"})));
+        widgets.extend(
+            (1..count)
+                .map(|i| json!({"id": format!("w{i}"), "type": "text", "parent": 0, "text": "x"})),
+        );
         overlay_doc(Value::Array(widgets))
     };
     accepts(&flat(MAX_WIDGETS));
-    rejects(&flat(MAX_WIDGETS + 1), ErrorCode::LimitExceeded, "/nodes/0/params/widgets");
+    rejects(
+        &flat(MAX_WIDGETS + 1),
+        ErrorCode::LimitExceeded,
+        "/nodes/0/params/widgets",
+    );
     let deep = |depth: usize| {
         let widgets: Vec<Value> = (0..depth)
             .map(|i| match i {
@@ -766,12 +965,22 @@ fn widget_limits_have_just_inside_and_just_outside_fixtures() {
         overlay_doc(Value::Array(widgets))
     };
     accepts(&deep(MAX_WIDGET_DEPTH));
-    rejects(&deep(MAX_WIDGET_DEPTH + 1), ErrorCode::LimitExceeded, "/nodes/0/params/widgets/8/parent");
+    rejects(
+        &deep(MAX_WIDGET_DEPTH + 1),
+        ErrorCode::LimitExceeded,
+        "/nodes/0/params/widgets/8/parent",
+    );
     let text = |scalars: usize| {
-        overlay_doc(json!([{"id": "r", "type": "box"}, {"id": "t", "type": "text", "parent": 0, "text": "é".repeat(scalars)}]))
+        overlay_doc(
+            json!([{"id": "r", "type": "box"}, {"id": "t", "type": "text", "parent": 0, "text": "é".repeat(scalars)}]),
+        )
     };
     accepts(&text(MAX_WIDGET_TEXT_SCALARS));
-    rejects(&text(MAX_WIDGET_TEXT_SCALARS + 1), ErrorCode::InvalidName, "/nodes/0/params/widgets/1/text");
+    rejects(
+        &text(MAX_WIDGET_TEXT_SCALARS + 1),
+        ErrorCode::InvalidName,
+        "/nodes/0/params/widgets/1/text",
+    );
 }
 
 fn rule(decls: Value) -> Value {
@@ -793,11 +1002,16 @@ fn param_and_style_limits_have_just_inside_and_just_outside_fixtures() {
     let options = |count: usize| {
         let mut doc = overlay_doc(json!([{"id": "root", "type": "box"}]));
         let list: Vec<String> = (0..count).map(|i| format!("o{i}")).collect();
-        doc["params"] = json!([{"id": "c", "type": "choice", "default": "o0", "options": list, "label": "C"}]);
+        doc["params"] =
+            json!([{"id": "c", "type": "choice", "default": "o0", "options": list, "label": "C"}]);
         doc
     };
     accepts(&options(MAX_CHOICE_OPTIONS));
-    rejects(&options(MAX_CHOICE_OPTIONS + 1), ErrorCode::LimitExceeded, "/params/0/options");
+    rejects(
+        &options(MAX_CHOICE_OPTIONS + 1),
+        ErrorCode::LimitExceeded,
+        "/params/0/options",
+    );
 
     let properties = |count: usize| {
         style_doc(json!({"properties": (0..count)
@@ -805,49 +1019,82 @@ fn param_and_style_limits_have_just_inside_and_just_outside_fixtures() {
             .collect::<Vec<_>>()}))
     };
     accepts(&properties(MAX_CUSTOM_PROPERTIES));
-    rejects(&properties(MAX_CUSTOM_PROPERTIES + 1), ErrorCode::LimitExceeded, "/style/properties");
+    rejects(
+        &properties(MAX_CUSTOM_PROPERTIES + 1),
+        ErrorCode::LimitExceeded,
+        "/style/properties",
+    );
 
     let opacity = json!([{"prop": "opacity", "value": {"num": 0}}]);
     let rules = |count: usize| style_doc(json!({"rules": vec![rule(opacity.clone()); count]}));
     accepts(&rules(MAX_STYLE_RULES));
-    rejects(&rules(MAX_STYLE_RULES + 1), ErrorCode::LimitExceeded, "/style/rules");
+    rejects(
+        &rules(MAX_STYLE_RULES + 1),
+        ErrorCode::LimitExceeded,
+        "/style/rules",
+    );
 
     let decls = |count: usize| {
         let properties: Vec<Value> = (0..count)
             .map(|i| json!({"name": format!("--p{i}"), "syntax": "number", "inherits": false, "initial": {"num": 0}}))
             .collect();
-        let decls: Vec<Value> = (0..count).map(|i| json!({"prop": format!("--p{i}"), "value": {"num": 1}})).collect();
+        let decls: Vec<Value> = (0..count)
+            .map(|i| json!({"prop": format!("--p{i}"), "value": {"num": 1}}))
+            .collect();
         style_doc(json!({"properties": properties, "rules": [rule(json!(decls))]}))
     };
     accepts(&decls(MAX_DECLARATIONS));
-    rejects(&decls(MAX_DECLARATIONS + 1), ErrorCode::LimitExceeded, "/style/rules/0/decls");
+    rejects(
+        &decls(MAX_DECLARATIONS + 1),
+        ErrorCode::LimitExceeded,
+        "/style/rules/0/decls",
+    );
 
     // Conditions: a chain of `not`s, each referencing the previous one.
     let conditions = |count: usize| {
-        let mut list = vec![json!({"feature": "orientation", "cmp": "eq", "value": {"kw": "portrait"}})];
+        let mut list =
+            vec![json!({"feature": "orientation", "cmp": "eq", "value": {"kw": "portrait"}})];
         list.extend((1..count).map(|i| json!({"not": i - 1})));
-        style_doc(json!({"conditions": list, "rules": [{"node": "n", "when": count - 1, "decls": opacity.clone()}]}))
+        style_doc(
+            json!({"conditions": list, "rules": [{"node": "n", "when": count - 1, "decls": opacity.clone()}]}),
+        )
     };
     accepts(&conditions(MAX_CONDITIONS));
-    rejects(&conditions(MAX_CONDITIONS + 1), ErrorCode::LimitExceeded, "/style/conditions");
+    rejects(
+        &conditions(MAX_CONDITIONS + 1),
+        ErrorCode::LimitExceeded,
+        "/style/conditions",
+    );
 
     let children = |count: usize| {
         let mut list: Vec<Value> = (0..count)
             .map(|_| json!({"feature": "orientation", "cmp": "eq", "value": {"kw": "portrait"}}))
             .collect();
         list.push(json!({"any": (0..count).collect::<Vec<_>>()}));
-        style_doc(json!({"conditions": list, "rules": [{"node": "n", "when": count, "decls": opacity.clone()}]}))
+        style_doc(
+            json!({"conditions": list, "rules": [{"node": "n", "when": count, "decls": opacity.clone()}]}),
+        )
     };
     accepts(&children(MAX_CONDITION_CHILDREN));
-    rejects(&children(MAX_CONDITION_CHILDREN + 1), ErrorCode::LimitExceeded, "/style/conditions/17/any");
-    rejects(&children(1), ErrorCode::OutOfRange, "/style/conditions/1/any");
+    rejects(
+        &children(MAX_CONDITION_CHILDREN + 1),
+        ErrorCode::LimitExceeded,
+        "/style/conditions/17/any",
+    );
+    rejects(
+        &children(1),
+        ErrorCode::OutOfRange,
+        "/style/conditions/1/any",
+    );
 
     // Keyframes and animations: every block is referenced through rules of 16 animations each.
     let animated = |keyframes: usize, animations: usize, stops: usize| {
         let stop_list: Vec<Value> = (0..stops)
             .map(|i| json!({"at": i, "decls": [{"prop": "opacity", "value": {"num": 0}}]}))
             .collect();
-        let blocks: Vec<Value> = (0..keyframes).map(|i| json!({"name": format!("k{i}"), "stops": stop_list})).collect();
+        let blocks: Vec<Value> = (0..keyframes)
+            .map(|i| json!({"name": format!("k{i}"), "stops": stop_list}))
+            .collect();
         let anims: Vec<Value> = (0..animations)
             .map(|i| json!({"keyframes": i % keyframes, "duration_ms": 1, "delay_ms": 0, "iterations": 0,
                 "direction": "normal", "fill_mode": "none", "play_state": "paused", "easing": {"kw": "ease"}}))
@@ -860,13 +1107,35 @@ fn param_and_style_limits_have_just_inside_and_just_outside_fixtures() {
         style_doc(json!({"keyframes": blocks, "animations": anims, "rules": rules}))
     };
     accepts(&animated(MAX_KEYFRAMES, MAX_ANIMATIONS, MAX_KEYFRAME_STOPS));
-    rejects(&animated(MAX_KEYFRAMES + 1, MAX_ANIMATIONS, 1), ErrorCode::LimitExceeded, "/style/keyframes");
-    rejects(&animated(1, MAX_ANIMATIONS + 1, 1), ErrorCode::LimitExceeded, "/style/animations");
-    rejects(&animated(1, 1, MAX_KEYFRAME_STOPS + 1), ErrorCode::LimitExceeded, "/style/keyframes/0/stops");
-    rejects(&animated(2, 1, 1), ErrorCode::Unreferenced, "/style/keyframes/1");
+    rejects(
+        &animated(MAX_KEYFRAMES + 1, MAX_ANIMATIONS, 1),
+        ErrorCode::LimitExceeded,
+        "/style/keyframes",
+    );
+    rejects(
+        &animated(1, MAX_ANIMATIONS + 1, 1),
+        ErrorCode::LimitExceeded,
+        "/style/animations",
+    );
+    rejects(
+        &animated(1, 1, MAX_KEYFRAME_STOPS + 1),
+        ErrorCode::LimitExceeded,
+        "/style/keyframes/0/stops",
+    );
+    rejects(
+        &animated(2, 1, 1),
+        ErrorCode::Unreferenced,
+        "/style/keyframes/1",
+    );
     let mut over_list = animated(1, MAX_LIST_REFERENCES + 1, 1);
-    over_list["style"]["rules"] = json!([rule(json!([{"prop": "animation", "value": {"anims": (0..=MAX_LIST_REFERENCES).collect::<Vec<_>>()}}]))]);
-    rejects(&over_list, ErrorCode::LimitExceeded, "/style/rules/0/decls/0/value/anims");
+    over_list["style"]["rules"] = json!([rule(
+        json!([{"prop": "animation", "value": {"anims": (0..=MAX_LIST_REFERENCES).collect::<Vec<_>>()}}])
+    )]);
+    rejects(
+        &over_list,
+        ErrorCode::LimitExceeded,
+        "/style/rules/0/decls/0/value/anims",
+    );
 
     let transitions = |count: usize| {
         let list: Vec<Value> = (0..count)
@@ -880,22 +1149,37 @@ fn param_and_style_limits_have_just_inside_and_just_outside_fixtures() {
         style_doc(json!({"transitions": list, "rules": rules}))
     };
     accepts(&transitions(MAX_TRANSITIONS));
-    rejects(&transitions(MAX_TRANSITIONS + 1), ErrorCode::LimitExceeded, "/style/transitions");
+    rejects(
+        &transitions(MAX_TRANSITIONS + 1),
+        ErrorCode::LimitExceeded,
+        "/style/transitions",
+    );
 
-    for (duration, ok) in [(0, true), (MAX_TIME_MS, true), (-1, false), (MAX_TIME_MS + 1, false)] {
+    for (duration, ok) in [
+        (0, true),
+        (MAX_TIME_MS, true),
+        (-1, false),
+        (MAX_TIME_MS + 1, false),
+    ] {
         let mut doc = transitions(1);
         doc["style"]["transitions"][0]["duration_ms"] = json!(duration);
         if ok {
             accepts(&doc);
         } else {
-            rejects(&doc, ErrorCode::OutOfRange, "/style/transitions/0/duration_ms");
+            rejects(
+                &doc,
+                ErrorCode::OutOfRange,
+                "/style/transitions/0/duration_ms",
+            );
         }
     }
 }
 
 #[test]
 fn value_limits_have_just_inside_and_just_outside_fixtures() {
-    let width = |value: Value| style_doc(json!({"rules": [rule(json!([{"prop": "width", "value": value}]))]}));
+    let width = |value: Value| {
+        style_doc(json!({"rules": [rule(json!([{"prop": "width", "value": value}]))]}))
+    };
     let px = json!({"len": 65536, "unit": "px"});
     // Expression tokens: 1 leaf + 31 (leaf, add) pairs = 63; 65 is over.
     let tokens = |pairs: usize, extra: bool| {
@@ -910,7 +1194,11 @@ fn value_limits_have_just_inside_and_just_outside_fixtures() {
         width(json!({"expr": list}))
     };
     accepts(&tokens(31, true));
-    rejects(&tokens(32, true), ErrorCode::LimitExceeded, "/style/rules/0/decls/0/value/expr");
+    rejects(
+        &tokens(32, true),
+        ErrorCode::LimitExceeded,
+        "/style/rules/0/decls/0/value/expr",
+    );
     // Stack depth 16 is the limit.
     let stack = |depth: usize| {
         let mut list = vec![px.clone(); depth];
@@ -918,21 +1206,35 @@ fn value_limits_have_just_inside_and_just_outside_fixtures() {
         width(json!({"expr": list}))
     };
     accepts(&stack(MAX_EXPR_STACK));
-    rejects(&stack(MAX_EXPR_STACK + 1), ErrorCode::LimitExceeded, "/style/rules/0/decls/0/value/expr/16");
+    rejects(
+        &stack(MAX_EXPR_STACK + 1),
+        ErrorCode::LimitExceeded,
+        "/style/rules/0/decls/0/value/expr/16",
+    );
 
     let tracks = |count: usize| {
         style_doc(json!({"rules": [{"node": "n", "widget": "root", "decls": [
             {"prop": "grid-template-columns", "value": {"list": vec![json!({"fr": 65536}); count]}}]}]}))
     };
     accepts(&tracks(MAX_VALUE_LIST));
-    rejects(&tracks(MAX_VALUE_LIST + 1), ErrorCode::LimitExceeded, "/style/rules/0/decls/0/value/list");
+    rejects(
+        &tracks(MAX_VALUE_LIST + 1),
+        ErrorCode::LimitExceeded,
+        "/style/rules/0/decls/0/value/list",
+    );
 
     let transform = |count: usize| {
-        style_doc(json!({"rules": [rule(json!([{"prop": "transform", "value": {"calls":
-            vec![json!({"call": "rotate", "args": [{"angle": 1}]}); count]}}]))]}))
+        style_doc(
+            json!({"rules": [rule(json!([{"prop": "transform", "value": {"calls":
+            vec![json!({"call": "rotate", "args": [{"angle": 1}]}); count]}}]))]}),
+        )
     };
     accepts(&transform(MAX_VALUE_CALLS));
-    rejects(&transform(MAX_VALUE_CALLS + 1), ErrorCode::LimitExceeded, "/style/rules/0/decls/0/value/calls");
+    rejects(
+        &transform(MAX_VALUE_CALLS + 1),
+        ErrorCode::LimitExceeded,
+        "/style/rules/0/decls/0/value/calls",
+    );
 
     let gradient = |stops: usize, positions: bool| {
         let mut args = vec![json!({"angle": 0})];
@@ -942,18 +1244,38 @@ fn value_limits_have_just_inside_and_just_outside_fixtures() {
                 args.push(json!({"len": i * 4096, "unit": "%"}));
             }
         }
-        style_doc(json!({"rules": [rule(json!([{"prop": "background-image", "value": {"call": "linear-gradient", "args": args}}]))]}))
+        style_doc(
+            json!({"rules": [rule(json!([{"prop": "background-image", "value": {"call": "linear-gradient", "args": args}}]))]}),
+        )
     };
     accepts(&gradient(MAX_GRADIENT_STOPS, true));
-    rejects(&gradient(MAX_GRADIENT_STOPS + 4, true), ErrorCode::LimitExceeded, "/style/rules/0/decls/0/value/args");
-    rejects(&gradient(MAX_GRADIENT_STOPS + 1, false), ErrorCode::LimitExceeded, "/style/rules/0/decls/0/value/args");
-    rejects(&gradient(1, false), ErrorCode::LimitExceeded, "/style/rules/0/decls/0/value/args");
+    rejects(
+        &gradient(MAX_GRADIENT_STOPS + 4, true),
+        ErrorCode::LimitExceeded,
+        "/style/rules/0/decls/0/value/args",
+    );
+    rejects(
+        &gradient(MAX_GRADIENT_STOPS + 1, false),
+        ErrorCode::LimitExceeded,
+        "/style/rules/0/decls/0/value/args",
+    );
+    rejects(
+        &gradient(1, false),
+        ErrorCode::LimitExceeded,
+        "/style/rules/0/decls/0/value/args",
+    );
 
     let glyphs = |count: usize| {
-        style_doc(json!({"rules": [rule(json!([{"prop": "--glyph-ramp", "value": {"glyphs": vec![35; count]}}]))]}))
+        style_doc(
+            json!({"rules": [rule(json!([{"prop": "--glyph-ramp", "value": {"glyphs": vec![35; count]}}]))]}),
+        )
     };
     accepts(&glyphs(MAX_GLYPHS));
-    rejects(&glyphs(MAX_GLYPHS + 1), ErrorCode::LimitExceeded, "/style/rules/0/decls/0/value/glyphs");
+    rejects(
+        &glyphs(MAX_GLYPHS + 1),
+        ErrorCode::LimitExceeded,
+        "/style/rules/0/decls/0/value/glyphs",
+    );
 }
 
 #[test]
