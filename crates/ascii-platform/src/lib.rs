@@ -11,6 +11,7 @@ mod pointer;
 mod probe;
 mod reaction_scope;
 mod static_wallpaper;
+mod support_promotion;
 #[cfg(windows)]
 mod windows_display;
 #[cfg(windows)]
@@ -75,6 +76,12 @@ pub use reaction_scope::{
     HIT_CLASSIFICATION_MAX_AGE_MS, HitObservation, HitTarget, ObserverState,
     ObserverUnavailableReason, ReactionButton, ReactionButtons, ReactionDecision, ReactionEvent,
     ReactionIntent, ReactionScope, ReactionScopePolicy, ScopeControls, SuppressionReason,
+};
+pub use support_promotion::{
+    BenchmarkRef, CapabilityEvidence, CapabilityStatus, DEFAULT_MAX_RECEIPT_AGE_DAYS, EvidenceKind,
+    HostFamily, MAX_EVIDENCE_ENTRIES, MatrixEntry, NativeEvidenceSet, OBSERVER_FEATURES, Outcome,
+    Priority, PromotionError, Receipt, Regression, Signoff, SupportClaim, SupportTier,
+    SupportTuple, evaluate_matrix, promote_support, windows_alpha_verified,
 };
 #[cfg(windows)]
 pub use windows_host::{

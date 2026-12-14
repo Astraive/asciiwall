@@ -32,3 +32,16 @@ For Qt/GNOME hosted adapters, the shell owns presentation. The shared engine can
 Keep machine-readable test records with exact environment, test date, binary hash, driver version, outcomes, and issue links. An OS update can regress an undocumented integration even when no engine code changes. Windows issue reports demonstrate this risk but do not establish how frequent it is. [S03](../research/source-register.md#s03) [S50](../research/source-register.md#s50)
 
 A broken adapter should fail into a safe static image or preview, never a topmost full-screen window. Per-user startup is opt-in; no admin service is needed. Remote sessions, virtual machines, and software-rendering drivers get separate coverage rather than inheriting desktop claims.
+
+## Promotion gate (QA-003)
+
+`ascii_platform::promote_support(&NativeEvidenceSet)` is the only path from evidence to a `Supported` claim. It judges one named tuple (OS build, session, compositor, extension, GPU, driver, package) and rejects, with a typed `PromotionError`, any set that lacks:
+
+- passing, reviewer-signed, dated, sourced receipts bound to the release binary hash for lifecycle, input, lock, hotplug, recovery, performance controls, release composition and (where applicable) isolation; build-only or preview-only receipts never count;
+- a verified wallpaper-surface capability, and an explicit status for every observer capability. Unavailable or unknown observers need a documented fallback; experimental observers cannot sit inside a supported claim;
+- a named-machine benchmark reference, rollback instructions, a WPH record, H03 budget evidence, an H06 receipt matching the binary, and no unresolved H07 regression;
+- a reviewer sign-off listing the tuple, accepted P1 limitations and every excluded capability.
+
+Stale (default over 90 days), failing, not-run, unsigned or mismatched receipts are rejected. P0 and critical (security, destructive-data, unrecoverable-desktop) receipts cannot be waived by any beta label. Families (Windows, macOS, X11, layer-shell, Plasma, GNOME) are evaluated independently with `evaluate_matrix`; a failed optional adapter never blocks `windows_alpha_verified`.
+
+Status: the gate logic and its synthetic-fixture tests exist. No native tuple has been promoted; real receipts, benchmark runs and reviewer sign-off must be produced per `tests/platform/support-promotion.md`. macOS/Linux adapters are deferred by user decision and remain experimental or omitted.
