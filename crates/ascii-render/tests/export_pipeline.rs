@@ -2022,13 +2022,13 @@ use std::path::Path;
 mod transaction {
     use std::cell::Cell;
     use std::fs::{self, File};
-    use std::io::{self, Read, Write};
+    use std::io::{self, Read};
     use std::path::Path;
 
     use ascii_core::CancellationToken;
     use ascii_render::commit::{
-        CommitError, Committer, ExportAdmission, ExportProducer, ExportRequest, ProduceError,
-        ProducedMetadata, TargetKind, ValidationReport, export,
+        CommitError, Committer, ExportAdmission, ExportProducer, ExportRequest, ExportSink,
+        ProduceError, ProducedMetadata, TargetKind, ValidationReport, export,
     };
 
     pub const EXISTING: &[u8] = b"existing destination bytes";
@@ -2062,7 +2062,7 @@ mod transaction {
 
         fn produce(
             &self,
-            out: &mut dyn Write,
+            out: &mut dyn ExportSink,
             cancel: &CancellationToken,
         ) -> Result<ProducedMetadata, ProduceError> {
             self.produced.set(self.produced.get() + 1);

@@ -599,7 +599,9 @@ fn validate_probe(
 /// Drops the alpha channel of tightly packed RGBA8. Rendered frames store premultiplied alpha,
 /// so this composites any translucent pixel over black.
 fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
-    rgba.chunks_exact(4)
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
         .collect()
 }
