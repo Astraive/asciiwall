@@ -164,6 +164,8 @@ pub enum StoredAs {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImportedItem {
     pub pin: ContentPin,
+    /// Media kind confirmed by the validation service.
+    pub kind: MediaKind,
     pub stored_as: StoredAs,
     /// `None` for personal media.
     pub trust: Option<OriginTrust>,
@@ -250,13 +252,15 @@ impl ItemOutcome {
             Self::Inspecting { .. } => "Checking file…".to_owned(),
             Self::Storing { .. } => "Adding to library…".to_owned(),
             Self::Imported(item) => {
-                let base = match item.stored_as {
-                    StoredAs::Reference => "Added (your original file stays where it is)",
-                    StoredAs::LocalCopy => "Added as a managed copy",
-                    StoredAs::ImmutablePackage => "Installed",
-                    StoredAs::LocalVariant => "Installed as a local variant",
+                let kind = item.kind.label();
+                let mut line = match item.stored_as {
+                    StoredAs::Reference => {
+                        format!("Added {kind} (your original file stays where it is)")
+                    }
+                    StoredAs::LocalCopy => format!("Added {kind} as a managed copy"),
+                    StoredAs::ImmutablePackage => "Installed package".to_owned(),
+                    StoredAs::LocalVariant => "Installed package as a local variant".to_owned(),
                 };
-                let mut line = base.to_owned();
                 if item.trust == Some(OriginTrust::Unverified) {
                     line.push_str("; unverified origin");
                 }
@@ -666,6 +670,7 @@ fn imported(
             };
             ImportedItem {
                 pin,
+                kind: MediaKind::Package,
                 stored_as,
                 trust: Some(trust),
                 readiness,
@@ -673,16 +678,23 @@ fn imported(
                 optional_unavailable,
             }
         }
-        _ => ImportedItem {
-            pin,
-            stored_as: match mode {
-                MediaImportMode::Reference => StoredAs::Reference,
-                MediaImportMode::LocalCopy => StoredAs::LocalCopy,
-            },
-            trust: None,
-            readiness: ApplyReadiness::Ready,
-            static_preview: false,
-            optional_unavailable: Vec::new(),
+        Some(InspectionReceipt::Media { kind }) => media(pin, kind, mode),
+        // Unreachable in practice: every store follows an accepted inspection.
+        Some(InspectionReceipt::Rejected(_)) | None => media(pin, MediaKind::Image, mode),
+    }
+}
+
+fn media(pin: ContentPin, kind: MediaKind, mode: MediaImportMode) -> ImportedItem {
+    ImportedItem {
+        pin,
+        kind,
+        stored_as: match mode {
+            MediaImportMode::Reference => StoredAs::Reference,
+            MediaImportMode::LocalCopy => StoredAs::LocalCopy,
         },
+        trust: None,
+        readiness: ApplyReadiness::Ready,
+        static_preview: false,
+        optional_unavailable: Vec::new(),
     }
 }
