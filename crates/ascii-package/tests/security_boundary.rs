@@ -279,6 +279,9 @@ fn rejected_structurally(document: &Value, what: &str) {
     assert_eq!(error.kind, ErrorKind::Structural, "{what}: {error:?}");
 }
 
+/// Selects the object inside a document that a smuggled field is inserted into.
+type Target = fn(&mut Value) -> &mut Value;
+
 #[test]
 fn scene_1_4_rejects_smuggled_fields_on_every_kind_and_inside_the_program_sections() {
     let control = program_scene();
@@ -308,7 +311,7 @@ fn scene_1_4_rejects_smuggled_fields_on_every_kind_and_inside_the_program_sectio
             rejected_structurally(&beside, &format!("1.4 {}.{field}", descriptor.kind));
         }
     }
-    let targets: [(&str, fn(&mut Value) -> &mut Value); 17] = [
+    let targets: [(&str, Target); 17] = [
         ("top level", |d| d),
         ("program-field params", |d| &mut d["nodes"][0]["params"]),
         ("program-field node", |d| &mut d["nodes"][0]),

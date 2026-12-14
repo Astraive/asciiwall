@@ -1181,7 +1181,7 @@ fn value_limits_have_just_inside_and_just_outside_fixtures() {
         style_doc(json!({"rules": [rule(json!([{"prop": "width", "value": value}]))]}))
     };
     let px = json!({"len": 65536, "unit": "px"});
-    // Expression tokens: 1 leaf + 31 (leaf, add) pairs = 63; 65 is over.
+    // Expression tokens: 1 leaf + 31 (leaf, add) pairs + neg = 64 (MAX_EXPR_TOKENS); 65 is over.
     let tokens = |pairs: usize, extra: bool| {
         let mut list = vec![px.clone()];
         for _ in 0..pairs {
@@ -1194,6 +1194,12 @@ fn value_limits_have_just_inside_and_just_outside_fixtures() {
         width(json!({"expr": list}))
     };
     accepts(&tokens(31, true));
+    assert_eq!(1 + 2 * 31 + 1, MAX_EXPR_TOKENS);
+    rejects(
+        &tokens(32, false),
+        ErrorCode::LimitExceeded,
+        "/style/rules/0/decls/0/value/expr",
+    );
     rejects(
         &tokens(32, true),
         ErrorCode::LimitExceeded,

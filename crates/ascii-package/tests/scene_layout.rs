@@ -82,7 +82,7 @@ fn older_versions_reject_layout_exactly_as_before() {
         let error = validate_scene(&bytes(&value)).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Structural, "{version}");
     }
-    let error = validate_scene(&bytes(&document("1.4", None))).unwrap_err();
+    let error = validate_scene(&bytes(&document("1.5", None))).unwrap_err();
     assert_eq!(error.kind, ErrorKind::UnsupportedSceneVersion);
 }
 
