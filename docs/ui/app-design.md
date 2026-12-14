@@ -382,4 +382,13 @@ Epic **APP-EPIC** ([#650](https://github.com/Astraive/asciiwall/issues/650)) hol
 | APP-008 | [#658](https://github.com/Astraive/asciiwall/issues/658) | templates | Templates / Create: variants, custom controls and export | APP-004 |
 | APP-009 | [#659](https://github.com/Astraive/asciiwall/issues/659) | polish | Accessibility, high contrast, reduced motion, installer/portable integration, end-to-end evidence | APP-003 … APP-008 |
 
+**Disjoint files per page.** APP-002 scaffolds a route stub and a per-page backend command module for every page, so APP-003 to APP-008 touch disjoint files and can run in parallel without merge conflicts. For each page `<page>` in `home`, `library`, `scenes`, `customize`, `transitions`, `templates`, `displays`, `settings` and `about`, APP-002 creates and registers up front:
+
+- `apps/asciiwall/ui/src/pages/<page>/index.tsx`, a route stub that renders the page header and an honest "not built yet" empty state. It is already in the static route table and the sidebar.
+- `apps/asciiwall/ui/src/pages/<page>/<page>.module.css` and `apps/asciiwall/ui/src/pages/<page>/<page>.test.tsx`.
+- `apps/asciiwall/ui/src/ipc/mock/<page>.ts`, the page's slice of the mock invoke layer.
+- `apps/asciiwall/src-tauri/src/commands/<page>.rs`, the page's Tauri command module. Its commands are already listed in `commands/mod.rs` and in the `generate_handler!` list, and its first commands return a typed "not implemented" error.
+
+A page ticket edits only its own files above, plus the shared crates it owns (for example `crates/ascii-ui`). If a page needs a new shared component or a change to the shell, it opens a follow-up against APP-002 instead of editing shared files. The Settings, Displays and About tickets share APP-007, so they split inside the ticket in the same way.
+
 The tickets supersede or complete UIX-001 (shell and tray parts), UIX-002 (desktop binding), the desktop-binding halves of CFG-010 to CFG-016, ACC-001/ACC-002 (rendering surface), and the PRJ-002 UI-family record. Those issues stay open, with criteria rewritten for the Tauri app plus `apps/daemon`, and each one names the APP ticket that delivers its UI part.
