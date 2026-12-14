@@ -1,10 +1,14 @@
 //! Local IPC framing and ownership contracts. The Windows transport uses real, local-only named
-//! pipes. No application executable, native wallpaper consumer, or Unix endpoint is provided.
+//! pipes. [`ControllerService`] is the production controller loop and [`DiscoveryAuthority`] /
+//! [`ControllerRendezvous::discover`] let a separately started CLI find and authenticate it. No
+//! Unix endpoint is provided (macOS/Linux are deferred).
 
 pub mod commands;
 pub mod composition;
 #[cfg(windows)]
 mod controller;
+#[cfg(windows)]
+mod discovery;
 mod envelope;
 mod handles;
 #[cfg(windows)]
@@ -15,6 +19,8 @@ mod peer;
 mod rendezvous;
 #[cfg(windows)]
 mod section;
+#[cfg(windows)]
+mod service;
 mod supervisor;
 #[cfg(windows)]
 mod transport;
@@ -23,6 +29,8 @@ mod windows_job;
 
 #[cfg(windows)]
 pub use controller::{AuthorizedScope, Client, ControllerPipe, Handler, ServerConnection};
+#[cfg(windows)]
+pub use discovery::{DISCOVERY_VERSION, DiscoveryAuthority, TrustedController};
 pub use envelope::{
     Acknowledgement, ClientHello, Envelope, Failure, MAX_CONTROL_BYTES, MAX_JSON_DEPTH, Operation,
     Outcome, PROTOCOL_VERSION, Rejection, Response, Session, checked_body_len, decode_body,
@@ -37,6 +45,8 @@ pub use peer::PeerIdentity;
 pub use rendezvous::ControllerRendezvous;
 #[cfg(windows)]
 pub use section::{FrameLayout, FrameLease, FrameReceiver, FrameSender, SectionError};
+#[cfg(windows)]
+pub use service::ControllerService;
 pub use supervisor::{
     ApprovedLayout, HostError, HostState, HostSupervisor, HostTicket, MAX_SUPERVISED_HOSTS,
     RestartDecision, RestartPolicy,

@@ -18,7 +18,8 @@ use windows_sys::Win32::System::Pipes::{
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, GetProcessId, OpenProcess, OpenProcessToken,
-    OpenThreadToken, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+    OpenThreadToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW, WaitForSingleObject,
 };
 
 use crate::{ClientHello, Error, PROTOCOL_VERSION, Session};
@@ -45,6 +46,28 @@ impl Principal {
             self.integrity_sid,
             u8::from(self.elevated)
         )
+    }
+
+    /// Fixed discovery pipe name of `application` for exactly this principal: the user, logon
+    /// session, terminal session, integrity level and elevation all feed the digest, so another
+    /// logon or integrity level derives a different name. The name is not a secret or credential.
+    pub(crate) fn discovery_name(&self, application: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        for part in [
+            self.election_name(application).as_str(),
+            self.user_sid.as_str(),
+            self.logon_sid.as_str(),
+        ] {
+            digest.update(part.as_bytes());
+            digest.update([0]);
+        }
+        let digest = digest.finalize();
+        let mut name = String::from("asciiwall-discovery-v1-");
+        for byte in &digest[..16] {
+            name.push_str(&format!("{byte:02x}"));
+        }
+        name
     }
 
     pub(crate) fn user_sid(&self) -> &str {
@@ -194,6 +217,52 @@ impl ControllerProcess {
 
     pub(crate) fn ensure_alive(&self) -> Result<(), Error> {
         ensure_alive(self.0.as_raw_handle())
+    }
+
+    /// Pins the kernel-reported server process of a connected pipe and checks it is a live
+    /// process of exactly `expected`'s principal. The PID is only an OS-reported lookup key:
+    /// [`Self::verify`] re-reads the pipe after the handle is held, so a server that exited and
+    /// whose PID was reused before `OpenProcess` cannot pass.
+    pub(crate) fn pin_pipe_server(pipe: HANDLE, expected: &Principal) -> Result<Self, Error> {
+        let (id, session) = endpoint(pipe, true)?;
+        if session != expected.session {
+            return Err(Error::UnauthorizedPeer);
+        }
+        // SAFETY: Opens only query/wait rights to the OS-reported local server process ID.
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, id) };
+        if raw.is_null() {
+            let error = io::Error::last_os_error();
+            return Err(match error.raw_os_error() {
+                // The server exited: the endpoint is stale.
+                Some(87) => Error::Disconnected,
+                // Another user, a higher integrity level or a protected process.
+                Some(5) => Error::UnauthorizedPeer,
+                _ => error.into(),
+            });
+        }
+        let owner = Self::from_handle(owned(raw)?)?;
+        owner.verify(pipe, expected)?;
+        Ok(owner)
+    }
+
+    /// Full Win32 image path of the pinned process, read from the kernel process object.
+    pub(crate) fn image_path(&self) -> Result<std::path::PathBuf, Error> {
+        let mut buffer = [0_u16; 1024];
+        let mut len = buffer.len() as u32;
+        // SAFETY: The handle is live with query-limited access; `buffer` and `len` describe a
+        // writable UTF-16 buffer and the call writes at most `len` units including the NUL.
+        require(unsafe {
+            QueryFullProcessImageNameW(
+                self.0.as_raw_handle(),
+                PROCESS_NAME_WIN32,
+                buffer.as_mut_ptr(),
+                &mut len,
+            )
+        })?;
+        let units = buffer.get(..len as usize).ok_or(Error::UnauthorizedPeer)?;
+        Ok(std::path::PathBuf::from(
+            <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(units),
+        ))
     }
 }
 

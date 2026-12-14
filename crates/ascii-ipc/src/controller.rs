@@ -621,6 +621,32 @@ impl<'a> Client<'a> {
         })
     }
 
+    /// [`Self::connect`], retrying only transient pipe states for at most `wait`: a busy single
+    /// instance that the owner has not re-armed yet (231), or an instance that was being closed
+    /// or disconnected while this client attached (232, 233). No request has been written at any
+    /// of those points, so a retry can never repeat an operation. Every other error is returned.
+    pub fn connect_within(
+        rendezvous: &'a ControllerRendezvous,
+        wait: Duration,
+    ) -> Result<Self, Error> {
+        const TRANSIENT: [i32; 3] = [231, 232, 233];
+        let deadline = Instant::now() + wait;
+        loop {
+            match Self::connect(rendezvous) {
+                Err(Error::Io(error))
+                    if error
+                        .raw_os_error()
+                        .is_some_and(|code| TRANSIENT.contains(&code))
+                        && Instant::now() < deadline =>
+                {
+                    rendezvous.owner().ensure_alive()?;
+                    thread::sleep(Duration::from_millis(20));
+                }
+                result => return result,
+            }
+        }
+    }
+
     pub(crate) fn into_frame_parts(self) -> Result<(Pipe, &'a ControllerProcess, Session), Error> {
         Ok((
             self.pipe.ok_or(Error::Disconnected)?,
@@ -786,7 +812,7 @@ impl<'a> Client<'a> {
     }
 }
 
-fn validate_namespace(application: &str) -> Result<(), Error> {
+pub(crate) fn validate_namespace(application: &str) -> Result<(), Error> {
     if application.is_empty()
         || application.len() > 40
         || !application
