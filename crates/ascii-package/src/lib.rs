@@ -8,6 +8,7 @@ mod extract;
 mod install;
 mod manifest;
 mod manifest_semantics;
+mod migrate;
 mod pack;
 mod scene_registry;
 mod semantic;
@@ -48,6 +49,12 @@ pub use install::{
     import_archive_detailed, preview_archive, recover_library, verify_installed,
 };
 pub use manifest::*;
+pub use migrate::{
+    Assessment, MIGRATION_RECEIPT_VERSION, MigrationError, MigrationErrorCode, MigrationHook,
+    MigrationOptions, MigrationPhase, MigrationReceipt, MigrationRegistry, MigrationRequest,
+    OverrideSet, SourceVersions, UnsupportedReason, UnsupportedVersion, VersionAxis,
+    inspect_versions, migrate_installed,
+};
 pub use pack::{
     DirContents, PACKER_VERSION, PackContents, PackControl, PackError, PackErrorCode,
     PackageDigest, PackedEntry, TOOLCHAIN_PROFILE, pack, pack_controlled,

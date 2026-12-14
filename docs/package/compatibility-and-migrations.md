@@ -48,6 +48,18 @@ Same ID/version/hash is the same package. Same ID/version/different hash is an i
 
 Rolling back the engine may make a package or config unsupported. Read-only inspection and static export should remain possible where safe, but never pretend an old parser understands a newer binary format.
 
+### Implementation status (PKG-011)
+
+`ascii_package::migrate_installed` implements this policy for the draft format. The registry (`MigrationRegistry::draft()`) lists supported versions per independent axis (package format `1.0`; scenes `1.0` to `1.2`; no clip version, since the draft defines none) and defines **no historical transforms**. The only pathway is the identity derivation of a supported installed package into a new local variant:
+
+- the base tree is only read, after `verify_installed`; the variant gets version `<base>-migrated.<base-sha12>`, a manifest `provenance` with the exact base id, version, archive SHA-256 and a change note, and is installed through the normal importer, so it appears only after full validation;
+- assets and license files keep their bytes and hashes; the receipt lists unchanged and changed files and the derived license inventory;
+- user overrides are backed up to `<library>/migrations/backups/<base-sha>/` before anything else and carried over beside the receipt, never inside the package;
+- a failed or cancelled run leaves no variant, keeps the base and the override backup, and reports whether the base still verifies; the migration never touches assignments or the caller's exact pin;
+- an unsupported version (newer, older with no transform, or malformed) returns `migrate.unsupported` naming the axis and found/supported versions; `BakedToEditable` returns `migrate.destructive`. Neither rewrites a version string or fabricates data.
+
+Real transforms are added only with fixtures for a defined source format. Evidence: `cargo test -p ascii-package --test package_migrations -- --nocapture`.
+
 ## Format-freeze gate
 
 Freeze v1 only after at least one valid example of each source kind, malformed-package fixtures, deterministic pack tests, Windows/macOS/Linux path tests, clean-machine import, and library catalog verification agree. This document set supplies draft schemas/examples; implementation conformance remains future work.
