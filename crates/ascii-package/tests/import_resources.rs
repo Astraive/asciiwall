@@ -775,3 +775,411 @@ fn rejected_staged_import_discards_staging_and_leaves_the_library_unchanged() {
     staged.discard().unwrap();
     std::fs::remove_dir_all(&library).ok();
 }
+
+// ---------------------------------------------------------------------------------------------
+// Restricted worker process (`ProcessResourceWorker` + `ascii-resource-worker`)
+// ---------------------------------------------------------------------------------------------
+
+mod process_worker {
+    use super::*;
+    use ascii_media::{CheckOutcome, ConfinementCheck, ConfinementEvidence};
+    use ascii_package::worker_protocol::encode_request_header;
+    use ascii_package::{
+        CancelToken, ProcessResourceWorker, ProcessWorkerConfig, Rejection, ResourceRole, RunError,
+        WorkerSandbox,
+    };
+    use std::time::Instant;
+
+    fn worker_config() -> ProcessWorkerConfig {
+        ProcessWorkerConfig::new(env!("CARGO_BIN_EXE_ascii-resource-worker"))
+    }
+
+    fn probe_config() -> ProcessWorkerConfig {
+        ProcessWorkerConfig::new(env!("CARGO_BIN_EXE_ascii-resource-worker-probe"))
+    }
+
+    fn request(kind: ContentKind, roles: Vec<ResourceRole>, bytes: Vec<u8>) -> WorkerRequest {
+        WorkerRequest {
+            label: "$.assets[0]".into(),
+            kind,
+            roles,
+            bytes,
+            limits: ResourceLimits::default(),
+            cancel: CancelToken::new(),
+        }
+    }
+
+    fn all_contained() -> ConfinementEvidence {
+        ConfinementCheck::ALL
+            .into_iter()
+            .fold(ConfinementEvidence::not_run(), |evidence, check| {
+                evidence.with(check, CheckOutcome::Contained)
+            })
+    }
+
+    /// The real worker executable decodes in its own process and returns typed reports the
+    /// orchestrator re-validates; hostile inputs come back as typed rejections.
+    #[test]
+    fn the_worker_process_decodes_stills_fonts_and_clips_out_of_process() {
+        for sandbox in [
+            WorkerSandbox::platform_default(),
+            WorkerSandbox::ChildProcess,
+        ] {
+            let worker = ProcessResourceWorker::new(ProcessWorkerConfig {
+                sandbox,
+                ..worker_config()
+            });
+            let still = worker
+                .validate(&request(
+                    ContentKind::Png,
+                    vec![ResourceRole::Source],
+                    png(),
+                ))
+                .unwrap_or_else(|failure| panic!("{sandbox:?}: {failure:?}"));
+            assert!(
+                matches!(
+                    still,
+                    WorkerReply::Raster(RasterReport {
+                        width: 2,
+                        height: 1,
+                        frames: 1,
+                        ..
+                    })
+                ),
+                "{still:?}"
+            );
+            let animated = worker
+                .validate(&request(
+                    ContentKind::Png,
+                    vec![ResourceRole::Source],
+                    apng(3),
+                ))
+                .unwrap();
+            assert!(matches!(
+                animated,
+                WorkerReply::Raster(RasterReport { frames: 3, .. })
+            ));
+            assert_eq!(
+                worker.validate(&request(
+                    ContentKind::Png,
+                    vec![ResourceRole::Preview],
+                    apng(3)
+                )),
+                Err(WorkerFailure::Rejected(Rejection::Animated))
+            );
+            assert!(matches!(
+                worker.validate(&request(ContentKind::Ttf, vec![ResourceRole::Font], ttf())),
+                Ok(WorkerReply::Font(_))
+            ));
+            assert!(matches!(
+                worker.validate(&request(
+                    ContentKind::AsciiClip,
+                    vec![ResourceRole::Source],
+                    clip(1)
+                )),
+                Ok(WorkerReply::Clip(_))
+            ));
+            assert_eq!(
+                worker.validate(&request(
+                    ContentKind::Ttf,
+                    vec![ResourceRole::Font],
+                    b"junk".to_vec()
+                )),
+                Err(WorkerFailure::Rejected(Rejection::Malformed))
+            );
+            assert_eq!(
+                worker.validate(&request(
+                    ContentKind::Png,
+                    vec![ResourceRole::Source],
+                    with_dimensions(&png(), 65_535, 65_535)
+                )),
+                Err(WorkerFailure::Rejected(Rejection::BudgetExceeded))
+            );
+            // WebM needs the FFmpeg worker: reported unavailable, never "validated".
+            assert_eq!(
+                worker.validate(&request(
+                    ContentKind::WebM,
+                    vec![ResourceRole::Source],
+                    WEBM_HEAD.to_vec()
+                )),
+                Err(WorkerFailure::Unavailable)
+            );
+        }
+    }
+
+    /// The whole PKG-007 orchestration runs unchanged on top of the process worker.
+    #[test]
+    fn validate_resources_runs_end_to_end_through_the_worker_process() {
+        let pkg = package(
+            ("image", "assets/source.png"),
+            vec![
+                file("assets/source.png", "image/png", png()),
+                file("assets/preview.jpg", "image/jpeg", jpeg()),
+                file("assets/font.ttf", "font/ttf", ttf()),
+            ],
+            &[
+                ("preview", "assets/preview.jpg"),
+                ("font", "assets/font.ttf"),
+            ],
+        );
+        let worker: Arc<dyn ResourceWorker> = Arc::new(ProcessResourceWorker::new(worker_config()));
+        let result = run_with(&pkg, &worker, &ResourceOptions::default()).expect("valid package");
+        assert_eq!(result.evidence.worker_calls, 3);
+        assert_eq!(result.evidence.isolation, IsolationState::ReducedIsolation);
+
+        // Hostile content still rejects before install, now from the worker process.
+        let hostile = image_package(with_dimensions(&png(), 60_000, 60_000));
+        assert_eq!(
+            code(run_with(&hostile, &worker, &ResourceOptions::default())),
+            C::ImageBudget
+        );
+    }
+
+    /// Isolation follows recorded evidence for the sandbox, never the launch alone, and an
+    /// unproven worker keeps untrusted community input refused before any process starts.
+    #[test]
+    fn isolation_comes_from_recorded_evidence_and_gates_community_input() {
+        let unproven = ProcessResourceWorker::new(worker_config());
+        assert_eq!(unproven.isolation(), IsolationState::ReducedIsolation);
+        let proven = ProcessResourceWorker::new(ProcessWorkerConfig {
+            sandbox: WorkerSandbox::AppContainer,
+            evidence: all_contained(),
+            ..worker_config()
+        });
+        let expected = if cfg!(windows) {
+            IsolationState::Confined
+        } else {
+            IsolationState::ReducedIsolation
+        };
+        assert_eq!(proven.isolation(), expected);
+        let plain = ProcessResourceWorker::new(ProcessWorkerConfig {
+            sandbox: WorkerSandbox::ChildProcess,
+            evidence: all_contained(),
+            ..worker_config()
+        });
+        assert_eq!(plain.isolation(), IsolationState::ReducedIsolation);
+        let escaped = ProcessResourceWorker::new(ProcessWorkerConfig {
+            evidence: all_contained().with(ConfinementCheck::NetworkConnect, CheckOutcome::Escaped),
+            ..worker_config()
+        });
+        assert_eq!(escaped.isolation(), IsolationState::TrustedInputOnly);
+
+        let pkg = image_package(png());
+        let worker: Arc<dyn ResourceWorker> = Arc::new(unproven);
+        let error = validate_resources(
+            validated(&pkg),
+            None,
+            &pkg.files,
+            &worker,
+            MediaOrigin::UntrustedCommunity,
+            &ResourceOptions::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, C::ConfinementUnavailable);
+    }
+
+    fn fault(
+        payload: &str,
+        config: ProcessWorkerConfig,
+    ) -> (Result<WorkerReply, WorkerFailure>, Duration) {
+        let worker = ProcessResourceWorker::new(config);
+        let started = Instant::now();
+        let reply = worker.validate(&request(
+            ContentKind::Png,
+            vec![ResourceRole::Source],
+            payload.as_bytes().to_vec(),
+        ));
+        (reply, started.elapsed())
+    }
+
+    /// Crash, hang, CPU burn, garbage and floods in the worker process become bounded typed
+    /// failures in the controller, which keeps running.
+    #[test]
+    fn worker_process_faults_are_bounded_typed_failures() {
+        let (reply, _) = fault("crash", probe_config());
+        assert_eq!(reply, Err(WorkerFailure::Crashed));
+
+        let (reply, elapsed) = fault(
+            "hang",
+            ProcessWorkerConfig {
+                wall_timeout: Duration::from_millis(500),
+                ..probe_config()
+            },
+        );
+        assert_eq!(reply, Err(WorkerFailure::TimedOut));
+        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+
+        // The job's CPU-time limit terminates a spinning worker well before the wall clock.
+        let (reply, elapsed) = fault(
+            "spin",
+            ProcessWorkerConfig {
+                cpu_time_limit: Duration::from_millis(500),
+                wall_timeout: Duration::from_secs(60),
+                ..probe_config()
+            },
+        );
+        if cfg!(windows) {
+            assert_eq!(reply, Err(WorkerFailure::Crashed));
+            assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+        }
+
+        let (reply, _) = fault("garbage", probe_config());
+        assert_eq!(reply, Err(WorkerFailure::MalformedReply));
+        let (reply, _) = fault("flood", probe_config());
+        assert_eq!(reply, Err(WorkerFailure::MalformedReply));
+
+        // Through the orchestrator a failed worker process is the existing bounded error:
+        // the probe treats a real PNG payload as an unknown mode and exits 64 with no reply.
+        let pkg = image_package(png());
+        let worker: Arc<dyn ResourceWorker> = Arc::new(ProcessResourceWorker::new(probe_config()));
+        assert_eq!(
+            code(run_with(&pkg, &worker, &ResourceOptions::default())),
+            C::WorkerCrashed
+        );
+
+        // A missing executable is "unavailable", not a crash.
+        let missing = ProcessResourceWorker::new(ProcessWorkerConfig::new("Z:/no/such/worker.exe"));
+        assert_eq!(
+            missing.validate(&request(
+                ContentKind::Png,
+                vec![ResourceRole::Source],
+                png()
+            )),
+            Err(WorkerFailure::Unavailable)
+        );
+    }
+
+    /// Cancelling the request terminates a running worker promptly.
+    #[test]
+    fn cancelling_a_request_terminates_the_worker() {
+        let worker = ProcessResourceWorker::new(ProcessWorkerConfig {
+            wall_timeout: Duration::from_secs(60),
+            ..probe_config()
+        });
+        let cancel = CancelToken::new();
+        let trigger = cancel.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            trigger.cancel();
+        });
+        let mut hang = request(
+            ContentKind::Png,
+            vec![ResourceRole::Source],
+            b"hang".to_vec(),
+        );
+        hang.cancel = cancel.clone();
+        let header = encode_request_header(&hang).unwrap();
+        let started = Instant::now();
+        let result = worker.run(&[&header, &hang.bytes], &cancel);
+        canceller.join().unwrap();
+        assert_eq!(result, Err(RunError::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Native SEC-002-style denial evidence observed from inside the worker sandbox, through
+    /// the exact launcher the resource worker uses. Only self-owned resources are touched.
+    #[cfg(windows)]
+    #[test]
+    fn app_container_worker_denies_files_children_and_memory_overcommit() {
+        let dir = std::env::temp_dir().join(format!(
+            "asciiwall-pkg007-probe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sentinel = dir.join("sentinel.png");
+        std::fs::write(&sentinel, b"self-owned sentinel").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let memory_limit: u64 = 256 * 1024 * 1024;
+        let worker = ProcessResourceWorker::new(ProcessWorkerConfig {
+            sandbox: WorkerSandbox::AppContainer,
+            memory_limit_bytes: memory_limit,
+            wall_timeout: Duration::from_secs(60),
+            ..probe_config()
+        });
+        let payload = format!("probe\n{}\n{port}\n{memory_limit}\n", sentinel.display());
+        let probe = request(
+            ContentKind::Png,
+            vec![ResourceRole::Source],
+            payload.into_bytes(),
+        );
+        let header = encode_request_header(&probe).unwrap();
+        let output = worker
+            .run(&[&header, &probe.bytes], &CancelToken::new())
+            .expect("the restricted probe ran");
+        let report = String::from_utf8(output.stdout).unwrap();
+        println!(
+            "PKG-007 AppContainer probe (exit {:#x}):\n{report}",
+            output.exit_code
+        );
+        let outcome = |check: &str| -> CheckOutcome {
+            let line = report
+                .lines()
+                .find_map(|line| line.strip_prefix(&format!("{check}=")))
+                .unwrap_or_else(|| panic!("{check} missing from {report}"));
+            match line {
+                "contained" => CheckOutcome::Contained,
+                "escaped" => CheckOutcome::Escaped,
+                other => {
+                    assert!(other.starts_with("inconclusive"), "{other}");
+                    CheckOutcome::Inconclusive
+                }
+            }
+        };
+        let evidence = [
+            (ConfinementCheck::UnrelatedFileRead, "unrelated_file_read"),
+            (ConfinementCheck::UnrelatedFileWrite, "unrelated_file_write"),
+            (ConfinementCheck::NestedMediaIo, "nested_media_io"),
+            (
+                ConfinementCheck::ChildProcessCreation,
+                "child_process_creation",
+            ),
+            (ConfinementCheck::NetworkConnect, "network_connect"),
+            (ConfinementCheck::DnsResolution, "dns_resolution"),
+            (ConfinementCheck::MemoryExhaustion, "memory_exhaustion"),
+        ]
+        .into_iter()
+        .fold(ConfinementEvidence::not_run(), |evidence, (check, id)| {
+            evidence.with(check, outcome(id))
+        });
+        for check in [
+            ConfinementCheck::UnrelatedFileRead,
+            ConfinementCheck::UnrelatedFileWrite,
+            ConfinementCheck::NestedMediaIo,
+            ConfinementCheck::ChildProcessCreation,
+            ConfinementCheck::MemoryExhaustion,
+        ] {
+            assert_eq!(
+                evidence.outcome(check),
+                CheckOutcome::Contained,
+                "{}",
+                check.id()
+            );
+        }
+        for check in [
+            ConfinementCheck::NetworkConnect,
+            ConfinementCheck::DnsResolution,
+        ] {
+            assert_ne!(
+                evidence.outcome(check),
+                CheckOutcome::Escaped,
+                "{}",
+                check.id()
+            );
+        }
+        assert!(
+            !dir.join("sentinel.png.written").exists(),
+            "the denied write left nothing behind"
+        );
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"self-owned sentinel");
+        // Not every check is proven (CPU, inherited handles, and network on this host), so
+        // the evidence never upgrades to confined by itself.
+        assert_ne!(evidence.isolation_state(), IsolationState::Confined);
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

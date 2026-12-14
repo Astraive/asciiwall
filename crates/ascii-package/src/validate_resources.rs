@@ -25,7 +25,9 @@
 //! [`InProcessDecoder`] runs the bounded `ascii-media` decoders and a bounded sfnt check in
 //! the calling process and therefore reports `ReducedIsolation`: it is for trusted input and
 //! for hosting inside a restricted worker process, never for the UI process on community
-//! input. Messages and locations contain no package paths or file names.
+//! input. [`crate::ProcessResourceWorker`] is that host: it runs the same decoders in a
+//! separate `ascii-resource-worker` process (an AppContainer with no capabilities inside a
+//! restrictive Job Object on Windows). Messages and locations contain no package paths or file names.
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -55,7 +57,7 @@ const MAX_CLIP_DECODED_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FONT_GLYPHS: u32 = 65_535;
 
 /// Hard budgets shared by every worker call of one import.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResourceLimits {
     /// Decoded still or animation canvas, in pixels (default 64,000,000).
     pub max_image_pixels: u64,
@@ -217,6 +219,12 @@ pub enum WorkerFailure {
     Rejected(Rejection),
     /// The required codec or confinement is not available in this build.
     Unavailable,
+    /// The worker process crashed or exited without a trustworthy reply.
+    Crashed,
+    /// The worker process overran its wall-clock or CPU budget and was terminated.
+    TimedOut,
+    /// The worker process wrote something other than one well-formed reply.
+    MalformedReply,
 }
 
 /// A restricted validator. Implementations run decoders, font and clip parsers and container
@@ -747,25 +755,28 @@ pub fn validate_resources(
             CallOutcome::Reply(Err(WorkerFailure::Rejected(rejection))) => {
                 return Err(rejection_error(kind, rejection, &location));
             }
-            CallOutcome::Reply(Err(WorkerFailure::Unavailable)) => {
-                return Err(fail(
-                    ResourceErrorCode::CodecUnavailable,
-                    &location,
-                    "required codec or confinement is unavailable; package is incompatible here",
-                ));
-            }
-            CallOutcome::Crashed => {
+            CallOutcome::Reply(Err(WorkerFailure::Crashed)) | CallOutcome::Crashed => {
                 return Err(fail(
                     ResourceErrorCode::WorkerCrashed,
                     &location,
                     "worker crashed",
                 ));
             }
-            CallOutcome::TimedOut => {
+            CallOutcome::Reply(Err(WorkerFailure::TimedOut)) | CallOutcome::TimedOut => {
                 return Err(fail(
                     ResourceErrorCode::WorkerTimedOut,
                     &location,
                     "worker timed out",
+                ));
+            }
+            CallOutcome::Reply(Err(WorkerFailure::MalformedReply)) => {
+                return Err(malformed_reply(&location));
+            }
+            CallOutcome::Reply(Err(WorkerFailure::Unavailable)) => {
+                return Err(fail(
+                    ResourceErrorCode::CodecUnavailable,
+                    &location,
+                    "required codec or confinement is unavailable; package is incompatible here",
                 ));
             }
         };
