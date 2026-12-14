@@ -48,18 +48,19 @@ use windows_sys::{
             Input::KeyboardAndMouse::IsWindowEnabled,
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows,
-                GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetClientRect,
-                GetForegroundWindow, GetParent, GetPropW, GetWindow, GetWindowLongPtrW,
-                GetWindowThreadProcessId, IsWindow, IsWindowVisible, LWA_ALPHA, MA_NOACTIVATE, MSG,
-                PM_REMOVE, PeekMessageW, RegisterClassExW, RegisterWindowMessageW,
-                SMTO_ABORTIFHUNG, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-                SWP_NOOWNERZORDER, SWP_NOZORDER, SendMessageTimeoutW, SetLayeredWindowAttributes,
+                FindWindowExW, GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
+                GetClientRect, GetForegroundWindow, GetParent, GetPropW, GetShellWindow, GetWindow,
+                GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, LWA_ALPHA,
+                MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW,
+                RegisterWindowMessageW, SMTO_ABORTIFHUNG, SW_HIDE, SW_SHOWNOACTIVATE,
+                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+                SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetLayeredWindowAttributes,
                 SetParent, SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
                 UnregisterClassW, WM_DISPLAYCHANGE as wm_displaychange,
                 WM_ERASEBKGND as wm_erasebkgnd, WM_MOUSEACTIVATE as wm_mouseactivate, WNDCLASSEXW,
                 WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_LAYERED,
                 WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_POPUP,
+                WS_POPUP, WS_VISIBLE,
             },
         },
     },
@@ -690,11 +691,16 @@ impl Window {
             if unsafe { ScreenToClient(target.parent, &mut point) } == 0 {
                 return Err(win32_error("ScreenToClient"));
             }
-            // Insert immediately after DefView: never behind the WorkerW slot or at HWND_BOTTOM.
+            // Raised: insert immediately after DefView, never behind the WorkerW slot or at
+            // HWND_BOTTOM. Legacy: the wallpaper WorkerW holds only owned surfaces, so the top.
+            let insert_after = match target.layout {
+                ShellLayout::Raised => target.defview,
+                ShellLayout::Legacy => null_mut(),
+            };
             if unsafe {
                 SetWindowPos(
                     self.hwnd,
-                    target.defview,
+                    insert_after,
                     point.x,
                     point.y,
                     width,
@@ -703,7 +709,7 @@ impl Window {
                 )
             } == 0
             {
-                return Err(win32_error("SetWindowPos(after DefView)"));
+                return Err(win32_error("SetWindowPos(wallpaper slot)"));
             }
             self.expected_client_rect = Some((point.x, point.y, width, height));
             Ok(())
@@ -759,15 +765,28 @@ impl Window {
         &self,
         target: &ShellHierarchy,
         owned_windows: &[Option<&Window>],
-        foreground_before: HWND,
     ) -> Result<(), NativeError> {
         self.verify_hidden_placement(target, owned_windows)?;
         unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
-        if unsafe { GetForegroundWindow() } != foreground_before {
+        if !reveal_kept_foreground(self.hwnd, unsafe { GetForegroundWindow() }) {
             self.hide();
             return Err(NativeError::PlacementVerificationFailed);
         }
         self.verify_visible_placement(target, owned_windows)
+    }
+
+    /// Classifies this surface for a present: `Lost` means it no longer exists as a child of
+    /// the attached parent and must be rebuilt; `Drifted` means it is still a live child but
+    /// another placement detail changed, which the periodic inspection repairs in place.
+    pub fn present_placement(&self, target: &ShellHierarchy) -> PresentPlacement {
+        if !self.is_owned() || unsafe { GetParent(self.hwnd) } != target.parent {
+            return PresentPlacement::Lost;
+        }
+        if self.verify_present_placement(target).is_ok() {
+            PresentPlacement::Verified
+        } else {
+            PresentPlacement::Drifted
+        }
     }
 
     pub fn pump_messages(
@@ -844,6 +863,27 @@ impl Drop for ShellProcess {
     }
 }
 
+/// Which Explorer desktop layout a surface is attached to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ShellLayout {
+    /// Windows 11 24H2 and later: Progman is raised (`WS_EX_NOREDIRECTIONBITMAP`) and owns
+    /// DefView and the wallpaper WorkerW as children. Surfaces are Progman children placed
+    /// directly after DefView, so they sit below the icons and above the WorkerW.
+    Raised,
+    /// Earlier builds: DefView lives in a top-level host window and a separate top-level
+    /// WorkerW behind it draws the wallpaper. Surfaces are children of that WorkerW.
+    Legacy,
+}
+
+/// Selects the layout from Progman's extended style.
+pub(super) fn layout_for_progman_ex_style(progman_ex_style: u32) -> ShellLayout {
+    if progman_ex_style & RAISED_PROGMAN_EX_STYLE == RAISED_PROGMAN_EX_STYLE {
+        ShellLayout::Raised
+    } else {
+        ShellLayout::Legacy
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ShellHierarchy {
     pub parent: HWND,
@@ -852,6 +892,7 @@ pub(super) struct ShellHierarchy {
     pub dpi_context: DPI_AWARENESS_CONTEXT,
     pub defview: HWND,
     pub workerw: HWND,
+    pub layout: ShellLayout,
 }
 
 pub(super) struct ShellTarget {
@@ -876,7 +917,7 @@ fn discover_shell_target(
     owned_windows: &[Option<&Window>],
     allow_missing_slot_request: Option<&CancellationToken>,
 ) -> Result<ShellTarget, NativeError> {
-    let mut scan = scan_raised_hierarchy(owned_windows)?;
+    let mut scan = scan_hierarchy(owned_windows)?;
     if scan.hierarchy.workerw.is_null() {
         let Some(cancellation) = allow_missing_slot_request else {
             return Err(NativeError::UnsupportedHierarchy);
@@ -892,7 +933,7 @@ fn discover_shell_target(
             attach_or_recovery: true,
             unique_progman: scan.unique_progman,
             unique_defview: scan.unique_defview,
-            raised_styles: scan.raised_styles,
+            recognized_layout: scan.recognized_layout,
             worker_count: scan.worker_count,
             unambiguous_siblings: scan.missing_slot_is_unambiguous,
             target_thread_is_distinct,
@@ -924,16 +965,22 @@ fn discover_shell_target(
         };
         let request_error = (sent == 0).then(|| unsafe { GetLastError() });
         // A single fresh enumeration is mandatory after the bounded request, even if it timed out.
-        scan = scan_raised_hierarchy(owned_windows)?;
+        scan = scan_hierarchy(owned_windows)?;
         if let Some(code) = request_error {
             return Err(NativeError::Win32 {
                 operation: "SendMessageTimeoutW(WM_SPAWN_WORKERW)",
                 code: if code == 0 { ERROR_GEN_FAILURE } else { code },
             });
         }
-        if scan.hierarchy.parent != requested_hierarchy.parent
+        // A legacy request moves DefView into a new WorkerW host and creates the wallpaper
+        // WorkerW, so only the raised layout keeps the same parent across the request.
+        let parent_changed = requested_hierarchy.layout == ShellLayout::Raised
+            && scan.hierarchy.parent != requested_hierarchy.parent;
+        if parent_changed
+            || scan.hierarchy.layout != requested_hierarchy.layout
             || scan.hierarchy.process_id != requested_hierarchy.process_id
-            || scan.hierarchy.thread_id != requested_hierarchy.thread_id
+            || (requested_hierarchy.layout == ShellLayout::Raised
+                && scan.hierarchy.thread_id != requested_hierarchy.thread_id)
             || scan.hierarchy.dpi_context != requested_hierarchy.dpi_context
             || scan.hierarchy.defview != requested_hierarchy.defview
         {
@@ -1011,7 +1058,8 @@ struct ScannedHierarchy {
     hierarchy: ShellHierarchy,
     unique_progman: bool,
     unique_defview: bool,
-    raised_styles: bool,
+    /// The raised Progman styles or a recognized legacy WorkerW layout were observed.
+    recognized_layout: bool,
     worker_count: usize,
     missing_slot_is_unambiguous: bool,
 }
@@ -1085,7 +1133,7 @@ fn scan_raised_hierarchy(
     owned_windows: &[Option<&Window>],
 ) -> Result<ScannedHierarchy, NativeError> {
     let owned_count = validate_owned_windows(owned_windows)?;
-    let shell = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetShellWindow() };
+    let shell = unsafe { GetShellWindow() };
     if shell.is_null() {
         return Err(NativeError::ShellUnavailable);
     }
@@ -1235,16 +1283,511 @@ fn scan_raised_hierarchy(
         dpi_context,
         defview,
         workerw,
+        layout: ShellLayout::Raised,
     };
     verify_shell_parent_identity(&hierarchy)?;
     Ok(ScannedHierarchy {
         hierarchy,
         unique_progman: true,
         unique_defview: true,
-        raised_styles,
+        recognized_layout: raised_styles,
         worker_count,
         missing_slot_is_unambiguous,
     })
+}
+
+/// Scans whichever Explorer desktop layout Progman currently reports.
+fn scan_hierarchy(owned_windows: &[Option<&Window>]) -> Result<ScannedHierarchy, NativeError> {
+    let shell = unsafe { GetShellWindow() };
+    if shell.is_null() {
+        return Err(NativeError::ShellUnavailable);
+    }
+    if class_of(shell) != Some(WindowKind::Progman) {
+        return Err(NativeError::UnsupportedHierarchy);
+    }
+    let shell_ex_style = unsafe { GetWindowLongPtrW(shell, GWL_EXSTYLE) } as u32;
+    match layout_for_progman_ex_style(shell_ex_style) {
+        ShellLayout::Raised => scan_raised_hierarchy(owned_windows),
+        ShellLayout::Legacy => scan_legacy_hierarchy(owned_windows, shell),
+    }
+}
+
+struct DefViewHostScan {
+    shell_pid: u32,
+    host: HWND,
+    defview: HWND,
+    count: usize,
+    work: usize,
+    deadline: Instant,
+    failure: Option<NativeError>,
+}
+
+unsafe extern "system" fn defview_host_callback(window: HWND, parameter: LPARAM) -> BOOL {
+    if parameter == 0 {
+        return 0;
+    }
+    let scan = unsafe { &mut *(parameter as *mut DefViewHostScan) };
+    if Instant::now() >= scan.deadline {
+        scan.failure = Some(NativeError::HierarchyBoundExceeded);
+        return 0;
+    }
+    if !matches!(
+        class_of(window),
+        Some(WindowKind::Progman | WindowKind::WorkerW)
+    ) {
+        return 1;
+    }
+    scan.work += 1;
+    if scan.work > MAX_HIERARCHY_RECORDS {
+        scan.failure = Some(NativeError::HierarchyBoundExceeded);
+        return 0;
+    }
+    let mut process_id = 0;
+    if unsafe { GetWindowThreadProcessId(window, &mut process_id) } == 0
+        || process_id != scan.shell_pid
+    {
+        return 1;
+    }
+    let class = wide_class("SHELLDLL_DefView");
+    let defview = unsafe { FindWindowExW(window, null_mut(), class.as_ptr(), null()) };
+    if !defview.is_null() {
+        scan.count += 1;
+        scan.host = window;
+        scan.defview = defview;
+    }
+    1
+}
+
+fn wide_class(name: &str) -> [u16; 32] {
+    let mut wide = [0_u16; 32];
+    for (slot, byte) in wide.iter_mut().zip(name.bytes()) {
+        *slot = u16::from(byte);
+    }
+    wide
+}
+
+/// Which window a legacy-layout surface must be parented to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LegacyParent {
+    /// The shell-owned top-level WorkerW behind the DefView host draws the wallpaper.
+    BackWorker,
+    /// DefView moved out of Progman but no back WorkerW exists: Progman draws the wallpaper.
+    Progman,
+    /// DefView still lives in Progman: Explorer must first be asked for the wallpaper WorkerW.
+    MissingWorker,
+}
+
+fn choose_legacy_parent(defview_host_is_progman: bool, back_worker_found: bool) -> LegacyParent {
+    if back_worker_found {
+        LegacyParent::BackWorker
+    } else if defview_host_is_progman {
+        LegacyParent::MissingWorker
+    } else {
+        LegacyParent::Progman
+    }
+}
+
+/// A legacy wallpaper parent may hold only this adapter's surfaces, each exactly once.
+fn valid_legacy_children(nodes: &[SiblingNode], owned_count: usize) -> bool {
+    let mut seen = [false; MAX_NATIVE_DISPLAYS];
+    for node in nodes {
+        let SiblingNode::Owned(index) = *node else {
+            return false;
+        };
+        if index >= owned_count || seen[index] {
+            return false;
+        }
+        seen[index] = true;
+    }
+    seen[..owned_count].iter().all(|seen| *seen)
+}
+
+fn scan_legacy_hierarchy(
+    owned_windows: &[Option<&Window>],
+    shell: HWND,
+) -> Result<ScannedHierarchy, NativeError> {
+    let owned_count = validate_owned_windows(owned_windows)?;
+    let mut shell_pid = 0;
+    let shell_thread = unsafe { GetWindowThreadProcessId(shell, &mut shell_pid) };
+    if shell_thread == 0 || shell_pid == 0 {
+        return Err(win32_error("GetWindowThreadProcessId(shell)"));
+    }
+    let started = Instant::now();
+    let deadline = started.checked_add(HIERARCHY_DEADLINE).unwrap_or(started);
+    let mut scan = DefViewHostScan {
+        shell_pid,
+        host: null_mut(),
+        defview: null_mut(),
+        count: 0,
+        work: 0,
+        deadline,
+        failure: None,
+    };
+    let enumerated = unsafe {
+        EnumWindows(
+            Some(defview_host_callback),
+            (&mut scan as *mut DefViewHostScan) as LPARAM,
+        )
+    };
+    if let Some(error) = scan.failure {
+        return Err(error);
+    }
+    if enumerated == 0 || Instant::now() >= deadline {
+        return Err(NativeError::HierarchyBoundExceeded);
+    }
+    match scan.count {
+        0 => return Err(NativeError::UnsupportedHierarchy),
+        1 => {}
+        _ => return Err(NativeError::AmbiguousHierarchy),
+    }
+    // The wallpaper WorkerW is the next shell-owned top-level WorkerW behind the DefView host.
+    let mut back_worker = null_mut();
+    let mut next = unsafe { GetWindow(scan.host, GW_HWNDNEXT) };
+    let mut steps = 0;
+    while !next.is_null() {
+        steps += 1;
+        if steps > MAX_HIERARCHY_RECORDS || Instant::now() >= deadline {
+            return Err(NativeError::HierarchyBoundExceeded);
+        }
+        if class_of(next) == Some(WindowKind::WorkerW) && unsafe { GetParent(next) }.is_null() {
+            let mut process_id = 0;
+            if unsafe { GetWindowThreadProcessId(next, &mut process_id) } != 0
+                && process_id == shell_pid
+            {
+                back_worker = next;
+                break;
+            }
+        }
+        next = unsafe { GetWindow(next, GW_HWNDNEXT) };
+    }
+    let choice = choose_legacy_parent(scan.host == shell, !back_worker.is_null());
+    let parent = match choice {
+        LegacyParent::BackWorker => back_worker,
+        LegacyParent::Progman | LegacyParent::MissingWorker => shell,
+    };
+    let mut parent_process = 0;
+    let parent_thread = unsafe { GetWindowThreadProcessId(parent, &mut parent_process) };
+    if parent_thread == 0 || parent_process != shell_pid {
+        return Err(NativeError::AmbiguousHierarchy);
+    }
+    let dpi_context = unsafe { GetWindowDpiAwarenessContext(parent) };
+    if dpi_context.is_null() {
+        return Err(NativeError::DpiContextUnavailable);
+    }
+    if unsafe { GetAwarenessFromDpiAwarenessContext(dpi_context) }
+        != DPI_AWARENESS_PER_MONITOR_AWARE
+    {
+        return Err(NativeError::DpiContextMismatch);
+    }
+    let missing = choice == LegacyParent::MissingWorker;
+    let mut nodes = [SiblingNode::Foreign; MAX_HIERARCHY_RECORDS];
+    let mut node_count = 0;
+    if !missing {
+        let mut child = unsafe { GetWindow(parent, GW_CHILD) };
+        while !child.is_null() {
+            if Instant::now() >= deadline || node_count >= MAX_HIERARCHY_RECORDS {
+                return Err(NativeError::HierarchyBoundExceeded);
+            }
+            nodes[node_count] = owned_windows[..owned_count]
+                .iter()
+                .position(|window| window.is_some_and(|owned| owned.hwnd == child))
+                .map_or(SiblingNode::Foreign, SiblingNode::Owned);
+            node_count += 1;
+            child = unsafe { GetWindow(child, GW_HWNDNEXT) };
+        }
+        if !valid_legacy_children(&nodes[..node_count], owned_count) {
+            return Err(NativeError::AmbiguousHierarchy);
+        }
+    }
+    let hierarchy = ShellHierarchy {
+        parent,
+        process_id: shell_pid,
+        thread_id: parent_thread,
+        dpi_context,
+        defview: scan.defview,
+        workerw: if missing { null_mut() } else { parent },
+        layout: ShellLayout::Legacy,
+    };
+    if !missing {
+        verify_shell_parent_identity(&hierarchy)?;
+    }
+    Ok(ScannedHierarchy {
+        hierarchy,
+        unique_progman: true,
+        unique_defview: true,
+        recognized_layout: true,
+        worker_count: usize::from(!missing),
+        missing_slot_is_unambiguous: missing && owned_count == 0,
+    })
+}
+
+/// How a present should treat its surface after a cheap placement check.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PresentPlacement {
+    Verified,
+    Drifted,
+    Lost,
+}
+
+/// A reveal must never activate the surface. Another application taking the foreground while
+/// the surface is revealed (an app launch, Task View, a desktop switch) is not a failure.
+fn reveal_kept_foreground(surface: HWND, foreground_after: HWND) -> bool {
+    foreground_after != surface
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmGetWindowAttribute(window: HWND, attribute: u32, value: *mut c_void, size: u32) -> i32;
+}
+
+const DWMWA_CLOAKED: u32 = 14;
+
+fn is_cloaked(window: HWND) -> bool {
+    let mut cloaked = 0_u32;
+    // SAFETY: the out pointer references a live u32 of the declared size; the call only reads
+    // compositor state for the given HWND.
+    let result = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    result >= 0 && cloaked != 0
+}
+
+/// Read-only facts about attached surfaces, gathered without enumerating top-level windows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct PlacementFacts {
+    pub shell: HWND,
+    pub shell_process_id: u32,
+    pub shell_cloaked: bool,
+    pub parent_alive: bool,
+    pub parent_process_id: u32,
+    pub parent_thread_id: u32,
+    pub defview: HWND,
+    pub defview_count: usize,
+    pub workerw: HWND,
+    pub worker_count: usize,
+    pub owned_alive: bool,
+    pub owned_parented: bool,
+    pub owned_shown: bool,
+    pub band_intact: bool,
+}
+
+/// What the steady-state hierarchy watch must do about attached surfaces.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PlacementVerdict {
+    /// Same shell, same slot, surfaces shown and correctly ordered.
+    Intact,
+    /// Same Progman and parent, but Explorer recreated or re-ordered its windows: fix the
+    /// z-order (and shown state) in place and adopt the refreshed hierarchy. Never hide.
+    Repair(ShellHierarchy),
+    /// The shell is cloaked or mid-transition (no unique DefView): keep presenting the last
+    /// frame and look again on the next tick.
+    Hold,
+    /// The parent or an owned surface is gone, or Explorer was replaced: rebuild.
+    Lost,
+}
+
+pub(super) fn classify_placement(
+    previous: &ShellHierarchy,
+    facts: &PlacementFacts,
+) -> PlacementVerdict {
+    let shell_replaced = facts.shell.is_null()
+        || facts.shell_process_id != previous.process_id
+        || (previous.layout == ShellLayout::Raised && facts.shell != previous.parent);
+    if !facts.owned_alive
+        || !facts.owned_parented
+        || !facts.parent_alive
+        || facts.parent_process_id != previous.process_id
+        || facts.parent_thread_id != previous.thread_id
+        || shell_replaced
+    {
+        return PlacementVerdict::Lost;
+    }
+    if facts.shell_cloaked || facts.defview_count != 1 {
+        return PlacementVerdict::Hold;
+    }
+    let current = ShellHierarchy {
+        defview: facts.defview,
+        workerw: if facts.worker_count == 1 {
+            facts.workerw
+        } else {
+            null_mut()
+        },
+        ..*previous
+    };
+    if facts.band_intact && facts.owned_shown && current == *previous {
+        PlacementVerdict::Intact
+    } else {
+        PlacementVerdict::Repair(current)
+    }
+}
+
+/// Positions of owned surfaces within the parent's children must form one contiguous run that
+/// starts at `first_slot` (directly after DefView in the raised layout, the top in legacy).
+fn owned_run_starts_at(nodes: &[SiblingNode], owned_count: usize, first_slot: usize) -> bool {
+    let mut seen = [false; MAX_NATIVE_DISPLAYS];
+    for (index, node) in nodes.iter().enumerate() {
+        let in_run = index >= first_slot && index < first_slot + owned_count;
+        match *node {
+            SiblingNode::Owned(owned) if in_run && owned < owned_count && !seen[owned] => {
+                seen[owned] = true;
+            }
+            SiblingNode::Owned(_) => return false,
+            _ if in_run => return false,
+            _ => {}
+        }
+    }
+    seen[..owned_count].iter().all(|seen| *seen)
+}
+
+/// Gathers [`PlacementFacts`] for the attached surfaces. Read-only and bounded.
+pub(super) fn inspect_placement(
+    target: &ShellHierarchy,
+    owned_windows: &[Option<&Window>],
+) -> PlacementFacts {
+    let shell = unsafe { GetShellWindow() };
+    let mut shell_process_id = 0;
+    if !shell.is_null() {
+        unsafe { GetWindowThreadProcessId(shell, &mut shell_process_id) };
+    }
+    let parent_alive =
+        unsafe { IsWindow(target.parent) } != 0 && unsafe { GetParent(target.parent) }.is_null();
+    let mut parent_process_id = 0;
+    let parent_thread_id = if parent_alive {
+        unsafe { GetWindowThreadProcessId(target.parent, &mut parent_process_id) }
+    } else {
+        0
+    };
+    let owned_count = validate_owned_windows(owned_windows);
+    let owned = owned_count.map_or(&owned_windows[..0], |count| &owned_windows[..count]);
+    let owned_alive = owned_count.is_ok() && owned.iter().flatten().all(|window| window.is_owned());
+    let owned_parented = owned_alive
+        && owned
+            .iter()
+            .flatten()
+            .all(|window| unsafe { GetParent(window.hwnd) } == target.parent);
+    let owned_shown = owned_alive
+        && owned.iter().flatten().all(|window| {
+            (unsafe { GetWindowLongPtrW(window.hwnd, GWL_STYLE) } as u32) & WS_VISIBLE != 0
+        });
+    let mut facts = PlacementFacts {
+        shell,
+        shell_process_id,
+        shell_cloaked: !shell.is_null() && is_cloaked(shell),
+        parent_alive,
+        parent_process_id,
+        parent_thread_id,
+        defview: null_mut(),
+        defview_count: 0,
+        workerw: null_mut(),
+        worker_count: 0,
+        owned_alive,
+        owned_parented,
+        owned_shown,
+        band_intact: false,
+    };
+    if !parent_alive || !owned_parented {
+        return facts;
+    }
+    let mut nodes = [SiblingNode::Foreign; MAX_HIERARCHY_RECORDS];
+    let mut node_count = 0;
+    let mut defview_index = None;
+    let mut child = unsafe { GetWindow(target.parent, GW_CHILD) };
+    while !child.is_null() && node_count < MAX_HIERARCHY_RECORDS {
+        let owned_index = owned
+            .iter()
+            .position(|window| window.is_some_and(|window| window.hwnd == child));
+        nodes[node_count] = if let Some(index) = owned_index {
+            SiblingNode::Owned(index)
+        } else {
+            match class_of(child) {
+                Some(WindowKind::ShellDefView) => {
+                    facts.defview_count += 1;
+                    facts.defview = child;
+                    defview_index = Some(node_count);
+                    SiblingNode::DefView
+                }
+                Some(WindowKind::WorkerW) => {
+                    facts.worker_count += 1;
+                    facts.workerw = child;
+                    SiblingNode::WorkerW
+                }
+                _ => SiblingNode::Foreign,
+            }
+        };
+        node_count += 1;
+        child = unsafe { GetWindow(child, GW_HWNDNEXT) };
+    }
+    let owned_count = owned.len();
+    let first_slot = match target.layout {
+        ShellLayout::Raised => defview_index.map(|index| index + 1),
+        ShellLayout::Legacy => {
+            // DefView lives in its own top-level host; keep the attached identity while it lives.
+            let defview_alive = unsafe { IsWindow(target.defview) } != 0
+                && class_of(target.defview) == Some(WindowKind::ShellDefView);
+            facts.defview_count = usize::from(defview_alive);
+            facts.defview = target.defview;
+            facts.worker_count = 1;
+            facts.workerw = target.workerw;
+            Some(0)
+        }
+    };
+    facts.band_intact = node_count < MAX_HIERARCHY_RECORDS
+        && first_slot
+            .is_some_and(|slot| owned_run_starts_at(&nodes[..node_count], owned_count, slot));
+    facts
+}
+
+/// Restores the attached slot in place: each owned surface is shown (without activation) and
+/// z-ordered directly after DefView (raised) or at the top of the wallpaper WorkerW (legacy).
+/// Never hides, moves or resizes anything, and touches only this adapter's windows.
+pub(super) fn repair_placement(
+    target: &ShellHierarchy,
+    owned_windows: &[Option<&Window>],
+) -> Result<(), NativeError> {
+    let count = validate_owned_windows(owned_windows)?;
+    let mut insert_after = match target.layout {
+        ShellLayout::Raised => target.defview,
+        ShellLayout::Legacy => null_mut(),
+    };
+    for window in owned_windows[..count].iter().flatten() {
+        if !window.is_owned() || unsafe { GetParent(window.hwnd) } != target.parent {
+            return Err(NativeError::OwnedWindowInvalid);
+        }
+        let style = unsafe { GetWindowLongPtrW(window.hwnd, GWL_STYLE) } as u32;
+        let show = if style & WS_VISIBLE == 0 {
+            SWP_SHOWWINDOW
+        } else {
+            0
+        };
+        // SAFETY: only this adapter's verified child is repositioned in z-order; position and
+        // size are preserved and activation is suppressed.
+        if unsafe {
+            SetWindowPos(
+                window.hwnd,
+                insert_after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | show,
+            )
+        } == 0
+        {
+            return Err(win32_error("SetWindowPos(repair wallpaper slot)"));
+        }
+        insert_after = window.hwnd;
+    }
+    Ok(())
+}
+
+/// Whether a read-only scan finds a shell layout that an attach could use right now.
+pub(super) fn shell_looks_attachable(owned_windows: &[Option<&Window>]) -> bool {
+    scan_hierarchy(owned_windows).is_ok()
 }
 
 fn validate_owned_windows(owned_windows: &[Option<&Window>]) -> Result<usize, NativeError> {
@@ -1345,7 +1888,7 @@ struct MissingWorkerRequestConditions {
     attach_or_recovery: bool,
     unique_progman: bool,
     unique_defview: bool,
-    raised_styles: bool,
+    recognized_layout: bool,
     worker_count: usize,
     unambiguous_siblings: bool,
     target_thread_is_distinct: bool,
@@ -1357,7 +1900,7 @@ fn decide_missing_worker_request(conditions: MissingWorkerRequestConditions) -> 
     conditions.attach_or_recovery
         && conditions.unique_progman
         && conditions.unique_defview
-        && conditions.raised_styles
+        && conditions.recognized_layout
         && conditions.worker_count == 0
         && conditions.unambiguous_siblings
         && conditions.target_thread_is_distinct
@@ -1366,10 +1909,17 @@ fn decide_missing_worker_request(conditions: MissingWorkerRequestConditions) -> 
 }
 
 fn verify_shell_parent_identity(target: &ShellHierarchy) -> Result<(), NativeError> {
+    let expected_class = match target.layout {
+        ShellLayout::Raised => class_of(target.parent) == Some(WindowKind::Progman),
+        ShellLayout::Legacy => matches!(
+            class_of(target.parent),
+            Some(WindowKind::Progman | WindowKind::WorkerW)
+        ),
+    };
     if target.parent.is_null()
         || unsafe { IsWindow(target.parent) } == 0
         || !unsafe { GetParent(target.parent) }.is_null()
-        || class_of(target.parent) != Some(WindowKind::Progman)
+        || !expected_class
     {
         return Err(NativeError::PlacementVerificationFailed);
     }
@@ -1380,7 +1930,8 @@ fn verify_shell_parent_identity(target: &ShellHierarchy) -> Result<(), NativeErr
     }
     let style = unsafe { GetWindowLongPtrW(target.parent, GWL_STYLE) } as u32;
     let extended = unsafe { GetWindowLongPtrW(target.parent, GWL_EXSTYLE) } as u32;
-    if style & WS_CHILD != 0 || extended & RAISED_PROGMAN_EX_STYLE != RAISED_PROGMAN_EX_STYLE {
+    let raised = extended & RAISED_PROGMAN_EX_STYLE == RAISED_PROGMAN_EX_STYLE;
+    if style & WS_CHILD != 0 || (target.layout == ShellLayout::Raised && !raised) {
         return Err(NativeError::PlacementVerificationFailed);
     }
     verify_defview_identity(target)?;
@@ -1401,9 +1952,15 @@ fn raised_mode_styles_valid(progman_ex_style: u32, defview_ex_style: u32) -> boo
 
 fn verify_defview_identity(target: &ShellHierarchy) -> Result<(), NativeError> {
     let defview = target.defview;
+    let defview_parent = unsafe { GetParent(defview) };
+    // Raised: DefView is a sibling inside Progman. Legacy: it lives in its own top-level host.
+    let parent_matches = match target.layout {
+        ShellLayout::Raised => defview_parent == target.parent,
+        ShellLayout::Legacy => !defview_parent.is_null() && defview_parent != target.parent,
+    };
     if defview.is_null()
         || unsafe { IsWindow(defview) } == 0
-        || unsafe { GetParent(defview) } != target.parent
+        || !parent_matches
         || class_of(defview) != Some(WindowKind::ShellDefView)
     {
         return Err(NativeError::PlacementVerificationFailed);
@@ -1415,7 +1972,9 @@ fn verify_defview_identity(target: &ShellHierarchy) -> Result<(), NativeError> {
         return Err(NativeError::PlacementVerificationFailed);
     }
     let extended = unsafe { GetWindowLongPtrW(defview, GWL_EXSTYLE) } as u32;
-    if extended & RAISED_DEFVIEW_EX_STYLE != RAISED_DEFVIEW_EX_STYLE {
+    if target.layout == ShellLayout::Raised
+        && extended & RAISED_DEFVIEW_EX_STYLE != RAISED_DEFVIEW_EX_STYLE
+    {
         return Err(NativeError::PlacementVerificationFailed);
     }
     Ok(())
@@ -1425,24 +1984,9 @@ fn verify_shell_hierarchy(
     target: &ShellHierarchy,
     owned_windows: &[Option<&Window>],
 ) -> Result<(), NativeError> {
-    let current = scan_raised_hierarchy(owned_windows)?;
+    let current = scan_hierarchy(owned_windows)?;
     if current.hierarchy != *target || current.worker_count != 1 {
         return Err(NativeError::PlacementVerificationFailed);
-    }
-    Ok(())
-}
-
-pub(super) fn verify_owned_windows(
-    target: &ShellHierarchy,
-    owned_windows: &[Option<&Window>],
-    visible: bool,
-) -> Result<(), NativeError> {
-    let count = validate_owned_windows(owned_windows)?;
-    for window in owned_windows[..count].iter().flatten() {
-        if window.is_visible() != visible {
-            return Err(NativeError::PlacementVerificationFailed);
-        }
-        verify_owned_child(window, target)?;
     }
     Ok(())
 }
@@ -1498,11 +2042,6 @@ fn verify_owned_child(window: &Window, target: &ShellHierarchy) -> Result<(), Na
         return Err(NativeError::PlacementVerificationFailed);
     }
     Ok(())
-}
-
-pub(super) fn foreground_window() -> HWND {
-    // SAFETY: querying the current foreground HWND does not activate or mutate any window.
-    unsafe { GetForegroundWindow() }
 }
 
 pub(super) fn current_session_active() -> Result<bool, NativeError> {
@@ -1992,6 +2531,7 @@ mod tests {
             dpi_context,
             defview: null_mut(),
             workerw: null_mut(),
+            layout: ShellLayout::Raised,
         };
 
         let child = class
@@ -2226,7 +2766,7 @@ mod tests {
             attach_or_recovery: true,
             unique_progman: true,
             unique_defview: true,
-            raised_styles: true,
+            recognized_layout: true,
             worker_count: 0,
             unambiguous_siblings: true,
             target_thread_is_distinct: true,
@@ -2254,7 +2794,7 @@ mod tests {
         ));
         assert!(!decide_missing_worker_request(
             MissingWorkerRequestConditions {
-                raised_styles: false,
+                recognized_layout: false,
                 ..conditions
             }
         ));
@@ -2288,5 +2828,295 @@ mod tests {
                 ..conditions
             }
         ));
+    }
+
+    fn fake(raw: usize) -> HWND {
+        raw as HWND
+    }
+
+    fn raised_hierarchy() -> ShellHierarchy {
+        ShellHierarchy {
+            parent: fake(0x100),
+            process_id: 40,
+            thread_id: 41,
+            dpi_context: fake(0x7) as DPI_AWARENESS_CONTEXT,
+            defview: fake(0x200),
+            workerw: fake(0x300),
+            layout: ShellLayout::Raised,
+        }
+    }
+
+    fn intact_facts(target: &ShellHierarchy) -> PlacementFacts {
+        PlacementFacts {
+            shell: target.parent,
+            shell_process_id: target.process_id,
+            shell_cloaked: false,
+            parent_alive: true,
+            parent_process_id: target.process_id,
+            parent_thread_id: target.thread_id,
+            defview: target.defview,
+            defview_count: 1,
+            workerw: target.workerw,
+            worker_count: 1,
+            owned_alive: true,
+            owned_parented: true,
+            owned_shown: true,
+            band_intact: true,
+        }
+    }
+
+    #[test]
+    fn steady_hierarchy_is_intact() {
+        let target = raised_hierarchy();
+        assert_eq!(
+            classify_placement(&target, &intact_facts(&target)),
+            PlacementVerdict::Intact
+        );
+    }
+
+    #[test]
+    fn recreated_workerw_is_repaired_in_place_and_adopted() {
+        let target = raised_hierarchy();
+        // Explorer replaced the WorkerW and inserted it above the surface.
+        let facts = PlacementFacts {
+            workerw: fake(0x301),
+            band_intact: false,
+            ..intact_facts(&target)
+        };
+        assert_eq!(
+            classify_placement(&target, &facts),
+            PlacementVerdict::Repair(ShellHierarchy {
+                workerw: fake(0x301),
+                ..target
+            })
+        );
+        // Only the handle changed: no z-order damage, still adopt the new slot.
+        let renamed = PlacementFacts {
+            workerw: fake(0x302),
+            ..intact_facts(&target)
+        };
+        assert!(matches!(
+            classify_placement(&target, &renamed),
+            PlacementVerdict::Repair(current) if current.workerw == fake(0x302)
+        ));
+    }
+
+    #[test]
+    fn missing_or_duplicate_workerw_keeps_the_surface_after_defview() {
+        let target = raised_hierarchy();
+        for worker_count in [0, 2] {
+            let facts = PlacementFacts {
+                worker_count,
+                ..intact_facts(&target)
+            };
+            assert_eq!(
+                classify_placement(&target, &facts),
+                PlacementVerdict::Repair(ShellHierarchy {
+                    workerw: null_mut(),
+                    ..target
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn reordered_or_hidden_surface_is_repaired_not_rebuilt() {
+        let target = raised_hierarchy();
+        for facts in [
+            PlacementFacts {
+                band_intact: false,
+                ..intact_facts(&target)
+            },
+            PlacementFacts {
+                owned_shown: false,
+                ..intact_facts(&target)
+            },
+        ] {
+            assert_eq!(
+                classify_placement(&target, &facts),
+                PlacementVerdict::Repair(target)
+            );
+        }
+    }
+
+    #[test]
+    fn cloaked_or_transitioning_shell_is_held_without_hiding() {
+        let target = raised_hierarchy();
+        let cloaked = PlacementFacts {
+            shell_cloaked: true,
+            band_intact: false,
+            ..intact_facts(&target)
+        };
+        assert_eq!(
+            classify_placement(&target, &cloaked),
+            PlacementVerdict::Hold
+        );
+        for defview_count in [0, 2] {
+            let facts = PlacementFacts {
+                defview_count,
+                ..intact_facts(&target)
+            };
+            assert_eq!(classify_placement(&target, &facts), PlacementVerdict::Hold);
+        }
+        // Uncloaking returns to the steady state without any rebuild.
+        assert_eq!(
+            classify_placement(&target, &intact_facts(&target)),
+            PlacementVerdict::Intact
+        );
+    }
+
+    #[test]
+    fn lost_parent_surface_or_replaced_explorer_rebuilds() {
+        let target = raised_hierarchy();
+        let lost = [
+            PlacementFacts {
+                parent_alive: false,
+                ..intact_facts(&target)
+            },
+            PlacementFacts {
+                owned_alive: false,
+                ..intact_facts(&target)
+            },
+            PlacementFacts {
+                owned_parented: false,
+                ..intact_facts(&target)
+            },
+            // Explorer restarted: a new Progman from a new process.
+            PlacementFacts {
+                shell: fake(0x900),
+                shell_process_id: 77,
+                ..intact_facts(&target)
+            },
+            PlacementFacts {
+                shell: null_mut(),
+                ..intact_facts(&target)
+            },
+            PlacementFacts {
+                parent_thread_id: 99,
+                ..intact_facts(&target)
+            },
+        ];
+        for facts in lost {
+            assert_eq!(classify_placement(&target, &facts), PlacementVerdict::Lost);
+        }
+        // Even while cloaked, a destroyed parent is never held.
+        let cloaked_lost = PlacementFacts {
+            shell_cloaked: true,
+            parent_alive: false,
+            ..intact_facts(&target)
+        };
+        assert_eq!(
+            classify_placement(&target, &cloaked_lost),
+            PlacementVerdict::Lost
+        );
+    }
+
+    #[test]
+    fn legacy_surface_survives_while_its_workerw_lives() {
+        let target = ShellHierarchy {
+            parent: fake(0x500),
+            workerw: fake(0x500),
+            layout: ShellLayout::Legacy,
+            ..raised_hierarchy()
+        };
+        // Progman is the shell window, not the legacy parent: this is not a replacement.
+        let facts = PlacementFacts {
+            shell: fake(0x100),
+            ..intact_facts(&target)
+        };
+        assert_eq!(
+            classify_placement(&target, &facts),
+            PlacementVerdict::Intact
+        );
+        let replaced = PlacementFacts {
+            shell_process_id: 9,
+            ..facts
+        };
+        assert_eq!(
+            classify_placement(&target, &replaced),
+            PlacementVerdict::Lost
+        );
+    }
+
+    #[test]
+    fn owned_run_must_directly_follow_the_slot() {
+        let nodes = [
+            SiblingNode::DefView,
+            SiblingNode::Owned(0),
+            SiblingNode::Owned(1),
+            SiblingNode::WorkerW,
+        ];
+        assert!(owned_run_starts_at(&nodes, 2, 1));
+        assert!(!owned_run_starts_at(&nodes, 2, 0));
+        // A recreated WorkerW inserted between DefView and the surface breaks the band.
+        assert!(!owned_run_starts_at(
+            &[
+                SiblingNode::DefView,
+                SiblingNode::WorkerW,
+                SiblingNode::Owned(0),
+            ],
+            1,
+            1,
+        ));
+        assert!(!owned_run_starts_at(
+            &[SiblingNode::DefView, SiblingNode::Owned(0)],
+            2,
+            1
+        ));
+        assert!(owned_run_starts_at(
+            &[SiblingNode::Owned(0), SiblingNode::Foreign],
+            1,
+            0
+        ));
+    }
+
+    #[test]
+    fn layout_follows_progman_redirection_style() {
+        assert_eq!(
+            layout_for_progman_ex_style(0x0020_0080),
+            ShellLayout::Raised
+        );
+        assert_eq!(
+            layout_for_progman_ex_style(0x0000_0080),
+            ShellLayout::Legacy
+        );
+    }
+
+    #[test]
+    fn legacy_parent_prefers_the_back_workerw() {
+        assert_eq!(choose_legacy_parent(false, true), LegacyParent::BackWorker);
+        assert_eq!(choose_legacy_parent(true, true), LegacyParent::BackWorker);
+        assert_eq!(choose_legacy_parent(false, false), LegacyParent::Progman);
+        assert_eq!(
+            choose_legacy_parent(true, false),
+            LegacyParent::MissingWorker
+        );
+    }
+
+    #[test]
+    fn legacy_wallpaper_parent_holds_only_owned_surfaces() {
+        assert!(valid_legacy_children(&[], 0));
+        assert!(valid_legacy_children(
+            &[SiblingNode::Owned(1), SiblingNode::Owned(0)],
+            2
+        ));
+        assert!(!valid_legacy_children(
+            &[SiblingNode::Owned(0), SiblingNode::Foreign],
+            1
+        ));
+        assert!(!valid_legacy_children(&[SiblingNode::Owned(0)], 2));
+        assert!(!valid_legacy_children(
+            &[SiblingNode::Owned(0), SiblingNode::Owned(0)],
+            1
+        ));
+    }
+
+    #[test]
+    fn foreground_churn_never_fails_a_reveal() {
+        let surface = fake(0x42);
+        for foreground in [null_mut(), fake(0x1), fake(0x2), fake(0x3)] {
+            assert!(reveal_kept_foreground(surface, foreground));
+        }
+        assert!(!reveal_kept_foreground(surface, surface));
     }
 }
