@@ -13,6 +13,8 @@
 //!     [--profile performance|balanced|quiet|battery] [--legacy]
 //! ```
 
+// The gallery uses only the v2 font; the v1 helpers serve the other examples.
+#[allow(dead_code)]
 #[path = "support/cell_font.rs"]
 mod cell_font;
 

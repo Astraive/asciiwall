@@ -233,7 +233,8 @@ fn event_horizon_shadow_is_round_and_centred_on_named_displays() {
         // The viewport raster is exactly the output and opaque everywhere.
         let raster = rasterize_viewport(&frame, &table, width, height, &budget, &token).unwrap();
         assert_eq!((raster.width(), raster.height()), (width, height));
-        assert!(raster.pixels().chunks_exact(4).all(|pixel| pixel[3] == 255));
+        let (pixels, rest) = raster.pixels().as_chunks::<4>();
+        assert!(rest.is_empty() && pixels.iter().all(|pixel| pixel[3] == 255));
     }
 }
 
