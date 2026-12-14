@@ -1379,7 +1379,11 @@ impl WindowsHost {
         self.topology_available = result.is_ok();
         if recover {
             match result {
-                Err(_) if !self.session_blocked => self.invalidate_shell(),
+                // A transient enumeration failure (mode change, desktop switch) keeps live
+                // surfaces on screen; the next successful enumeration retires real changes.
+                Err(_) if !self.session_blocked && self.surfaces.iter().all(Option::is_none) => {
+                    self.invalidate_shell();
+                }
                 Ok(changed) => {
                     let has_desired = self.desired.iter().any(Option::is_some);
                     if self.device_status.is_lost() {
@@ -1678,6 +1682,8 @@ impl WindowsHost {
             && (self.topology_available || self.recovery_schedule.next.is_none())
             && (was_blocked
                 || signals.display_changed
+                || (!self.topology_available
+                    && self.last_topology_check.elapsed() >= HIERARCHY_CHECK_INTERVAL)
                 || self.last_topology_check.elapsed() >= TOPOLOGY_CHECK_INTERVAL)
         {
             let _ = self.refresh_topology(true);

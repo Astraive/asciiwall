@@ -1749,6 +1749,14 @@ pub(super) fn repair_placement(
     target: &ShellHierarchy,
     owned_windows: &[Option<&Window>],
 ) -> Result<(), NativeError> {
+    restore_owned_slot(target, owned_windows, true)
+}
+
+fn restore_owned_slot(
+    target: &ShellHierarchy,
+    owned_windows: &[Option<&Window>],
+    show_hidden: bool,
+) -> Result<(), NativeError> {
     let count = validate_owned_windows(owned_windows)?;
     let mut insert_after = match target.layout {
         ShellLayout::Raised => target.defview,
@@ -1759,7 +1767,7 @@ pub(super) fn repair_placement(
             return Err(NativeError::OwnedWindowInvalid);
         }
         let style = unsafe { GetWindowLongPtrW(window.hwnd, GWL_STYLE) } as u32;
-        let show = if style & WS_VISIBLE == 0 {
+        let show = if show_hidden && style & WS_VISIBLE == 0 {
             SWP_SHOWWINDOW
         } else {
             0
@@ -3118,5 +3126,84 @@ mod tests {
             assert!(reveal_kept_foreground(surface, foreground));
         }
         assert!(!reveal_kept_foreground(surface, surface));
+    }
+
+    /// Native smoke test against the real Explorer hierarchy. It creates only its own hidden,
+    /// disabled 64x64 child window, never shows it, never sends WM_SPAWN_WORKERW and destroys the
+    /// window before returning. Run with `--ignored` on an interactive desktop.
+    #[test]
+    #[ignore = "uses the real Explorer hierarchy with a hidden throwaway child window"]
+    fn smoke_hidden_child_attaches_and_repairs_in_the_real_hierarchy() {
+        let scanned = scan_hierarchy(&[]).expect("supported Explorer layout");
+        let target = scanned.hierarchy;
+        eprintln!(
+            "layout={:?} parent={:#x} defview={:#x} workerw={:#x} workers={}",
+            target.layout,
+            target.parent as usize,
+            target.defview as usize,
+            target.workerw as usize,
+            scanned.worker_count
+        );
+        assert!(
+            !target.workerw.is_null(),
+            "the wallpaper WorkerW slot is missing; the smoke test never requests one"
+        );
+        let class = WindowClass::register(format!(
+            "AsciiWallWnd004Smoke_{}_{}",
+            unsafe { GetCurrentProcessId() },
+            unsafe { GetCurrentThreadId() },
+        ))
+        .expect("register private smoke class");
+        let mut window = class
+            .create_surface_window(&target, 0, 0, 64, 64)
+            .expect("create hidden child");
+        window
+            .attach_to(&target, 0, 0, 64, 64)
+            .expect("place hidden child in the wallpaper slot");
+        let owned = [Some(&window)];
+        assert!(!window.is_visible());
+        window
+            .verify_hidden_placement(&target, &owned)
+            .expect("hidden child verified in the real hierarchy");
+
+        let facts = inspect_placement(&target, &owned);
+        assert!(facts.parent_alive && facts.owned_alive && facts.owned_parented);
+        assert!(facts.band_intact, "{facts:?}");
+        assert_eq!(facts.defview, target.defview);
+        // Hidden on purpose: the classifier asks for a repair (show), never a rebuild.
+        assert_eq!(
+            classify_placement(&target, &facts),
+            PlacementVerdict::Repair(target)
+        );
+
+        // Simulate Explorer re-ordering: push the hidden child to the bottom, behind WorkerW.
+        assert_ne!(
+            unsafe {
+                SetWindowPos(
+                    window.hwnd,
+                    1 as HWND, // HWND_BOTTOM
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                )
+            },
+            0
+        );
+        let drifted = inspect_placement(&target, &owned);
+        assert!(!drifted.band_intact, "{drifted:?}");
+        assert!(matches!(
+            classify_placement(&target, &drifted),
+            PlacementVerdict::Repair(_)
+        ));
+        restore_owned_slot(&target, &owned, false).expect("z-order repair");
+        let repaired = inspect_placement(&target, &owned);
+        assert!(repaired.band_intact, "{repaired:?}");
+        assert!(!window.is_visible(), "the smoke window must never be shown");
+        window
+            .verify_hidden_placement(&target, &owned)
+            .expect("repaired slot verifies again");
+        drop(window);
     }
 }
