@@ -52,6 +52,7 @@ Dependency-aware milestones, 40 work units, packaging, CI, contribution, and ris
 - [Continuous integration and release engineering](delivery/ci-and-release.md)
 - [Contributor workflow and engineering conventions](delivery/contributor-workflow.md)
 - [Implementation backlog and ownership](delivery/implementation-backlog.md)
+- [Maintenance policy: dependency freshness, support facts, post-launch regressions (REL-009)](delivery/maintenance-policy.md)
 - [Milestones and dependency-aware delivery](delivery/milestones-and-dependencies.md)
 - [Packaging, signing, installation, and removal](delivery/packaging-and-signing.md)
 - [License review and redistribution ledger (REL-002)](delivery/license-review.md)
@@ -92,6 +93,7 @@ Second-repository structure, signed static catalog, review, licensing, releases,
 - [Static catalog schema and trust model](library/catalog-and-index-schema.md)
 - [Wallpaper contribution and review policy](library/contribution-and-review.md)
 - [Code, media, fonts, and attribution](library/licensing-and-attribution.md)
+- [Local library index](library/local-index.md)
 - [Library build and release pipeline](library/release-pipeline-and-distribution.md)
 - [The asciiwall-library repository](library/repository-structure.md)
 - [Starter wallpaper catalog and recipe briefs](library/starter-wallpaper-catalog.md)
@@ -163,16 +165,20 @@ Shared vocabulary and naming conventions.
 Findings, feasibility, prior art, assumptions, and 62 primary-source references.
 
 - [Assumptions, uncertainty, and remaining research](research/assumptions-and-open-questions.md)
+- [Dependency build-family decision (REL-010)](research/dependency-build-decision.md)
 - [Feasibility and capability matrix](research/feasibility-matrix.md)
 - [Prior art and differentiation](research/prior-art-and-differentiation.md)
 - [Optional local load and audio signals](research/optional-local-signals.md)
 - [Research findings and revised engineering direction](research/research-summary.md)
+- [Source provenance ledger](research/source-provenance-ledger.md)
 - [Research source register](research/source-register.md)
 
 ## Security (5)
 
 Threat boundaries, restricted media, offline privacy, supply chain, and data-only extension policy.
 
+- [Catalog key operations and compromise recovery](security/catalog-key-operations.md)
+- [Incident runbook: private vulnerability handling and emergency releases (REL-008)](security/incident-runbook.md)
 - [Plugin, script, and shader policy](security/plugin-and-shader-policy.md)
 - [Offline operation and network policy](security/privacy-and-network-policy.md)
 - [Supply chain, signatures, and updates](security/supply-chain-and-updates.md)

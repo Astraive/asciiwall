@@ -2,8 +2,8 @@
   "schema_version": 1,
   "ticket": "REL-002",
   "source": {
-    "git_revision": "e911d92d4567e1f043353ee4c7f33387b69d45da",
-    "cargo_lock_sha256": "3fc147712b25f87f8d0269f33afe6087b1b203d97b97007134520f0662fe7338",
+    "git_revision": "5a88c60d9533be4f4064d48bb3d9bd21cc57ec9b",
+    "cargo_lock_sha256": "c254d7a4a7b2c819aed48f6be76e7aa5601de2c0ed33f0af7eda7704a913e52e",
     "target": "x86_64-pc-windows-msvc",
     "features": "all-features",
     "note": "git_revision is informational; `check` compares Cargo.lock hash and content, not the revision"
@@ -261,6 +261,19 @@
     },
     {
       "name": "ascii-platform",
+      "version": "0.1.0",
+      "scope": "workspace",
+      "source": "workspace",
+      "license": "MIT OR Apache-2.0",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices",
+        "carry NOTICE content if the package provides one"
+      ],
+      "enabled_features": []
+    },
+    {
+      "name": "ascii-program",
       "version": "0.1.0",
       "scope": "workspace",
       "source": "workspace",
@@ -3706,6 +3719,7 @@
       "enabled_features": [
         "Win32",
         "Win32_Foundation",
+        "Win32_Globalization",
         "Win32_Graphics",
         "Win32_Graphics_Gdi",
         "Win32_NetworkManagement",
@@ -3735,7 +3749,9 @@
         "Win32_System_SystemInformation",
         "Win32_System_SystemServices",
         "Win32_System_Threading",
+        "Win32_System_WindowsProgramming",
         "Win32_UI",
+        "Win32_UI_Accessibility",
         "Win32_UI_Controls",
         "Win32_UI_HiDpi",
         "Win32_UI_Input",
@@ -4170,6 +4186,13 @@
       "shipped": false
     },
     {
+      "path": "crates/ascii-program/tests/fixtures/scene-1.4-full.json",
+      "sha256": "2edc9f82f0ada5e47177ed146eedd32041cb242b510a1e6460d59621b1379d7b",
+      "provenance": "repository-authored synthetic content",
+      "license": "repository LICENSE (MIT)",
+      "shipped": false
+    },
+    {
       "path": "crates/ascii-convert/tests/support/repertoire_font.rs",
       "sha256": "d04752af1d3cd678b815c2cfb3e98c237e1581cb8dcdff8ed9df7838ab666ca6",
       "provenance": "TrueType font generated from source constants (no third-party glyph data)",
@@ -4412,7 +4435,7 @@
     },
     {
       "path": "Cargo.lock",
-      "sha256": "3fc147712b25f87f8d0269f33afe6087b1b203d97b97007134520f0662fe7338"
+      "sha256": "c254d7a4a7b2c819aed48f6be76e7aa5601de2c0ed33f0af7eda7704a913e52e"
     },
     {
       "path": "rust-toolchain.toml",
