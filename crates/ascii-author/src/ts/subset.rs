@@ -161,7 +161,7 @@ impl<'w, 'a> Walker<'w, 'a> {
         self.depth -= 1;
     }
 
-    fn ident_len(&mut self, name: &str, at: oxc_span::Span) {
+    fn check_identifier(&mut self, name: &str, at: oxc_span::Span) {
         if name.len() > self.limits.max_identifier_bytes {
             let limit = self.limits.max_identifier_bytes;
             self.reject(
@@ -169,6 +169,15 @@ impl<'w, 'a> Walker<'w, 'a> {
                 at,
                 &format!("identifier is {} bytes; the limit is {limit}", name.len()),
                 "use a shorter name",
+            );
+        } else if !name.is_ascii() {
+            // Non-ASCII names invite confusable look-alikes in reviewed code (`a` and Cyrillic
+            // `а`); ids, parameters and state fields are ASCII anyway.
+            self.reject(
+                Code::Ts013,
+                at,
+                "identifiers must be ASCII",
+                "use ASCII letters, digits, `_` and `$`; non-ASCII text belongs in labels",
             );
         }
     }
@@ -505,7 +514,7 @@ impl<'w, 'a> Walker<'w, 'a> {
                 );
                 continue;
             };
-            self.ident_len(id.name.as_str(), id.span);
+            self.check_identifier(id.name.as_str(), id.span);
             if let Some(annotation) = &declarator.type_annotation {
                 self.ty(&annotation.type_annotation);
             }
@@ -544,7 +553,7 @@ impl<'w, 'a> Walker<'w, 'a> {
     fn function(&mut self, function: &Function<'a>, named: bool) {
         let symbol = function.id.as_ref().and_then(|id| id.symbol_id.get());
         if named && let Some(id) = &function.id {
-            self.ident_len(id.name.as_str(), id.span);
+            self.check_identifier(id.name.as_str(), id.span);
             if let Some(symbol) = symbol {
                 self.functions
                     .insert(symbol, (id.name.to_string(), self.sp(id.span)));
@@ -743,7 +752,9 @@ impl<'w, 'a> Walker<'w, 'a> {
                 );
             }
             match &param.pattern {
-                BindingPattern::BindingIdentifier(id) => self.ident_len(id.name.as_str(), id.span),
+                BindingPattern::BindingIdentifier(id) => {
+                    self.check_identifier(id.name.as_str(), id.span)
+                }
                 other => self.reject(
                     Code::Ts013,
                     other.span(),
@@ -758,7 +769,7 @@ impl<'w, 'a> Walker<'w, 'a> {
     }
 
     fn type_alias(&mut self, alias: &TSTypeAliasDeclaration<'a>) {
-        self.ident_len(alias.id.name.as_str(), alias.id.span);
+        self.check_identifier(alias.id.name.as_str(), alias.id.span);
         if alias.declare {
             self.reject(
                 Code::Ts002,
@@ -779,7 +790,7 @@ impl<'w, 'a> Walker<'w, 'a> {
     }
 
     fn interface(&mut self, interface: &TSInterfaceDeclaration<'a>) {
-        self.ident_len(interface.id.name.as_str(), interface.id.span);
+        self.check_identifier(interface.id.name.as_str(), interface.id.span);
         if interface.declare {
             self.reject(
                 Code::Ts002,
@@ -1262,7 +1273,7 @@ impl<'w, 'a> Walker<'w, 'a> {
 
     /// Assignment to `ident`: it must be a local of the innermost function (SDK-TS010).
     fn write_target(&mut self, ident: &IdentifierReference<'a>, at: oxc_span::Span) {
-        self.ident_len(ident.name.as_str(), ident.span);
+        self.check_identifier(ident.name.as_str(), ident.span);
         let Some(symbol) = resolve(self.semantic, ident) else {
             self.global(ident);
             return;
@@ -1625,7 +1636,7 @@ impl<'w, 'a> Walker<'w, 'a> {
     }
 
     fn property_name(&mut self, name: &str, at: oxc_span::Span) {
-        self.ident_len(name, at);
+        self.check_identifier(name, at);
         if PROTOTYPE_NAMES.contains(&name) {
             self.reject(
                 Code::Ts003,
@@ -1811,7 +1822,7 @@ impl<'w, 'a> Walker<'w, 'a> {
     }
 
     fn read(&mut self, ident: &IdentifierReference<'a>) {
-        self.ident_len(ident.name.as_str(), ident.span);
+        self.check_identifier(ident.name.as_str(), ident.span);
         if resolve(self.semantic, ident).is_none() {
             self.global(ident);
         }

@@ -141,6 +141,10 @@ impl Ty {
         match (self, expected) {
             (Self::Record(a), Self::Record(b)) => a.same_shape(b),
             (Self::Null, Self::Nullable(_)) => true,
+            (Self::Nullable(a), Self::Nullable(b)) => a.assignable_to(b),
+            (Self::Tuple(a), Self::Tuple(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.assignable_to(b))
+            }
             (value, Self::Nullable(inner)) => value.assignable_to(inner),
             (a, b) => a == b,
         }

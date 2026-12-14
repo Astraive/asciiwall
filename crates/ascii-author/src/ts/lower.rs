@@ -105,6 +105,8 @@ pub(super) enum Binding<'p, 'a> {
     /// A local `const` with an integer literal initializer: re-lowered at each use so it adapts
     /// to `int` or `number` like the literal itself.
     Literal(&'p Expression<'a>),
+    /// A declaration that failed to check: its uses stay silent instead of cascading.
+    Poisoned,
 }
 
 /// Resolved type annotation.
@@ -1072,6 +1074,23 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
         mutable: bool,
         out: &mut Block,
     ) -> Option<()> {
+        let result = self.declarator_inner(declarator, mutable, out);
+        if result.is_none() {
+            if let BindingPattern::BindingIdentifier(id) = &declarator.id {
+                if let Some(symbol) = id.symbol_id.get() {
+                    self.env.insert(symbol, Binding::Poisoned);
+                }
+            }
+        }
+        result
+    }
+
+    fn declarator_inner(
+        &mut self,
+        declarator: &'p VariableDeclarator<'a>,
+        mutable: bool,
+        out: &mut Block,
+    ) -> Option<()> {
         let BindingPattern::BindingIdentifier(id) = &declarator.id else {
             return None;
         };
@@ -1317,6 +1336,9 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
         let name = ident.name.as_str();
         let binding =
             resolve(self.semantic, ident).and_then(|symbol| self.env.get(&symbol).cloned());
+        if let Some(Binding::Poisoned) = binding {
+            return None;
+        }
         let Some(Binding::Local(local)) = binding else {
             return self.fail(
                 Code::Ty003,
@@ -1330,14 +1352,6 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
             let info = prog.locals.get(local as usize)?;
             (info.ty.clone(), info.mutable)
         };
-        if !mutable {
-            return self.fail(
-                Code::Ty003,
-                at,
-                format!("`{name}` is a constant"),
-                "declare it with `let`",
-            );
-        }
         if self
             .prog
             .as_ref()
@@ -1348,6 +1362,14 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
                 at,
                 format!("the loop counter `{name}` cannot be changed in the loop body"),
                 "the trip count must stay a compile-time constant; use `break` or `continue`",
+            );
+        }
+        if !mutable {
+            return self.fail(
+                Code::Ty003,
+                at,
+                format!("`{name}` is a constant"),
+                "declare it with `let`",
             );
         }
         let read = self.mk(ExprKind::Local(local), ty.clone(), ident.span)?;
@@ -1720,10 +1742,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
                 ),
             };
         }
-        let expected = match &ret {
-            Some(Ty::Nullable(inner)) => Some((**inner).clone()),
-            other => other.clone(),
-        };
+        let expected = ret;
         let value = self.value(argument, expected.as_ref())?;
         let value = match &expected {
             Some(expected) => self.coerce(value, expected, argument.span())?,
@@ -1732,7 +1751,10 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
         let frame = self.frames.last_mut()?;
         match &frame.seen {
             None => frame.seen = Some(value.ty.clone()),
-            Some(seen) if value.ty.assignable_to(seen) => {}
+            Some(seen) if value.ty.assignable_to(seen) => {
+                let seen = seen.clone();
+                return self.conform(value, &seen);
+            }
             Some(seen) => {
                 let message = format!(
                     "`{}` returns `{seen}` on one path and `{}` on another",
@@ -1753,7 +1775,15 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
     fn out_record(&mut self, argument: &'p Expression<'a>, kind: OutKind) -> Option<Expr> {
         let allowed = out_fields(kind);
         let value = match argument.without_parentheses() {
-            Expression::ObjectExpression(object) => self.object(object, Some(&allowed))?,
+            Expression::ObjectExpression(object) => {
+                let hint = RecordTy {
+                    fields: allowed
+                        .iter()
+                        .map(|(name, ty)| ((*name).to_owned(), ty.clone()))
+                        .collect(),
+                };
+                self.object(object, Some(&hint))?
+            }
             other => self.value(other, None)?,
         };
         let Ty::Record(record) = &value.ty else {
@@ -1876,9 +1906,10 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
             Expression::TSAsExpression(node) => self.thing(&node.expression, expected),
             Expression::NumericLiteral(literal) => self.number(literal, false, expected).map(Thing::Value),
             Expression::BooleanLiteral(literal) => self.mk(ExprKind::Const(Const::Bool(literal.value)), Ty::Bool, literal.span).map(Thing::Value),
-            Expression::NullLiteral(literal) => {
-                self.fail(Code::Ty003, literal.span, "`null` can only be returned from a particle update", "")
-            }
+            Expression::NullLiteral(literal) => match expected {
+                Some(Ty::Nullable(_)) => self.mk(ExprKind::Null, Ty::Null, literal.span).map(Thing::Value),
+                _ => self.fail(Code::Ty003, literal.span, "`null` can only be returned from a particle update", ""),
+            },
             Expression::StringLiteral(literal) => self.fail(
                 Code::Ts011,
                 literal.span,
@@ -1906,19 +1937,55 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
             Expression::ConditionalExpression(conditional) => {
                 let cond = self.condition(&conditional.test)?;
                 let (then_value, else_value) = self.unify_pair(&conditional.consequent, &conditional.alternate, expected)?;
-                if !then_value.ty.assignable_to(&else_value.ty) {
+                let joined = match (&then_value.ty, &else_value.ty) {
+                    (Ty::Null, Ty::Record(_)) => Some(Ty::Nullable(Box::new(else_value.ty.clone()))),
+                    (Ty::Record(_), Ty::Null) => Some(Ty::Nullable(Box::new(then_value.ty.clone()))),
+                    (Ty::Null, Ty::Nullable(_)) => Some(else_value.ty.clone()),
+                    (Ty::Nullable(_), Ty::Null) => Some(then_value.ty.clone()),
+                    (a, b) if b.assignable_to(a) => Some(a.clone()),
+                    (Ty::Nullable(inner), b) if b.assignable_to(inner) => Some(then_value.ty.clone()),
+                    (a, Ty::Nullable(inner)) if a.assignable_to(inner) => Some(else_value.ty.clone()),
+                    _ => None,
+                };
+                let Some(joined) = joined else {
                     return self.fail(
                         Code::Ty003,
                         conditional.span,
                         format!("the branches have different types: `{}` and `{}`", then_value.ty, else_value.ty),
                         "",
                     );
-                }
-                let ty = then_value.ty.clone();
+                };
+                // Prefer the expected type's field order when it fits.
+                let ty = match expected {
+                    Some(expected) if joined.assignable_to(expected) => match (expected, &joined) {
+                        (Ty::Nullable(_), Ty::Nullable(_)) | (Ty::Record(_), Ty::Record(_)) | (Ty::Tuple(_), Ty::Tuple(_)) => expected.clone(),
+                        (Ty::Nullable(inner), _) if !matches!(joined, Ty::Null) => (**inner).clone(),
+                        _ => joined,
+                    },
+                    _ => joined,
+                };
+                let then_value = self.conform(then_value, &ty)?;
+                let else_value = self.conform(else_value, &ty)?;
                 self.mk(ExprKind::Cond(Box::new(cond), Box::new(then_value), Box::new(else_value)), ty, conditional.span).map(Thing::Value)
             }
-            Expression::ObjectExpression(object) => self.object(object, None).map(Thing::Value),
-            Expression::ArrayExpression(array) => self.tuple(array).map(Thing::Value),
+            Expression::ObjectExpression(object) => {
+                let hint = match expected {
+                    Some(Ty::Record(record)) => Some(record),
+                    Some(Ty::Nullable(inner)) => match inner.as_ref() {
+                        Ty::Record(record) => Some(record),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                self.object(object, hint).map(Thing::Value)
+            }
+            Expression::ArrayExpression(array) => {
+                let hint = match expected {
+                    Some(Ty::Tuple(elements)) => Some(elements.as_slice()),
+                    _ => None,
+                };
+                self.tuple(array, hint).map(Thing::Value)
+            }
             Expression::StaticMemberExpression(member) => {
                 let object = self.thing(&member.object, None)?;
                 self.member(object, member.property.name.as_str(), member.property.span, member.span)
@@ -2007,6 +2074,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
                 Binding::Context(context) => Some(Thing::Context(context)),
                 Binding::State(record) => Some(Thing::State(record)),
                 Binding::Function(def, name) => Some(Thing::Function(def, name)),
+                Binding::Poisoned => None,
                 Binding::Literal(init) => {
                     let value = self.value(init, expected)?;
                     Some(Thing::Value(Expr {
@@ -2374,7 +2442,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
         at: oxc_span::Span,
     ) -> Option<Expr> {
         if value.ty.assignable_to(expected) {
-            return Some(value);
+            return self.conform(value, expected);
         }
         if (value.ty == Ty::Int && *expected == Ty::Number)
             || (value.ty == Ty::Number && *expected == Ty::Int)
@@ -2394,10 +2462,150 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
         )
     }
 
+    /// Gives a value that is assignable to `expected` exactly the type `expected`: records of
+    /// the same shape are rebuilt in the expected field order (record field indices follow the
+    /// type), recursively through records and tuples. A record literal is reordered in place;
+    /// any other value is evaluated once into a temporary.
+    fn conform(&mut self, value: Expr, expected: &Ty) -> Option<Expr> {
+        let target = match expected {
+            Ty::Nullable(inner) if !matches!(value.ty, Ty::Null | Ty::Nullable(_)) => {
+                inner.as_ref()
+            }
+            other => other,
+        };
+        if value.ty == *target || matches!(value.ty, Ty::Null) {
+            return Some(value);
+        }
+        let span = value.span;
+        if let ExprKind::Cond(cond, then_value, else_value) = value.kind {
+            let then_value = self.conform(*then_value, expected)?;
+            let else_value = self.conform(*else_value, expected)?;
+            let ty = if matches!(then_value.ty, Ty::Nullable(_))
+                || matches!(else_value.ty, Ty::Null | Ty::Nullable(_))
+            {
+                expected.clone()
+            } else {
+                target.clone()
+            };
+            return Some(Expr {
+                kind: ExprKind::Cond(cond, Box::new(then_value), Box::new(else_value)),
+                ty,
+                span,
+            });
+        }
+        match (&value.ty, target) {
+            (Ty::Record(have), Ty::Record(want)) if have.same_shape(want) => {
+                let (have, want) = (have.clone(), want.clone());
+                if let ExprKind::Record(values) = value.kind {
+                    let mut slots: Vec<Option<Expr>> = values.into_iter().map(Some).collect();
+                    let mut ordered = Vec::with_capacity(want.fields.len());
+                    for (name, ty) in &want.fields {
+                        let (index, _) = have.field(name)?;
+                        let field = slots.get_mut(index)?.take()?;
+                        ordered.push(self.conform(field, ty)?);
+                    }
+                    return self.node(span).then_some(Expr {
+                        kind: ExprKind::Record(ordered),
+                        ty: target.clone(),
+                        span,
+                    });
+                }
+                let temp = self.temp(&value.ty, span)?;
+                let mut ordered = Vec::with_capacity(want.fields.len());
+                for (name, ty) in &want.fields {
+                    let (index, field_ty) = have.field(name)?;
+                    let read = self.read_temp(temp, &value.ty, span)?;
+                    let field = Expr {
+                        kind: ExprKind::Field(Box::new(read), u16::try_from(index).ok()?),
+                        ty: field_ty.clone(),
+                        span,
+                    };
+                    ordered.push(self.conform(field, ty)?);
+                }
+                self.wrap_temp(temp, value, ExprKind::Record(ordered), target.clone(), span)
+            }
+            (Ty::Tuple(have), Ty::Tuple(want)) if have.len() == want.len() => {
+                let have = have.clone();
+                if let ExprKind::Tuple(values) = value.kind {
+                    let mut out = Vec::with_capacity(values.len());
+                    for (element, ty) in values.into_iter().zip(want) {
+                        out.push(self.conform(element, ty)?);
+                    }
+                    return self.node(span).then_some(Expr {
+                        kind: ExprKind::Tuple(out),
+                        ty: target.clone(),
+                        span,
+                    });
+                }
+                let temp = self.temp(&value.ty, span)?;
+                let mut out = Vec::with_capacity(want.len());
+                for (index, (element_ty, ty)) in have.iter().zip(want).enumerate() {
+                    let read = self.read_temp(temp, &value.ty, span)?;
+                    let element = Expr {
+                        kind: ExprKind::Field(Box::new(read), u16::try_from(index).ok()?),
+                        ty: element_ty.clone(),
+                        span,
+                    };
+                    out.push(self.conform(element, ty)?);
+                }
+                self.wrap_temp(temp, value, ExprKind::Tuple(out), target.clone(), span)
+            }
+            _ => Some(value),
+        }
+    }
+
+    fn temp(&mut self, ty: &Ty, span: Span) -> Option<LocalId> {
+        let prog = self.prog.as_mut()?;
+        let id = LocalId::try_from(prog.locals.len()).ok()?;
+        prog.locals.push(HirLocal {
+            name: "%tmp".to_owned(),
+            ty: ty.clone(),
+            mutable: false,
+            span,
+        });
+        Some(id)
+    }
+
+    fn read_temp(&mut self, temp: LocalId, ty: &Ty, span: Span) -> Option<Expr> {
+        self.node(span).then(|| Expr {
+            kind: ExprKind::Local(temp),
+            ty: ty.clone(),
+            span,
+        })
+    }
+
+    /// `inline %conform(temp = value) { return rebuilt }`.
+    fn wrap_temp(
+        &mut self,
+        temp: LocalId,
+        value: Expr,
+        rebuilt: ExprKind,
+        ty: Ty,
+        span: Span,
+    ) -> Option<Expr> {
+        if !self.node(span) {
+            return None;
+        }
+        let ret = Stmt {
+            kind: StmtKind::Return(Some(Expr {
+                kind: rebuilt,
+                ty: ty.clone(),
+                span,
+            })),
+            span,
+        };
+        let kind = ExprKind::Inline(Box::new(Inline {
+            function: "%conform".to_owned(),
+            args: vec![(temp, value)],
+            body: Block { stmts: vec![ret] },
+        }));
+        Some(Expr { kind, ty, span })
+    }
+
     fn object(
         &mut self,
         object: &'p ObjectExpression<'a>,
-        out: Option<&[(&'static str, Ty)]>,
+        hint: Option<&RecordTy>,
     ) -> Option<Expr> {
         if object.properties.len() > MAX_RECORD_FIELDS {
             return self.fail(
@@ -2412,12 +2620,8 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
             match property {
                 ObjectPropertyKind::ObjectProperty(property) => {
                     let name = property.key.static_name()?.to_string();
-                    let expected = out.and_then(|allowed| {
-                        allowed
-                            .iter()
-                            .find(|(field, _)| *field == name)
-                            .map(|(_, ty)| ty.clone())
-                    });
+                    let expected =
+                        hint.and_then(|record| record.field(&name).map(|(_, ty)| ty.clone()));
                     let value = self.value(&property.value, expected.as_ref())?;
                     if let Some((_, existing)) = fields.iter_mut().find(|(field, _)| *field == name)
                     {
@@ -2474,7 +2678,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
         self.mk(ExprKind::Record(values), Ty::Record(record), object.span)
     }
 
-    fn tuple(&mut self, array: &'p ArrayExpression<'a>) -> Option<Expr> {
+    fn tuple(&mut self, array: &'p ArrayExpression<'a>, hint: Option<&[Ty]>) -> Option<Expr> {
         if array.elements.len() > MAX_TUPLE_ELEMENTS {
             return self.fail(
                 Code::Ts012,
@@ -2484,9 +2688,10 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
             );
         }
         let mut values = Vec::new();
-        for element in &array.elements {
+        for (index, element) in array.elements.iter().enumerate() {
             let expression = element.as_expression()?;
-            values.push(self.value(expression, None)?);
+            let expected = hint.and_then(|elements| elements.get(index));
+            values.push(self.value(expression, expected)?);
         }
         let ty = Ty::Tuple(values.iter().map(|value| value.ty.clone()).collect());
         self.mk(ExprKind::Tuple(values), ty, array.span)
@@ -2646,7 +2851,20 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
             let object = self.thing(&member.object, None)?;
             return self.member(object, literal.value.as_str(), literal.span, member.span);
         }
-        let object = self.value(&member.object, None)?;
+        let object = match self.thing(&member.object, None)? {
+            Thing::Value(value) => value,
+            Thing::State(record) => {
+                self.mk(ExprKind::State, Ty::Record(record), member.object.span())?
+            }
+            _ => {
+                return self.fail(
+                    Code::Ts009,
+                    member.expression.span(),
+                    "computed access works only on fixed tuples",
+                    "read members with `.name`",
+                );
+            }
+        };
         let Ty::Tuple(elements) = &object.ty else {
             return self.fail(
                 Code::Ts009,
