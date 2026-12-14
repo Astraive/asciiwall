@@ -66,6 +66,8 @@ The [CFG-001 implementation boundary](../settings/validation-and-migrations.md#c
 - [ ] Run `cargo test -p ascii-package --test manifest_validation -- --nocapture` again, then affected workspace regressions. Expected: all applicable assertions pass; record unsupported native environments separately, not as success.
 - [ ] Review the diff and commit this independently testable unit with its fixtures/spec changes. Do not amend a failing unrelated test merely to make the suite green.
 
+**Current implementation status (PKG-003 draft):** `ascii-package` exposes the versioned 14-kind data-only registry, unique-key bounded parsing, graph/capability validation, and a pre-allocation aggregate estimate. Feed results preserve WPH availability states and use private lowercase ASCII reason-code tokens capped at 64 bytes; `SceneFeeds` remains data-only, with no WPH `CapabilitySnapshot` adapter mapping or host integration. The validated result is not an executor. Activation still depends on CFG-004–CFG-016 portable setting descriptors/defaults; particle, decoder, and aggregate-memory limits must be supplied by the engine, and COR-001 work units do not define calibrated wall time. Keep PKG-003 open until those external authorities and end-to-end integration are implemented and independently verified.
+
 ## P03: Safe staged archive importer
 
 **Files:** Create or modify `crates/ascii-package/src/{archive.rs,extract.rs,install.rs}`. Test file: `crates/ascii-package/tests/archive_import.rs`. Any necessary crate manifest/setup belongs to this unit, not an untestable separate scaffold ticket.
@@ -105,6 +107,8 @@ The [CFG-001 implementation boundary](../settings/validation-and-migrations.md#c
 **Consumes and owns:** P03; defines local entries, variants, versions and rebuildable index.
 
 **Produces:** `Library::install_receipt(&mut self, receipt: ImportReceipt) -> Result<LibraryEntry, Error>`
+
+**Status:** implemented as `crates/ascii-library/src/index.rs` with tests in `tests/local_index.rs` (LIBAPP-001); behavior and limits are documented in `docs/library/local-index.md`. Variants and managed deletion are not part of that change.
 
 **Dependencies:** P03.
 

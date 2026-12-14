@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "idle-energy",
+  "ticket": "PERF-004",
+  "status": "procedure-defined-native-evidence-not-collected",
+  "purpose": "Controlled static, animated and paused workloads for event-driven idle and energy behavior.",
+  "claims_policy": "No absolute 0% CPU/GPU, battery-hour or power claim from process utilization alone. Power, GPU residency and CPU utilization are reported as separate fields; any value a host cannot measure is reported unavailable with a reason, never zero.",
+  "portable_evidence": {
+    "test": "crates/ascii-runtime/tests/idle_work.rs",
+    "command": "cargo test -p ascii-runtime --test idle_work",
+    "covers": [
+      "60 s unchanged static idle: zero decode/convert/present/simulate requests and zero busy ticks after the initial frame, at a 60 Hz host loop",
+      "settings invalidation wakes a static output exactly once",
+      "60 s paused video: decoder counters, queue depth and held memory flat; resume without a catch-up storm",
+      "20 FPS simulation observes its own cap under a 144 Hz tick loop",
+      "unknown, state-only and unknown-geometry window data never pause visible animation",
+      "manual pause and lock are not cleared by automatic release",
+      "unmeasured wakeups serialize as unavailable"
+    ],
+    "limits": "Counts scheduler work requests on a simulated clock. Does not measure CPU time, wakeups, GPU residency, memory or power."
+  },
+  "native_procedure": {
+    "status": "unexecuted",
+    "required_declarations": [
+      "OS build, adapter and driver, backend, display model, refresh rate and scale",
+      "GPU class: integrated and discrete hosts named separately; absent hardware is recorded as unavailable",
+      "fixed display brightness, OS power profile and plugged-in/battery state",
+      "background workload description and thermal state at start of each trial",
+      "window conditions: visible, covered, fullscreen, hidden, with capability level (geometry, state-only, none)"
+    ],
+    "stages": [
+      {"name": "initial-load", "duration_s": null, "note": "excluded from idle windows"},
+      {"name": "static-idle", "duration_s": 60, "workload": "unchanged still image"},
+      {"name": "animation", "duration_s": 60, "workload": "Quiet 20 FPS scene on a 144 Hz display plus a Balanced 30 FPS scene"},
+      {"name": "paused-video", "duration_s": 60, "workload": "playing video paused by user, then by fullscreen policy; then resumed"}
+    ],
+    "trials": {"minimum": 5, "cold_warm_pooled": false},
+    "metrics": [
+      "decode/convert/present/simulate counters per stage (RuntimeMetrics categories)",
+      "idle wakeups (platform counter) per window, as a distribution",
+      "process CPU time per window",
+      "resident and GPU memory at start and end of window",
+      "GPU residency where the platform exposes it",
+      "incremental package/system power where a calibrated meter or OS counter exists, reported apart from CPU"
+    ],
+    "pass_conditions": [
+      "static-idle: stage counters stop after the initial valid frame; no recurring animation timer",
+      "paused-video: decoder counters stop, no queued-frame or memory growth, resume without catch-up storm",
+      "animation on 144 Hz: effective cap is the scene cap; unknown or translucent window data never suppresses visible animation"
+    ]
+  }
+}

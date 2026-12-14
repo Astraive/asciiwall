@@ -274,6 +274,30 @@ impl SurfaceRect {
     pub fn new(left: f64, top: f64, width: f64, height: f64) -> Result<Self, CoordinateError> {
         Ok(Self(Rect2::new(left, top, width, height)?))
     }
+
+    /// Returns the left edge in surface pixels.
+    #[must_use]
+    pub const fn left(self) -> f64 {
+        self.0.left
+    }
+
+    /// Returns the top edge in surface pixels.
+    #[must_use]
+    pub const fn top(self) -> f64 {
+        self.0.top
+    }
+
+    /// Returns the width in surface pixels.
+    #[must_use]
+    pub const fn width(self) -> f64 {
+        self.0.width
+    }
+
+    /// Returns the height in surface pixels.
+    #[must_use]
+    pub const fn height(self) -> f64 {
+        self.0.height
+    }
 }
 
 /// Positive-area normalized scene rectangle; point transforms accept its closed outer edges.
@@ -443,6 +467,18 @@ impl OutputTransform {
         self.output.monitor
     }
 
+    /// Returns the output's desktop logical bounds captured with this transform.
+    #[must_use]
+    pub const fn desktop_bounds(&self) -> DesktopLogicalRect {
+        self.output.desktop
+    }
+
+    /// Returns the rotated surface dimensions in pixels captured with this transform.
+    #[must_use]
+    pub const fn surface_dimensions(&self) -> (f64, f64) {
+        self.output.surface_dimensions()
+    }
+
     /// Converts a point on the selected output's closed desktop bounds to local logical units.
     pub fn desktop_to_output_logical(
         &self,
@@ -485,18 +521,7 @@ impl OutputTransform {
         if !self.output.local_bounds().contains_closed(local.0) {
             return Err(CoordinateError::OutsideOutputOrContent);
         }
-        let width = self.output.desktop.width();
-        let height = self.output.desktop.height();
-        let sx = self.output.scale.x;
-        let sy = self.output.scale.y;
-        let x = local.x();
-        let y = local.y();
-        let (surface_x, surface_y) = match self.output.rotation {
-            OutputRotation::None => (x * sx, y * sy),
-            OutputRotation::Clockwise90 => ((height - y) * sy, x * sx),
-            OutputRotation::Clockwise180 => ((width - x) * sx, (height - y) * sy),
-            OutputRotation::Clockwise270 => (y * sy, (width - x) * sx),
-        };
+        let (surface_x, surface_y) = self.rotate_local_to_surface(local.x(), local.y());
         self.output
             .check_surface(Point2::new(surface_x, surface_y)?)?;
         Ok(SurfacePoint(Point2::new(surface_x, surface_y)?))
@@ -635,6 +660,61 @@ impl OutputTransform {
                 / f64::from(self.output.grid.columns),
             (f64::from(character.row) + character.subcell_y) / f64::from(self.output.grid.rows),
         )
+    }
+
+    /// Clips a desktop rectangle to this output and maps it to rotated surface pixels.
+    ///
+    /// Returns `Ok(None)` when the rectangle does not overlap the output's half-open bounds or the
+    /// clipped area rounds to zero. Clipped edges are clamped to the output, so rounding at the
+    /// outer edge never rejects a rectangle that touches it.
+    pub fn clip_desktop_rect_to_surface(
+        &self,
+        current_generation: Generation,
+        rect: DesktopLogicalRect,
+    ) -> Result<Option<SurfaceRect>, CoordinateError> {
+        self.ensure_generation(current_generation)?;
+        let output = self.output.desktop.0;
+        let window = rect.0;
+        if !output.intersects(window) {
+            return Ok(None);
+        }
+        let width = output.width;
+        let height = output.height;
+        let local_left = (window.left.max(output.left) - output.left).clamp(0.0, width);
+        let local_top = (window.top.max(output.top) - output.top).clamp(0.0, height);
+        let local_right = (window.right().min(output.right()) - output.left).clamp(0.0, width);
+        let local_bottom = (window.bottom().min(output.bottom()) - output.top).clamp(0.0, height);
+        let (ax, ay) = self.rotate_local_to_surface(local_left, local_top);
+        let (bx, by) = self.rotate_local_to_surface(local_right, local_bottom);
+        let left = ax.min(bx).clamp(0.0, self.output.surface_width);
+        let top = ay.min(by).clamp(0.0, self.output.surface_height);
+        let right = ax.max(bx).clamp(0.0, self.output.surface_width);
+        let bottom = ay.max(by).clamp(0.0, self.output.surface_height);
+        if !left.is_finite() || !top.is_finite() || !right.is_finite() || !bottom.is_finite() {
+            return Err(CoordinateError::ArithmeticOverflow);
+        }
+        if right <= left || bottom <= top {
+            return Ok(None);
+        }
+        Ok(Some(SurfaceRect(Rect2::new(
+            left,
+            top,
+            right - left,
+            bottom - top,
+        )?)))
+    }
+
+    fn rotate_local_to_surface(&self, x: f64, y: f64) -> (f64, f64) {
+        let width = self.output.desktop.width();
+        let height = self.output.desktop.height();
+        let sx = self.output.scale.x;
+        let sy = self.output.scale.y;
+        match self.output.rotation {
+            OutputRotation::None => (x * sx, y * sy),
+            OutputRotation::Clockwise90 => ((height - y) * sy, x * sx),
+            OutputRotation::Clockwise180 => ((width - x) * sx, (height - y) * sy),
+            OutputRotation::Clockwise270 => (y * sy, (width - x) * sx),
+        }
     }
 
     fn ensure_generation(&self, current_generation: Generation) -> Result<(), CoordinateError> {

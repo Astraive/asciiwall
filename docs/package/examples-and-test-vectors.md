@@ -134,6 +134,9 @@ The source objects below are valid discriminators, not complete standalone manif
 ]
 ```
 
+The v1 asset inventory declares `assets/waves.ascii-clip` with media type `application/vnd.asciiwall.ascii-clip`. The validator permits that media type only with the `.ascii-clip` extension; it does not expand the executable or native-asset allowlist.
+
+
 ## Negative conformance cases
 
 | Case | Example / mutation | Required result |
@@ -167,3 +170,7 @@ The source objects below are valid discriminators, not complete standalone manif
 ## What was verified for this documentation bundle
 
 The embedded draft schemas and positive JSON fixtures are checked by a JSON Schema 2020-12 validator during document preparation. Asset example hashes are recomputed from exact fixture bytes. Negative schema mutations and a small semantic-graph validator are part of documentation QA. Native archive extraction, media decoding, platform integration, and fuzz campaigns are not implemented or tested by this bundle.
+
+## Executable conformance matrix (PKG-012)
+
+`crates/ascii-package/tests/package_conformance.rs` runs the real importer and packer against these vectors on the executing operating system. `crates/ascii-package/tests/fixtures/conformance/matrix.json` lists every row above with its expected rejection code, stage (the last import phase reached) and the five source kinds with pinned archive digests; the test fails when the matrix, the table above or the actual outcomes disagree. The exact scene (653 bytes) and license (106 bytes) fixtures are committed byte-for-byte and checked against the hashes published here. Actual results with the toolchain and OS are recorded in `docs/package/conformance-evidence/windows-x86_64.json`. The run covers the portable in-process path only: no native decoder, restricted worker process, macOS or Linux host is exercised, and the freeze gate in `compatibility-and-migrations.md` stays open.

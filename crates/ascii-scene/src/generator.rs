@@ -2,17 +2,26 @@ use std::time::Duration;
 
 use ascii_core::{AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, MalformedReason};
 
+use crate::clock_typography::ClockTypographyGenerator;
+use crate::cube_wireframe::CubeWireframeGenerator;
 use crate::descriptor::{GENERATOR_DESCRIPTOR, GeneratorDescriptor, ResourceEstimate};
 use crate::determinism::{MAX_NODE_ID_BYTES, RandomStream};
+use crate::event_horizon::EventHorizonGenerator;
+use crate::event_horizon_v2::EventHorizonV2Generator;
+use crate::fire::FireGenerator;
 use crate::matrix_rain::MatrixRainGenerator;
+use crate::noise_field::NoiseFieldGenerator;
 use crate::params::{
     MAX_ACCELERATION_Q16, MAX_PARTICLE_LIFETIME_TICKS as MAX_LIFETIME_TICKS, MAX_PARTICLES,
     MAX_VELOCITY_Q16, SceneDimensions, SceneParameters,
 };
+use crate::particle_garden::{ParticleGardenGenerator, ParticleView};
 use crate::resource::{GeneratorPreparationPermit, ResourceReservation, SceneResourceBudget};
 use crate::simulation::{AdvanceReport, FixedStepContext, FixedStepSimulation, SimulationLimits};
 use crate::snapshots::{ApprovedSnapshots, MAX_APPROVED_BUTTON_EVENTS, NormalizedButtonEvent};
+use crate::solid::SolidGenerator;
 use crate::starfield::StarfieldGenerator;
+use crate::waves::WaveFieldGenerator;
 
 const Q16_ONE: i32 = 1 << 16;
 const INITIAL_MAX_SPEED_Q16: i32 = 4 * Q16_ONE;
@@ -75,6 +84,11 @@ pub trait SceneGenerator: sealed::Sealed {
         parameters: &SceneParameters,
         snapshots: &ApprovedSnapshots<'_>,
     );
+    /// Reports and clears whether `step` changed what `render` would draw. Generators that cannot
+    /// tell conservatively report true, which refreshes the output after every simulation step.
+    fn take_output_dirty(&mut self) -> bool {
+        true
+    }
     /// Returns true when this generator has no evolving state at its current configuration.
     fn is_static(&self) -> bool {
         false
@@ -359,7 +373,9 @@ impl<G: SceneGenerator> SceneRuntime<G> {
                     .step(context, self.dimensions, &self.parameters, snapshots);
             }
         }
-        let output_refreshed = report.simulation_steps() > 0 && !self.generator.is_static();
+        let output_refreshed = report.simulation_steps() > 0
+            && !self.generator.is_static()
+            && self.generator.take_output_dirty();
         if output_refreshed {
             self.generator.render(self.dimensions, &mut self.frame);
         }
@@ -446,6 +462,192 @@ impl SceneRuntime<MatrixRainGenerator<'_>> {
     /// must match the generator's immutable table. The output uses configured sRGBA8 foreground
     /// on trail cells and a transparent background. The caller's `budget` bounds this owned
     /// snapshot independently of the reusable character frame; the simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<NoiseFieldGenerator<'_>> {
+    /// Snapshots the current field with its configured sRGBA foreground and transparent background.
+    ///
+    /// The metadata must name the immutable glyph table. The caller's budget bounds the owned
+    /// snapshot independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<FireGenerator<'_>> {
+    /// Snapshots the current heat field: heat-ramped sRGBA foreground on a transparent
+    /// background. Metadata must identify the immutable glyph table; the simulation is not
+    /// advanced and the caller's budget bounds the owned frame.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+
+    /// Current heat field, every value within `0..=FIRE_HEAT_MAX`.
+    #[must_use]
+    pub fn heat(&self) -> &[u16] {
+        self.generator.heat()
+    }
+
+    /// Actual logical bytes held by the heat and random-stream buffers.
+    #[must_use]
+    pub fn state_bytes(&self) -> u64 {
+        self.generator.state_bytes()
+    }
+}
+
+impl SceneRuntime<ClockTypographyGenerator<'_>> {
+    /// Snapshots the current text or clock with its configured sRGBA foreground and a
+    /// transparent background. Metadata must name the immutable glyph table; the simulation is
+    /// not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<SolidGenerator<'_>> {
+    /// Snapshots the solid fill: the table's blank glyph with the configured sRGBA8 color as both
+    /// foreground and background, alpha preserved. The simulation is not advanced.
+    ///
+    /// Metadata must identify the immutable glyph table; the caller's budget bounds this owned
+    /// frame independently of the reusable character grid.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<WaveFieldGenerator<'_>> {
+    /// Snapshots the current measured-coverage field with its configured sRGBA foreground.
+    ///
+    /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
+    /// frame independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<CubeWireframeGenerator<'_>> {
+    /// Snapshots the current wireframe with the configured sRGBA foreground on wire cells.
+    ///
+    /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
+    /// frame independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<EventHorizonGenerator<'_>> {
+    /// Snapshots the current scene with per-cell palette colors on an opaque black background.
+    ///
+    /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
+    /// frame independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<EventHorizonV2Generator<'_>> {
+    /// Snapshots the ray-traced scene with tone-mapped blackbody colors on opaque black.
+    ///
+    /// Metadata must identify the immutable glyph table. The caller's budget bounds this owned
+    /// frame independently of the reusable character grid; simulation is not advanced.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+
+    /// Sub-cell samples per axis chosen at preparation after the sample cap.
+    #[must_use]
+    pub const fn samples_per_axis(&self) -> u32 {
+        self.generator.samples_per_axis()
+    }
+}
+
+impl SceneRuntime<ParticleGardenGenerator<'_>> {
+    /// Live particles, never above `pool_capacity`.
+    #[must_use]
+    pub fn live_count(&self) -> u32 {
+        self.generator.live_count()
+    }
+
+    /// Effective pool after the artist cap, scene cap and steady-state bound.
+    #[must_use]
+    pub const fn pool_capacity(&self) -> u32 {
+        self.generator.pool_capacity()
+    }
+
+    /// Spawns dropped because the pool was full since activation.
+    #[must_use]
+    pub const fn dropped_spawns(&self) -> u64 {
+        self.generator.dropped_spawns()
+    }
+
+    /// Strongest remaining obstacle constraint (0 once withdrawn geometry has faded).
+    #[must_use]
+    pub fn obstacle_strength_max(&self) -> u16 {
+        self.generator.obstacle_strength_max()
+    }
+
+    pub fn particles(&self) -> impl Iterator<Item = ParticleView> + '_ {
+        self.generator.particles()
+    }
+
+    /// Snapshots the current garden as a renderer-ready frame without advancing simulation.
     pub fn render_ascii_frame(
         &self,
         metadata: FrameMetadata,

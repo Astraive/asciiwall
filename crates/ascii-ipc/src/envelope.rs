@@ -77,6 +77,8 @@ pub enum Operation {
     WallpaperResume,
     WallpaperStop,
     PackageImport,
+    DesktopRefresh,
+    ControllerQuit,
     JobCancel,
 }
 
@@ -91,6 +93,8 @@ impl Operation {
             Self::WallpaperResume => "wallpaper.resume",
             Self::WallpaperStop => "wallpaper.stop",
             Self::PackageImport => "package.import",
+            Self::DesktopRefresh => "desktop.refresh",
+            Self::ControllerQuit => "controller.quit",
             Self::JobCancel => "job.cancel",
         }
     }
@@ -105,6 +109,8 @@ impl Operation {
             "wallpaper.resume" => Some(Self::WallpaperResume),
             "wallpaper.stop" => Some(Self::WallpaperStop),
             "package.import" => Some(Self::PackageImport),
+            "desktop.refresh" => Some(Self::DesktopRefresh),
+            "controller.quit" => Some(Self::ControllerQuit),
             "job.cancel" => Some(Self::JobCancel),
             _ => None,
         }
@@ -122,7 +128,11 @@ impl Operation {
     pub(crate) const fn requires_revision(self) -> bool {
         !matches!(
             self,
-            Self::DisplaysList | Self::WallpaperStatus | Self::JobCancel
+            Self::DisplaysList
+                | Self::WallpaperStatus
+                | Self::DesktopRefresh
+                | Self::ControllerQuit
+                | Self::JobCancel
         )
     }
 }

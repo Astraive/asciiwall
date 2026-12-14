@@ -27,12 +27,14 @@ Report vulnerabilities privately through:
 - Expected vs. observed security boundary behavior and potential impact
 - Environment tuple (OS build, session/compositor, GPU/driver, or Python/PowerShell tool versions) when applicable
 
-**Privacy guardrail:** Never attach personal videos/images, proprietary fonts, tokens, or unredacted local filesystem paths to a report.
+**Privacy guardrail:** Reports go only through the private routes above; contribution routing for non-security changes is in [CONTRIBUTING.md](CONTRIBUTING.md#ownership-and-community-scope-boundaries). Never attach personal videos/images, proprietary fonts, tokens, or unredacted local filesystem paths to a report.
 
 ## Response, Triage, and Remediation Policy
 
 - Repository maintainer `@NeerajCodz` reviews incoming reports, determines affected scope against [docs/security/threat-model.md](docs/security/threat-model.md), and coordinates remediation.
 - P0 destructive-data, archive-escape, unauthorized-observation, desktop-lockout, and security failures are **non-waivable** ([docs/quality-gates.md](docs/quality-gates.md)) and cannot be shipped under a "beta" label.
+- Incident procedure, advisory template, affected-version policy and rehearsal evidence: [docs/security/incident-runbook.md](docs/security/incident-runbook.md). The response owner is the maintainer named above; ownership changes are recorded in that runbook.
+- Reproduction uses minimized, consented, synthetic or rights-cleared fixtures only. Reporters are never asked for personal media, and no report or crash data is uploaded automatically (`privacy.crash-upload = false`).
 - Security updates and advisories publish affected versions and exact artifact/package hashes without collecting user media, input traces, or silent telemetry ([docs/security/supply-chain-and-updates.md](docs/security/supply-chain-and-updates.md)).
 
 ## Architectural Security Boundaries

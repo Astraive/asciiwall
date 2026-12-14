@@ -25,6 +25,8 @@ Effects are built-in data-driven operators. The package chooses defaults within 
 
 Offer `desktop-only` and explicit `global-observed` scopes only where supported. The default is desktop-only. A reliable classification is required: clicks over icons, menus, or other apps should not generate wallpaper responses unless the user specifically chooses broader observation. Unknown classification suppresses the reaction.
 
+Implementation: `ascii_platform::ReactionScopePolicy` evaluates each observed event. Desktop-only reacts only to a fresh (at most 250 ms old) `EmptyWallpaper` classification; icons, context menus, application windows, drag-selection, taskbars, desktop chrome, coarse `Occupied`, stale, missing and `Unknown` results all suppress. `GlobalObserved` reacts to every event but only after a separate user acknowledgement, and its intents are flagged `visibly_global` so the UI can show them distinctly. Defaults: desktop-only, left button only, wheel off. With no legitimate observer feed (unsupported, not consented, denied, revoked, or a pass-through surface with no separate feed) the controls are `Disabled` with one explanation and every event is suppressed; the policy never asks for permission again. The policy only reads copyable data and returns an intent; there is no path that captures, consumes, synthesizes or replays the original event. Package data cannot supply callbacks or override this policy.
+
 Do not interfere with double-click timing, drag-selection, icon dragging, context menus, taskbars, stylus gestures, or accessibility tools. Left/right/middle buttons are independently selectable. Wheel reaction is off by default because scrolling an application should not unexpectedly animate the desktop.
 
 ## Timing and event floods

@@ -1,0 +1,1 @@
+{"scene_version":"1.0","seed":1,"nodes":[{"id":"rain","kind":"matrix-rain","params":{"density":0.5,"speed":1.2,"trail_cells":18,"color":"#62dd88ff"}},{"id":"rain","kind":"matrix-rain","params":{"density":0.5,"speed":1.2,"trail_cells":18,"color":"#62dd88ff"}}],"edges":[],"output":"rain","controls":[]}

@@ -1,0 +1,26 @@
+[package]
+name = "ascii-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+publish = false
+
+# UI model crate: control descriptors, preview scheduling, comparisons and simulated preview
+# interaction. It deliberately has no `ascii-platform` dependency, so nothing here can request
+# global input observation or OS window geometry.
+[dependencies]
+ascii-config = { path = "../ascii-config" }
+ascii-convert = { path = "../ascii-convert" }
+ascii-core = { path = "../ascii-core" }
+ascii-render = { path = "../ascii-render" }
+ascii-scene = { path = "../ascii-scene" }
+
+# Test-only: the UIX-002 editor contract drives the real WPH-002 `ApplyTransaction` as its
+# controller. Dev-dependencies are outside the enforced crate graph (`engine_boundaries`).
+[dev-dependencies]
+ascii-runtime = { path = "../ascii-runtime" }
+# `sha2` also hashes the inert UIX-008 base-package fixture; the UI itself never hashes package
+# bytes (the library records the archive hash).
+sha2 = "=0.10.9"
+tempfile = "=3.23.0"

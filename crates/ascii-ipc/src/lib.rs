@@ -1,6 +1,8 @@
 //! Local IPC framing and ownership contracts. The Windows transport uses real, local-only named
 //! pipes. No application executable, native wallpaper consumer, or Unix endpoint is provided.
 
+pub mod commands;
+pub mod composition;
 #[cfg(windows)]
 mod controller;
 mod envelope;
@@ -35,7 +37,10 @@ pub use peer::PeerIdentity;
 pub use rendezvous::ControllerRendezvous;
 #[cfg(windows)]
 pub use section::{FrameLayout, FrameLease, FrameReceiver, FrameSender, SectionError};
-pub use supervisor::{RestartDecision, RestartPolicy};
+pub use supervisor::{
+    ApprovedLayout, HostError, HostState, HostSupervisor, HostTicket, MAX_SUPERVISED_HOSTS,
+    RestartDecision, RestartPolicy,
+};
 #[cfg(windows)]
 pub use windows_job::OwnedHost;
 

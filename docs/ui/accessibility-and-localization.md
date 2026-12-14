@@ -29,3 +29,32 @@ Screen-reader announcements should not expose hidden local file paths or window 
 ## Acceptance tests
 
 Keyboard-only import/apply/pause/export, screen-reader control values, no focus trap in modal dialogs, reduced-motion toggled while a transition runs, high-contrast theme, long translations, and error-message announcements. These are planned tests, not completed accessibility certification.
+
+## Implementation status (ACC-002)
+
+Implemented as pure models in `crates/ascii-ui/src/access_policy.rs`, exercised by `cargo test -p ascii-ui --test access_policy_model`:
+
+- Reduced motion and high contrast resolve `system`/`on`/`off` with explicit user override over the system signal; an unavailable system signal is reported as "not reported, treated as off", never as support. Requested and effective values and the reason are kept side by side. Packages cannot set any `accessibility.*` key (the resolver rejects it).
+- Reduced motion replaces every transition with an immediate switch (matching the `ascii-config` policy constraints); with only flashes disabled, glitch becomes a fade. A running transition re-reads the policy on every tick, so a mid-transition toggle ends or replaces it without a stale spatial or glitch frame; the original request is not modified.
+- One pause-all control (labelled Pause/Resume, tab stop, `SetUserPaused`) and safe-startup commands (start paused, reduced motion forced for the session, preview motion held off). Thumbnails are static unless `accessibility.preview-motion` is effective and the user opts in per item, bounded to one preview at 12 fps and 5 seconds. Preview rectangles stay generic.
+- Control state cues (text plus a distinct shape marker, thicker outlines in high contrast, disabled help always visible) so status and focus are never colour-only; contrast combines with light, dark and system themes and never touches artwork settings.
+- UI scale is `accessibility.ui-scale` times the monitor factor and has no input to the wallpaper grid; tests show grid and all other effective settings are identical across UI scales. A layout planner keeps Apply and Cancel pinned (row, then stacked, then overflow menu) at 200 percent and narrow widths, or returns an error rather than clipping.
+
+Not verified: native widget rendering, OS preference probes, real assistive-technology (screen reader) behavior, high-contrast rendering on a named host, and the mixed-DPI monitor walkthrough with video or state receipts. The `tests/platform/accessibility.md` walkthrough is a not-run procedure. macOS and Linux are deferred by user decision.
+
+## Implementation status (ACC-001)
+
+Implemented as a pure model in `crates/ascii-ui/src/accessibility/model.rs`, exercised by `cargo test -p ascii-ui --test accessibility_model`:
+
+- `UiAccessibilityModel::validate()` returns `AccessibilityIssue`s for a missing or blank name, missing or wrong role, missing value, missing or invalid bounds (sliders and numeric entries), missing or duplicate focus order, missing keyboard operation for the control class, disabled controls without help, colour-only state, and paths or registered window titles in any accessible text. Tests remove each field for every control class and expect the matching issue.
+- `from_controls` builds nodes for every settings control (label carries the unit, value carries the unit and state); each slider also gets a typed numeric entry. `shell()` covers navigation, search and status with the focused-window-only shortcut labels (no global keyboard monitor). `workflow()` declares the library list (nonanimated), filter, import, preview, Apply, pause-all, stop and export controls plus conflict, error and confirm dialogs; `flow_gaps()` reports any missing step.
+- `FocusManager` models the modal lifecycle: Tab is confined to the top modal only while it is open, nested modals unwind one level per dismissal, and focus returns to the invoker. Dismissal always works at runtime; a modal declared without Escape/Cancel, a focus-restore target or a parent is a validation issue.
+- Helpers for announcements: `exposes_private_text`/`safe_announcement`, `sample_rectangle_description` (generic rectangles) and `neutral_denial_message` (no pressure to grant).
+
+Not verified: this checks model completeness only. The egui/accesskit tree is not bound to it, no keyboard-only native run, screen-reader transcript or visible-focus capture exists, and the "Native keyboard-only" and "AT transcript" acceptance items remain open (see `tests/platform/accessibility.md`). macOS and Linux are deferred by user decision.
+
+## Implementation status (ACC-004)
+
+The H04 gate is defined in `tests/platform/accessibility.md`: an environment manifest, a combination table (`win-nvda`, `mac-voiceover`, `linux-orca`) and twelve scenarios (`H04-*`) that must each be recorded with real assistive technology. A claim for a combination requires a receipt at `tests/evidence/acc-004/<combination-id>/receipt.json`; the test `native_claims_require_receipts` rejects a verified status without one.
+
+Not verified: no NVDA run has been performed and no receipt exists, so no native accessibility claim is made for any platform. macOS/VoiceOver and Linux/Orca are deferred by user decision. The ACC-004 ticket stays open until Windows/NVDA receipts exist.

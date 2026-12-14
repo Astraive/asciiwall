@@ -792,3 +792,55 @@ fn clock_epochs_fixed_steps_pause_clicks_and_window_force_decay_are_explicit() {
         0.0
     );
 }
+
+#[test]
+fn desktop_rect_clips_to_rotated_output_surface() {
+    let desktop = DesktopLogicalRect::new(100.0, 0.0, 400.0, 300.0).unwrap();
+    let fitted = FittedContent::new(
+        SurfaceRect::new(0.0, 0.0, 800.0, 600.0).unwrap(),
+        SceneRect::new(0.0, 0.0, 1.0, 1.0).unwrap(),
+        FitMode::Stretch,
+    )
+    .unwrap();
+    let output = OutputGeometry::new(
+        monitor(3),
+        desktop,
+        OutputScale::new(2.0, 2.0).unwrap(),
+        OutputRotation::Clockwise180,
+        fitted,
+        CharacterGrid::new(10, 10).unwrap(),
+    )
+    .unwrap();
+    let generation = Generation::from_value(4);
+    let topology =
+        TopologySnapshot::<2>::new(generation, DisplayRoutingMode::PerDisplay, &[output]).unwrap();
+    let transform = topology.output_transform(monitor(3), generation).unwrap();
+    assert_eq!(transform.desktop_bounds(), desktop);
+
+    // Overhangs the output's right and bottom edges; clipped to local [300,400]x[200,300].
+    let window = DesktopLogicalRect::new(400.0, 200.0, 500.0, 500.0).unwrap();
+    let surface = transform
+        .clip_desktop_rect_to_surface(generation, window)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            surface.left(),
+            surface.top(),
+            surface.width(),
+            surface.height()
+        ),
+        (0.0, 0.0, 200.0, 200.0)
+    );
+
+    // Touching only the outer edge is disjoint under half-open ownership.
+    let touching = DesktopLogicalRect::new(500.0, 0.0, 10.0, 10.0).unwrap();
+    assert_eq!(
+        transform.clip_desktop_rect_to_surface(generation, touching),
+        Ok(None)
+    );
+    assert_eq!(
+        transform.clip_desktop_rect_to_surface(Generation::from_value(5), window),
+        Err(CoordinateError::StaleGeneration)
+    );
+}

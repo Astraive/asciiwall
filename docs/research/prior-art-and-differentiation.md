@@ -19,3 +19,5 @@ The core remains useful without the wallpaper app: a creator can batch-convert i
 Compare a fixed grayscale ramp, a geometric edge chart, a color chart, a portrait with known redistribution rights, and a motion clip with a hard scene cut. For each tool, publish glyph repertoire, font, cells, input resizing, palette, temporal settings, build version, and hardware. Report quality preferences separately from objective reconstruction error and speed.
 
 Do not advertise novelty from screenshots alone. Good conversion quality depends on glyph masks, fit, color, and viewing scale; a larger grid can make almost any approach look better. Do not claim lower power than a video wallpaper player without total-system measurements under matched content and display conditions.
+
+The comparison protocol, fixture provenance and the current (not-run) results record live in [benchmarks/comparisons/](../../benchmarks/comparisons/README.md). Until matched runs are published there, this document makes no quality, novelty or power claim relative to Chafa, Lively or the Xu/Zhang/Wong work.

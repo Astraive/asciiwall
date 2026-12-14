@@ -3031,6 +3031,25 @@ fn is_nonportable_key(key: &str) -> bool {
         || key.contains("server")
         || key.contains("connection")
         || key == "port"
+        || is_identifier_key(&key)
+}
+
+/// Machine, device, installation and account identifiers never travel in portable exports.
+fn is_identifier_key(key: &str) -> bool {
+    key.contains("machine")
+        || [
+            "device",
+            "install",
+            "installation",
+            "hardware",
+            "client",
+            "account",
+            "analytics",
+        ]
+        .iter()
+        .any(|prefix| {
+            key.contains(&format!("{prefix}id")) || key.contains(&format!("{prefix}uuid"))
+        })
 }
 
 fn is_machine_local_string(value: &str) -> bool {

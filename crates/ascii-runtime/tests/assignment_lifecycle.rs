@@ -1223,9 +1223,10 @@ fn stop_and_reset_preserve_current_blockers_until_explicitly_cleared() {
         assert!(detached.blockers.contains(Blocker::SessionLocked));
         assert!(!detached.blockers.contains(Blocker::DisplayOff));
         assert!(detached.blockers.contains(Blocker::HostUnavailable));
+        // PWR-001 priority: safety/invalid host outranks lock.
         assert_eq!(
             controller.request(input(2), &mut host).map(|_| ()),
-            Err(ReasonCode::SessionLocked)
+            Err(ReasonCode::HostUnavailable)
         );
         assert_eq!(controller.snapshot(), detached);
 
@@ -1233,25 +1234,25 @@ fn stop_and_reset_preserve_current_blockers_until_explicitly_cleared() {
         let unloaded = controller.snapshot();
         assert_eq!(unloaded.state, AssignmentState::Unloaded);
         assert_eq!(unloaded.blockers, detached.blockers);
-        assert_eq!(unloaded.reason, Some(ReasonCode::SessionLocked));
-        assert_eq!(
-            controller.request(input(2), &mut host).map(|_| ()),
-            Err(ReasonCode::SessionLocked)
-        );
-        controller.set_blocker(Blocker::SessionLocked, false);
-        assert_eq!(
-            controller.snapshot().reason,
-            Some(ReasonCode::HostUnavailable)
-        );
+        assert_eq!(unloaded.reason, Some(ReasonCode::HostUnavailable));
         assert_eq!(
             controller.request(input(2), &mut host).map(|_| ()),
             Err(ReasonCode::HostUnavailable)
+        );
+        controller.set_blocker(Blocker::HostUnavailable, false);
+        assert_eq!(
+            controller.snapshot().reason,
+            Some(ReasonCode::SessionLocked)
+        );
+        assert_eq!(
+            controller.request(input(2), &mut host).map(|_| ()),
+            Err(ReasonCode::SessionLocked)
         );
         assert_eq!(host.validate_count, 1);
         assert_eq!(host.attach_count, 1);
         assert_eq!(host.switch_count, 1);
 
-        controller.set_blocker(Blocker::HostUnavailable, false);
+        controller.set_blocker(Blocker::SessionLocked, false);
         let fresh = controller.request(input(2), &mut host).unwrap();
         assert_eq!(
             controller.complete_preparation(fresh.execute(&mut host), &mut host),

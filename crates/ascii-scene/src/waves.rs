@@ -1,5 +1,8 @@
 use ascii_convert::{GlyphTable, match_coverage};
-use ascii_core::{Error, MalformedReason};
+use ascii_core::{
+    AsciiCell, AsciiFrame, Budget, BudgetKind, CancellationToken, Error, FrameMetadata,
+    GlyphTableId, MalformedReason, validate_grid_budget,
+};
 
 use crate::descriptor::{
     GeneratorDescriptor, GeneratorLimits, MotionPolicy, ParameterDefault, ParameterDescriptor,
@@ -8,8 +11,8 @@ use crate::descriptor::{
 use crate::determinism::MAX_NODE_ID_BYTES;
 use crate::generator::SceneGenerator;
 use crate::params::{
-    MAX_CATCH_UP_STEPS, MAX_GRID_CELLS, MAX_GRID_DIMENSION, MAX_PARTICLES,
-    MAX_RUNTIME_RESOURCE_BYTES, MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters,
+    MAX_CATCH_UP_STEPS, MAX_GRID_CELLS, MAX_GRID_DIMENSION, MAX_RUNTIME_RESOURCE_BYTES,
+    MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters,
 };
 use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
@@ -54,7 +57,7 @@ const WAVE_PARAMETERS: &[ParameterDescriptor] = &[
         minimum: None,
         maximum: None,
         default: ParameterDefault::ColorRgba(0x66cc_ffff),
-        description: "Portable #RRGGBBAA metadata; character output does not render color.",
+        description: "Portable #RRGGBBAA foreground for colored wave snapshots.",
     },
 ];
 
@@ -82,7 +85,7 @@ pub const WAVE_FIELD_PRESETS: &[WaveFieldPresetDescriptor] = &[
 /// Generator-local metadata only; it is not a package or application schema.
 pub const WAVE_FIELD_DESCRIPTOR: GeneratorDescriptor = GeneratorDescriptor {
     id: "builtin.wave-field",
-    version: 1,
+    version: 2,
     parameter_schema_version: WAVE_PARAMETER_SCHEMA_VERSION,
     parameters: WAVE_PARAMETERS,
     limits: GeneratorLimits {
@@ -90,7 +93,7 @@ pub const WAVE_FIELD_DESCRIPTOR: GeneratorDescriptor = GeneratorDescriptor {
         max_rows: MAX_GRID_DIMENSION,
         max_cells: MAX_GRID_CELLS,
         max_node_id_bytes: MAX_NODE_ID_BYTES,
-        max_particles: MAX_PARTICLES,
+        max_particles: 0,
         default_catch_up_steps: 4,
         max_catch_up_steps: MAX_CATCH_UP_STEPS,
         max_runtime_resource_bytes: MAX_RUNTIME_RESOURCE_BYTES,
@@ -101,7 +104,7 @@ pub const WAVE_FIELD_DESCRIPTOR: GeneratorDescriptor = GeneratorDescriptor {
     },
     supported_signals: &[],
     reduced_motion: MotionPolicy::FreezeWhenBackgroundMotionDisabled,
-    deterministic_export: false,
+    deterministic_export: true,
     presets: &[],
     resource_estimate: ResourceEstimatePolicy {
         character_bytes_per_cell: core::mem::size_of::<char>() as u64,
@@ -246,9 +249,85 @@ impl<'a> WaveFieldGenerator<'a> {
         self.node_id = node_id;
         self
     }
+
+    fn glyph_index(&self, column: u32, row: u32, columns: u64, rows: u64) -> Result<u32, Error> {
+        let frequency = u64::from(self.config.frequency_q16);
+        let horizontal = u64::from(column) * frequency / columns;
+        let vertical = u64::from(row) * frequency / rows / 2;
+        let phase = (horizontal + vertical + u64::from(self.phase_q16)) as u16;
+        let wave = i64::from(sine_q15(phase));
+        let scale = 32_767_i64 * 10 * Q16 as i64;
+        let coverage =
+            (scale + wave * i64::from(self.config.amplitude_q16)) as f64 / (2 * scale) as f64;
+        match_coverage(self.glyph_table, coverage)
+    }
+
+    pub(crate) fn render_ascii_frame(
+        &self,
+        dimensions: SceneDimensions,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id() != GlyphTableId::new(*self.glyph_table.fingerprint()) {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        let grid = validate_grid_budget(dimensions.grid_size(), budget, cancellation)?;
+        let glyph_count =
+            u32::try_from(self.glyph_table.glyphs().len()).map_err(|_| Error::SizeOverflow)?;
+        if glyph_count == 0 {
+            return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        }
+        let work = grid
+            .work_units()
+            .checked_mul(u64::from(glyph_count) + 2)
+            .ok_or(Error::SizeOverflow)?;
+        if work > budget.max_work_units() {
+            return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
+        }
+        let mut cells = Vec::new();
+        cells
+            .try_reserve_exact(grid.cell_count_usize())
+            .map_err(|_| Error::AllocationFailed)?;
+        let color = self.config.color_rgba.to_be_bytes();
+        let columns = u64::from(dimensions.columns());
+        let rows = u64::from(dimensions.rows());
+        for row in 0..dimensions.rows() {
+            for column in 0..dimensions.columns() {
+                if cancellation.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                let glyph = self.glyph_index(column, row, columns, rows)?;
+                cells.push(AsciiCell::new(glyph, color, [0; 4]));
+            }
+        }
+        AsciiFrame::try_new(
+            dimensions.grid_size(),
+            metadata,
+            cells,
+            glyph_count,
+            budget,
+            cancellation,
+        )
+    }
 }
 
-impl crate::generator::sealed::Sealed for WaveFieldGenerator<'_> {}
+impl crate::generator::sealed::Sealed for WaveFieldGenerator<'_> {
+    fn additional_export_work_units(
+        &self,
+        dimensions: SceneDimensions,
+        simulation_steps: u64,
+    ) -> Result<Option<u64>, Error> {
+        let cells = u64::try_from(dimensions.cell_count()).map_err(|_| Error::SizeOverflow)?;
+        let glyphs =
+            u64::try_from(self.glyph_table.glyphs().len()).map_err(|_| Error::SizeOverflow)?;
+        cells
+            .checked_mul(glyphs)
+            .and_then(|work| work.checked_mul(1 + u64::from(simulation_steps != 0)))
+            .map(Some)
+            .ok_or(Error::SizeOverflow)
+    }
+}
 
 impl SceneGenerator for WaveFieldGenerator<'_> {
     fn descriptor(&self) -> &'static GeneratorDescriptor {
@@ -334,20 +413,10 @@ impl SceneGenerator for WaveFieldGenerator<'_> {
         }
         let columns = u64::from(dimensions.columns());
         let rows = u64::from(dimensions.rows());
-        let frequency = u64::from(self.config.frequency_q16);
-        let phase_time = u32::from(self.phase_q16);
-        let amplitude = u64::from(self.config.amplitude_q16);
-        let scale = 32_767_i64 * 10 * Q16 as i64;
-        let coverage_denominator = (2 * scale) as f64;
         for row in 0..dimensions.rows() {
             for column in 0..dimensions.columns() {
-                let horizontal = u64::from(column) * frequency / columns;
-                let vertical = u64::from(row) * frequency / rows / 2;
-                let phase = (horizontal + vertical + u64::from(phase_time)) as u16;
-                let wave = i64::from(sine_q15(phase));
-                let coverage = (scale + wave * amplitude as i64) as f64 / coverage_denominator;
-                // A constructed GlyphTable has finite coverages and is nonempty after prepare.
-                let index = match_coverage(self.glyph_table, coverage)
+                let index = self
+                    .glyph_index(column, row, columns, rows)
                     .expect("validated wave coverage and glyph table");
                 let cell_index = row as usize * columns as usize + column as usize;
                 output[cell_index] = glyphs[index as usize].character();
@@ -357,7 +426,7 @@ impl SceneGenerator for WaveFieldGenerator<'_> {
 }
 
 /// Integer Bhaskara sine approximation, returning signed Q1.15 in [-32767, 32767].
-fn sine_q15(phase: u16) -> i32 {
+pub(crate) fn sine_q15(phase: u16) -> i32 {
     let phase = u32::from(phase);
     let negative = phase >= 32_768;
     let half = if negative { phase - 32_768 } else { phase };

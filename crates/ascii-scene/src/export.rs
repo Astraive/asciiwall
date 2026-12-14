@@ -2,16 +2,25 @@ use ascii_core::{
     AsciiFrame, Budget, BudgetKind, CancellationToken, Error, FrameMetadata, MalformedReason,
 };
 
+use crate::clock_typography::ClockTypographyGenerator;
+use crate::cube_wireframe::CubeWireframeGenerator;
 use crate::descriptor::ResourceEstimate;
+use crate::event_horizon::EventHorizonGenerator;
+use crate::event_horizon_v2::EventHorizonV2Generator;
+use crate::fire::FireGenerator;
 use crate::generator::{ParticleFieldGenerator, SceneGenerator, SceneRuntime};
 use crate::matrix_rain::MatrixRainGenerator;
+use crate::noise_field::NoiseFieldGenerator;
 use crate::params::{MAX_SIMULATION_WORK_UNITS, SceneDimensions, SceneParameters};
+use crate::particle_garden::ParticleGardenGenerator;
 use crate::resource::SceneResourceBudget;
 use crate::snapshots::{
     ApprovedSnapshots, NormalizedButtonEvent, NormalizedPoint, SignalKind, SnapshotCandidates,
     SnapshotCapabilities,
 };
+use crate::solid::SolidGenerator;
 use crate::starfield::StarfieldGenerator;
+use crate::waves::WaveFieldGenerator;
 
 pub const MAX_RECORDED_EVENTS: usize = 65_536;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -151,6 +160,169 @@ impl ExportedFrame<'_, MatrixRainGenerator<'_>> {
     ///
     /// Frame metadata must agree with the font identity selected for export and the actual
     /// immutable table. Export identity and step information remain on this `ExportedFrame`.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, NoiseFieldGenerator<'_>> {
+    /// Snapshots the exact exported field without replaying or advancing it.
+    ///
+    /// The metadata must name both the selected export font and the generator's glyph table.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, FireGenerator<'_>> {
+    /// Snapshots the exact exported fire step without replaying or advancing it.
+    ///
+    /// Metadata must identify both the selected export font and the generator's glyph table.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, ClockTypographyGenerator<'_>> {
+    /// Snapshots the exact exported text or clock without replaying or advancing it.
+    ///
+    /// Metadata must identify both the selected export font and the generator's glyph table.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, SolidGenerator<'_>> {
+    /// Snapshots the exact exported solid fill without replaying or advancing it.
+    ///
+    /// Metadata must identify both the selected export font and the generator's glyph table.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, WaveFieldGenerator<'_>> {
+    /// Snapshots the exact exported wave without replaying or advancing it.
+    ///
+    /// Metadata must identify both the selected export font and the generator's glyph table.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, CubeWireframeGenerator<'_>> {
+    /// Snapshots the exact exported wireframe step without replaying or advancing it.
+    ///
+    /// Metadata must identify both the selected export font and the generator's glyph table.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, EventHorizonGenerator<'_>> {
+    /// Snapshots the exact exported Event Horizon step without replaying or advancing it.
+    ///
+    /// Metadata must identify both the selected export font and the generator's glyph table.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, EventHorizonV2Generator<'_>> {
+    /// Snapshots the exact exported Event Horizon v2 step without replaying or advancing it.
+    ///
+    /// Metadata must identify both the selected export font and the generator's glyph table.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        if metadata.glyph_table_id().as_bytes() != &self.font_identity {
+            return Err(Error::Malformed(MalformedReason::GlyphTableMismatch));
+        }
+        self.runtime
+            .render_ascii_frame(metadata, budget, cancellation)
+    }
+}
+
+impl ExportedFrame<'_, ParticleGardenGenerator<'_>> {
+    /// Snapshots the exact exported particle-garden step as a color-preserving ASCII frame.
+    ///
+    /// The metadata's glyph-table identity must match the selected export identity and the
+    /// immutable table; this does not replay the simulation.
     pub fn render_ascii_frame(
         &self,
         metadata: FrameMetadata,

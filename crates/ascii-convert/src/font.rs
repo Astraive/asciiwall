@@ -748,6 +748,180 @@ pub fn build_glyph_preview(
     })
 }
 
+/// Upper bound on the entries one [`inspect_repertoire`] call reads, in Unicode scalar values.
+///
+/// This covers every supported preset together with generous user edits while keeping the
+/// per-entry font work bounded.
+pub const MAX_INSPECTED_ENTRIES: usize = 4_096;
+
+/// One repertoire entry as an editor or validator should present it.
+#[derive(Debug, PartialEq)]
+pub enum RepertoireEntryReport {
+    /// The entry is a supported single-cell scalar; the preview carries its availability state,
+    /// coverage and matcher mask. Unavailable, invisible and multi-cell glyphs are still
+    /// `Accepted` entries with an explicit non-`Available` status.
+    Accepted(GlyphPreview),
+    /// The entry cannot belong to a strict single-cell repertoire.
+    Rejected {
+        /// Zero-based position of the scalar in the submitted text.
+        index: usize,
+        character: char,
+        /// `UnsupportedScalar` or `DuplicateScalar`.
+        reason: GlyphFailureReason,
+    },
+}
+
+impl RepertoireEntryReport {
+    #[must_use]
+    pub fn character(&self) -> char {
+        match self {
+            Self::Accepted(preview) => preview.character(),
+            Self::Rejected { character, .. } => *character,
+        }
+    }
+}
+
+/// Inspects every entry of a candidate repertoire against a font without failing on the first
+/// bad entry.
+///
+/// This is the engine-side contract for a repertoire editor: each scalar of `entries` yields
+/// exactly one report in input order. Controls, bidi controls, combining marks, multi-cell and
+/// emoji scalars and repeats are reported as rejected with the offending entry and reason, while
+/// accepted entries carry the same raster preview and coverage metadata the matcher uses. Space
+/// is preserved as an available, blank entry. Nothing is substituted or hidden.
+///
+/// Input is bounded by [`MAX_INSPECTED_ENTRIES`]; malformed fonts, budget exhaustion and
+/// cancellation are errors and publish no partial list.
+pub fn inspect_repertoire(
+    font_bytes: &[u8],
+    entries: &str,
+    config: &GlyphConfig,
+    budget: &Budget,
+    cancellation: &CancellationToken,
+) -> Result<Vec<RepertoireEntryReport>, Error> {
+    if entries.chars().take(MAX_INSPECTED_ENTRIES + 1).count() > MAX_INSPECTED_ENTRIES {
+        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
+    }
+    let mut reports = Vec::new();
+    reports
+        .try_reserve_exact(entries.chars().count())
+        .map_err(|_| Error::AllocationFailed)?;
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, character) in entries.chars().enumerate() {
+        if cancellation.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if !is_supported_single_cell_scalar(character) {
+            reports.push(RepertoireEntryReport::Rejected {
+                index,
+                character,
+                reason: GlyphFailureReason::UnsupportedScalar,
+            });
+        } else if !seen.insert(character) {
+            reports.push(RepertoireEntryReport::Rejected {
+                index,
+                character,
+                reason: GlyphFailureReason::DuplicateScalar,
+            });
+        } else {
+            reports.push(RepertoireEntryReport::Accepted(build_glyph_preview(
+                font_bytes,
+                character,
+                config,
+                budget,
+                cancellation,
+            )?));
+        }
+    }
+    Ok(reports)
+}
+
+/// Measures the narrowest whole-pixel cell width that holds every repertoire glyph's advance.
+///
+/// Returns `ceil` of the largest advance (at least one pixel) measured with the same parser
+/// settings, glyph lookup, and metrics as [`build_glyph_table`], so a [`GlyphConfig`] using this
+/// width at the same `raster_size` passes the single-cell advance check for this font and
+/// repertoire. This derives cell geometry from the font instead of weakening that check. A
+/// missing glyph fails with the same scalar-specific error as table construction. Parser work and
+/// allocation are bounded by `budget` exactly as table construction bounds them.
+pub fn measure_cell_width(
+    font_bytes: &[u8],
+    repertoire: &GlyphRepertoire,
+    raster_size: f32,
+    budget: &Budget,
+    cancellation: &CancellationToken,
+) -> Result<u32, Error> {
+    // Reuse GlyphConfig's raster-size validation; the placeholder cell is not used.
+    let raster_size = GlyphConfig::new(raster_size, 1, 1, 0)?.raster_size();
+    if cancellation.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    if font_bytes.is_empty() {
+        return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+    }
+    if font_bytes.len() > MAX_FONT_BYTES {
+        return Err(Error::BudgetExceeded(BudgetKind::EncodedBytes));
+    }
+    let glyph_count_u64 =
+        u64::try_from(repertoire.characters.len()).map_err(|_| Error::SizeOverflow)?;
+    let font_bytes_len = u64::try_from(font_bytes.len()).map_err(|_| Error::SizeOverflow)?;
+    let font_settings = FontSettings {
+        load_substitutions: false,
+        ..FontSettings::default()
+    };
+    let parser_raster_budget = budget
+        .max_raster_bytes()
+        .checked_sub(font_bytes_len)
+        .ok_or(Error::BudgetExceeded(BudgetKind::RasterBytes))?;
+    let font_scan_work = font_bytes_len
+        .checked_mul(glyph_count_u64)
+        .and_then(|value| value.checked_add(font_bytes_len))
+        .ok_or(Error::SizeOverflow)?;
+    let parser_work_budget = budget
+        .max_work_units()
+        .checked_sub(font_scan_work)
+        .ok_or(Error::BudgetExceeded(BudgetKind::WorkUnits))?;
+    preflight_font(
+        font_bytes,
+        font_settings.collection_index,
+        font_settings.scale,
+        raster_size,
+        parser_raster_budget,
+        parser_work_budget,
+        cancellation,
+    )?;
+
+    let font = Font::from_bytes(font_bytes, font_settings)
+        .map_err(|_| Error::Malformed(MalformedReason::InvalidEncodedData))?;
+    if cancellation.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let line_height = font
+        .horizontal_line_metrics(raster_size)
+        .map_or(0.0, |metrics| metrics.new_line_size);
+    let mut max_advance = 0.0_f32;
+    for &character in &repertoire.characters {
+        if cancellation.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let glyph_index = lookup_glyph_index(&font, character).ok_or(Error::Glyph {
+            character,
+            reason: GlyphFailureReason::GlyphUnavailable,
+        })?;
+        let advance_width = font.metrics_indexed(glyph_index, raster_size).advance_width;
+        validate_metrics(advance_width, line_height)?;
+        max_advance = max_advance.max(advance_width);
+    }
+    let width = max_advance.ceil();
+    if width > MAX_GLYPH_RASTER_DIMENSION as f32 {
+        return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+    }
+    // `width` is a finite, nonnegative integer no larger than MAX_GLYPH_RASTER_DIMENSION.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let width = width as u32;
+    Ok(width.max(1))
+}
+
 fn lookup_glyph_index(font: &Font, character: char) -> Option<u16> {
     font.chars()
         .get(&character)

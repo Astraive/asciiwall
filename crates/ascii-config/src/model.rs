@@ -294,6 +294,8 @@ pub enum SemanticValidator {
     CustomGlyphRepertoire,
     /// Reject invalid font identifiers without assuming an approved inventory.
     FontIdentifier,
+    /// Reject anything other than `system` or a bounded BCP 47-shaped locale tag.
+    LocaleTag,
     LessThan(SettingKey),
     GreaterThan(SettingKey),
     /// An exact #rrggbbaa hexadecimal string.

@@ -5,14 +5,63 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Optional manual catalog refresh/download controller. Off by default: core builds carry no
+# catalog request code. Contains policy only; the HTTPS transport is supplied by the host.
+catalog = []
+
 [dependencies]
 ascii-convert = { path = "../ascii-convert" }
 ascii-core = { path = "../ascii-core" }
 icu_properties = "=2.4.0"
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.149"
+sha2 = "=0.10.9"
 toml = "=0.8.23"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 icu_casemap = "=2.4.0"
 icu_normalizer = "=2.4.0"
+
+[dev-dependencies]
+ascii-config = { path = "../ascii-config" }
+ascii-library = { path = "../ascii-library" }
+ascii-media = { path = "../ascii-media" }
+ascii-package = { path = "../ascii-package" }
+ascii-platform = { path = "../ascii-platform" }
+base64 = "=0.22.1"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
+gif = { version = "=0.14.0", default-features = false, features = ["std"] }
+
+[[test]]
+name = "capability_fallbacks"
+path = "../../tests/contracts/capability_fallbacks.rs"
+
+[[test]]
+name = "offline_privacy"
+path = "../../tests/security/offline_privacy.rs"
+
+[[test]]
+name = "video_clocks"
+path = "../../tests/quality/video_clocks.rs"
+
+[[test]]
+name = "video_clocks_ec021_025"
+path = "../../tests/quality/video_clocks_ec021_025.rs"
+
+[[test]]
+name = "settings_transactions_ec086_090"
+path = "../../tests/quality/settings_transactions_ec086_090.rs"
+
+[[test]]
+name = "ux_accessibility"
+path = "../../tests/quality/ux_accessibility.rs"
+
+[[test]]
+name = "catalog_distribution_ec091_095"
+path = "../../tests/quality/catalog_distribution_ec091_095.rs"
+required-features = ["catalog"]
+
+[[test]]
+name = "runtime_soak"
+path = "../../tests/soak/runtime_soak.rs"

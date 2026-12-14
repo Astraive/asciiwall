@@ -11,6 +11,9 @@ ascii-runtime = { path = "../ascii-runtime" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.149"
 
+[dev-dependencies]
+ascii-media = { path = "../ascii-media" }
+
 [target.'cfg(windows)'.dependencies]
 getrandom = "=0.3.4"
 sha2 = "=0.10.9"
@@ -27,3 +30,19 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# SEC-001 owner-death fixture: a host child owns a hidden, never-shown surface window.
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[[test]]
+name = "process_composition"
+path = "../../tests/contracts/process_composition.rs"
+
+[[test]]
+name = "ipc_consumer"
+path = "../../tests/contracts/ipc_consumer.rs"

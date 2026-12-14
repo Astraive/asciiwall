@@ -54,6 +54,7 @@ Dependency-aware milestones, 40 work units, packaging, CI, contribution, and ris
 - [Implementation backlog and ownership](delivery/implementation-backlog.md)
 - [Milestones and dependency-aware delivery](delivery/milestones-and-dependencies.md)
 - [Packaging, signing, installation, and removal](delivery/packaging-and-signing.md)
+- [License review and redistribution ledger (REL-002)](delivery/license-review.md)
 - [Risk register and proof-of-concept gates](delivery/risks-and-spikes.md)
 
 ## Engine (11)
@@ -162,6 +163,7 @@ Findings, feasibility, prior art, assumptions, and 62 primary-source references.
 - [Assumptions, uncertainty, and remaining research](research/assumptions-and-open-questions.md)
 - [Feasibility and capability matrix](research/feasibility-matrix.md)
 - [Prior art and differentiation](research/prior-art-and-differentiation.md)
+- [Optional local load and audio signals](research/optional-local-signals.md)
 - [Research findings and revised engineering direction](research/research-summary.md)
 - [Research source register](research/source-register.md)
 
@@ -183,12 +185,13 @@ Threat boundaries, restricted media, offline privacy, supply chain, and data-onl
 - [Complete proposed settings registry](settings/settings-reference.md)
 - [Configuration validation and migrations](settings/validation-and-migrations.md)
 
-## Tech Stack (3)
+## Tech Stack (4)
 
 Selected technologies, dependency compatibility policy, and build environment.
 
 - [Build environment and toolchain](tech-stack/build-environment-and-toolchain.md)
 - [Dependency selection and version policy](tech-stack/dependency-selection-and-version-policy.md)
+- [Rights and third-party inventory](tech-stack/rights-and-third-party-inventory.md)
 - [Technology stack and alternatives](tech-stack/stack-decisions.md)
 
 ## Ui (4)

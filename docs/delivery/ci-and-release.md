@@ -13,6 +13,23 @@
 
 Untrusted PRs never receive signing keys or release-write credentials. Do not execute PR checkout with privileged `pull_request_target`. [S43](../research/source-register.md#s43) Separate caches/artifact channels by trust context and revalidate what enters signing.
 
+## Workflow implementation map
+
+| Layer | Workflow | Notes |
+|---|---|---|
+| Pull request | `repository-checks.yml`, `security-analysis.yml` | `contents: read`, no secrets, no caches shared with privileged jobs. `scripts/check-workflows.py` lints trust rules. |
+| Native build matrix | `native-build-matrix.yml` | Compile/link of the default feature set per target triple; caches disabled. |
+| Protected integration | `protected-integration.yml` | Push to `main`/dispatch only, `protected-integration` environment. |
+| Release preparation | `release-prepare.yml` | Protected ref only; locked build, `--remap-path-prefix`, fixed `SOURCE_DATE_EPOCH`, `scripts/release_manifest.py generate`. |
+| Signing/publication | `release-sign-publish.yml` | Manual, `release-signing` environment; re-verifies the manifest digest and every artifact hash (`release_manifest.py verify`) before attesting. Key operations are not implemented yet (REL-003 to REL-006). |
+| Library release | `library-release.yml` | Separate workflow and environment; fails until the library tickets implement it. |
+
+Feature jobs: only the default feature set is compiled per target. Backends such as `ascii-media/video-ffmpeg` need the pinned native worker package and get dedicated jobs when it exists; `--all-features` is rejected by the lint. The `wgpu` and `raw-window-handle` versions (and future `egui`) are exact-pinned in Cargo.toml and must be bumped together in one reviewed change; git/branch dependencies are not allowed.
+
+The reproducibility figure is measured by diffing manifests from independent builds; the manifest records toolchain, `Cargo.lock` hash, features, targets and per-file SHA-256.
+
+Environments (`protected-integration`, `release-preparation`, `release-signing`, `library-release`) and their required reviewers must be configured in repository settings by a maintainer; the workflows name them but do not create them. Not yet done: pinned cargo-audit/cargo-deny with an advisory DB timestamp (REL-002/REL-009) and the sandbox fork-PR exercise.
+
 ## Suggested development commands
 
 These are future-repository commands after the relevant crates/tests exist:
@@ -45,3 +62,7 @@ Build attestations can establish provenance of produced artifacts, not that thei
 Version and changelog match; all in-scope P0 gates pass; support matrix names tested tuples; package/scene/clip/IPC/config versions agree; dependency and license inventory complete; app/helpers signed where required; offline clean-machine paths pass; downgrade behavior documented; recovery and uninstall tested; catalog keys protected.
 
 A failed platform job may result in that platform remaining experimental or omitted, not an unqualified all-platform release. Security or destructive-data failures cannot be waived by relabelling a build 'beta'.
+
+### Release manifest verification (REL-006)
+
+`cargo run -p xtask -- verify-release <manifest.json> [--root <artifact dir>]` runs `xtask::release::verify_release`. It requires exact (non-range) source/toolchain/target/feature/native-build/helper/codec/contract/clip versions, a SHA-256 inventory containing controller, native host, restricted media worker, CLI, scenes, fonts and notices, reviewed codec pins, passing H02/H04/H05/P08 evidence, passing offline launch/import/play/export and startup/update/uninstall smoke evidence, a tested downgrade and read-only policy, and (release channel) a signature record whose signed digest equals the SHA-256 of the manifest bytes read. Package/signing/notarization receipts are required only for advertised platforms. Unsigned or development-channel manifests yield a receipt labelled `development`. The receipt is release input and never sets support promotion (H08). Detached-signature cryptography and the signing pipeline remain owned by REL-004/REL-005; the smoke and gate evidence is recorded by those runs, not produced by this verifier.

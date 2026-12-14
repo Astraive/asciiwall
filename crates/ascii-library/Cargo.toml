@@ -1,0 +1,41 @@
+[package]
+name = "ascii-library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[test]]
+name = "catalog_rotation"
+path = "../../tests/security/catalog_rotation.rs"
+
+[[test]]
+name = "catalog_distribution"
+path = "../../tests/quality/catalog_distribution.rs"
+
+[features]
+default = []
+# Optional explicit-consent catalog/package downloader (LIBAPP-005). Off by
+# default: the core build has no network code path at all.
+online-catalog = []
+
+[[test]]
+name = "catalog_download"
+path = "tests/catalog_download.rs"
+required-features = ["online-catalog"]
+
+[dependencies]
+ascii-package = { path = "../ascii-package" }
+base64 = "=0.22.1"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
+semver = "=1.0.27"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+sha2 = "=0.10.9"
+
+[dev-dependencies]
+ed25519-dalek = { version = "=2.2.0", features = ["rand_core"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+tempfile = "=3.23.0"
+sha2 = "0.10.9"

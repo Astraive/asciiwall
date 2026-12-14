@@ -33,3 +33,5 @@
 *.zip binary
 *.asciiwall binary
 *.ascii-clip binary
+
+tests/fixtures/ascii-package/regression/*.bin -text

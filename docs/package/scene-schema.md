@@ -755,6 +755,46 @@ A scene is a bounded graph of built-in operations, not a program with file/netwo
 }
 ```
 
+## Scene 1.1 extension: `event-horizon` (SCN-012)
+
+[`scene-1.1.json`](../../crates/ascii-package/schemas/scene-1.1.json) (`urn:asciiwall:schema:scene:1.1`) is scene 1.0 plus one reviewed extension branch, the `event-horizon` source node. Everything else is byte-for-byte the 1.0 contract; `crates/ascii-package/tests/scene_extensions.rs` fails if the two schemas drift. `validate_scene` selects the validator from `scene_version`: `1.0` keeps rejecting `event-horizon` as an unknown kind, `1.1` accepts it, and any other version is `UnsupportedSceneVersion`.
+
+| Parameter | Type | Bounds | Default preset |
+| --- | --- | --- | --- |
+| `speed` | number | 0..10 inner-disk turns per minute | 4 |
+| `inclination` | number | 1..30 degrees above the disk plane | 4 |
+| `roll` | number | -20..20 degrees in-frame tilt | -6 |
+| `horizon` | number | 0.05..0.4 shadow radius / shorter visual axis | 0.17 |
+| `disk_extent` | number | 1.5..12 outer disk radius in shadow radii | 6 |
+| `brightness` | number | 0.1..2 | 1 |
+| `stars` | number | 0..1 (1 = 3% of sky cells) | 0.35 |
+| `twinkle` | number | 0..1 | 0.5 |
+| `core_color`, `rim_color` | `#RRGGBBAA` | exactly eight hex digits | `#fff4e2ff`, `#e0782cff` |
+
+All ten parameters are required and no others are allowed. The node is a zero-input source with a character-frame output, consumes no capability feed and declares no signals. Its registry descriptor (`SCENE_EXTENSION_DESCRIPTORS`) names scene version `1.1` and the required engine feature `scene-event-horizon-v1`. `PackageFacts::from_manifest` adds that feature to the implied features, so a host without it reports `feature-unknown`, and `validate_scene_semantics` additionally rejects a manifest that does not list it in `engine.features_required` (`UndeclaredExtensionFeature`), so hosts that only compare declared features also fail closed. The node is motion-sensitive and is suppressed by reduced-motion policy like the other animated generators.
+
+## Scene 1.2 extension: `event-horizon-v2` (SCN-013)
+
+[`scene-1.2.json`](../../crates/ascii-package/schemas/scene-1.2.json) (`urn:asciiwall:schema:scene:1.2`) is scene 1.1 plus one more reviewed source branch, `event-horizon-v2`; `crates/ascii-package/tests/scene_extensions_v2.rs` fails if it drifts from 1.1. `validate_scene` accepts `event-horizon-v2` only in `1.2` documents (1.0 and 1.1 reject it as an unknown kind), and a 1.2 document may still use the v1 `event-horizon` node with its own feature.
+
+| Parameter | Type | Bounds | Default preset |
+| --- | --- | --- | --- |
+| `speed` | number | 0..10 ISCO turns per minute | 3 |
+| `inclination` | number | 1..30 degrees above the disk plane | 6 |
+| `roll` | number | -20..20 degrees in-frame tilt | -4 |
+| `spin` | string | `counterclockwise` or `clockwise` (seen from above) | `counterclockwise` |
+| `horizon` | number | 0.05..0.4 shadow radius / shorter visual axis | 0.2 |
+| `disk_inner` | number | 6..20 gravitational radii (6 = ISCO) | 6 |
+| `disk_outer` | number | 10..60 gravitational radii, at least `disk_inner + 4` | 20 |
+| `temperature` | number | 1500..30000 K peak disk temperature | 5200 |
+| `beaming` | number | 0..1 Doppler/redshift strength | 0.8 |
+| `exposure` | number | 0.1..4 | 1 |
+| `stars` | number | 0..1 | 0.35 |
+| `twinkle` | number | 0..1 | 0.5 |
+| `quality` | string | `low`, `standard` or `high` | `high` |
+
+All thirteen parameters are required and no others are allowed. The schema cannot express the cross-field rule, so `validate_scene` reports `disk_outer < disk_inner + 4` as a structural error at `$.nodes[i].params.disk_outer`. The registry descriptor names scene version `1.2` and the feature `scene-event-horizon-v2`, which is implied by the node and must be declared in `engine.features_required` exactly like the v1 feature. The node is motion-sensitive.
+
 ## Graph semantics
 
 All node IDs are unique. Every edge references existing nodes; the output references one existing node. Graphs must be acyclic after sorting and all nodes must contribute to the selected output, preventing hidden unreachable work. Resource allocation is computed before execution.
@@ -991,9 +1031,9 @@ An unsupported client rejects a package that requires an unknown schema version 
 
 ## Behavior without optional feeds
 
-A pointer/click/window node becomes a transparent pass-through when its feed is unavailable, unless the manifest declared that capability required. A package containing such a node must list its corresponding capability as required or optional. `pointer-force` needs pointer-position; `click-ripple` needs pointer-buttons with usable position; `window-avoid` needs window-rectangles.
+A pointer/click/window node becomes a transparent pass-through when its optional feed is unavailable. Every required manifest capability must be available for activation, even if no node consumes it. A package containing such a node must list every capability it consumes as required or optional. `pointer-force` needs pointer-position; `click-ripple` needs pointer-buttons and usable pointer-position; `window-avoid` needs window-rectangles.
 
-Safe global policy can override scene behavior even when a capability exists. Reduced motion, lock, resource caps, and user-disabled observation always win. Nodes do not enable their own sensors.
+Safe global policy can override scene behavior even when a capability exists. Reduced motion, lock, resource caps, and user-disabled observation always win. Disabling observation blocks pointer and window observation feeds, but does not block a usable local clock. Nodes do not enable their own sensors.
 
 ## Controls
 
@@ -1006,3 +1046,9 @@ Per-node parameter editing is available in the editor through the node schema. A
 Maximum 128 nodes and 256 edges; global cell, particle, decoder, memory, and time budgets also apply. Several individually small nodes can still exceed an aggregate budget. Reject or require a cheaper preset before activation rather than allocating first and hoping the OS kills the worker.
 
 Each node is deterministic for seed, effective settings, normalized input stream, and time, subject to documented floating-point/GPU tolerance. No node may query the OS directly. Host signals enter through a separate capability-filtered event layer.
+
+## Current Rust preflight boundary
+
+`ascii-package` implements a closed v1 descriptor table backed by the checked-in node parameter schema, duplicate-key rejection, graph arity/topology/reachability checks, capability declaration/feed planning, and checked aggregate estimates before execution allocation. It returns a data-only plan; it does not execute nodes, query the host, grant observation, or claim a supported wallpaper runtime.
+
+The semantic activation path consumes the CFG portable registry and explicit renderer-owned resource limits. It does not synthesize missing setting descriptors/defaults or choose particle, decoder, memory, or time caps. The CFG-004–CFG-016 domain descriptors/defaults are now in `ascii-config` and are compared against the portable schema with zero drift. Evidence: `crates/ascii-package/tests/scene_graph_property.rs` (300 generated DAGs accepted with registry arity, base/overlay slots and deterministic order; seven mutation classes per DAG rejected deterministically with a short `$`-rooted location; scene byte bound at 4,194,304 and one over; depth 33 and duplicate keys) and `scene_controls.rs` (end-to-end `validate_scene_semantics` against the full CFG registry, permission-implying labels, duplicate IDs, and application-only settings or callbacks rejected by the closed schema). The documentation example manifest declares only optional `pointer-buttons` while its click-ripple node also infers `pointer-position`; the validator correctly rejects that pair until both are declared, so semantic tests add the declaration rather than weaken the rule. COR-001 exposes frame/raster byte and work-unit budgets, not a calibrated wall-time conversion; work units are not wall-clock milliseconds. Until those authorities exist, controls and a complete activation-time budget cannot be independently certified.
