@@ -300,6 +300,7 @@ pub struct VerifiedProgram {
     insts: Box<[Inst]>,
     costs: Box<[u16]>,
     static_cost: u32,
+    fuel: u32,
     reads_pointer: bool,
     state_fields: u8,
 }
@@ -319,6 +320,24 @@ impl VerifiedProgram {
     #[must_use]
     pub const fn static_cost(&self) -> u32 {
         self.static_cost
+    }
+
+    /// Work units one invocation may use before the VM stops it: the static cost, unless
+    /// lowered with [`Self::with_fuel_limit`].
+    #[must_use]
+    pub const fn fuel(&self) -> u32 {
+        self.fuel
+    }
+
+    /// Lowers the per-invocation fuel below the static cost (never raises it). A host can use
+    /// it as a tighter deadline; an invocation that runs out is dropped like a verifier bug and
+    /// the generators keep their last complete frame.
+    #[must_use]
+    pub const fn with_fuel_limit(mut self, fuel: u32) -> Self {
+        if fuel < self.static_cost {
+            self.fuel = fuel;
+        }
+        self
     }
 
     /// Declared registers, all zeroed at the start of every invocation.
@@ -341,6 +360,24 @@ impl VerifiedProgram {
     #[must_use]
     pub const fn reads_pointer(&self) -> bool {
         self.reads_pointer
+    }
+
+    /// Whether the program's result can change from one step to the next with the same inputs:
+    /// it reads the clock or the pointer, or draws from a per-tick random stream.
+    #[must_use]
+    pub fn varies_over_time(&self) -> bool {
+        self.insts.iter().any(|inst| {
+            matches!(
+                inst,
+                Inst::Time { .. }
+                    | Inst::Cycle { .. }
+                    | Inst::Pointer { .. }
+                    | Inst::Call {
+                        f: Intrinsic::RandRange,
+                        ..
+                    }
+            )
+        })
     }
 
     /// State fields of the node the program was verified for.
@@ -1229,6 +1266,7 @@ pub fn verify(
         insts: insts.into_boxed_slice(),
         costs: costs.into_boxed_slice(),
         static_cost: cost as u32,
+        fuel: cost as u32,
         reads_pointer,
         state_fields: context.state.len() as u8,
     })

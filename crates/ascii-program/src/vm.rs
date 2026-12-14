@@ -586,7 +586,7 @@ impl Vm {
         }
         let insts = program.insts();
         let costs = program.costs();
-        let limit = program.static_cost();
+        let limit = program.fuel();
         let mut used = 0_u32;
         let mut depth = 0_usize;
         let mut pc = 0_usize;

@@ -28,7 +28,10 @@ mod nodes;
 mod noise_field;
 mod params;
 mod particle_garden;
+mod particle_system;
 mod pointer;
+mod program_field;
+mod program_layer;
 mod reaction_nodes;
 mod resource;
 mod simulation;
@@ -39,8 +42,9 @@ mod viewport;
 mod waves;
 
 pub use activation::{
-    ActivatedNode, ActivationError, ProceduralNodeConfig, activate_from_scene,
-    activate_procedural_node,
+    ActivatedNode, ActivatedProgramNode, ActivationError, ProceduralNodeConfig,
+    ProgramActivationOptions, ProgramLayer, activate_from_scene, activate_procedural_node,
+    activate_program_from_scene,
 };
 pub use calibration::{CalibrationDiagnostics, render_calibration};
 pub use host_profile::{
@@ -199,6 +203,13 @@ pub use particle_garden::{
     PARTICLE_GARDEN_DESCRIPTOR, PARTICLE_GARDEN_NODE_ID, PARTICLE_GARDEN_PRESETS,
     ParticleGardenConfig, ParticleGardenControls, ParticleGardenGenerator,
     ParticleGardenPresetDescriptor, ParticleView,
+};
+pub use particle_system::{
+    PARTICLE_SYSTEM_DESCRIPTOR, ParticleSystemGenerator, ParticleSystemPrograms,
+};
+pub use program_field::{PROGRAM_FIELD_DESCRIPTOR, ProgramFieldGenerator};
+pub use program_layer::{
+    DEFAULT_BACKGROUND, DEFAULT_FOREGROUND, PROGRAM_LAYER_LAYOUT, ProgramFault,
 };
 pub use pointer::{
     MAX_STEP_BUTTON_EVENTS, MAX_TRAIL_POINTS, PointerFeed, PointerInput, PointerReactionConfig,

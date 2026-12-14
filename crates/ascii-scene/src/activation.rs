@@ -57,6 +57,10 @@ pub enum ActivationError {
     NotProcedural(&'static str),
     /// The generator constructor refused the values (defence in depth).
     Config(Error),
+    /// The program verifier rejected a scene 1.4 program at activation (SDK-002).
+    Program(ascii_program::SceneVerifyError),
+    /// The scene's program layers exceed the work or memory budget at this grid (SDK-002).
+    Preflight(ascii_program::PreflightError),
 }
 
 impl fmt::Display for ActivationError {
@@ -72,6 +76,8 @@ impl fmt::Display for ActivationError {
                 )
             }
             Self::Config(error) => write!(formatter, "generator configuration rejected: {error:?}"),
+            Self::Program(error) => write!(formatter, "scene program rejected: {error}"),
+            Self::Preflight(error) => write!(formatter, "scene program over budget: {error}"),
         }
     }
 }
@@ -205,4 +211,218 @@ fn invalid() -> ActivationError {
 /// non-finite so the generator constructor rejects them.
 fn narrow(value: f64) -> f32 {
     value as f32
+}
+
+/// How to activate a scene 1.4 program node (SDK-002).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProgramActivationOptions {
+    /// The activation grid every field layer of the scene evaluates over.
+    pub dimensions: crate::SceneDimensions,
+    /// Whether the package was granted the pointer capability. Programs that read the pointer
+    /// are rejected without it.
+    pub pointer: bool,
+    /// The runtime's catch-up limit, the preflight's steps-per-frame factor.
+    pub max_catch_up_steps: u8,
+}
+
+impl ProgramActivationOptions {
+    /// Options for `dimensions` at the runtime's maximum catch-up limit, without the pointer.
+    #[must_use]
+    pub const fn new(dimensions: crate::SceneDimensions) -> Self {
+        Self {
+            dimensions,
+            pointer: false,
+            max_catch_up_steps: crate::MAX_CATCH_UP_STEPS,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_pointer(mut self, pointer: bool) -> Self {
+        self.pointer = pointer;
+        self
+    }
+}
+
+const _: () =
+    assert!(crate::MAX_CATCH_UP_STEPS == ascii_program::limits::PREFLIGHT_CATCH_UP_STEPS);
+
+/// The verified programs of one activated program node.
+#[derive(Clone, Debug)]
+pub enum ProgramLayer {
+    /// A `program-field` node.
+    Field(ascii_program::VerifiedProgram),
+    /// A `particle-system` node.
+    Particles(crate::ParticleSystemPrograms),
+}
+
+/// A program node that passed re-verification and the scene-level preflight at this grid.
+/// Nothing is allocated for simulation until a generator is built and prepared.
+#[derive(Clone, Debug)]
+pub struct ActivatedProgramNode {
+    /// Stable node identifier from the document (the seed-derivation input).
+    pub node_id: String,
+    /// Scene document seed.
+    pub seed: u32,
+    /// The node's verified programs.
+    pub layer: ProgramLayer,
+    /// Exact worst-case cost of all the scene's program layers at the activation grid.
+    pub scene_cost: ascii_program::ProgramCost,
+    uniforms: Box<ascii_program::Uniforms>,
+    params: Vec<ascii_program::ParamDecl>,
+}
+
+impl ActivatedProgramNode {
+    /// The layer's uniform block: parameter defaults and resolvable custom property initials.
+    #[must_use]
+    pub fn uniforms(&self) -> &ascii_program::Uniforms {
+        &self.uniforms
+    }
+
+    /// Overrides an author parameter after checking its declared type and bounds.
+    ///
+    /// # Errors
+    /// An undeclared parameter, a wrong type or an out-of-range value.
+    pub fn set_param(
+        &mut self,
+        id: &str,
+        value: ascii_program::ParamValue,
+    ) -> Result<(), ascii_program::UniformError> {
+        self.uniforms.set_param_value(&self.params, id, value)
+    }
+
+    /// Sets a computed custom property (style evaluation is SDK-003).
+    pub fn set_var(&mut self, slot: usize, value: ascii_program::vm::Reg) {
+        self.uniforms.set_var(slot, value);
+    }
+
+    /// Builds the field generator of a `program-field` node.
+    ///
+    /// # Errors
+    /// The node is a particle system.
+    pub fn field_generator<'a>(
+        &'a self,
+        glyph_table: &'a ascii_convert::GlyphTable,
+    ) -> Result<crate::ProgramFieldGenerator<'a>, Error> {
+        let ProgramLayer::Field(program) = &self.layer else {
+            return Err(Error::Malformed(
+                ascii_core::MalformedReason::InvalidConfiguration,
+            ));
+        };
+        crate::ProgramFieldGenerator::new(
+            &self.node_id,
+            glyph_table,
+            program.clone(),
+            self.uniforms.clone(),
+        )
+    }
+
+    /// Builds the particle generator of a `particle-system` node.
+    ///
+    /// # Errors
+    /// The node is a field.
+    pub fn particle_generator<'a>(
+        &'a self,
+        glyph_table: &'a ascii_convert::GlyphTable,
+    ) -> Result<crate::ParticleSystemGenerator<'a>, Error> {
+        let ProgramLayer::Particles(programs) = &self.layer else {
+            return Err(Error::Malformed(
+                ascii_core::MalformedReason::InvalidConfiguration,
+            ));
+        };
+        crate::ParticleSystemGenerator::new(
+            &self.node_id,
+            glyph_table,
+            programs.clone(),
+            self.uniforms.clone(),
+        )
+    }
+}
+
+/// Activates a scene 1.4 `program-field` or `particle-system` node: re-runs the graph checks,
+/// re-verifies every program of the scene with the granted capabilities (defence in depth) and
+/// preflights all program layers at the activation grid, before anything is allocated.
+///
+/// # Errors
+/// Graph errors, an unknown or non-program node, a verifier rejection or an over-budget scene.
+pub fn activate_program_from_scene(
+    scene: &Scene,
+    node_id: &str,
+    options: &ProgramActivationOptions,
+) -> Result<ActivatedProgramNode, ActivationError> {
+    validate_graph(scene).map_err(ActivationError::Graph)?;
+    let index = scene
+        .nodes
+        .iter()
+        .position(|node| crate::nodes::node_id(node) == node_id)
+        .ok_or(ActivationError::UnknownNode)?;
+    let node = &scene.nodes[index];
+    if !matches!(
+        node,
+        SceneNode::ProgramField { .. } | SceneNode::ParticleSystem { .. }
+    ) {
+        return Err(ActivationError::NotProcedural(node.kind_name()));
+    }
+    let program = scene
+        .program
+        .as_deref()
+        .ok_or(ActivationError::NotProcedural(node.kind_name()))?;
+    let nodes: Vec<ascii_program::NodeRef<'_>> = scene
+        .nodes
+        .iter()
+        .map(|node| ascii_program::NodeRef {
+            id: crate::nodes::node_id(node),
+            binding: match node {
+                SceneNode::ProgramField { params, .. } => {
+                    ascii_program::NodeBinding::ProgramField(params)
+                }
+                SceneNode::ParticleSystem { params, .. } => {
+                    ascii_program::NodeBinding::ParticleSystem(params)
+                }
+                SceneNode::OverlayLayout { params, .. } => {
+                    ascii_program::NodeBinding::OverlayLayout(params)
+                }
+                _ => ascii_program::NodeBinding::Builtin,
+            },
+        })
+        .collect();
+    let verified = ascii_program::verify_scene(program, &nodes, options.pointer)
+        .map_err(ActivationError::Program)?;
+    let cells = options.dimensions.cell_count() as u64;
+    let scene_cost = verified
+        .preflight(|_| cells, options.max_catch_up_steps)
+        .map_err(ActivationError::Preflight)?;
+    let layer = match verified
+        .into_layers()
+        .into_iter()
+        .find(|layer| layer.node() == index)
+    {
+        Some(ascii_program::VerifiedLayer::Field { program, .. }) => ProgramLayer::Field(program),
+        Some(ascii_program::VerifiedLayer::Particles {
+            spawn,
+            update,
+            draw,
+            capacity,
+            emit_per_step_max,
+            active_param,
+            ..
+        }) => ProgramLayer::Particles(crate::ParticleSystemPrograms {
+            spawn,
+            update,
+            draw,
+            capacity,
+            emit_per_step_max,
+            active_param,
+        }),
+        None => return Err(ActivationError::NotProcedural(node.kind_name())),
+    };
+    let mut uniforms = ascii_program::Uniforms::new(0, 1);
+    uniforms.load_defaults(program);
+    Ok(ActivatedProgramNode {
+        node_id: node_id.to_owned(),
+        seed: scene.seed,
+        layer,
+        scene_cost,
+        uniforms,
+        params: program.params().to_vec(),
+    })
 }

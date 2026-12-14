@@ -23,12 +23,13 @@ use crate::opcodes::Role;
 use crate::verify::VerifiedProgram;
 use crate::vm::{UNIFORM_BYTES, VM_BYTES};
 
-/// Bytes of one field output cell (glyph-table index, foreground, background), per buffer.
+/// Bytes of one field output cell (glyph-table index, foreground, background, aligned), per
+/// buffer.
 /// Field layers double-buffer their output so a cancelled frame never replaces the last one.
-pub const FIELD_CELL_BYTES: u64 = 10;
-/// Bytes of one drawn particle entry (cell index, glyph-table index, foreground, background),
-/// per buffer; particle layers double-buffer their drawn list.
-pub const DRAWN_PARTICLE_BYTES: u64 = 14;
+pub const FIELD_CELL_BYTES: u64 = 12;
+/// Bytes of one drawn particle entry (cell index, glyph-table index, foreground, background,
+/// aligned), per buffer; particle layers double-buffer their drawn list.
+pub const DRAWN_PARTICLE_BYTES: u64 = 16;
 /// Per-slot bookkeeping of a particle pool: the slot's SplitMix64 stream and its live flag.
 pub const PARTICLE_SLOT_OVERHEAD_BYTES: u64 = 9;
 
