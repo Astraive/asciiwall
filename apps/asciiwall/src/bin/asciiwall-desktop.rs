@@ -93,6 +93,7 @@ mod desktop {
     };
 
     include!("../desktop_scenes.rs");
+    include!("../desktop_input.rs");
 
     const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
     const MAX_GLYPH_RASTER_BYTES: u64 = 32 * 1024 * 1024;
@@ -122,6 +123,7 @@ mod desktop {
     const WAVE_CONTROL_ID: u16 = 1009;
     const NOISE_CONTROL_ID: u16 = 1010;
     const EVENT_HORIZON_CONTROL_ID: u16 = 1011;
+    const CLICK_SCOPE_CONTROL_ID: u16 = 1012;
     const RETRY_CONTROL_LABEL: &str = "Retry wallpaper";
     const DISPLAY_COVERAGE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
     // Follow the host's bounded ceiling when a display has not published its first lease.
@@ -429,6 +431,7 @@ mod desktop {
             interaction: PointerInteraction::new(),
             observer: None,
             topology: None,
+            policy: InputPolicy::new(),
         };
 
         let run_result = animate(&mut host, &mut controls, &mut frames, &mut pointer, control);
@@ -471,6 +474,8 @@ mod desktop {
                 self.pointer
                     .interaction
                     .set_global_enabled(false, active.now_ms());
+                self.pointer.policy.set_pointer_reactions(false, active.now_ms());
+                self.pointer.policy.observer_stopped();
                 active.revoke().map_err(observer_error_to_io)?;
             }
             Ok(())
@@ -679,6 +684,8 @@ mod desktop {
         interaction: PointerInteraction,
         observer: Option<WindowsObserver>,
         topology: Option<TopologySnapshot<MAX_WINDOWS_HOST_DISPLAYS>>,
+        /// INT-005/INT-002: consent gate and click-scope policy for every observation.
+        policy: InputPolicy,
     }
 
     #[derive(Default)]
@@ -1155,11 +1162,15 @@ mod desktop {
 
     fn poll_pointer_feed(
         observer: &mut WindowsObserver,
+        policy: &mut InputPolicy,
         pointer: &mut PointerInteraction,
         topology: &TopologySnapshot<MAX_WINDOWS_HOST_DISPLAYS>,
         current_generation: Generation,
     ) -> Option<ObserverStop> {
-        let events = observer.poll();
+        // INT-005: only events the consent gate admits are ever read; disabled or stale private
+        // events are dropped inside the gate without being recorded.
+        let (events, _) = observer.poll_consented(policy.gate_mut());
+        policy.record_clicks(&observer.drain_desktop_clicks_consented(policy.gate()));
         let snapshot = observer.reconciliation_snapshot();
         if let Some(stop) = observer_stop(&snapshot) {
             return Some(stop);
@@ -1240,7 +1251,20 @@ mod desktop {
             let mut position_seen = false;
             let mut buttons_seen = false;
             if snapshot.is_complete() {
-                for feed in snapshot.feeds() {
+                // Reconciliation snapshots bypass the queue, so apply the same consent epochs.
+                let gate = policy.gate();
+                let admitted = |feed: &&FeedEvent| match feed {
+                    FeedEvent::PointerPosition(position) => gate.admits_at(
+                        ascii_platform::ConsentFeature::PointerPosition,
+                        position.observed_at_ms,
+                    ),
+                    FeedEvent::PointerButtons(update) => gate.admits_at(
+                        ascii_platform::ConsentFeature::PointerButtons,
+                        update.observed_at_ms,
+                    ),
+                    _ => false,
+                };
+                for feed in snapshot.feeds().filter(admitted) {
                     match feed {
                         FeedEvent::PointerPosition(position)
                             if position_available
@@ -1370,6 +1394,7 @@ mod desktop {
             interaction: pointer,
             observer,
             topology,
+            policy,
         } = pointer_runtime;
         let mut last_update = None;
         let mut covered_topology = None;
@@ -1549,29 +1574,45 @@ mod desktop {
                     session_locked |= *state == ascii_platform::SessionLockState::Locked;
                 }
             }
+            // INT-005: consent inputs (user switch, click scope, session lock, host health) feed
+            // one gate, in the running observer's clock domain.
+            let gate_now = observer.as_ref().map_or(0, WindowsObserver::now_ms);
             if session_locked {
                 control.set_session_locked(true);
                 let was_enabled = controls.pointer_observation_enabled() || observer.is_some();
                 controls.set_pointer_observation_enabled(false);
                 controls.set_session_lock_notice(true, last_session_lock_state, was_enabled);
+                policy.set_session_locked(true, gate_now);
             } else if last_session_lock_state == Some(ascii_platform::SessionLockState::Unlocked) {
                 control.set_session_locked(false);
                 controls.set_session_lock_notice(false, last_session_lock_state, false);
+                policy.set_session_locked(false, gate_now);
                 let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
                 pointer.unavailable(barrier, PointerInputSource::GlobalObserver);
             }
-            if controls.pointer_observation_enabled() != observer.is_some() {
-                if controls.pointer_observation_enabled() {
-                    let started = WindowsObserver::start(
-                        WindowsObserverConsent::disabled().approve_pointer_buttons(),
-                    )
-                    .map_err(observer_error_to_io)?;
-                    pointer.set_global_enabled(true, started.now_ms());
-                    *observer = Some(started);
-                } else if let Some(mut active) = observer.take() {
-                    pointer.set_global_enabled(false, active.now_ms());
-                    active.revoke().map_err(observer_error_to_io)?;
-                }
+            policy.set_host_healthy(
+                matches!(health, HostHealth::Healthy | HostHealth::Degraded),
+                gate_now,
+            );
+            if let Some(scope) = controls.take_click_scope_request() {
+                policy.set_click_scope(scope, gate_now);
+            }
+            policy.set_pointer_reactions(controls.pointer_observation_enabled(), gate_now);
+            // The observer runs with exactly the native grants the gate makes effective: a
+            // narrower or wider consent replaces it, and nothing effective means no observer.
+            let wanted = policy.observer_consent();
+            if observer.as_ref().is_some_and(|active| active.consent() != wanted)
+                && let Some(mut active) = observer.take()
+            {
+                pointer.set_global_enabled(false, active.now_ms());
+                policy.observer_stopped();
+                active.revoke().map_err(observer_error_to_io)?;
+            }
+            if observer.is_none() && !wanted.is_disabled() {
+                let started = WindowsObserver::start(wanted).map_err(observer_error_to_io)?;
+                policy.observer_started(started.now_ms());
+                pointer.set_global_enabled(true, started.now_ms());
+                *observer = Some(started);
             }
 
             // Per-display pause (CLI `wallpaper pause --display`, session lock) gates only that
@@ -1589,7 +1630,7 @@ mod desktop {
             }
             let observer_stopped = observer.as_mut().and_then(|active| {
                 if wallpaper_available && let Some(topology) = topology.as_ref() {
-                    poll_pointer_feed(active, pointer, topology, topology.generation())
+                    poll_pointer_feed(active, policy, pointer, topology, topology.generation())
                 } else {
                     let _ = active.poll();
                     observer_stop(&active.reconciliation_snapshot())
@@ -1600,6 +1641,8 @@ mod desktop {
             {
                 controls.revoke_pointer_observation(stop);
                 pointer.set_global_enabled(false, active.now_ms());
+                policy.set_pointer_reactions(false, active.now_ms());
+                policy.observer_stopped();
                 active.revoke().map_err(observer_error_to_io)?;
             }
 
@@ -1682,8 +1725,14 @@ mod desktop {
                     pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
                 }
                 // Consent gate: pointer data reaches a scene only while the user-approved
-                // observer runs, and only the display under the pointer receives it.
-                let step = pointer.pending_step();
+                // observer runs, and only the display under the pointer receives it. INT-002:
+                // button transitions additionally pass the reaction-scope policy.
+                let observer_state = policy.observer_state(observer.is_some());
+                let step = policy.qualify_step(
+                    &pointer.pending_step(),
+                    observer_state,
+                    observer.as_ref().map_or(0, WindowsObserver::now_ms),
+                );
                 let routed = observer
                     .is_some()
                     .then(|| RoutedPointer::from_step(&step))
@@ -1697,6 +1746,7 @@ mod desktop {
                     outputs.advance(elapsed, routed.as_ref(), context, next_frame_id)?;
                 if stepped {
                     pointer.consume_step();
+                    policy.commit_step();
                 }
                 base_changed |= changed;
             }
@@ -1718,6 +1768,8 @@ mod desktop {
                         scene: scene_name(current_choice),
                         pointer_observation: controls.pointer_observation_enabled(),
                         observer_running: observer.is_some(),
+                        reaction_scope: policy.click_scope().report_name(),
+                        consent: policy.consent_report(),
                     },
                 );
                 last_report = Some(Instant::now());
@@ -1763,6 +1815,10 @@ mod desktop {
         scene_request: Option<SceneChoice>,
         /// MON-004: a display, DPI or work-area message arrived; re-read output metrics.
         display_changed: bool,
+        /// INT-002: the click scope shown on the scope button.
+        click_scope: ClickScope,
+        /// A scope change the event loop has not applied yet.
+        click_scope_request: Option<ClickScope>,
     }
 
     impl PlaybackState {
@@ -1771,6 +1827,14 @@ mod desktop {
                 self.paused = !self.paused;
             }
             self.paused
+        }
+
+        fn toggle_click_scope(&mut self) -> ClickScope {
+            if !self.stopped {
+                self.click_scope = self.click_scope.toggled();
+                self.click_scope_request = Some(self.click_scope);
+            }
+            self.click_scope
         }
 
         fn toggle_pointer_observation(&mut self) -> bool {
@@ -1936,13 +2000,14 @@ mod desktop {
     };
 
     struct ControlWindowState {
-        controls: [ControlPlacement; 15],
+        controls: [ControlPlacement; 16],
         scroll_x: i32,
         scroll_y: i32,
         playback: PlaybackState,
         status_label: HWND,
         pause_button: HWND,
         pointer_button: HWND,
+        click_scope_button: HWND,
         retry_button: HWND,
         retry_available: bool,
         privacy_label: HWND,
@@ -2207,6 +2272,18 @@ mod desktop {
         "Global pointer and mouse-button observation is optional.\r\nNo keyboard capture or screenshots.\r\nNo input injection or replay."
     }
 
+    /// INT-002: what each click scope observes, shown when the user changes it.
+    fn click_scope_notice(scope: ClickScope) -> &'static str {
+        match scope {
+            ClickScope::DesktopOnly => {
+                "Clicks react only on empty desktop. With pointer observation on, AsciiWall checks\r\nthe window under each click (no titles or contents); unknown targets never react."
+            }
+            ClickScope::Everywhere => {
+                "Clicks react everywhere, also over windows and the taskbar (global-observed).\r\nNo window check runs. Clicks still reach your apps unchanged."
+            }
+        }
+    }
+
     fn observer_suspension_message(session_locked: bool, was_enabled: bool) -> &'static str {
         match (session_locked, was_enabled) {
             (true, true) => {
@@ -2273,13 +2350,14 @@ mod desktop {
         fn new(storage_summary: &str) -> io::Result<Self> {
             let class = WindowClass::new()?;
             let mut state = Box::new(ControlWindowState {
-                controls: [EMPTY_CONTROL; 15],
+                controls: [EMPTY_CONTROL; 16],
                 scroll_x: 0,
                 scroll_y: 0,
                 playback: PlaybackState::default(),
                 status_label: null_mut(),
                 pause_button: null_mut(),
                 pointer_button: null_mut(),
+                click_scope_button: null_mut(),
                 retry_button: null_mut(),
                 retry_available: false,
                 privacy_label: null_mut(),
@@ -2396,6 +2474,10 @@ mod desktop {
 
         fn pointer_observation_enabled(&self) -> bool {
             self.state.playback.pointer_observation_enabled
+        }
+
+        fn take_click_scope_request(&mut self) -> Option<ClickScope> {
+            self.state.playback.click_scope_request.take()
         }
 
         fn set_pointer_observation_enabled(&mut self, enabled: bool) {
@@ -2572,6 +2654,23 @@ mod desktop {
                         null_mut(),
                     )
                 };
+                let click_scope_text = wide(ClickScope::default().label());
+                let click_scope_button = unsafe {
+                    CreateWindowExW(
+                        WS_EX_NOPARENTNOTIFY,
+                        button_class.as_ptr(),
+                        click_scope_text.as_ptr(),
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_PUSHBUTTON | BS_NOTIFY) as u32,
+                        300,
+                        160,
+                        136,
+                        32,
+                        hwnd,
+                        CLICK_SCOPE_CONTROL_ID as usize as _,
+                        instance,
+                        null_mut(),
+                    )
+                };
                 let pause_button = unsafe {
                     CreateWindowExW(
                         WS_EX_NOPARENTNOTIFY,
@@ -2706,6 +2805,7 @@ mod desktop {
                 if status_label.is_null()
                     || privacy_label.is_null()
                     || pointer_button.is_null()
+                    || click_scope_button.is_null()
                     || pause_button.is_null()
                     || stop_button.is_null()
                     || retry_button.is_null()
@@ -2720,6 +2820,7 @@ mod desktop {
                     (*state_pointer).status_label = status_label;
                     (*state_pointer).pause_button = pause_button;
                     (*state_pointer).pointer_button = pointer_button;
+                    (*state_pointer).click_scope_button = click_scope_button;
                     (*state_pointer).retry_button = retry_button;
                     (*state_pointer).privacy_label = privacy_label;
                     (*state_pointer).scene_label = scene_label;
@@ -2758,6 +2859,13 @@ mod desktop {
                             x: 152,
                             y: 160,
                             width: 140,
+                            height: 32,
+                        },
+                        ControlPlacement {
+                            hwnd: click_scope_button,
+                            x: 300,
+                            y: 160,
+                            width: 136,
                             height: 32,
                         },
                         ControlPlacement {
@@ -2912,6 +3020,16 @@ mod desktop {
                         let text = wide(if paused { "Resume" } else { "Pause" });
                         let pause_button = unsafe { (*state_pointer).pause_button };
                         unsafe { SetWindowTextW(pause_button, text.as_ptr()) };
+                        0
+                    }
+                    CLICK_SCOPE_CONTROL_ID => {
+                        let scope = unsafe { (*state_pointer).playback.toggle_click_scope() };
+                        let text = wide(scope.label());
+                        let notice = wide(click_scope_notice(scope));
+                        unsafe {
+                            SetWindowTextW((*state_pointer).click_scope_button, text.as_ptr());
+                            SetWindowTextW((*state_pointer).privacy_label, notice.as_ptr());
+                        }
                         0
                     }
                     POINTER_CONTROL_ID => {

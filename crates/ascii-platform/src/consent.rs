@@ -581,6 +581,17 @@ impl ConsentGate {
         Admission::Accepted
     }
 
+    /// The feed source was replaced by a fresh instance whose clock reads `now_ms` (a new
+    /// observer starts at zero). Every effective feature's enable epoch moves to `now_ms` in the
+    /// new clock domain. The caller must already have revoked the previous instance, so none of
+    /// its queued events can reach [`Self::admit`]. Requested, OS, lock and health state and the
+    /// transient history are unchanged.
+    pub fn restart_clock(&mut self, now_ms: u64) {
+        for feature in self.state.effective_set().iter() {
+            self.enabled_since_ms[feature as usize] = now_ms;
+        }
+    }
+
     /// Whether an observation of `feature` made at `observed_at_ms` would be admitted now: the
     /// feature is effective and the observation postdates its current enable epoch. Used for
     /// adapter-local observations (for example desktop-click classifications) that are not

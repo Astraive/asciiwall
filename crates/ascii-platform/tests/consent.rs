@@ -297,6 +297,7 @@ fn admits_at_follows_effective_state_and_enable_epoch() {
     assert!(gate.admits_at(ConsentFeature::PointerButtons, 70));
 }
 
+#[cfg(windows)]
 #[test]
 fn observer_grants_derive_only_from_effective_consent() {
     use ascii_platform::WindowsObserverConsent;
@@ -344,4 +345,17 @@ fn non_private_host_events_pass_the_filter_untouched() {
     let (batch, summary) = gate.filter_batch(queue.drain());
     assert_eq!(batch.iter().copied().collect::<Vec<_>>(), vec![health]);
     assert_eq!((summary.accepted, summary.discarded), (1, 1));
+}
+
+#[test]
+fn restart_clock_rebases_epochs_for_a_fresh_feed_instance() {
+    let mut gate = ConsentGate::new();
+    gate.set_requested(ConsentFeature::PointerButtons, true, 5_000);
+    assert!(!gate.admits_at(ConsentFeature::PointerButtons, 10));
+    // A fresh observer whose clock starts at zero replaced the old one.
+    gate.restart_clock(0);
+    assert!(gate.admits_at(ConsentFeature::PointerButtons, 10));
+    assert_eq!(gate.admit(buttons(10)), Admission::Accepted);
+    // Features that are not effective stay closed.
+    assert!(!gate.admits_at(ConsentFeature::PointerPosition, 10));
 }
