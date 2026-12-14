@@ -28,6 +28,7 @@ asciiwall/
   crates/
     ascii-core/              # frames, grids, colors, ids, clocks
     ascii-convert/           # our Rust image-to-glyph algorithms
+    ascii-program/           # scene 1.4 program IR, style tables, limits, opcode tables
     ascii-media/             # decoder abstraction, image + FFmpeg adapters
     ascii-render/            # wgpu pipelines, atlas, offscreen rendering
       shaders/               # first-party WGSL only in stable packages

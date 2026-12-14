@@ -62,6 +62,8 @@ fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
     Some(match crate_name {
         "ascii-core" | "ascii-config" => &[],
         "ascii-convert" => &["ascii-core"],
+        // Scene 1.4 program IR, limits and opcode tables (SDK-001): a leaf over the core types.
+        "ascii-program" => &["ascii-core"],
         "ascii-media" => &["ascii-core", "ascii-convert"],
         // The Windows host presents converted frames through the shared render crate.
         "ascii-platform" => &["ascii-core", "ascii-convert", "ascii-render"],
@@ -77,7 +79,8 @@ fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
         "ascii-runtime" => &["ascii-core", "ascii-convert"],
         "ascii-ipc" => &["ascii-core", "ascii-runtime"],
         // Package validation and install stream resources through the restricted media workers (PKG-007).
-        "ascii-package" => &["ascii-config", "ascii-core", "ascii-media"],
+        // Scene 1.4 documents decode their program sections through ascii-program (SDK-001).
+        "ascii-package" => &["ascii-config", "ascii-core", "ascii-media", "ascii-program"],
         "ascii-library" => &["ascii-package"],
         // Controls read validated settings and local identities, and the preview reuses the
         // shared conversion, render-plan and scene engines. Host facts are mapped in by the
