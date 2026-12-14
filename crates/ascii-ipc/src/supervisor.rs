@@ -140,7 +140,9 @@ pub enum HostError {
 struct HostEntry {
     policy: RestartPolicy,
     state: HostState,
-    connection: Option<(u64, crate::FrameSlots)>,
+    /// Current connection generation and, for a frame-routed host, its slot table. An in-process
+    /// presenter (see [`HostSupervisor::attach_local`]) has a generation but no shared slots.
+    connection: Option<(u64, Option<crate::FrameSlots>)>,
 }
 
 /// Per-assignment host supervision: connection generations, mapped slot ownership and the
@@ -247,7 +249,31 @@ impl HostSupervisor {
         )
         .map_err(HostError::Frame)?;
         self.next_connection += 1;
-        entry.connection = Some((connection, slots));
+        entry.connection = Some((connection, Some(slots)));
+        entry.state = HostState::Connected;
+        Ok(HostTicket {
+            assignment,
+            connection,
+        })
+    }
+
+    /// Records an in-process presenter surface for an assignment awaiting launch: a fresh
+    /// connection generation with no shared slot table. Failure, retry and the circuit breaker
+    /// are exactly those of a frame-routed host.
+    pub fn attach_local(&mut self, assignment: AssignmentId) -> Result<HostTicket, HostError> {
+        let entry = self
+            .entries
+            .get_mut(&assignment)
+            .ok_or(HostError::UnknownAssignment)?;
+        match entry.state {
+            HostState::AwaitingLaunch => {}
+            HostState::Connected => return Err(HostError::AlreadyConnected),
+            HostState::Backoff(_) => return Err(HostError::NotDue),
+            HostState::Disabled => return Err(HostError::Disabled),
+        }
+        let connection = self.next_connection;
+        self.next_connection += 1;
+        entry.connection = Some((connection, None));
         entry.state = HostState::Connected;
         Ok(HostTicket {
             assignment,
@@ -280,7 +306,7 @@ impl HostSupervisor {
         now: Instant,
     ) -> Result<RestartDecision, HostError> {
         let entry = self.current(ticket)?;
-        if let Some((_, mut slots)) = entry.connection.take() {
+        if let Some((_, Some(mut slots))) = entry.connection.take() {
             slots.disconnect();
         }
         Ok(Self::fail(entry, now))
@@ -301,8 +327,8 @@ impl HostSupervisor {
     /// The current connection's slot table, for consume/release after admission.
     pub fn slots(&mut self, ticket: HostTicket) -> Result<&mut crate::FrameSlots, HostError> {
         match &mut self.current(ticket)?.connection {
-            Some((_, slots)) => Ok(slots),
-            None => Err(HostError::StaleConnection),
+            Some((_, Some(slots))) => Ok(slots),
+            _ => Err(HostError::StaleConnection),
         }
     }
 
@@ -312,7 +338,11 @@ impl HostSupervisor {
         self.entries
             .remove(&assignment)
             .and_then(|entry| entry.connection)
-            .map(|(_, mut slots)| slots.disconnect())
+            .map(|(_, slots)| {
+                if let Some(mut slots) = slots {
+                    slots.disconnect();
+                }
+            })
             .is_some()
     }
 
