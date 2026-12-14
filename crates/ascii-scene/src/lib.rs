@@ -24,6 +24,7 @@ mod noise_field;
 mod params;
 mod particle_garden;
 mod pointer;
+mod reaction_nodes;
 mod resource;
 mod simulation;
 mod snapshots;
@@ -183,6 +184,10 @@ pub use particle_garden::{
 pub use pointer::{
     MAX_STEP_BUTTON_EVENTS, MAX_TRAIL_POINTS, PointerFeed, PointerInput, PointerReactionConfig,
     PointerReactionError, PointerReactionStats, PointerReactionStep, PointerReactions, TrailReset,
+};
+pub use reaction_nodes::{
+    CLICK_RIPPLE_COOLDOWN_MS, CLICK_RIPPLE_MAX_ACTIVE, ClickFeed, PointerFeedSample,
+    ReactionConfig, ReactionFeedKind, ReactionFeeds, WINDOW_AVOID_DECAY_MS, WindowFeedSample,
 };
 pub use resource::{GeneratorPreparationPermit, SceneResourceBudget};
 pub use simulation::{AdvanceReport, FixedStepContext, SimulationLimits};

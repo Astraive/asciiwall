@@ -331,7 +331,7 @@ pub fn compile_scene_diagnosed(
             .iter()
             .position(|candidate| node_id(candidate) == id.as_str())
             .unwrap_or(0);
-        let op = op_for(node).map_err(|error| {
+        let op = op_for(scene.seed, node).map_err(|error| {
             diagnostic(
                 &format!("$.nodes[{index}].params"),
                 "node parameters are not valid",

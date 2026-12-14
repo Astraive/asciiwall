@@ -10,6 +10,7 @@ use crate::effects::trails::{TrailConfig, TrailHistory, blend};
 use crate::effects::{GlyphColorConfig, apply_glyph_color, composite_frames};
 use crate::graph::{CacheContext, SceneProgram};
 use crate::nodes::{CharCell, CharFrame, NodeOp};
+use crate::reaction_nodes::{ReactionFeeds, ReactionRuntime, run_reaction};
 
 /// Request handed to the host-approved source provider.
 ///
@@ -24,6 +25,10 @@ pub struct SourceRequest<'a> {
     pub grid: GridSize,
     pub seed: u32,
     pub time_millis: u64,
+    /// The execution's budget; providers bound their own snapshots with it.
+    pub budget: &'a Budget,
+    /// Cooperative cancellation for long conversions.
+    pub cancellation: &'a CancellationToken,
 }
 
 /// Approved asset/decoder/generator interface used by source nodes.
@@ -59,6 +64,7 @@ pub struct ExecutionContext<'a> {
 pub struct SceneExecutor {
     program: SceneProgram,
     history: Vec<Option<TrailHistory>>,
+    reactions: Vec<Option<ReactionRuntime>>,
     identity: Option<u64>,
 }
 
@@ -66,9 +72,11 @@ impl SceneExecutor {
     #[must_use]
     pub fn new(program: SceneProgram) -> Self {
         let history = vec![None; program.nodes().len()];
+        let reactions = vec![None; program.nodes().len()];
         Self {
             program,
             history,
+            reactions,
             identity: None,
         }
     }
@@ -90,21 +98,56 @@ impl SceneExecutor {
         self.history.iter().flatten().map(TrailHistory::bytes).sum()
     }
 
+    /// Number of reaction nodes currently retaining interaction state.
+    #[must_use]
+    pub fn live_reactions(&self) -> usize {
+        self.reactions.iter().flatten().count()
+    }
+
+    /// Bytes retained by reaction-node interaction state.
+    #[must_use]
+    pub fn reaction_bytes(&self) -> u64 {
+        self.reactions
+            .iter()
+            .flatten()
+            .map(ReactionRuntime::retained_bytes)
+            .fold(0, u64::saturating_add)
+    }
+
     /// Clears all history at a privacy/session lock boundary; execution resumes cold.
     pub fn lock(&mut self) {
         self.invalidate();
     }
 
+    /// Drops only reaction-node interaction state (a consent revocation or scope change);
+    /// trail history of the wallpaper itself is kept.
+    pub fn clear_reactions(&mut self) {
+        self.reactions.iter_mut().for_each(|slot| *slot = None);
+    }
+
     /// Drops all retained state.
     pub fn invalidate(&mut self) {
         self.history.iter_mut().for_each(|slot| *slot = None);
+        self.clear_reactions();
         self.identity = None;
     }
 
-    /// Executes the graph and returns a validated character frame.
+    /// Executes the graph with no reaction feeds: every reaction node passes through.
     pub fn execute(
         &mut self,
         context: &ExecutionContext<'_>,
+        provider: &mut dyn FrameSourceProvider,
+    ) -> Result<CharFrame, Error> {
+        self.execute_with_feeds(context, &ReactionFeeds::NONE, provider)
+    }
+
+    /// Executes the graph and returns a validated character frame. Reaction nodes consume the
+    /// matching approved feed; a node whose feed is missing passes its input through and drops
+    /// its retained state.
+    pub fn execute_with_feeds(
+        &mut self,
+        context: &ExecutionContext<'_>,
+        feeds: &ReactionFeeds<'_>,
         provider: &mut dyn FrameSourceProvider,
     ) -> Result<CharFrame, Error> {
         let grid = context.cache.grid;
@@ -126,6 +169,7 @@ impl SceneExecutor {
         let count = self.program.nodes().len();
         let mut frames: Vec<Option<CharFrame>> = vec![None; count];
         let mut staged_history: Vec<(usize, Option<TrailHistory>)> = Vec::new();
+        let mut staged_reactions: Vec<(usize, Option<ReactionRuntime>)> = Vec::new();
         for position in 0..count {
             if context.cancellation.is_cancelled() {
                 return Err(Error::Cancelled);
@@ -157,6 +201,8 @@ impl SceneExecutor {
                         grid,
                         seed: self.program.seed(),
                         time_millis: context.time_millis,
+                        budget: context.budget,
+                        cancellation: context.cancellation,
                     })?;
                     // Providers are untrusted for shape: re-validate before use.
                     CharFrame::try_new(frame.grid(), frame.cells().to_vec())
@@ -168,8 +214,20 @@ impl SceneExecutor {
                     input(0)?,
                     GlyphColorConfig::from_parts(*color, *strength_q8),
                 ),
-                // Missing feed: the reaction node is a pure pass-through.
-                NodeOp::Reaction { .. } => input(0)?.clone(),
+                NodeOp::Reaction { config, .. } => {
+                    // Work on a staged copy so a failed or cancelled frame commits nothing.
+                    let mut state = self.reactions[position].clone();
+                    let output = run_reaction(
+                        *config,
+                        &mut state,
+                        input(0)?,
+                        feeds,
+                        context.time_millis,
+                        *context.budget,
+                    )?;
+                    staged_reactions.push((position, state));
+                    output
+                }
                 NodeOp::Trails { decay_q16 } => {
                     // Decay 0 is the identity: no history is created or retained.
                     let config = TrailConfig::from_q16(*decay_q16);
@@ -203,6 +261,9 @@ impl SceneExecutor {
         }
         for (position, frame) in staged_history {
             self.history[position] = frame;
+        }
+        for (position, state) in staged_reactions {
+            self.reactions[position] = state;
         }
         Ok(validated)
     }
