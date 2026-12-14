@@ -9,6 +9,10 @@ mod font_geometry;
 mod desktop_control;
 
 #[cfg(windows)]
+#[path = "../desktop_ui/mod.rs"]
+mod desktop_ui;
+
+#[cfg(windows)]
 #[path = "../install_windows.rs"]
 mod install_windows;
 
@@ -88,21 +92,20 @@ mod desktop {
             Controls::SetScrollInfo,
             Input::KeyboardAndMouse::{GetFocus, SetFocus},
             WindowsAndMessaging::{
-                AdjustWindowRectEx, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BN_SETFOCUS,
-                BS_AUTOCHECKBOX, BS_NOTIFY, BS_PUSHBUTTON, CREATESTRUCTW, CreateWindowExW,
-                DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect,
-                GetNextDlgTabItem, GetScrollInfo, GetWindowLongPtrW, GetWindowRect, IDNO, IDYES,
-                IsDialogMessageW, IsIconic, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING,
-                MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW, PM_REMOVE, PeekMessageW, RegisterClassExW,
-                SB_HORZ, SB_VERT, SCROLLINFO, SIF_ALL, SIF_PAGE, SIF_POS, SIF_RANGE, SW_HIDE,
-                SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER,
-                SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-                ShowWindow, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
-                WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_EXITSIZEMOVE, WM_HSCROLL,
-                WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION, WM_SETFOCUS,
-                WM_SETTINGCHANGE, WM_SIZE, WM_VSCROLL, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
-                WS_EX_APPWINDOW, WS_EX_NOPARENTNOTIFY, WS_HSCROLL, WS_MINIMIZEBOX, WS_SYSMENU,
-                WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+                AdjustWindowRectEx, BN_CLICKED, BN_SETFOCUS, BS_NOTIFY, BS_PUSHBUTTON,
+                CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+                GWLP_USERDATA, GetClientRect, GetNextDlgTabItem, GetScrollInfo, GetWindowLongPtrW,
+                GetWindowRect, IDNO, IDYES, IsDialogMessageW, IsIconic, MB_ICONERROR,
+                MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW,
+                PM_REMOVE, PeekMessageW, RegisterClassExW, SB_HORZ, SB_VERT, SCROLLINFO, SIF_ALL,
+                SIF_PAGE, SIF_POS, SIF_RANGE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA,
+                SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+                SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CREATE,
+                WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_EXITSIZEMOVE,
+                WM_HSCROLL, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION,
+                WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_VSCROLL, WNDCLASSEXW, WS_CAPTION,
+                WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOPARENTNOTIFY, WS_HSCROLL, WS_MINIMIZEBOX,
+                WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
             },
         },
     };
@@ -118,7 +121,7 @@ mod desktop {
     const SCENE_ROWS: u32 = 68;
     const CONTROL_STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_HSCROLL | WS_VSCROLL;
     const CONTROL_CLIENT_WIDTH: i32 = 452;
-    const CONTROL_CLIENT_HEIGHT: i32 = 410;
+    const CONTROL_CLIENT_HEIGHT: i32 = 452;
     const PAUSE_CONTROL_ID: u16 = 1001;
     const STOP_CONTROL_ID: u16 = 1002;
     const POINTER_CONTROL_ID: u16 = 1003;
@@ -130,8 +133,21 @@ mod desktop {
     const WAVE_CONTROL_ID: u16 = 1009;
     const NOISE_CONTROL_ID: u16 = 1010;
     const EVENT_HORIZON_CONTROL_ID: u16 = 1011;
-    const KEEP_RUNNING_CONTROL_ID: u16 = 1012;
-    const KEEP_RUNNING_LABEL: &str = "Keep running in the background when closed";
+    // UIX-002, CFG-010, QA-124: the ascii-ui pages opened from the controls window.
+    const SETTINGS_PAGE_CONTROL_ID: u16 = 1012;
+    const EDITOR_PAGE_CONTROL_ID: u16 = 1013;
+    const GALLERY_PAGE_CONTROL_ID: u16 = 1014;
+    const PAGE_CONTROLS: [(u16, super::desktop_ui::PageKind); 3] = [
+        (
+            SETTINGS_PAGE_CONTROL_ID,
+            super::desktop_ui::PageKind::Settings,
+        ),
+        (EDITOR_PAGE_CONTROL_ID, super::desktop_ui::PageKind::Editor),
+        (
+            GALLERY_PAGE_CONTROL_ID,
+            super::desktop_ui::PageKind::Gallery,
+        ),
+    ];
     const RETRY_CONTROL_LABEL: &str = "Retry wallpaper";
     const DISPLAY_COVERAGE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
     // Follow the host's bounded ceiling when a display has not published its first lease.
@@ -289,6 +305,7 @@ mod desktop {
             &font_path,
             restore,
             &storage_summary,
+            &location.roots.config.join("settings.toml"),
             &mut control,
             &mut desktop_shell,
             initial_scene,
@@ -374,6 +391,7 @@ mod desktop {
         font_path: &Path,
         restore: StaticWallpaperConsent,
         storage_summary: &str,
+        settings_path: &Path,
         control: &mut super::desktop_control::DesktopControl,
         desktop_shell: &mut super::desktop_shell::DesktopShell,
         initial_scene: SceneChoice,
@@ -432,16 +450,23 @@ mod desktop {
         )))?;
         // The host attached its surfaces: the restore reached steady state.
         on_attached();
-        let keep_running =
-            desktop_shell.close_preference() == super::shell_state::ClosePreference::KeepRunning;
         let mut controls = ControlWindow::new(
             storage_summary,
+            ui_context(
+                settings_path,
+                Arc::clone(&glyph_table),
+                frame_budget,
+                initial_scene,
+            ),
             scene_display_name(initial_scene),
-            keep_running,
         )?;
         // UIX-001: the notification-area icon, driven by the shell model's tray menu.
         let tray = super::tray::NotifyIcon::add(controls.hwnd(), "AsciiWall");
         desktop_shell.set_tray_available(tray.is_some());
+        controls.pages.set_has_tray(tray.is_some());
+        desktop_shell.set_close_preference(super::shell_state::ClosePreference::from_setting(
+            controls.pages.close_behavior(),
+        ));
         if let Some(notice) = desktop_shell.first_run_notice() {
             // Offline first run: explain local operation once, without any prompt.
             if !tray
@@ -1441,16 +1466,6 @@ mod desktop {
         {
             tray.readd();
         }
-        if let Some(keep_running) = events.keep_running {
-            let preference = if keep_running {
-                super::shell_state::ClosePreference::KeepRunning
-            } else {
-                super::shell_state::ClosePreference::Quit
-            };
-            if shell.desktop.set_close_preference(preference).is_err() {
-                controls.set_notice("The close preference could not be saved.");
-            }
-        }
         if events.show_requested {
             commands.extend(shell.desktop.relaunched());
         }
@@ -1470,6 +1485,12 @@ mod desktop {
             Some(super::tray::TrayEvent::Ignored) | None => {}
         }
         if events.close_requested {
+            // The Settings page may have changed `ui.close-behavior` since the last close.
+            shell
+                .desktop
+                .set_close_preference(super::shell_state::ClosePreference::from_setting(
+                    controls.pages.close_behavior(),
+                ));
             let close = shell.desktop.close();
             if let Some(explanation) = close.explanation.as_deref()
                 && !close.commands.contains(&ShellCommand::Quit)
@@ -1713,6 +1734,7 @@ mod desktop {
             }
             let live = live_displays(host, leases);
             control.sync_displays(&live, Instant::now());
+            controls.sync_ui_outputs(&live);
             let wallpaper_available =
                 coverage.wallpaper_available(host.capabilities().health(), !leases.is_empty());
             controls.update_status(PlaybackStatus::for_host(
@@ -2216,12 +2238,12 @@ mod desktop {
         /// Explorer restarted: the notification-area icon must be added again.
         taskbar_recreated: bool,
         tray: Option<super::tray::TrayEvent>,
-        /// The keep-running preference was toggled to this value.
-        keep_running: Option<bool>,
     }
 
     struct ControlWindowState {
-        controls: [ControlPlacement; 16],
+        controls: [ControlPlacement; 18],
+        /// A page button was pressed; opened on the next pump.
+        page_request: Option<super::desktop_ui::PageKind>,
         scroll_x: i32,
         scroll_y: i32,
         playback: PlaybackState,
@@ -2236,7 +2258,6 @@ mod desktop {
         /// REL-003: data root, media/cache usage against limits and free space.
         storage_text: Vec<u16>,
         notice: ObserverNoticeState,
-        keep_running_box: HWND,
         initial_scene_label: Vec<u16>,
         events: ShellEvents,
         /// Registered `AsciiWall.Desktop.ShowControls` and `TaskbarCreated` messages (0: none).
@@ -2302,6 +2323,8 @@ mod desktop {
         hwnd: HWND,
         state: Box<ControlWindowState>,
         status: PlaybackStatus,
+        /// Settings, editor and gallery pages (ascii-ui models rendered natively).
+        pages: super::desktop_ui::UiPages,
     }
 
     // User32 virtualizes both window and monitor coordinates for this DPI-unaware window.
@@ -2543,6 +2566,106 @@ mod desktop {
             .map(|(choice, _)| *choice)
     }
 
+    /// Display titles of the built-in scenes, in the order the controls window lists them.
+    fn scene_title(choice: SceneChoice) -> &'static str {
+        scene_label(choice)
+            .strip_prefix("Current scene: ")
+            .unwrap_or("Scene")
+    }
+
+    /// Pages context: the shared settings file, the built-in scenes with their declared
+    /// reactions, and thumbnails rendered from the real scenes.
+    fn ui_context(
+        settings_path: &Path,
+        glyph_table: Arc<GlyphTable>,
+        budget: Budget,
+        current: SceneChoice,
+    ) -> super::desktop_ui::UiContext {
+        use ascii_ui::reaction::Reaction;
+        let scenes = SCENE_PACKAGES
+            .iter()
+            .map(|(choice, package)| super::desktop_ui::SceneEntry {
+                package: (*package).to_owned(),
+                title: scene_title(*choice).to_owned(),
+                // Built-in scenes follow the pointer through the desktop's cursor halo and do not
+                // react to clicks or other windows.
+                reactions: vec![
+                    (Reaction::Pointer, "reveal".to_owned()),
+                    (Reaction::Click, "none".to_owned()),
+                    (Reaction::Window, "none".to_owned()),
+                ],
+            })
+            .collect();
+        super::desktop_ui::UiContext {
+            settings_path: settings_path.to_path_buf(),
+            scenes,
+            thumbnails: Box::new(SceneThumbnails {
+                table: glyph_table,
+                budget,
+            }),
+            current_scene: scene_package(current).to_owned(),
+            visible: true,
+        }
+    }
+
+    /// Stills of the built-in scenes, rendered by the same scene code the wallpaper runs.
+    struct SceneThumbnails {
+        table: Arc<GlyphTable>,
+        budget: Budget,
+    }
+
+    impl super::desktop_ui::ThumbnailSource for SceneThumbnails {
+        fn still(
+            &self,
+            package: &str,
+            columns: usize,
+            rows: usize,
+            at: Duration,
+        ) -> Result<super::desktop_ui::plan::AsciiThumbnail, String> {
+            let choice =
+                scene_from_package(package).ok_or_else(|| format!("unknown scene {package}"))?;
+            let dimensions = SceneDimensions::new(
+                u32::try_from(columns).map_err(|error| error.to_string())?,
+                u32::try_from(rows).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
+            let scene_budget = SceneResourceBudget::new(MAX_SCENE_RUNTIME_BYTES);
+            let mut scene = DesktopScene::new(choice, &self.table, dimensions, &scene_budget)
+                .map_err(|error| error.to_string())?;
+            scene.advance(at).map_err(|error| error.to_string())?;
+            let cancellation = CancellationToken::new();
+            let context = FrameContext {
+                glyphs: SceneGlyphs::from_table(&self.table).map_err(|error| error.to_string())?,
+                glyph_table: &self.table,
+                budget: self.budget,
+                cancellation: &cancellation,
+            };
+            let frame = scene
+                .render(&context, 0)
+                .map_err(|error| error.to_string())?;
+            let glyphs = self.table.glyphs();
+            let (characters, colors) = frame
+                .cells()
+                .iter()
+                .map(|cell| {
+                    let character = glyphs
+                        .get(cell.glyph() as usize)
+                        .map_or(' ', |glyph| glyph.character());
+                    let [red, green, blue, _] = cell.fg_srgba8();
+                    (character, [red, green, blue])
+                })
+                .unzip();
+            let size = frame.size();
+            super::desktop_ui::plan::AsciiThumbnail::new(
+                size.columns() as usize,
+                size.rows() as usize,
+                characters,
+                colors,
+            )
+            .ok_or_else(|| "scene frame size does not match its cells".to_owned())
+        }
+    }
+
     fn scene_name(choice: SceneChoice) -> &'static str {
         scene_package(choice)
             .strip_prefix(super::desktop_control::SCENE_PACKAGE_PREFIX)
@@ -2567,10 +2690,15 @@ mod desktop {
     }
 
     impl ControlWindow {
-        fn new(storage_summary: &str, initial_scene: &str, keep_running: bool) -> io::Result<Self> {
+        fn new(
+            storage_summary: &str,
+            ui: super::desktop_ui::UiContext,
+            initial_scene: &str,
+        ) -> io::Result<Self> {
             let class = WindowClass::new()?;
             let mut state = Box::new(ControlWindowState {
-                controls: [EMPTY_CONTROL; 16],
+                controls: [EMPTY_CONTROL; 18],
+                page_request: None,
                 scroll_x: 0,
                 scroll_y: 0,
                 playback: PlaybackState::default(),
@@ -2584,7 +2712,6 @@ mod desktop {
                 scene_notice: null_mut(),
                 storage_text: wide(storage_summary),
                 notice: ObserverNoticeState::default(),
-                keep_running_box: null_mut(),
                 initial_scene_label: wide(&format!("Current scene: {initial_scene}")),
                 events: ShellEvents::default(),
                 show_message: super::tray::show_controls_message(),
@@ -2623,12 +2750,6 @@ mod desktop {
             unsafe {
                 fit_control_window(hwnd);
                 layout_controls(hwnd, &mut *state);
-                SendMessageW(
-                    state.keep_running_box,
-                    BM_SETCHECK,
-                    usize::from(keep_running),
-                    0,
-                );
                 ShowWindow(hwnd, SW_SHOW);
             }
             Ok(Self {
@@ -2636,6 +2757,7 @@ mod desktop {
                 hwnd,
                 state,
                 status: PlaybackStatus::WaitingForHost,
+                pages: super::desktop_ui::UiPages::new(ui),
             })
         }
 
@@ -2713,7 +2835,24 @@ mod desktop {
         }
 
         fn take_scene_request(&mut self) -> Option<SceneChoice> {
-            self.state.playback.scene_request.take()
+            if let Some(choice) = self.state.playback.scene_request.take() {
+                return Some(choice);
+            }
+            let package = self.pages.take_scene_request()?;
+            match scene_from_package(&package) {
+                Some(choice) if !self.state.playback.stopped => Some(choice),
+                _ => {
+                    // Unknown package or stopping: the page shows the failure and keeps its draft.
+                    self.pages.scene_result(&package, false);
+                    None
+                }
+            }
+        }
+
+        /// The displays the wallpaper host currently drives, for the editor's output tabs.
+        fn sync_ui_outputs(&mut self, live: &[super::desktop_control::LiveDisplay]) {
+            let outputs: Vec<_> = live.iter().map(|display| display.monitor).collect();
+            self.pages.sync_outputs(&outputs);
         }
 
         /// Queues a scene switch on behalf of the controller (refresh `restart-scene`).
@@ -2739,6 +2878,7 @@ mod desktop {
         }
 
         fn scene_selection_result(&mut self, choice: SceneChoice, success: bool) {
+            self.pages.scene_result(scene_package(choice), success);
             if success {
                 let label = wide(scene_label(choice));
                 unsafe { SetWindowTextW(self.state.scene_label, label.as_ptr()) };
@@ -2830,6 +2970,24 @@ mod desktop {
                     DispatchMessageW(&message);
                 }
             }
+            if let Some(kind) = self.state.page_request.take() {
+                self.pages.open(kind);
+            }
+            self.pages.pump();
+            if self.pages.take_pointer_toggle() {
+                // The gallery's grant goes through the same consent path as the button here.
+                let wparam = POINTER_CONTROL_ID as usize | ((BN_CLICKED as usize) << 16);
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(
+                        self.hwnd,
+                        WM_COMMAND,
+                        wparam,
+                        self.state.pointer_button as isize,
+                    );
+                }
+            }
+            let enabled = self.pointer_observation_enabled();
+            self.pages.set_pointer_observation(enabled);
         }
     }
 
@@ -2977,23 +3135,6 @@ mod desktop {
                         null_mut(),
                     )
                 };
-                let keep_running_text = wide(KEEP_RUNNING_LABEL);
-                let keep_running_box = unsafe {
-                    CreateWindowExW(
-                        WS_EX_NOPARENTNOTIFY,
-                        button_class.as_ptr(),
-                        keep_running_text.as_ptr(),
-                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_AUTOCHECKBOX | BS_NOTIFY) as u32,
-                        186,
-                        204,
-                        250,
-                        32,
-                        hwnd,
-                        KEEP_RUNNING_CONTROL_ID as usize as _,
-                        instance,
-                        null_mut(),
-                    )
-                };
                 let scene_label = unsafe {
                     CreateWindowExW(
                         WS_EX_NOPARENTNOTIFY,
@@ -3076,6 +3217,28 @@ mod desktop {
                     scene_buttons_created &= !button.is_null();
                     scene_buttons[index] = button;
                 }
+                let mut page_buttons = [null_mut(); 3];
+                for (index, (id, kind)) in PAGE_CONTROLS.into_iter().enumerate() {
+                    let text = wide(kind.open_label());
+                    let button = unsafe {
+                        CreateWindowExW(
+                            WS_EX_NOPARENTNOTIFY,
+                            button_class.as_ptr(),
+                            text.as_ptr(),
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | (BS_PUSHBUTTON | BS_NOTIFY) as u32,
+                            16 + index as i32 * 140,
+                            408,
+                            136,
+                            32,
+                            hwnd,
+                            id as usize as _,
+                            instance,
+                            null_mut(),
+                        )
+                    };
+                    scene_buttons_created &= !button.is_null();
+                    page_buttons[index] = button;
+                }
                 if status_label.is_null()
                     || privacy_label.is_null()
                     || pointer_button.is_null()
@@ -3085,7 +3248,6 @@ mod desktop {
                     || scene_label.is_null()
                     || scene_notice.is_null()
                     || storage_label.is_null()
-                    || keep_running_box.is_null()
                     || !scene_buttons_created
                 {
                     return -1;
@@ -3098,7 +3260,6 @@ mod desktop {
                     (*state_pointer).privacy_label = privacy_label;
                     (*state_pointer).scene_label = scene_label;
                     (*state_pointer).scene_notice = scene_notice;
-                    (*state_pointer).keep_running_box = keep_running_box;
                     (*state_pointer).controls = [
                         ControlPlacement {
                             hwnd: status_label,
@@ -3206,10 +3367,24 @@ mod desktop {
                             height: 32,
                         },
                         ControlPlacement {
-                            hwnd: keep_running_box,
-                            x: 186,
-                            y: 204,
-                            width: 250,
+                            hwnd: page_buttons[0],
+                            x: 16,
+                            y: 408,
+                            width: 136,
+                            height: 32,
+                        },
+                        ControlPlacement {
+                            hwnd: page_buttons[1],
+                            x: 156,
+                            y: 408,
+                            width: 136,
+                            height: 32,
+                        },
+                        ControlPlacement {
+                            hwnd: page_buttons[2],
+                            x: 296,
+                            y: 408,
+                            width: 136,
                             height: 32,
                         },
                     ];
@@ -3288,6 +3463,14 @@ mod desktop {
                         }
                         0
                     }
+                    SETTINGS_PAGE_CONTROL_ID | EDITOR_PAGE_CONTROL_ID | GALLERY_PAGE_CONTROL_ID => {
+                        if let Some((_, kind)) =
+                            PAGE_CONTROLS.iter().find(|(id, _)| *id == control_id)
+                        {
+                            unsafe { (*state_pointer).page_request = Some(*kind) };
+                        }
+                        0
+                    }
                     PAUSE_CONTROL_ID => {
                         let paused = unsafe { (*state_pointer).playback.toggle_pause() };
                         let text = wide(if paused { "Resume" } else { "Pause" });
@@ -3321,15 +3504,6 @@ mod desktop {
                     STOP_CONTROL_ID => {
                         unsafe { (*state_pointer).playback.request_stop() };
                         unsafe { DestroyWindow(hwnd) };
-                        0
-                    }
-                    KEEP_RUNNING_CONTROL_ID => {
-                        unsafe {
-                            let state = &mut *state_pointer;
-                            let checked = SendMessageW(state.keep_running_box, BM_GETCHECK, 0, 0)
-                                == windows_sys::Win32::UI::Controls::BST_CHECKED as isize;
-                            state.events.keep_running = Some(checked);
-                        }
                         0
                     }
                     _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },

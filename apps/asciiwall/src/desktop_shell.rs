@@ -4,7 +4,7 @@
 // - The tray menu and its actions are `Shell::tray_menu` / `Shell::tray_action` over a status
 //   report built from what the host really reports: no report while no wallpaper surface is
 //   live, so Pause/Resume cannot claim a state the host does not have.
-// - Closing the controls runs `Shell::close` with the persisted close preference. Keep-running
+// - Closing the controls runs `Shell::close` with the effective `ui.close-behavior` setting. Keep-running
 //   hides the window to the tray (or minimises it to the taskbar when the desktop has no tray),
 //   and the shell's explanation is shown once per run. Quit stops the wallpaper.
 // - A second launch reopens the controls through `Shell::relaunched`, with or without a tray.
@@ -107,6 +107,7 @@ pub(crate) struct DesktopShell {
     file: ShellStateFile,
     state: ShellState,
     issue: Option<ShellStateIssue>,
+    close: ClosePreference,
     tray: bool,
     background_explained: bool,
 }
@@ -116,10 +117,7 @@ impl DesktopShell {
     pub(crate) fn load(file: ShellStateFile) -> Self {
         let LoadedShellState { state, issue } = file.load();
         let mut shell = Shell::new();
-        shell.set_close_behavior(match state.close {
-            ClosePreference::KeepRunning => CloseBehavior::KeepRunning,
-            ClosePreference::Quit => CloseBehavior::Quit,
-        });
+        shell.set_close_behavior(CloseBehavior::KeepRunning);
         let registry = Arc::new(
             Registry::new(Vec::new())
                 .unwrap_or_else(|_| unreachable!("an empty settings registry is valid")),
@@ -130,6 +128,7 @@ impl DesktopShell {
             file,
             state,
             issue,
+            close: ClosePreference::KeepRunning,
             tray: false,
             background_explained: false,
         }
@@ -146,7 +145,7 @@ impl DesktopShell {
     }
 
     pub(crate) fn close_preference(&self) -> ClosePreference {
-        self.state.close
+        self.close
     }
 
     /// Records whether the platform accepted the tray icon.
@@ -198,16 +197,14 @@ impl DesktopShell {
         self.persist()
     }
 
-    pub(crate) fn set_close_preference(&mut self, close: ClosePreference) -> std::io::Result<()> {
+    /// Follows the effective `ui.close-behavior` setting; nothing is persisted here, the
+    /// settings file is the one record of it.
+    pub(crate) fn set_close_preference(&mut self, close: ClosePreference) {
+        self.close = close;
         self.shell.set_close_behavior(match close {
             ClosePreference::KeepRunning => CloseBehavior::KeepRunning,
             ClosePreference::Quit => CloseBehavior::Quit,
         });
-        if self.state.close == close {
-            return Ok(());
-        }
-        self.state.close = close;
-        self.persist()
     }
 
     fn persist(&mut self) -> std::io::Result<()> {
@@ -370,12 +367,20 @@ mod desktop_shell_tests {
     }
 
     #[test]
-    fn the_quit_preference_persists_and_stops_on_close() {
+    fn the_quit_setting_stops_on_close_and_is_not_duplicated_in_the_shell_record() {
         let root = data_root("quit");
         let mut shell = DesktopShell::load(ShellStateFile::in_data_root(&root));
-        shell.set_close_preference(ClosePreference::Quit).unwrap();
+        assert_eq!(shell.close_preference(), ClosePreference::KeepRunning);
+        shell.set_close_preference(ClosePreference::from_setting(Some(
+            ascii_config::CloseBehavior::Quit,
+        )));
+        assert_eq!(shell.close_preference(), ClosePreference::Quit);
+        // The settings file owns the preference: following it writes no shell record.
+        assert!(!root.exists());
+        // Switching back to background keeps running again.
         let mut restarted = DesktopShell::load(ShellStateFile::in_data_root(&root));
-        assert_eq!(restarted.close_preference(), ClosePreference::Quit);
+        assert_eq!(restarted.close_preference(), ClosePreference::KeepRunning);
+        restarted.set_close_preference(ClosePreference::Quit);
         let close = restarted.close();
         assert_eq!(close.commands, [ShellCommand::Quit]);
         assert!(

@@ -1,11 +1,12 @@
 // Persisted desktop shell preferences (UIX-001).
 //
 // One small per-user JSON record under the data root keeps what the user chose across launches:
-// the last scene package they applied, what closing the controls window does, and whether the
-// offline first-run explanation was already shown. The record is bounded, strictly validated
-// and replaced atomically. A missing, oversized, malformed or newer record is never trusted: it
-// reads as the defaults (the safe built-in scene, keep running in the background, first run), and
-// a later save replaces it.
+// the last scene package they applied and whether the offline first-run explanation was already
+// shown. What closing the controls does is the `ui.close-behavior` setting in the settings file
+// (UIX-002 Settings page), not part of this record, so it has exactly one source of truth. The
+// record is bounded, strictly validated and replaced atomically. A missing, oversized, malformed
+// or newer record is never trusted: it reads as the defaults (the safe built-in scene, first
+// run), and a later save replaces it.
 
 use std::fs;
 use std::io::{self, Read};
@@ -22,7 +23,8 @@ pub(crate) const MAX_SHELL_STATE_BYTES: u64 = 4 * 1024;
 /// Upper bound of a persisted package identifier.
 pub(crate) const MAX_SCENE_PACKAGE_BYTES: usize = 128;
 
-/// What closing the controls window does. Mirrors `ascii_ui::shell::CloseBehavior`.
+/// What closing the controls window does: the effective `ui.close-behavior` setting
+/// (`background` or `quit`), mirrored into `ascii_ui::shell::CloseBehavior`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum ClosePreference {
     /// Hide the controls; the wallpaper keeps running and the tray icon reopens them.
@@ -33,18 +35,12 @@ pub(crate) enum ClosePreference {
 }
 
 impl ClosePreference {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::KeepRunning => "keep-running",
-            Self::Quit => "quit",
-        }
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        match text {
-            "keep-running" => Some(Self::KeepRunning),
-            "quit" => Some(Self::Quit),
-            _ => None,
+    /// The preference for the effective `ui.close-behavior`; an unreadable settings file keeps
+    /// the safe default, which never stops the wallpaper on an accidental close.
+    pub(crate) fn from_setting(behavior: Option<ascii_config::CloseBehavior>) -> Self {
+        match behavior {
+            Some(ascii_config::CloseBehavior::Quit) => Self::Quit,
+            Some(ascii_config::CloseBehavior::Background) | None => Self::KeepRunning,
         }
     }
 }
@@ -65,7 +61,6 @@ pub(crate) enum ShellStateIssue {
 pub(crate) struct ShellState {
     /// Package of the last scene the user applied (`scene.<name>` or an installed library id).
     pub(crate) scene: Option<String>,
-    pub(crate) close: ClosePreference,
     /// The offline first-run explanation was shown and acknowledged.
     pub(crate) first_run_completed: bool,
 }
@@ -99,7 +94,6 @@ impl ShellState {
     fn to_json(&self) -> String {
         let mut record = json!({
             "version": SHELL_STATE_VERSION,
-            "close_behavior": self.close.as_str(),
             "first_run_completed": self.first_run_completed,
         });
         if let Some(scene) = self
@@ -123,10 +117,7 @@ impl ShellState {
             _ => return Err(ShellStateIssue::Malformed),
         }
         for key in object.keys() {
-            if !matches!(
-                key.as_str(),
-                "version" | "scene" | "close_behavior" | "first_run_completed"
-            ) {
+            if !matches!(key.as_str(), "version" | "scene" | "first_run_completed") {
                 return Err(ShellStateIssue::Malformed);
             }
         }
@@ -135,18 +126,12 @@ impl ShellState {
             Some(Value::String(scene)) if valid_scene_package(scene) => Some(scene.clone()),
             Some(_) => return Err(ShellStateIssue::Malformed),
         };
-        let close = object
-            .get("close_behavior")
-            .and_then(Value::as_str)
-            .and_then(ClosePreference::parse)
-            .ok_or(ShellStateIssue::Malformed)?;
         let first_run_completed = object
             .get("first_run_completed")
             .and_then(Value::as_bool)
             .ok_or(ShellStateIssue::Malformed)?;
         Ok(Self {
             scene,
-            close,
             first_run_completed,
         })
     }
@@ -235,17 +220,15 @@ mod shell_state_tests {
         assert_eq!(loaded.issue, Some(ShellStateIssue::Missing));
         assert!(loaded.is_first_run());
         assert_eq!(loaded.state.scene, None);
-        assert_eq!(loaded.state.close, ClosePreference::KeepRunning);
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn the_last_scene_and_close_behaviour_round_trip_atomically() {
+    fn the_last_scene_and_first_run_round_trip_atomically() {
         let dir = temp_dir("round-trip");
         let file = ShellStateFile::in_data_root(&dir.join("data"));
         let state = ShellState {
             scene: Some("org.asciiwall.library.event-horizon".to_owned()),
-            close: ClosePreference::Quit,
             first_run_completed: true,
         };
         file.save(&state).unwrap();
@@ -272,27 +255,27 @@ mod shell_state_tests {
             (b"not json", ShellStateIssue::Malformed),
             (b"[]", ShellStateIssue::Malformed),
             (
-                br#"{"version":2,"close_behavior":"quit","first_run_completed":true}"#,
+                br#"{"version":2,"first_run_completed":true}"#,
                 ShellStateIssue::NewerVersion,
             ),
             (
-                br#"{"close_behavior":"quit","first_run_completed":true}"#,
+                br#"{"first_run_completed":true}"#,
                 ShellStateIssue::Malformed,
             ),
             (
-                br#"{"version":1,"close_behavior":"minimise","first_run_completed":true}"#,
+                br#"{"version":1,"close_behavior":"quit","first_run_completed":true}"#,
                 ShellStateIssue::Malformed,
             ),
             (
-                br#"{"version":1,"scene":"..\\..\\evil","close_behavior":"quit","first_run_completed":true}"#,
+                br#"{"version":1,"scene":"..\\..\\evil","first_run_completed":true}"#,
                 ShellStateIssue::Malformed,
             ),
             (
-                br#"{"version":1,"scene":"scene.wave","close_behavior":"quit","first_run_completed":true,"extra":1}"#,
+                br#"{"version":1,"scene":"scene.wave","first_run_completed":true,"extra":1}"#,
                 ShellStateIssue::Malformed,
             ),
             (
-                br#"{"version":1,"scene":"Scene.Wave","close_behavior":"quit","first_run_completed":true}"#,
+                br#"{"version":1,"scene":"Scene.Wave","first_run_completed":true}"#,
                 ShellStateIssue::Malformed,
             ),
         ];
@@ -341,5 +324,22 @@ mod shell_state_tests {
             ..ShellState::default()
         };
         assert!(!state.to_json().contains("scene"));
+    }
+
+    #[test]
+    fn the_close_preference_follows_the_setting_and_defaults_to_keep_running() {
+        use ascii_config::CloseBehavior;
+        assert_eq!(
+            ClosePreference::from_setting(Some(CloseBehavior::Quit)),
+            ClosePreference::Quit
+        );
+        assert_eq!(
+            ClosePreference::from_setting(Some(CloseBehavior::Background)),
+            ClosePreference::KeepRunning
+        );
+        assert_eq!(
+            ClosePreference::from_setting(None),
+            ClosePreference::KeepRunning
+        );
     }
 }
