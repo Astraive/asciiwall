@@ -76,4 +76,4 @@ The second repository follows the separate rights/review policy. Original proced
 
 ## Documentation upkeep
 
-Every published claim about support, performance, compatibility, or security links to evidence. Research snapshots expire; refresh dependency and platform facts when preparing a release. Keep open questions visible rather than burying uncertainty under an enthusiastic feature list.
+Every published claim about support, performance, compatibility, or security links to evidence. Research snapshots expire; refresh dependency and platform facts when preparing a release. Keep open questions visible rather than burying uncertainty under an enthusiastic feature list. The recurring refresh, regression gate and post-launch triage procedure is in the [maintenance policy](maintenance-policy.md).

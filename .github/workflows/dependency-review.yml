@@ -1,0 +1,51 @@
+name: Dependency review
+
+on:
+  pull_request:
+    paths:
+      - 'Cargo.lock'
+      - '**/Cargo.toml'
+      - 'rust-toolchain.toml'
+      - '.github/requirements-security.txt'
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  inventory:
+    name: Locked dependency inventory and license ledger
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Record toolchain snapshot
+        run: |
+          rustc --version --verbose
+          cargo --version
+          Get-FileHash Cargo.lock -Algorithm SHA256
+      - name: License ledger is current and passes policy
+        run: python scripts/license_ledger.py check
+      - name: Feature and duplicate-version inventory
+        run: |
+          New-Item -ItemType Directory -Force dependency-inventory | Out-Null
+          cargo tree --workspace --locked --target x86_64-pc-windows-msvc -e features | Out-File -Encoding utf8 dependency-inventory/features.txt
+          cargo tree --workspace --locked --target x86_64-pc-windows-msvc -d | Out-File -Encoding utf8 dependency-inventory/duplicates.txt
+      - name: Upload inventory for the refresh PR
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dependency-inventory
+          path: dependency-inventory
