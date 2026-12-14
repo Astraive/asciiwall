@@ -7,11 +7,12 @@
 //! successful `import` installs an immutable tree that is never applied.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use ascii_core::CancellationToken;
+use ascii_library::{InstallOptions, Library, LibraryImportError};
 use ascii_package::{
     ArchiveError, ArchiveErrorCode, ArchivePlan, AssetInventory, CompressionMethod, EntryKind,
     ErrorKind, InspectedEntry, InventoryEntry, MANIFEST_PATH, MAX_ARCHIVE_BYTES,
@@ -19,7 +20,11 @@ use ascii_package::{
     MAX_SCENE_BYTES, Manifest, Source, inspect_archive, sniff_forbidden_content, validate_graph,
     validate_manifest, validate_portable_path, validate_scene, validate_scene_source_refs,
 };
-use ascii_runtime::storage::{InstallEntry, Storage, StorageError, StorageRoots};
+use ascii_package::{
+    CancelToken, ImportDisposition, ImportError, ImportErrorCode, ImportOptions, LibraryRoot,
+    RECEIPT_FILE,
+};
+use ascii_runtime::storage::{StorageError, StorageRoots};
 use flate2::{Crc, read::DeflateDecoder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -569,7 +574,7 @@ struct SourceFile {
 }
 
 fn walk_source(
-    root: &Path,
+    skip_top_level: Option<&str>,
     dir: &Path,
     prefix: &str,
     depth: usize,
@@ -597,6 +602,9 @@ fn walk_source(
                 "source path is not valid text",
             )
         })?;
+        if prefix.is_empty() && skip_top_level == Some(name) {
+            continue;
+        }
         let relative = if prefix.is_empty() {
             name.to_owned()
         } else {
@@ -614,7 +622,7 @@ fn walk_source(
             ));
         }
         if file_type.is_dir() {
-            walk_source(root, &entry.path(), &relative, depth + 1, out)?;
+            walk_source(None, &entry.path(), &relative, depth + 1, out)?;
         } else if file_type.is_file() {
             if validate_portable_path(relative.as_bytes()).is_err() {
                 return Err(CliError::dynamic(
@@ -634,7 +642,6 @@ fn walk_source(
             ));
         }
     }
-    let _ = root;
     Ok(())
 }
 
@@ -727,7 +734,8 @@ pub struct PackOptions<'a> {
     pub output: &'a Path,
     pub overwrite: bool,
     /// When set, descriptor assets must already carry correct sizes/hashes (export of an
-    /// installed tree): a mismatch is an integrity failure instead of being recomputed.
+    /// installed tree): a mismatch is an integrity failure instead of being recomputed. The
+    /// importer's receipt file in an installed tree is library metadata and is not packed.
     pub verify_declared: bool,
 }
 
@@ -744,7 +752,8 @@ fn prepare_pack(options: &PackOptions<'_>, token: &CancellationToken) -> Result<
         return Err(CliError::validation("package source must be a directory"));
     }
     let mut paths = BTreeMap::new();
-    walk_source(options.source, options.source, "", 1, &mut paths)?;
+    let skip = options.verify_declared.then_some(RECEIPT_FILE);
+    walk_source(skip, options.source, "", 1, &mut paths)?;
     let has_source_descriptor = paths.remove(SOURCE_DESCRIPTOR);
     let has_manifest = paths.remove(MANIFEST_PATH);
     let descriptor_path = match (has_source_descriptor, has_manifest) {
@@ -1127,16 +1136,8 @@ pub fn pack(options: &PackOptions<'_>, token: &CancellationToken) -> Result<Repo
 }
 
 // ---------------------------------------------------------------------------------------------
-// import
+// import (QA-114: every install goes through `ascii_library::Library::import_archive`)
 // ---------------------------------------------------------------------------------------------
-
-struct StagingGuard(PathBuf);
-
-impl Drop for StagingGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 pub(crate) fn unique_suffix() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1151,165 +1152,260 @@ pub(crate) fn unique_suffix() -> String {
     )
 }
 
-fn extract(
-    file: &mut File,
-    plan: &ArchivePlan,
-    destination: &Path,
-    expected: &AssetInventory,
-    token: &CancellationToken,
-) -> Result<(), CliError> {
-    for entry in &plan.entries {
-        // Paths were validated by inspection: ASCII, no separators other than '/', no
-        // traversal components, no drive or stream syntax.
-        let target = entry
-            .path
-            .split('/')
-            .fold(destination.to_path_buf(), |path, part| path.join(part));
-        match entry.kind {
-            EntryKind::Directory => {
-                fs::create_dir_all(&target)
-                    .map_err(|error| io_error("cannot stage package", &error))?;
-            }
-            EntryKind::File => {
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|error| io_error("cannot stage package", &error))?;
-                }
-                let mut out = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&target)
-                    .map_err(|error| io_error("cannot stage package", &error))?;
-                let mut hasher = Sha256::new();
-                stream_entry(file, entry, token, |chunk| {
-                    hasher.update(chunk);
-                    out.write_all(chunk)
-                        .map_err(|error| io_error("cannot stage package", &error))
-                })?;
-                out.flush()
-                    .map_err(|error| io_error("cannot stage package", &error))?;
-                if entry.path != MANIFEST_PATH {
-                    let actual = hex(&hasher.finalize());
-                    let matches = expected
-                        .assets
-                        .get(&entry.path)
-                        .is_some_and(|e| e.sha256 == actual && e.size == entry.uncompressed_size);
-                    if !matches {
-                        return Err(CliError::integrity(
-                            "package.integrity",
-                            format!("{}: archive changed during import", sanitize(&entry.path)),
-                        ));
-                    }
-                }
-            }
+/// Opens (creating when needed) the managed library under `roots.library`: the one store the
+/// CLI, the desktop and `asciiwall reset` share.
+pub(crate) fn open_library(roots: &StorageRoots) -> Result<Library, CliError> {
+    prepare_roots(roots)?;
+    let root = LibraryRoot::open(&roots.library).map_err(|error| import_error(&error))?;
+    Library::open(root).map_err(|error| library_error(&error))
+}
+
+/// Opens the managed library only when its folder already exists, so read-only commands
+/// (`library list`, `library search`) never create local state.
+pub(crate) fn open_existing_library(roots: &StorageRoots) -> Result<Option<Library>, CliError> {
+    if !roots.library.is_dir() {
+        return Ok(None);
+    }
+    let root = LibraryRoot::open(&roots.library).map_err(|error| import_error(&error))?;
+    Library::open(root)
+        .map(Some)
+        .map_err(|error| library_error(&error))
+}
+
+/// Maps a library index failure onto the CLI taxonomy.
+pub(crate) fn library_error(error: &ascii_library::Error) -> CliError {
+    use ascii_library::ErrorCode as C;
+    let message = format!("{}: {}", error.code.as_str(), error.message);
+    match error.code {
+        C::EntryNotFound => CliError::dynamic(3, "library.not-installed", "validation", message),
+        C::IdentityConflict => CliError::conflict("package.identity-conflict", message),
+        C::IndexLocked => CliError::conflict("library.locked", message),
+        C::IndexVersion | C::IndexCorrupt | C::IndexTooLarge => {
+            CliError::dynamic(8, "library.index-unreadable", "io", message)
+        }
+        C::UnsafeDeletion => CliError::integrity("library.unsafe-deletion", message),
+        C::Cancelled => CliError::cancelled("operation cancelled"),
+        _ => CliError::dynamic(8, "library.storage", "io", message),
+    }
+}
+
+/// Maps a shared-importer failure onto the CLI taxonomy. The importer's stable `import.*`
+/// code is kept so the CLI and the desktop report the same identifier for the same archive.
+pub(crate) fn import_error(error: &ImportError) -> CliError {
+    let message = format!(
+        "{} at {}: {}. {}",
+        error.code.as_str(),
+        error.location,
+        error.message,
+        error.action
+    );
+    let code = error.code.as_str();
+    match error.code {
+        ImportErrorCode::Cancelled => {
+            CliError::cancelled("operation cancelled; nothing was installed")
+        }
+        ImportErrorCode::Io | ImportErrorCode::DiskFull => {
+            CliError::dynamic(8, code, "io", message)
+        }
+        ImportErrorCode::IdentityConflict => {
+            CliError::conflict("package.identity-conflict", message)
+        }
+        ImportErrorCode::Locked => CliError::conflict(code, message),
+        ImportErrorCode::InstalledCorrupt
+        | ImportErrorCode::SourceChanged
+        | ImportErrorCode::Confinement
+        | ImportErrorCode::UntrustedRoot => CliError::integrity(code, message),
+        ImportErrorCode::Archive
+        | ImportErrorCode::Manifest
+        | ImportErrorCode::Scene
+        | ImportErrorCode::Resources => CliError::dynamic(3, code, "validation", message),
+    }
+}
+
+fn library_import_error(error: LibraryImportError) -> CliError {
+    match error {
+        LibraryImportError::Import(error) => import_error(&error),
+        LibraryImportError::Conflict {
+            stored_sha256,
+            proposed_sha256,
+            ..
+        } => {
+            let mut cli = CliError::conflict(
+                "package.identity-conflict",
+                "the same id and version is installed with different content; nothing was replaced",
+            );
+            cli.result = Some(json!({
+                "installed_sha256": stored_sha256,
+                "proposed_sha256": proposed_sha256,
+                "installed": false,
+                "applied": false,
+            }));
+            cli
+        }
+        LibraryImportError::IndexPending { receipt, error } => {
+            let mut cli = CliError::dynamic(
+                8,
+                "library.index-pending",
+                "io",
+                format!(
+                    "the package was committed but the library index could not be updated ({}); \
+                     run the import again or `asciiwall reset` will not lose it",
+                    error.code.as_str()
+                ),
+            );
+            cli.result = Some(json!({
+                "id": receipt.metadata.id,
+                "version": receipt.metadata.version,
+                "sha256": receipt.archive_sha256,
+                "installed": true,
+                "indexed": false,
+                "applied": false,
+            }));
+            cli
         }
     }
-    Ok(())
+}
+
+/// Runs `work` with an importer cancel token that follows the CLI token, so Ctrl+C reaches
+/// the shared importer between its bounded steps.
+fn with_import_cancel<T>(token: &CancellationToken, work: impl FnOnce(&CancelToken) -> T) -> T {
+    let cancel = CancelToken::new();
+    if token.is_cancelled() {
+        cancel.cancel();
+    }
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                if token.is_cancelled() {
+                    cancel.cancel();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+        let result = work(&cancel);
+        done.store(true, std::sync::atomic::Ordering::Release);
+        result
+    })
 }
 
 /// Validates and installs an archive as an immutable, inactive library entry. A conflicting
-/// identity or version is returned as a conflict, never replaced silently; the package is never
-/// applied.
+/// identity (same id and version, different content) is returned as a conflict, never
+/// replaced; other versions of the same id coexist. The package is never applied.
 pub fn import(
     roots: &StorageRoots,
     archive: &Path,
     token: &CancellationToken,
 ) -> Result<Report, CliError> {
-    let (package, plan, mut file) = validate_archive(archive, token)?;
+    let (package, _plan, mut file) = validate_archive(archive, token)?;
     let sha256 = file_sha256(&mut file, token)?;
-    install_validated(roots, &package, &plan, &mut file, &sha256, token)
+    install_validated(roots, &package, &mut file, &sha256, token)
 }
 
+/// Installs an archive that already passed the CLI's static validation through the shared
+/// importer and library index (`Library::import_archive`): private staging, actual-output
+/// caps, resource validation, one atomic commit and the index identity guard.
 pub(crate) fn install_validated(
     roots: &StorageRoots,
     package: &ValidatedPackage,
-    plan: &ArchivePlan,
     file: &mut File,
     sha256: &str,
     token: &CancellationToken,
 ) -> Result<Report, CliError> {
     let manifest = &package.manifest;
-    let storage = Storage::new(roots.clone());
-    let registry = storage
-        .load_registry()
-        .map_err(|error| storage_error(&error))?;
-    if let Some(existing) = registry.packages.get(&manifest.id) {
-        if existing.package_version == manifest.version && existing.sha256 == sha256 {
-            return Ok(Report {
-                command: "package.import",
-                human: format!(
-                    "already installed: {} {}\n",
-                    clip(&manifest.id),
-                    clip(&manifest.version)
-                ),
-                json: json!({
-                    "id": manifest.id, "version": manifest.version, "sha256": sha256,
-                    "installed": true, "already_installed": true, "applied": false,
-                }),
-            });
-        }
-        let (code, text) = if existing.package_version == manifest.version {
-            (
-                "package.identity-conflict",
-                "the same id and version is installed with different content",
-            )
-        } else {
-            (
-                "package.version-conflict",
-                "a different version of this package is installed; remove it first",
-            )
-        };
-        return Err(CliError::conflict(
-            code,
-            format!("{} {}: {text}", clip(&manifest.id), clip(&manifest.version)),
+    let mut library = open_library(roots)?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|error| io_error("cannot read package archive", &error))?;
+    let imported = with_import_cancel(token, |cancel| {
+        library.import_archive(
+            file,
+            cancel,
+            &ImportOptions::default(),
+            &InstallOptions::default(),
+        )
+    })
+    .map_err(library_import_error)?;
+    if imported.receipt.archive_sha256 != sha256 {
+        // The file changed between validation and import; the importer hashed what it read.
+        return Err(CliError::integrity(
+            "package.integrity",
+            "archive changed during import",
         ));
     }
-
-    prepare_roots(roots)?;
-    let relative = format!("{}/{}", manifest.id, manifest.version);
-    let target = roots.library.join(&manifest.id).join(&manifest.version);
-    if target.exists() {
-        return Err(CliError::conflict(
-            "package.library-path-exists",
-            "an unregistered library directory already occupies this package path",
-        ));
-    }
-    let staging = roots.staging.join(format!("import-{}", unique_suffix()));
-    fs::create_dir(&staging).map_err(|error| io_error("cannot stage package", &error))?;
-    let guard = StagingGuard(staging.clone());
-    extract(file, plan, &staging, &package.inventory, token)?;
-    check_cancel(token)?;
-    fs::create_dir_all(target.parent().unwrap_or(&roots.library))
-        .map_err(|error| io_error("cannot create library directory", &error))?;
-    fs::rename(&staging, &target)
-        .map_err(|error| io_error("cannot commit package to library", &error))?;
-    std::mem::forget(guard);
-
-    let entry = InstallEntry {
-        package_version: manifest.version.clone(),
-        sha256: sha256.to_owned(),
-        relative_path: relative,
-    };
-    let id = manifest.id.clone();
-    let update = storage.update_registry(|registry| {
-        registry.packages.insert(id, entry);
-    });
-    if let Err(error) = update {
-        let _ = fs::remove_dir_all(&target);
-        return Err(storage_error(&error));
-    }
-    Ok(Report {
-        command: "package.import",
-        human: format!(
+    let already = imported.disposition == ImportDisposition::Deduplicated;
+    let human = if already {
+        format!(
+            "already installed: {} {}\n",
+            clip(&manifest.id),
+            clip(&manifest.version)
+        )
+    } else {
+        format!(
             "installed {} {} (not applied)\n",
             clip(&manifest.id),
             clip(&manifest.version)
-        ),
+        )
+    };
+    Ok(Report {
+        command: "package.import",
+        human,
         json: json!({
             "id": manifest.id, "version": manifest.version, "sha256": sha256,
-            "installed": true, "already_installed": false, "applied": false,
+            "installed": true, "already_installed": already, "applied": false,
+            "location": imported.entry.location,
         }),
     })
+}
+
+/// The managed tree of one installed version, after re-verifying it against its receipt.
+pub(crate) fn installed_tree(
+    library: &Library,
+    id: &str,
+    version: Option<&str>,
+) -> Result<(ascii_library::LibraryEntry, PathBuf), CliError> {
+    let mut matches: Vec<_> = library
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.id == id && version.is_none_or(|v| entry.version == v))
+        .collect();
+    let entry = match matches.len() {
+        0 => {
+            return Err(CliError::dynamic(
+                3,
+                "library.not-installed",
+                "validation",
+                "package is not installed",
+            ));
+        }
+        1 => matches.remove(0),
+        _ => {
+            return Err(CliError::dynamic(
+                2,
+                "package.version-required",
+                "usage",
+                "several versions of this package are installed; choose one with --version",
+            ));
+        }
+    };
+    library
+        .verify_entry(&entry.id, &entry.version)
+        .map_err(|error| {
+            CliError::integrity(
+                "package.installed-corrupt",
+                format!(
+                    "the installed copy does not match its receipt ({}); remove and import it again",
+                    error.code.as_str()
+                ),
+            )
+        })?;
+    let tree = entry
+        .location
+        .split('/')
+        .fold(library.root().path().to_path_buf(), |path, part| {
+            path.join(part)
+        });
+    Ok((entry, tree))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1396,16 +1492,13 @@ fn review_manifest(manifest: &Manifest) -> ExportReview {
 pub fn export(
     roots: &StorageRoots,
     id: &str,
+    version: Option<&str>,
     output: &Path,
     confirm_review: bool,
     overwrite: bool,
     token: &CancellationToken,
 ) -> Result<Report, CliError> {
-    let storage = Storage::new(roots.clone());
-    let registry = storage
-        .load_registry()
-        .map_err(|error| storage_error(&error))?;
-    let entry = registry.packages.get(id).ok_or_else(|| {
+    let library = open_existing_library(roots)?.ok_or_else(|| {
         CliError::dynamic(
             3,
             "library.not-installed",
@@ -1413,10 +1506,7 @@ pub fn export(
             "package is not installed",
         )
     })?;
-    let tree = entry
-        .relative_path
-        .split('/')
-        .fold(roots.library.clone(), |path, part| path.join(part));
+    let (_entry, tree) = installed_tree(&library, id, version)?;
     let options = PackOptions {
         source: &tree,
         output,

@@ -23,8 +23,13 @@ runtime/    session locks, local IPC endpoints, shared-memory metadata
 ```
 
 The first release persists a bounded TOML settings document at `settings.toml`; storage checks TOML
-syntax while the owning configuration API validates its schema. The install registry remains a
-versioned JSON file with atomic replacement. A later SQLite index is acceptable as an embedded local
+syntax while the owning configuration API validates its schema. Installed packages have one
+authoritative store: the managed library under `library/` (`ascii_library::Library` over
+`ascii_package::LibraryRoot`), whose content-addressed `packages/<sha256>` trees and versioned JSON
+index are written with atomic replacement. The CLI (`package import`, `library download`, `library
+remove`), the desktop package handler and `asciiwall reset` all use it (QA-114). The older
+`ascii_runtime::storage` install-registry document is a storage primitive with no production
+writer. A later SQLite index is acceptable as an embedded local
 file only with an explicit migration and recovery plan; never keep two competing authoritative
 registries.
 
