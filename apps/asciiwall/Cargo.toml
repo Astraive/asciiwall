@@ -21,6 +21,7 @@ path = "src/bin/asciiwall-setup.rs"
 [target.'cfg(windows)'.dependencies]
 ascii-convert = { path = "../../crates/ascii-convert" }
 ascii-core = { path = "../../crates/ascii-core" }
+ascii-ipc = { path = "../../crates/ascii-ipc" }
 ascii-library = { path = "../../crates/ascii-library" }
 ascii-media = { path = "../../crates/ascii-media" }
 ascii-package = { path = "../../crates/ascii-package" }

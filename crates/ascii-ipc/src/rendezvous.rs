@@ -24,7 +24,8 @@ pub(crate) const BOOTSTRAP_PREFIX: &str = "asciiwall-controller-v1:";
 
 /// A route and a process handle supplied by a trusted launcher. The route is not a credential:
 /// clients verify the OS pipe server against this exact live process before writing a hello.
-/// There is intentionally no constructor that looks up a PID or reads public discovery state.
+/// There is intentionally no constructor that looks up a PID or reads public discovery state;
+/// [`Self::discover`] pins the kernel-reported pipe server and checks its principal and image.
 pub struct ControllerRendezvous {
     route: String,
     owner: ControllerProcess,
@@ -66,6 +67,17 @@ impl ControllerRendezvous {
         // SAFETY: The inherited handle is locally owned and not used by another thread at startup.
         require(unsafe { SetHandleInformation(raw, HANDLE_FLAG_INHERIT, 0) })?;
         Self::from_launcher(route, handle)
+    }
+
+    /// A route from the trusted discovery authority with the server process it already pinned
+    /// and verified. Only [`Self::discover`] constructs this.
+    pub(crate) fn from_pinned(route: &str, owner: ControllerProcess) -> Result<Self, Error> {
+        validate_route(route)?;
+        owner.ensure_alive()?;
+        Ok(Self {
+            route: route.into(),
+            owner,
+        })
     }
 
     pub(crate) fn route(&self) -> &str {

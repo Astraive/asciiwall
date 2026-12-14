@@ -5,6 +5,10 @@
 mod font_geometry;
 
 #[cfg(windows)]
+#[path = "../desktop_control.rs"]
+mod desktop_control;
+
+#[cfg(windows)]
 #[path = "../install_windows.rs"]
 mod install_windows;
 
@@ -50,6 +54,7 @@ mod desktop {
     use ascii_render::{PresentOutcome, RecoverableReason, SkippedReason};
     use ascii_runtime::{
         cancel::{CancelLevel, CancelScope},
+        refresh::RefreshScope,
         startup::{CrashLoopPolicy, LaunchDecision, LaunchRequest, SafeModeReason, StartupGuard},
     };
     use ascii_scene::{ApprovedSnapshots, SceneParameters, SceneResourceBudget};
@@ -154,6 +159,42 @@ mod desktop {
             return Ok(());
         }
 
+        // SEC-001: one authenticated controller endpoint per user, logon session and integrity
+        // level. It also makes the desktop single-instance and lets `asciiwall` discover it.
+        let packages: Vec<String> = SCENE_PACKAGES
+            .iter()
+            .map(|(_, package)| (*package).to_owned())
+            .collect();
+        let mut control = match super::desktop_control::DesktopControl::start(
+            &packages,
+            scene_package(SceneChoice::Particles),
+        ) {
+            Ok(control) => control,
+            Err(super::desktop_control::StartError::AlreadyRunning) => {
+                show_info(
+                    "AsciiWall Desktop is already running for this user. Use its window, or run \
+                     `asciiwall quit`, to stop it.",
+                );
+                return Ok(());
+            }
+        };
+
+        // QA-001: per-user data root for the runtime crash history and the rotating event log.
+        // Portable copies keep both under their explicit root.
+        control.set_event_log_dir(&location.roots.logs);
+        let mut crashes = launch::HostCrashRecord::open(
+            Some(location.roots.data.as_path()),
+            super::desktop_control::unix_ms(),
+            ascii_runtime::recovery::CrashPolicy::default(),
+        );
+        if crashes.previous_run_crashed() {
+            control.record(
+                ascii_runtime::diagnostics::EventId::HostCrash,
+                ascii_runtime::diagnostics::ErrorCategory::Host,
+                None,
+            );
+        }
+
         let guard_file = Some(launch::GuardFile::for_storage(&location));
         let mut guard = guard_file
             .as_ref()
@@ -165,12 +206,22 @@ mod desktop {
         } else {
             LaunchRequest::Normal
         };
-        if let LaunchDecision::SafeMode(reason) = guard.decide(request, Some(&assignment), policy) {
+        let crash_decision = crashes.decision(options.safe_mode);
+        let why = match guard.decide(request, Some(&assignment), policy) {
+            LaunchDecision::SafeMode(reason) => Some(safe_mode_reason_text(reason)),
+            _ if crash_decision.safe_mode.is_some() => Some(format!(
+                "AsciiWall Desktop stopped unexpectedly {} times in a short period.",
+                crashes.recent_crashes().max(1)
+            )),
+            _ => None,
+        };
+        if let Some(why) = why {
             // Safe mode loads no wallpaper; this prompt is the controller.
-            match safe_mode_prompt(reason) {
+            match safe_mode_prompt(&why) {
                 SafeModeChoice::StartWallpaper => {
                     guard.user_repaired();
                     guard.decide(LaunchRequest::Normal, Some(&assignment), policy);
+                    crashes.repair();
                 }
                 SafeModeChoice::DisableAutostart => {
                     save_guard(guard_file.as_ref(), &guard);
@@ -197,16 +248,43 @@ mod desktop {
         } else {
             StaticWallpaperConsent::Denied
         };
+        control.set_static_wallpaper_restore(restore == StaticWallpaperConsent::Granted);
+        // The run marker stays on disk until the shutdown path below, so a crash or forced kill
+        // after attaching counts against the crash history on the next launch.
+        crashes.begin_run(super::desktop_control::unix_ms());
+        control.record(
+            ascii_runtime::diagnostics::EventId::HostStarted,
+            ascii_runtime::diagnostics::ErrorCategory::None,
+            None,
+        );
+        control.flush_events();
         let storage_summary = launch::storage_report(&location).summary();
-        let result = run_wallpaper(&font_path, restore, &storage_summary, &mut || {
-            attached = true;
-            guard.record_success();
-            save_guard(guard_file.as_ref(), &guard);
-        });
+        let result = run_wallpaper(
+            &font_path,
+            restore,
+            &storage_summary,
+            &mut control,
+            &mut || {
+                attached = true;
+                guard.record_success();
+                save_guard(guard_file.as_ref(), &guard);
+            },
+        );
         if !attached {
             guard.record_failure(policy);
             save_guard(guard_file.as_ref(), &guard);
         }
+        control.record(
+            ascii_runtime::diagnostics::EventId::HostStopped,
+            if result.is_ok() {
+                ascii_runtime::diagnostics::ErrorCategory::None
+            } else {
+                ascii_runtime::diagnostics::ErrorCategory::Host
+            },
+            None,
+        );
+        control.flush_events();
+        crashes.end_run();
         result
     }
 
@@ -224,8 +302,8 @@ mod desktop {
         Exit,
     }
 
-    fn safe_mode_message(reason: SafeModeReason) -> String {
-        let why = match reason {
+    fn safe_mode_reason_text(reason: SafeModeReason) -> String {
+        match reason {
             SafeModeReason::Requested => "Safe mode was requested.".to_owned(),
             SafeModeReason::CrashLoopSuppressed { failures } => format!(
                 "The wallpaper failed to start {failures} times in a row, so automatic loading \
@@ -235,7 +313,10 @@ mod desktop {
                 "AsciiWall could not read its startup state.".to_owned()
             }
             SafeModeReason::NoAssignment => "There is no wallpaper to restore.".to_owned(),
-        };
+        }
+    }
+
+    fn safe_mode_message(why: &str) -> String {
         format!(
             "AsciiWall started in safe mode. {why} The last wallpaper was not loaded.\n\n\
              Yes: start the wallpaper now (clears the failure history).\n\
@@ -244,9 +325,9 @@ mod desktop {
         )
     }
 
-    fn safe_mode_prompt(reason: SafeModeReason) -> SafeModeChoice {
+    fn safe_mode_prompt(why: &str) -> SafeModeChoice {
         let title = wide("AsciiWall Desktop - Safe mode");
-        let message = wide(&safe_mode_message(reason));
+        let message = wide(&safe_mode_message(why));
         match unsafe {
             MessageBoxW(
                 null_mut(),
@@ -265,6 +346,7 @@ mod desktop {
         font_path: &Path,
         restore: StaticWallpaperConsent,
         storage_summary: &str,
+        control: &mut super::desktop_control::DesktopControl,
         on_attached: &mut dyn FnMut(),
     ) -> Result<(), Box<dyn Error>> {
         // WND-002: capture the user's static wallpaper before any surface attaches, and only
@@ -349,7 +431,7 @@ mod desktop {
             topology: None,
         };
 
-        let run_result = animate(&mut host, &mut controls, &mut frames, &mut pointer);
+        let run_result = animate(&mut host, &mut controls, &mut frames, &mut pointer, control);
         let mode = super::shutdown::desktop_shutdown_mode(controls.is_session_ending());
         let shutdown_result = super::shutdown::run_desktop_shutdown(
             mode,
@@ -695,6 +777,7 @@ mod desktop {
         leases: &mut Vec<SurfaceLease>,
         covered_topology: &mut Option<u64>,
         attach_retry: &mut NewOutputAttachRetry,
+        excluded: &[MonitorId],
     ) -> Result<Coverage, Box<dyn Error>> {
         if let Some(coverage) = attach_retry.waiting_coverage_at(Instant::now()) {
             return Ok(coverage);
@@ -706,9 +789,11 @@ mod desktop {
         // This app has one shared scene, not persistent per-monitor assignments.
         // Use the adapter's current identities; do not guess which monitor was replugged.
         for display in displays.iter() {
-            if leases
-                .iter()
-                .any(|lease| lease.display() == display.identity())
+            // A display a client stopped (or whose restart breaker opened) stays uncovered.
+            if excluded.contains(&display.identity().id())
+                || leases
+                    .iter()
+                    .any(|lease| lease.display() == display.identity())
             {
                 continue;
             }
@@ -1207,9 +1292,64 @@ mod desktop {
         controls: &mut ControlWindow,
         frames: &mut DesktopFrameState<'_>,
         pointer: &mut PointerRuntime,
+        control: &mut super::desktop_control::DesktopControl,
     ) -> Result<(), Box<dyn Error>> {
         // Observer revocation and surface detach run in the shutdown sequence after this returns.
-        animate_loop(host, controls, frames, pointer)
+        animate_loop(host, controls, frames, pointer, control)
+    }
+
+    /// The live displays the controller publishes: the host's outputs and their coverage.
+    fn live_displays(
+        host: &WindowsHost,
+        leases: &[SurfaceLease],
+    ) -> Vec<super::desktop_control::LiveDisplay> {
+        host.display_snapshot()
+            .iter()
+            .map(|display| super::desktop_control::LiveDisplay {
+                monitor: display.identity().id(),
+                left: display.left_px(),
+                top: display.top_px(),
+                width: display.width_px(),
+                height: display.height_px(),
+                covered: leases
+                    .iter()
+                    .any(|lease| lease.display() == display.identity()),
+            })
+            .collect()
+    }
+
+    const fn health_name(health: HostHealth) -> &'static str {
+        match health {
+            HostHealth::Unknown => "unknown",
+            HostHealth::Starting => "starting",
+            HostHealth::Healthy => "healthy",
+            HostHealth::Degraded => "degraded",
+            HostHealth::Unavailable => "unavailable",
+            HostHealth::Faulted => "faulted",
+        }
+    }
+
+    /// Detaches surfaces of displays the controller excludes (stopped by a client, or disabled
+    /// by the restart circuit breaker). Returns whether any lease was removed.
+    fn detach_excluded(
+        host: &mut WindowsHost,
+        leases: &mut Vec<SurfaceLease>,
+        excluded: &[MonitorId],
+    ) -> Result<bool, Box<dyn Error>> {
+        let mut removed = false;
+        while let Some(index) = leases
+            .iter()
+            .position(|lease| excluded.contains(&lease.display().id()))
+        {
+            let lease = leases.remove(index);
+            removed = true;
+            match host.detach(lease) {
+                Ok(()) => {}
+                Err(error) if host_interrupted(host, &error) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(removed)
     }
 
     fn animate_loop(
@@ -1217,6 +1357,7 @@ mod desktop {
         controls: &mut ControlWindow,
         frames: &mut DesktopFrameState<'_>,
         pointer_runtime: &mut PointerRuntime,
+        control: &mut super::desktop_control::DesktopControl,
     ) -> Result<(), Box<dyn Error>> {
         let DesktopFrameState {
             context,
@@ -1243,10 +1384,63 @@ mod desktop {
         let started = Instant::now();
         let mut submitted = [None; MAX_WINDOWS_HOST_DISPLAYS];
         let mut presentation_pending = false;
+        let mut current_choice = SceneChoice::Particles;
+        let mut excluded: Vec<MonitorId> = Vec::new();
+        let mut last_ui_paused = controls.is_paused();
+        let mut last_report: Option<Instant> = None;
         while !controls.is_stopped() {
             controls.pump_messages();
             if controls.is_stopped() {
                 break;
+            }
+            // SEC-001/QA-001: execute what authenticated CLI clients asked for.
+            let directives = control.poll();
+            if directives.quit {
+                controls.request_stop();
+                break;
+            }
+            for refresh in &directives.refreshes {
+                match refresh {
+                    RefreshScope::Redraw => {
+                        submitted.fill(None);
+                        presentation_pending = true;
+                    }
+                    RefreshScope::RestartScene => {
+                        controls.request_scene(current_choice);
+                    }
+                    RefreshScope::ReattachDesktop => {
+                        if host.recovery_retry_required() {
+                            controls.request_recovery();
+                        }
+                        covered_topology = None;
+                        last_topology_check = None;
+                        attach_retry.clear();
+                    }
+                    // Built-in scenes have no external source or library to re-read.
+                    RefreshScope::ReloadSource | RefreshScope::RescanLibrary => {}
+                }
+            }
+            let mut client_scene = None;
+            if let Some(package) = directives.scene {
+                match scene_from_package(&package) {
+                    Some(choice) => client_scene = Some(choice),
+                    None => control.scene_rejected(),
+                }
+            }
+            if controls.is_paused() != last_ui_paused {
+                control.set_user_paused(controls.is_paused());
+            }
+            let user_paused = control.user_paused();
+            if user_paused != controls.is_paused() {
+                controls.set_paused(user_paused);
+            }
+            last_ui_paused = controls.is_paused();
+            let now_excluded = control.excluded();
+            if now_excluded != excluded {
+                // A client stopped or re-applied a display: re-run coverage for the new set.
+                excluded = now_excluded;
+                covered_topology = None;
+                last_topology_check = None;
             }
             let events = host.poll();
             if controls.take_recovery_request() {
@@ -1263,7 +1457,8 @@ mod desktop {
             if health == HostHealth::Faulted && !recovery_required {
                 return Err(WindowsHostError::RecoveryUnavailable.into());
             }
-            let leases_changed = update_host_leases(host, leases, &events)?;
+            let leases_changed = update_host_leases(host, leases, &events)?
+                | detach_excluded(host, leases, &excluded)?;
             let previous_topology = covered_topology;
             let mut coverage = Coverage::Complete;
             if !matches!(health, HostHealth::Healthy | HostHealth::Degraded) {
@@ -1278,12 +1473,15 @@ mod desktop {
                     leases,
                     &mut covered_topology,
                     &mut attach_retry,
+                    &excluded,
                 )?;
                 last_topology_check = (coverage == Coverage::Complete).then(Instant::now);
             }
             if controls.is_stopped() {
                 break;
             }
+            let live = live_displays(host, leases);
+            control.sync_displays(&live, Instant::now());
             let wallpaper_available =
                 coverage.wallpaper_available(host.capabilities().health(), !leases.is_empty());
             controls.update_status(PlaybackStatus::for_host(
@@ -1352,10 +1550,12 @@ mod desktop {
                 }
             }
             if session_locked {
+                control.set_session_locked(true);
                 let was_enabled = controls.pointer_observation_enabled() || observer.is_some();
                 controls.set_pointer_observation_enabled(false);
                 controls.set_session_lock_notice(true, last_session_lock_state, was_enabled);
             } else if last_session_lock_state == Some(ascii_platform::SessionLockState::Unlocked) {
+                control.set_session_locked(false);
                 controls.set_session_lock_notice(false, last_session_lock_state, false);
                 let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
                 pointer.unavailable(barrier, PointerInputSource::GlobalObserver);
@@ -1374,7 +1574,15 @@ mod desktop {
                 }
             }
 
-            let paused = controls.is_paused();
+            // Per-display pause (CLI `wallpaper pause --display`, session lock) gates only that
+            // display's presentation; the scene stops advancing once every surface is paused.
+            let paused_monitors = control.paused();
+            let active: Vec<SurfaceLease> = leases
+                .iter()
+                .filter(|lease| !paused_monitors.contains(&lease.display().id()))
+                .copied()
+                .collect();
+            let paused = controls.is_paused() || (!leases.is_empty() && active.is_empty());
             if paused != last_paused {
                 pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
                 last_paused = paused;
@@ -1428,9 +1636,14 @@ mod desktop {
             }
 
             let mut scene_changed = false;
-            if let Some(choice) = controls.take_scene_request() {
+            let ui_scene = controls.take_scene_request();
+            let from_client = ui_scene.is_none() && client_scene.is_some();
+            if let Some(choice) = ui_scene.or(client_scene) {
                 if !wallpaper_available || coverage != Coverage::Complete || presentation_pending {
-                    controls.scene_selection_result(choice, false);
+                    // A client's assignment stays pending and is retried on a later poll.
+                    if !from_client {
+                        controls.scene_selection_result(choice, false);
+                    }
                 } else {
                     // A transition never inherits transient pointer content.
                     submitted.fill(None);
@@ -1440,9 +1653,14 @@ mod desktop {
                             scene_changed = true;
                             last_update = None;
                             pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
+                            current_choice = choice;
+                            control.scene_applied(scene_package(choice));
                             controls.scene_selection_result(choice, true);
                         }
                         Err(_) => {
+                            if from_client {
+                                control.scene_rejected();
+                            }
                             controls.scene_selection_result(choice, false);
                             last_update = None;
                         }
@@ -1489,6 +1707,20 @@ mod desktop {
                 }
             } else {
                 presentation_pending = true;
+            }
+            if last_report
+                .is_none_or(|last: Instant| last.elapsed() >= DISPLAY_COVERAGE_CHECK_INTERVAL)
+            {
+                control.publish_report(
+                    &live,
+                    &super::desktop_control::LiveFacts {
+                        health: health_name(host.capabilities().health()),
+                        scene: scene_name(current_choice),
+                        pointer_observation: controls.pointer_observation_enabled(),
+                        observer_running: observer.is_some(),
+                    },
+                );
+                last_report = Some(Instant::now());
             }
             std::thread::sleep(Duration::from_millis(8));
         }
@@ -1995,6 +2227,37 @@ mod desktop {
         }
     }
 
+    /// Built-in scene packages the desktop controller installs and accepts in
+    /// `wallpaper apply <package>`.
+    const SCENE_PACKAGES: [(SceneChoice, &str); 6] = [
+        (SceneChoice::Particles, "scene.particles"),
+        (SceneChoice::Matrix, "scene.matrix"),
+        (SceneChoice::Starfield, "scene.starfield"),
+        (SceneChoice::Wave, "scene.wave"),
+        (SceneChoice::Noise, "scene.noise"),
+        (SceneChoice::EventHorizon, "scene.event-horizon"),
+    ];
+
+    fn scene_package(choice: SceneChoice) -> &'static str {
+        SCENE_PACKAGES
+            .iter()
+            .find(|(candidate, _)| *candidate == choice)
+            .map_or("scene.particles", |(_, package)| package)
+    }
+
+    fn scene_from_package(package: &str) -> Option<SceneChoice> {
+        SCENE_PACKAGES
+            .iter()
+            .find(|(_, candidate)| *candidate == package)
+            .map(|(choice, _)| *choice)
+    }
+
+    fn scene_name(choice: SceneChoice) -> &'static str {
+        scene_package(choice)
+            .strip_prefix(super::desktop_control::SCENE_PACKAGE_PREFIX)
+            .unwrap_or("unknown")
+    }
+
     fn scene_label(choice: SceneChoice) -> &'static str {
         match choice {
             SceneChoice::Particles => "Current scene: Particles",
@@ -2094,6 +2357,28 @@ mod desktop {
 
         fn take_display_change(&mut self) -> bool {
             std::mem::take(&mut self.state.playback.display_changed)
+        }
+
+        /// Queues a scene switch on behalf of the controller (refresh `restart-scene`).
+        fn request_scene(&mut self, choice: SceneChoice) {
+            if !self.state.playback.stopped {
+                self.state.playback.scene_request = Some(choice);
+            }
+        }
+
+        /// Queues a host recovery retry on behalf of the controller (`reattach-desktop`).
+        fn request_recovery(&mut self) {
+            self.state.playback.request_recovery(true);
+        }
+
+        /// Mirrors the controller's user pause state (a CLI pause/resume) in the Pause button.
+        fn set_paused(&mut self, paused: bool) {
+            if self.state.playback.stopped {
+                return;
+            }
+            self.state.playback.paused = paused;
+            let text = wide(if paused { "Resume" } else { "Pause" });
+            unsafe { SetWindowTextW(self.state.pause_button, text.as_ptr()) };
         }
 
         fn scene_selection_result(&mut self, choice: SceneChoice, success: bool) {

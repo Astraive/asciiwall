@@ -508,6 +508,126 @@ fn disconnect_recovery_never_reissues_a_mutation_under_a_new_id() {
     );
 }
 
+#[test]
+fn owner_topology_and_owner_publication_drive_the_live_state() {
+    use ascii_ipc::commands::{HostComponent, HostDisplay, HostReport, PauseReason};
+
+    let mut state = CommandState::awaiting_displays();
+    // Before the host enumerates displays, display-scoped requests are rejected.
+    assert_eq!(
+        state.scope(&Request::Pause {
+            display_id: "display-1".into()
+        }),
+        Err(Rejection::InvalidPayload)
+    );
+    assert!(
+        state
+            .replace_displays(vec!["display-1".into(), "display-2".into()])
+            .unwrap()
+    );
+    let after_topology = state.revision();
+    assert!(!state.replace_displays(state.displays().to_vec()).unwrap());
+    assert_eq!(
+        state.revision(),
+        after_topology,
+        "unchanged topology is no new revision"
+    );
+    assert!(state.replace_displays(vec!["bad id".into()]).is_err());
+
+    // The owner installs its built-in package and assigns it; a client never reaches this.
+    for request in [
+        Request::Import {
+            package_id: "scene.particles".into(),
+            units: 1,
+        },
+        Request::Apply {
+            display_id: "display-1".into(),
+            package_id: "scene.particles".into(),
+        },
+        Request::Apply {
+            display_id: "display-2".into(),
+            package_id: "scene.particles".into(),
+        },
+        Request::Pause {
+            display_id: "display-2".into(),
+        },
+    ] {
+        assert!(
+            matches!(state.owner_publish(&request), Outcome::Succeeded { .. }),
+            "{request:?}"
+        );
+    }
+    assert!(matches!(
+        state.owner_publish(&Request::Apply {
+            display_id: "display-1".into(),
+            package_id: "not-installed".into(),
+        }),
+        Outcome::Failed { .. }
+    ));
+    assert!(matches!(
+        state.owner_publish(&Request::Quit),
+        Outcome::Failed { .. }
+    ));
+    assert!(!state.quit_requested());
+    assert!(
+        state
+            .assignment("display-2")
+            .unwrap()
+            .pause
+            .contains(PauseReason::User)
+    );
+
+    // The in-process presenter is supervised like a frame-routed host.
+    let id = state.assignment("display-1").unwrap().id;
+    let ticket = state.hosts_mut().attach_local(id).unwrap();
+    assert_eq!(state.hosts().state(id), Some(HostState::Connected));
+    assert!(matches!(
+        state.hosts_mut().slots(ticket),
+        Err(HostError::StaleConnection)
+    ));
+
+    state.set_host_report(HostReport {
+        adapter: "windows-workerw",
+        support_tier: "supported",
+        health: "healthy",
+        displays: vec![HostDisplay {
+            display_id: "display-1".into(),
+            left_px: 0,
+            top_px: 0,
+            width_px: 1920,
+            height_px: 1080,
+            surface: "attached",
+        }],
+        workers: vec![HostComponent {
+            name: "presenter",
+            state: "running",
+        }],
+        permissions: vec![HostComponent {
+            name: "pointer_observation",
+            state: "denied",
+        }],
+    });
+    let Outcome::Succeeded { result, .. } = state.read(&Request::Status { job: None }) else {
+        panic!("status failed");
+    };
+    assert_eq!(result["host_report"]["displays"][0]["width_px"], 1920);
+    assert_eq!(result["host_report"]["permissions"][0]["state"], "denied");
+    let assignments = result["assignments"].as_array().unwrap();
+    let first = assignments
+        .iter()
+        .find(|entry| entry["display_id"] == "display-1")
+        .unwrap();
+    assert_eq!(first["effective_state"], "running");
+    assert_eq!(first["host"], "connected");
+
+    // Unplugging display-2 retires its assignment and is one new revision.
+    let before = state.revision();
+    assert!(state.replace_displays(vec!["display-1".into()]).unwrap());
+    assert_eq!(state.revision(), before + 1);
+    assert!(state.assignment("display-2").is_none());
+    assert!(state.assignment("display-1").is_some());
+}
+
 #[cfg(windows)]
 mod windows {
     use std::panic::{AssertUnwindSafe, catch_unwind};

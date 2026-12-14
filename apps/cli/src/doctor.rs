@@ -12,7 +12,7 @@ use ascii_runtime::privacy::scan_for_sensitive;
 use ascii_runtime::storage::StorageRoots;
 use serde_json::{Value, json};
 
-use crate::arguments::DoctorArgs;
+pub use crate::arguments::DoctorArgs;
 use crate::diagnostic::CliError;
 use crate::output::{PublishError, publish_file};
 use crate::package::Report;
@@ -27,15 +27,44 @@ pub fn run(
     roots: Option<&StorageRoots>,
     cancellation: &CancellationToken,
 ) -> Result<Report, CliError> {
-    let mut report = report(args)?;
+    let live = LiveHost {
+        status: crate::control::live_status(crate::control::production_locator().as_ref()),
+        recent_events: roots.map_or_else(Vec::new, |roots| {
+            ascii_runtime::diagnostics::RotatingLogFile::new(
+                &roots.logs,
+                ascii_runtime::diagnostics::RotatingLogFile::DEFAULT_FILE_BYTES,
+                ascii_runtime::diagnostics::RotatingLogFile::DEFAULT_ROTATIONS,
+            )
+            .read_recent(RECENT_EVENTS)
+            .unwrap_or_default()
+        }),
+    };
+    let mut report = report_with(args, &live)?;
     if let Some(destination) = &args.export {
         export(&mut report, destination, roots, cancellation)?;
     }
     Ok(report)
 }
 
+/// Most recent persisted desktop events included in a report.
+pub const RECENT_EVENTS: usize = 20;
+
+/// What doctor observed about the running desktop host, if any.
+#[derive(Clone, Debug, Default)]
+pub struct LiveHost {
+    /// The controller's authoritative `wallpaper status` result.
+    pub status: Option<Value>,
+    /// Path-redacted lines from the desktop's rotating event log, oldest first.
+    pub recent_events: Vec<String>,
+}
+
 /// Builds the capability report from the exact build and the observed adapters; reads no input.
 pub fn report(request: &DoctorArgs) -> Result<Report, CliError> {
+    report_with(request, &LiveHost::default())
+}
+
+/// Builds the report, taking display, worker, pause and permission state from the live host.
+pub fn report_with(request: &DoctorArgs, live: &LiveHost) -> Result<Report, CliError> {
     let capabilities = image_capabilities();
     let adapters = observe_adapters();
     let mut human = String::from("asciiwall doctor: image decode capabilities\n");
@@ -75,7 +104,7 @@ pub fn report(request: &DoctorArgs) -> Result<Report, CliError> {
             human.push_str(&format!("remediation: {step}\n"));
         }
     }
-    let (extra_human, extra_json) = crate::diagnostic_report::build(request)?;
+    let (extra_human, extra_json) = crate::diagnostic_report::build(request, live)?;
     human.push_str(&extra_human);
     if let Some(target) = json.as_object_mut() {
         for extra in [&diagnostics, &extra_json] {

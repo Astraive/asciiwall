@@ -307,6 +307,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "wgpu",
+ "windows-sys",
 ]
 
 [[package]]
@@ -315,6 +316,7 @@ version = "0.1.0"
 dependencies = [
  "ascii-convert",
  "ascii-core",
+ "ascii-ipc",
  "ascii-library",
  "ascii-media",
  "ascii-package",
