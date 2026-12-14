@@ -1,4 +1,6 @@
 //! UIX-006 evidence: policy, permission, display and effective-setting inspectors.
+//! UIX-008 evidence: allowlisted scene controls, local variants and portable export
+//! (`custom_params`).
 //! UIX-002 evidence: revisioned drafts and output-targeted Apply (`draft_apply`).
 //! UIX-005 evidence: Locate and font repair flows (`source_repair`).
 //! UIX-004 evidence: offline library, import receipts, conflicts and safe removal
@@ -1717,3 +1719,6 @@ mod shell;
 /// UIX-007 contract: export review wizard, exact job-plan preview and cancellable batch receipts.
 #[path = "editor_model/export_wizard.rs"]
 mod export_wizard;
+
+#[path = "editor_model/custom_params.rs"]
+mod custom_params;

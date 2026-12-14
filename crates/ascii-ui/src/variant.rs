@@ -2,8 +2,8 @@
 //!
 //! A customized wallpaper is saved as a new [`LocalVariant`]: the base package identity
 //! (id, exact version, SHA-256 of the package bytes, attribution) plus a physically separate
-//! [`OverrideDocument`] holding only portable (`P`) visual values. The base package bytes are only
-//! ever read (to compute or verify the hash), never written.
+//! [`OverrideDocument`] holding only portable (`P`) visual values. The hash is the one the library
+//! recorded for the installed archive; this crate never reads, hashes or writes package bytes.
 //!
 //! [`PresetSections`] shows a preset's portable visual section and its "this computer only"
 //! assignment section separately. Saving a preset that would create an inheritance cycle, exceed
@@ -24,7 +24,6 @@ use ascii_config::{
     Constraints, MAX_INHERITANCE_DEPTH, Preset, PresetError, PresetLibrary, Registry, ResolveError,
     SettingKey, SettingLayers, SettingScope, SettingSource, SettingValue, resolve_settings,
 };
-use sha2::{Digest, Sha256};
 
 /// Maximum bytes of a variant name, id, package id, version or attribution.
 pub const MAX_VARIANT_TEXT_BYTES: usize = 128;
@@ -51,8 +50,6 @@ pub enum VariantError {
     InvalidValue(SettingKey),
     /// The variant's preset chain is broken.
     Inheritance(InheritanceIssue),
-    /// The base bytes no longer match the recorded identity.
-    BaseChanged,
     /// Too many assets were offered for review.
     TooManyAssets,
 }
@@ -71,9 +68,6 @@ impl fmt::Display for VariantError {
             ),
             Self::InvalidValue(key) => write!(formatter, "the value for `{key}` is not valid"),
             Self::Inheritance(issue) => formatter.write_str(&issue.message),
-            Self::BaseChanged => formatter.write_str(
-                "the installed base package no longer matches the variant's recorded hash",
-            ),
             Self::TooManyAssets => write!(
                 formatter,
                 "an export may review at most {MAX_EXPORT_ASSETS} assets"
@@ -99,18 +93,6 @@ fn portable_text(text: &str, field: &'static str) -> Result<String, VariantError
     Ok(text.to_owned())
 }
 
-/// Lowercase hex SHA-256 of `bytes`.
-#[must_use]
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut hex, byte| {
-            use std::fmt::Write as _;
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        })
-}
-
 /// Identity and attribution of the immutable base package a variant derives from.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BaseIdentity {
@@ -121,7 +103,8 @@ pub struct BaseIdentity {
 }
 
 impl BaseIdentity {
-    /// Identity from a recorded hash (for example the library index's archive hash).
+    /// Identity from the hash the library recorded for the installed archive
+    /// (`ascii_library::Variant::base_sha256`). The UI never reads or hashes package bytes.
     pub fn new(
         package_id: &str,
         version: &str,
@@ -143,16 +126,6 @@ impl BaseIdentity {
         })
     }
 
-    /// Identity computed from the package bytes, which are only read.
-    pub fn from_package_bytes(
-        package_id: &str,
-        version: &str,
-        attribution: &str,
-        bytes: &[u8],
-    ) -> Result<Self, VariantError> {
-        Self::new(package_id, version, &sha256_hex(bytes), attribution)
-    }
-
     #[must_use]
     pub fn package_id(&self) -> &str {
         &self.package_id
@@ -171,12 +144,6 @@ impl BaseIdentity {
     #[must_use]
     pub fn attribution(&self) -> &str {
         &self.attribution
-    }
-
-    /// Whether `bytes` are still exactly the recorded base package.
-    #[must_use]
-    pub fn matches(&self, bytes: &[u8]) -> bool {
-        sha256_hex(bytes) == self.sha256
     }
 }
 
@@ -288,15 +255,6 @@ impl LocalVariant {
     #[must_use]
     pub const fn overrides(&self) -> &OverrideDocument {
         &self.overrides
-    }
-
-    /// Verifies that the installed base package bytes still match the recorded hash.
-    pub fn verify_base(&self, bytes: &[u8]) -> Result<(), VariantError> {
-        if self.base.matches(bytes) {
-            Ok(())
-        } else {
-            Err(VariantError::BaseChanged)
-        }
     }
 
     /// String overlay for the library's variant record (`ascii_library::Variant::overlay`):

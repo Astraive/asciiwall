@@ -536,12 +536,12 @@ pub fn validate_descriptor(
     })
 }
 
+/// A target with the node parameter's own bounds and kind (both `None` for settings targets).
+type ResolvedTarget = (CustomTarget, Option<(f64, f64)>, Option<ParameterKind>);
+
 /// Resolves `setting:<key>` / `node:<parameter>` to an allowlisted target, plus the node
 /// parameter's own bounds and kind when it is a node parameter.
-fn resolve_target(
-    registry: &Registry,
-    target: &str,
-) -> Result<(CustomTarget, Option<(f64, f64)>, Option<ParameterKind>), CustomControlError> {
+fn resolve_target(registry: &Registry, target: &str) -> Result<ResolvedTarget, CustomControlError> {
     let unknown = || CustomControlError::UnknownTarget {
         target: bounded(target),
     };
