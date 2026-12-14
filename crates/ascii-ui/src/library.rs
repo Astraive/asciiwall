@@ -1,4 +1,12 @@
-//! Library-page source repair and font resolution (UIX-005).
+//! Library page: offline local library, safe import receipts and immutable-package management
+//! (UIX-004), plus source repair and font resolution (UIX-005).
+//!
+//! UIX-004 lives in submodules re-exported here: [`LibraryBrowser`] and [`CatalogView`]
+//! (offline list, filters, details, separately enabled static catalog), [`ImportBatch`]
+//! (drag-and-drop and multi-file import with per-item service receipts and cancel) and
+//! [`RemovalFlow`] (dependency-aware removal and the separately confirmed "Delete managed
+//! copy"). They emit [`LibraryCommand`]s and consume service receipts; they never validate,
+//! hash, read files or activate a wallpaper themselves.
 //!
 //! A moved or deleted local source is repaired only through a file the user picks:
 //!
@@ -24,6 +32,31 @@
 //! approval.
 
 use ascii_config::{FontFaceError, validate_font_face};
+
+mod browse;
+mod command;
+mod import;
+mod remove;
+
+pub use browse::{
+    ApplyReadiness, CATALOG_CACHE_NOTICE, CATALOG_EXPIRED_NOTICE, CatalogError, CatalogFreshness,
+    CatalogListing, CatalogSnapshot, CatalogStatus, CatalogTrust, CatalogView, Compatibility,
+    CompatibilityClass, DetailRow, InstallStatus, Integrity, ItemState, LibraryBrowser,
+    LibraryFilter, LibraryItem, LibrarySort, LocalUse, MotionLevel, OptionalCapability,
+    OriginTrust, Ownership, PropertyFact, SourceMode,
+};
+pub use command::{ContentPin, LibraryCommand, MediaImportMode, StorageClass, cache_cleanup};
+pub use import::{
+    BatchItem, BatchSummary, ConflictChoice, ConflictPrompt, DROPPED_LINK, DropItem, ImportBatch,
+    ImportError, ImportedItem, InspectionReceipt, InspectionRejection, ItemOutcome,
+    MAX_BATCH_ITEMS, MAX_CONCURRENT_INSPECTIONS, RejectReason, RequiredSupport, StoreReceipt,
+    StoredAs,
+};
+pub use remove::{
+    DELETE_MANAGED_COPY_LABEL, DeletePrompt, DependencyFact, ManagedCopyOutcome,
+    REMOVE_ENTRY_LABEL, REMOVE_REFERENCE_LABEL, RemovalChoice, RemovalError, RemovalFlow,
+    RemovalOption, RemovalReceipt, RemovalStage, RemovalStep,
+};
 
 /// Maximum characters of a displayed basename.
 pub const MAX_BASENAME_CHARS: usize = 96;
