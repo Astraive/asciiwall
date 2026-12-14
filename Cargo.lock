@@ -288,6 +288,7 @@ dependencies = [
  "ascii-convert",
  "ascii-core",
  "ascii-package",
+ "ascii-program",
  "serde_json",
 ]
 

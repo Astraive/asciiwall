@@ -35,6 +35,7 @@ mod simulation;
 mod snapshots;
 mod solid;
 mod starfield;
+pub mod style;
 mod viewport;
 mod waves;
 
@@ -223,10 +224,11 @@ pub use starfield::{
     StarfieldPresetDescriptor,
 };
 pub use viewport::{
-    Anchor, AnchorPosition, Breakpoint, Breakpoints, Fluid, Insets, Layout, Length,
-    MAX_CELL_ASPECT, MAX_SCALE_PERCENT, MAX_VIEWPORT_EXTENT, MIN_CELL_ASPECT, MIN_SCALE_PERCENT,
-    MediaQuery, ObjectFit, Orientation, ParamOverride, RectPx, SceneLayoutPolicy, SceneViewport,
-    WorldFrame,
+    Anchor, AnchorPosition, Axis, Breakpoint, Breakpoints, ContrastPreference, FitPolicy, Fluid,
+    Insets, Layout, Length, MAX_CELL_ASPECT, MAX_SCALE_PERCENT, MAX_VIEWPORT_EXTENT,
+    MIN_CELL_ASPECT, MIN_SCALE_PERCENT, MediaPreferences, MediaQuery, ObjectFit, Orientation,
+    ParamOverride, RangeCmp, RectPx, SceneLayoutPolicy, SceneViewport, ViewportMetrics,
+    ViewportUnit, WorldFrame, place_in,
 };
 pub use waves::{
     WAVE_FIELD_DESCRIPTOR, WAVE_FIELD_NODE_ID, WAVE_FIELD_PRESETS, WaveFieldConfig,

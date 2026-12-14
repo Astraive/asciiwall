@@ -1,0 +1,132 @@
+/* Every feature the SDK-003 CSS front end accepts (see css_frontend.rs for the layer tree).
+   Parameters: tint (color), layers (int), fade (number). */
+
+@property --glow {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #102030;
+}
+@property --pad { syntax: "<length>"; inherits: false; initial-value: 2px; }
+@property --spin { syntax: "<angle>"; inherits: true; initial-value: 0.25turn; }
+@property --beat { syntax: "<time>"; inherits: true; initial-value: 1.5s; }
+@property --count { syntax: "<integer>"; inherits: true; initial-value: 3; }
+@property --ratio { syntax: "<number>"; inherits: true; initial-value: 0.5; }
+@property --share { syntax: "<percentage>"; inherits: true; initial-value: 10%; }
+@property --reach { syntax: "<length-percentage>"; inherits: true; initial-value: 4px; }
+@property --ramp { syntax: "<string>"; inherits: true; initial-value: " .oO@"; }
+
+:root {
+  --accent: oklch(70% 0.15 200);
+  --gutter: calc(1rem + 2px);
+  --half: 50%;
+  --tint: color-mix(in oklab, var(--param-tint), white 15%);
+  --spin: calc(var(--spin) * 0 + 1rad);
+  --beat: 250ms;
+  --ratio: calc(var(--param-fade) / 2);
+  --reach: calc(var(--share) + 1ch);
+  color: rgb(200 220 255);
+  font-size: 1rem;
+  text-align: center;
+  letter-spacing: normal;
+  white-space: pre;
+  --glyph-ramp: " .:-=+*#%@";
+  --glyph-set: blocks;
+  --glyph-source: intensity;
+  --intensity-gamma: 1.2;
+}
+
+group#world > field#stars.bg {
+  background-color: #000c;
+  background-image: linear-gradient(to bottom, #001 0%, navy 60%, rgba(0, 0, 40, 0.5));
+  opacity: 90%;
+  mix-blend-mode: plus-lighter;
+  z-index: 1;
+  object-fit: cover;
+  object-position: left bottom;
+  overflow: hidden;
+  inset: 0;
+  --pad: 3px;
+}
+
+#world particles {
+  inset: 5vh 2vw;
+  background-image: radial-gradient(circle, hsl(200deg 80% 50%), transparent 70%);
+  --glyph-ramp: var(--ramp);
+  visibility: visible;
+  display: normal;
+  z-index: calc(var(--count) * 2 + var(--param-layers));
+  opacity: var(--param-fade);
+}
+
+.hud {
+  width: clamp(20ch, 40vw, 120ch);
+  height: min(10lh, 30vh);
+  left: max(1vmin, 2px);
+  top: calc(100vh - 12rem);
+  object-fit: contain;
+  overflow: visible;
+  object-position: 25% 1rem;
+}
+
+overlay#hud .label, overlay#hud text {
+  color: var(--accent);
+  background-color: hwb(120 10% 20%);
+  font-size: 2em;
+  letter-spacing: 0.5ch;
+  padding: 1ch 2ch;
+  margin: 0 auto;
+  gap: 1lh;
+  flex-direction: column;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  flex-grow: 1;
+  flex-shrink: 0;
+  flex-basis: 50%;
+  row-gap: 1lh;
+  column-gap: 2ch;
+  width: var(--reach);
+}
+
+#hud clock {
+  color: var(--tint);
+  background-color: color-mix(in srgb, var(--glow) 40%, oklab(0.5 0.1 -0.1));
+  display: flex;
+  height: var(--gutter, 3px);
+}
+
+builtin {
+  background-image: conic-gradient(from 90deg, red, yellow 0.25turn, lime 50% 60%, red);
+  --glyph-source: background;
+  height: calc(var(--half) - var(--gutter));
+  width: calc(var(--pad) * 10);
+  top: var(--unset-anywhere, 4vh);
+}
+
+@media screen and (min-width: 1200px), (orientation: portrait) and (aspect-ratio < 3/4) {
+  #stars { --glyph-set: braille; }
+}
+
+@media (600px <= width < 1200px) and (min-resolution: 1.5dppx) {
+  .hud { width: 50vw; }
+}
+
+@media not print and (prefers-reduced-motion: reduce) {
+  #stars { opacity: 0.5; }
+}
+
+@media (prefers-contrast: more) {
+  :root { color: white; }
+}
+
+@media (max-height: 40rem) {
+  #world particles { height: calc(var(--half) - var(--gutter)); }
+}
+
+@container (width > 40ch) {
+  overlay#hud text { font-size: 3em; }
+}
+
+@container world (min-height: 20lh) {
+  #stars { --glyph-ramp: " .*"; }
+}

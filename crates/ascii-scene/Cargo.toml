@@ -11,6 +11,7 @@ ascii-core = { path = "../ascii-core" }
 ascii-config = { path = "../ascii-config" }
 ascii-convert = { path = "../ascii-convert" }
 ascii-package = { path = "../ascii-package" }
+ascii-program = { path = "../ascii-program" }
 
 [dev-dependencies]
 serde_json = "=1.0.149"
