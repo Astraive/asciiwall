@@ -162,8 +162,12 @@ mod desktop {
     const CLICK_SCOPE_CONTROL_ID: u16 = 1015;
     const RETRY_CONTROL_LABEL: &str = "Retry wallpaper";
     const DISPLAY_COVERAGE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
-    // Follow the host's bounded ceiling when a display has not published its first lease.
-    const MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS: u8 = 5;
+    // WND-004: a display that has not published its first lease keeps retrying with a capped
+    // backoff. Giving up used to end the run loop and leave the system wallpaper on screen.
+    const MAX_NEW_OUTPUT_ATTACH_BACKOFF_STEPS: u8 = 8;
+    // WND-004: delays between attempts to rebuild the host after a GPU device loss.
+    const HOST_REBUILD_BASE_DELAY: Duration = Duration::from_millis(500);
+    const HOST_REBUILD_MAX_DELAY: Duration = Duration::from_secs(5);
 
     /// Desktop entry point with opt-in per-user autostart and crash-loop protection (PWR-004).
     pub fn run() -> Result<(), Box<dyn Error>> {
@@ -534,14 +538,50 @@ mod desktop {
             policy: InputPolicy::new(),
         };
 
-        let run_result = animate(
-            &mut host,
-            &mut controls,
-            &mut frames,
-            &mut pointer,
-            control,
-            &mut shell,
-        );
+        let mut rebuild_attempts = 0_u32;
+        let run_result = loop {
+            let result = animate(
+                &mut host,
+                &mut controls,
+                &mut frames,
+                &mut pointer,
+                control,
+                &mut shell,
+            );
+            match result {
+                // WND-004: a lost GPU device (driver update, TDR) rebuilds the host and resumes
+                // the same scenes instead of ending the wallpaper.
+                Err(error) if is_host_device_loss(error.as_ref()) && !controls.is_stopped() => {
+                    frames.leases.clear();
+                    let rebuilt = loop {
+                        if controls.is_stopped() {
+                            break None;
+                        }
+                        rebuild_attempts = rebuild_attempts.saturating_add(1);
+                        if let Ok(rebuilt) =
+                            pollster::block_on(WindowsHost::new(WindowsHostConfig::new(
+                                Arc::clone(&glyph_table),
+                                Arc::clone(&frames.blank),
+                                frame_budget,
+                                Arc::clone(&cancellation),
+                            )))
+                        {
+                            break Some(rebuilt);
+                        }
+                        let resume_at = Instant::now() + host_rebuild_delay(rebuild_attempts);
+                        while Instant::now() < resume_at && !controls.is_stopped() {
+                            controls.pump_messages();
+                            std::thread::sleep(Duration::from_millis(16));
+                        }
+                    };
+                    match rebuilt {
+                        Some(rebuilt) => host = rebuilt,
+                        None => break Ok(()),
+                    }
+                }
+                other => break other,
+            }
+        };
         // Remove the notification-area icon while its window still exists.
         drop(shell.tray.take());
         let mode = super::shutdown::desktop_shutdown_mode(controls.is_session_ending());
@@ -801,7 +841,7 @@ mod desktop {
 
     #[derive(Default)]
     struct NewOutputAttachRetry {
-        shell_failures: u8,
+        failures: u8,
         retry_at: Option<Instant>,
     }
 
@@ -814,23 +854,27 @@ mod desktop {
             self.waiting_at(now).then_some(Coverage::Retry)
         }
 
+        /// Every attach failure is retried: an interrupted host recovers on its own, and any
+        /// other failure (Explorer still starting, a WorkerW mid-transition, a placement race)
+        /// waits a growing, capped delay. Existing leases keep animating meanwhile.
         fn attach_failure(
             &mut self,
             error: &WindowsHostError,
             interrupted: bool,
             now: Instant,
-        ) -> Option<Coverage> {
+        ) -> Coverage {
             if interrupted {
-                Some(Coverage::Interrupted)
-            } else if self.defer_if_shell_absent(error, now) {
-                Some(Coverage::Retry)
-            } else {
-                None
+                return Coverage::Interrupted;
             }
+            self.defer(error, now);
+            Coverage::Retry
         }
 
-        fn defer_if_shell_absent(&mut self, error: &WindowsHostError, now: Instant) -> bool {
-            if !matches!(
+        fn defer(&mut self, error: &WindowsHostError, now: Instant) {
+            self.failures = self.failures.saturating_add(1);
+            // An absent shell is usually back within a second (Explorer restart); other
+            // failures back off further so a persistent fault does not spin.
+            let shell_absent = matches!(
                 error,
                 WindowsHostError::ShellUnavailable
                     | WindowsHostError::ProbeRejectedHierarchy {
@@ -839,20 +883,70 @@ mod desktop {
                             | ObservationReason::DesktopViewNotFound,
                         ..
                     }
-            ) {
-                return false;
-            }
-            self.shell_failures += 1;
-            if self.shell_failures >= MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS {
-                return false;
-            }
-            self.retry_at = Some(now + DISPLAY_COVERAGE_CHECK_INTERVAL);
-            true
+            );
+            let steps = if shell_absent {
+                1
+            } else {
+                self.failures.min(MAX_NEW_OUTPUT_ATTACH_BACKOFF_STEPS)
+            };
+            self.retry_at = Some(now + DISPLAY_COVERAGE_CHECK_INTERVAL * u32::from(steps));
         }
 
         fn clear(&mut self) {
             *self = Self::default();
         }
+    }
+
+    /// WND-004: a scene the user or a client asked for, applied as soon as it can be.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    struct PendingScene {
+        choice: SceneChoice,
+        from_client: bool,
+    }
+
+    /// Coalesces scene requests; the newest wins and a UI request beats a client's.
+    fn queue_scene_request(
+        pending: &mut Option<PendingScene>,
+        ui: Option<SceneChoice>,
+        client: Option<SceneChoice>,
+    ) {
+        if let Some(choice) = ui {
+            *pending = Some(PendingScene {
+                choice,
+                from_client: false,
+            });
+        } else if let Some(choice) = client {
+            *pending = Some(PendingScene {
+                choice,
+                from_client: true,
+            });
+        }
+    }
+
+    /// Whether a queued scene may switch now. Scenes live in per-display outputs that survive a
+    /// re-attach, so a switch while the wallpaper is being rebuilt is applied immediately and
+    /// shown by the new surface. A live wallpaper only waits for its previous transition to be
+    /// presented and for coverage to settle.
+    fn scene_switch_ready(
+        wallpaper_available: bool,
+        coverage: Coverage,
+        presentation_pending: bool,
+    ) -> bool {
+        !wallpaper_available || (coverage == Coverage::Complete && !presentation_pending)
+    }
+
+    /// The host's GPU device is gone; the loop rebuilds the host instead of exiting.
+    fn is_host_device_loss(error: &(dyn Error + 'static)) -> bool {
+        matches!(
+            error.downcast_ref::<WindowsHostError>(),
+            Some(WindowsHostError::RecoveryUnavailable | WindowsHostError::DeviceLost)
+        )
+    }
+
+    fn host_rebuild_delay(attempt: u32) -> Duration {
+        HOST_REBUILD_BASE_DELAY
+            .saturating_mul(attempt.max(1))
+            .min(HOST_REBUILD_MAX_DELAY)
     }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -922,15 +1016,12 @@ mod desktop {
             let lease = match host.attach(display) {
                 Ok(lease) => lease,
                 Err(error) => {
-                    if let Some(coverage) = attach_retry.attach_failure(
+                    // A retry leaves existing leases usable; an interruption does not.
+                    return Ok(attach_retry.attach_failure(
                         &error,
                         host_interrupted(host, &error),
                         Instant::now(),
-                    ) {
-                        // A retry leaves existing leases usable; an interruption does not.
-                        return Ok(coverage);
-                    }
-                    return Err(error.into());
+                    ));
                 }
             };
             upsert_lease(leases, lease)?;
@@ -1616,6 +1707,7 @@ mod desktop {
         let started = Instant::now();
         let mut submitted = [None; MAX_WINDOWS_HOST_DISPLAYS];
         let mut presentation_pending = false;
+        let mut pending_scene: Option<PendingScene> = None;
         let mut current_choice = shell.initial;
         let mut excluded: Vec<MonitorId> = Vec::new();
         let mut last_ui_paused = controls.is_paused();
@@ -1704,8 +1796,11 @@ mod desktop {
             if health == HostHealth::Faulted && !recovery_required {
                 return Err(WindowsHostError::RecoveryUnavailable.into());
             }
-            let leases_changed = update_host_leases(host, leases, &events)?
-                | detach_excluded(host, leases, &excluded)?;
+            // WND-004: a lease bookkeeping fault re-reads the host's authoritative lease set
+            // instead of ending the wallpaper.
+            let leases_changed = update_host_leases(host, leases, &events)
+                .unwrap_or_else(|_| resync_leases(host, leases))
+                | detach_excluded(host, leases, &excluded).unwrap_or(true);
             let previous_topology = covered_topology;
             let mut coverage = Coverage::Complete;
             if !matches!(health, HostHealth::Healthy | HostHealth::Degraded) {
@@ -1792,7 +1887,7 @@ mod desktop {
                     *topology = match native {
                         Some(native) => Some(native),
                         None if displays.iter().next().is_some() => {
-                            Some(build_pointer_topology(&displays)?)
+                            build_pointer_topology(&displays).ok()
                         }
                         None => None,
                     };
@@ -1846,13 +1941,23 @@ mod desktop {
             {
                 pointer.set_global_enabled(false, active.now_ms());
                 policy.observer_stopped();
-                active.revoke().map_err(observer_error_to_io)?;
+                // The observer is dropped either way; a failed revoke never ends the wallpaper.
+                let _ = active.revoke();
             }
             if observer.is_none() && !wanted.is_disabled() {
-                let started = WindowsObserver::start(wanted).map_err(observer_error_to_io)?;
-                policy.observer_started(started.now_ms());
-                pointer.set_global_enabled(true, started.now_ms());
-                *observer = Some(started);
+                match WindowsObserver::start(wanted) {
+                    Ok(started) => {
+                        policy.observer_started(started.now_ms());
+                        pointer.set_global_enabled(true, started.now_ms());
+                        *observer = Some(started);
+                    }
+                    // Pointer reactions are optional: turn them off with a notice and keep
+                    // the wallpaper running.
+                    Err(_) => {
+                        controls.revoke_pointer_observation(ObserverStop::AdapterFault);
+                        policy.set_pointer_reactions(false, gate_now);
+                    }
+                }
             }
 
             // Per-display pause (CLI `wallpaper pause --display`, session lock) gates only that
@@ -1883,7 +1988,7 @@ mod desktop {
                 pointer.set_global_enabled(false, active.now_ms());
                 policy.set_pointer_reactions(false, active.now_ms());
                 policy.observer_stopped();
-                active.revoke().map_err(observer_error_to_io)?;
+                let _ = active.revoke();
             }
 
             // MON-004: re-plan each display's grid when its size, DPI or work area changes. The
@@ -1911,48 +2016,59 @@ mod desktop {
                         metrics.push((lease.display(), output_metrics(display)));
                     }
                 }
-                outputs_changed |= outputs.sync(&metrics, context, next_frame_id, now_ms)?;
+                // A scene that cannot re-plan keeps its previous grid on screen.
+                outputs_changed |= outputs
+                    .sync(&metrics, context, next_frame_id, now_ms)
+                    .unwrap_or(false);
             }
-            outputs_changed |= outputs.poll_relayouts(context, next_frame_id, now_ms)?;
+            outputs_changed |= outputs
+                .poll_relayouts(context, next_frame_id, now_ms)
+                .unwrap_or(false);
             if outputs_changed {
                 submitted.fill(None);
             }
 
             let mut scene_changed = false;
-            let ui_scene = controls.take_scene_request();
-            let from_client = ui_scene.is_none() && client_scene.is_some();
-            if let Some(choice) = ui_scene.or(client_scene) {
-                if !wallpaper_available || coverage != Coverage::Complete || presentation_pending {
-                    // A client's assignment stays pending and is retried on a later poll.
-                    if !from_client {
-                        controls.scene_selection_result(choice, false);
+            // WND-004: scene requests are queued, never rejected because the wallpaper is being
+            // re-attached; the newest request wins.
+            queue_scene_request(
+                &mut pending_scene,
+                controls.take_scene_request(),
+                client_scene,
+            );
+            if let Some(PendingScene {
+                choice,
+                from_client,
+            }) = pending_scene
+                && scene_switch_ready(wallpaper_available, coverage, presentation_pending)
+            {
+                pending_scene = None;
+                // A transition never inherits transient pointer content.
+                submitted.fill(None);
+                presentation_pending = true;
+                match outputs.switch(choice, context, next_frame_id) {
+                    Ok(()) => {
+                        scene_changed = true;
+                        last_update = None;
+                        pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
+                        current_choice = choice;
+                        // A host rebuild re-enters this loop with the scene on screen.
+                        shell.initial = choice;
+                        control.scene_applied(scene_package(choice));
+                        controls.scene_selection_result(choice, true);
+                        // UIX-001: the next launch restores the scene the user applied.
+                        if shell.desktop.scene_applied(scene_package(choice)).is_err() {
+                            controls.set_notice(
+                                "Scene applied, but it could not be saved for next launch.",
+                            );
+                        }
                     }
-                } else {
-                    // A transition never inherits transient pointer content.
-                    submitted.fill(None);
-                    presentation_pending = true;
-                    match outputs.switch(choice, context, next_frame_id) {
-                        Ok(()) => {
-                            scene_changed = true;
-                            last_update = None;
-                            pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
-                            current_choice = choice;
-                            control.scene_applied(scene_package(choice));
-                            controls.scene_selection_result(choice, true);
-                            // UIX-001: the next launch restores the scene the user applied.
-                            if shell.desktop.scene_applied(scene_package(choice)).is_err() {
-                                controls.set_notice(
-                                    "Scene applied, but it could not be saved for next launch.",
-                                );
-                            }
+                    Err(_) => {
+                        if from_client {
+                            control.scene_rejected();
                         }
-                        Err(_) => {
-                            if from_client {
-                                control.scene_rejected();
-                            }
-                            controls.scene_selection_result(choice, false);
-                            last_update = None;
-                        }
+                        controls.scene_selection_result(choice, false);
+                        last_update = None;
                     }
                 }
             }
@@ -1988,8 +2104,10 @@ mod desktop {
                             .iter()
                             .any(|lease| lease.display().id() == routed.monitor)
                     });
-                let (stepped, changed) =
-                    outputs.advance(elapsed, routed.as_ref(), context, next_frame_id)?;
+                // A failed step keeps the last frame on screen and retries on the next tick.
+                let (stepped, changed) = outputs
+                    .advance(elapsed, routed.as_ref(), context, next_frame_id)
+                    .unwrap_or((false, false));
                 if stepped {
                     pointer.consume_step();
                     policy.commit_step();
@@ -1999,7 +2117,17 @@ mod desktop {
             if wallpaper_available {
                 if base_changed || leases_changed || presentation_pending {
                     presentation_pending =
-                        !present_frame(host, leases, outputs, blank, &mut submitted)?;
+                        match present_frame(host, leases, outputs, blank, &mut submitted) {
+                            Ok(complete) => !complete,
+                            // WND-004: an unexpected present error re-reads the host's lease set
+                            // and retries; device loss surfaces through host health.
+                            Err(_) => {
+                                resync_leases(host, leases);
+                                submitted.fill(None);
+                                covered_topology = None;
+                                true
+                            }
+                        };
                 }
             } else {
                 presentation_pending = true;
@@ -2023,6 +2151,15 @@ mod desktop {
             std::thread::sleep(Duration::from_millis(8));
         }
         Ok(())
+    }
+
+    /// Replaces the loop's lease set with the host's authoritative one. Returns true (changed).
+    fn resync_leases(host: &WindowsHost, leases: &mut Vec<SurfaceLease>) -> bool {
+        let snapshot = host.reconciliation_snapshot();
+        if replace_leases_from_snapshot(leases, &snapshot, snapshot.revision()).is_err() {
+            leases.clear();
+        }
+        true
     }
 
     fn detach_current_leases(
@@ -3752,13 +3889,15 @@ mod desktop {
     mod tests {
         include!("../scene_picker_tests.rs");
         use super::{
-            Coverage, DISPLAY_COVERAGE_CHECK_INTERVAL, LeaseSubmission,
-            MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS, NewOutputAttachRetry, ObserverNoticeState,
-            ObserverStop, PlaybackState, PlaybackStatus, RETRY_CONTROL_LABEL, SceneParameters,
-            SceneResourceBudget, detach_all, new_lease_set, observer_stop,
-            observer_suspension_message, playback_elapsed, pointer_observation_label,
-            present_leases, privacy_label_text, reduce_lease_events, replace_leases_from_snapshot,
-            scale_from_dpi, work_area_insets,
+            Coverage, DISPLAY_COVERAGE_CHECK_INTERVAL, HOST_REBUILD_BASE_DELAY,
+            HOST_REBUILD_MAX_DELAY, LeaseSubmission, MAX_NEW_OUTPUT_ATTACH_BACKOFF_STEPS,
+            NewOutputAttachRetry, ObserverNoticeState, ObserverStop, PendingScene, PlaybackState,
+            PlaybackStatus, RETRY_CONTROL_LABEL, SceneChoice, SceneParameters, SceneResourceBudget,
+            detach_all, host_rebuild_delay, is_host_device_loss, new_lease_set, observer_stop,
+            observer_suspension_message, offered_scenes, playback_elapsed,
+            pointer_observation_label, present_leases, privacy_label_text, queue_scene_request,
+            reduce_lease_events, replace_leases_from_snapshot, scale_from_dpi, scene_switch_ready,
+            work_area_insets,
         };
         use ascii_core::{MonitorFallbackMatch, MonitorId, MonitorIdentity};
         use ascii_platform::{
@@ -3999,7 +4138,7 @@ mod desktop {
         }
 
         #[test]
-        fn new_output_shell_retry_waits_resets_and_exhausts() {
+        fn new_output_attach_retry_waits_resets_and_never_gives_up() {
             let mut retry = NewOutputAttachRetry::default();
             let start = Instant::now();
             let shell_gone = WindowsHostError::ShellUnavailable;
@@ -4013,27 +4152,93 @@ mod desktop {
                 reason: ObservationReason::UnexpectedHierarchy,
                 summary: Default::default(),
             };
-            assert!(!retry.defer_if_shell_absent(&bad_hierarchy, start));
-            assert!(
-                !retry
-                    .defer_if_shell_absent(&WindowsHostError::PlacementVerificationFailed, start,)
-            );
             assert!(!retry.waiting_at(start));
 
-            assert!(retry.defer_if_shell_absent(&shell_gone, start));
-            assert!(retry.waiting_at(start + DISPLAY_COVERAGE_CHECK_INTERVAL / 2));
-            assert!(!retry.waiting_at(start + DISPLAY_COVERAGE_CHECK_INTERVAL));
-            retry.clear();
-            assert!(!retry.waiting_at(start));
-
+            // An absent shell retries at the base interval, however often it repeats.
             let mut now = start;
-            for _ in 1..MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS {
-                assert!(retry.defer_if_shell_absent(&view_missing, now));
-                assert!(retry.waiting_at(now));
+            for _ in 0..20 {
+                assert_eq!(
+                    retry.attach_failure(&view_missing, false, now),
+                    Coverage::Retry
+                );
+                assert!(retry.waiting_at(now + DISPLAY_COVERAGE_CHECK_INTERVAL / 2));
                 now += DISPLAY_COVERAGE_CHECK_INTERVAL;
                 assert!(!retry.waiting_at(now));
             }
-            assert!(!retry.defer_if_shell_absent(&shell_gone, now));
+            retry.clear();
+            assert!(!retry.waiting_at(start));
+
+            // Any other failure (a WorkerW mid-transition, a placement race) backs off further
+            // but is still retried; the delay is capped.
+            for error in [
+                bad_hierarchy,
+                WindowsHostError::PlacementVerificationFailed,
+                WindowsHostError::AmbiguousHierarchy,
+            ] {
+                retry.clear();
+                let mut now = start;
+                for failure in 1..=u32::from(MAX_NEW_OUTPUT_ATTACH_BACKOFF_STEPS) + 4 {
+                    assert_eq!(retry.attach_failure(&error, false, now), Coverage::Retry);
+                    let steps = failure.min(u32::from(MAX_NEW_OUTPUT_ATTACH_BACKOFF_STEPS));
+                    let delay = DISPLAY_COVERAGE_CHECK_INTERVAL * steps;
+                    assert!(retry.waiting_at(now + delay - Duration::from_millis(1)));
+                    now += delay;
+                    assert!(!retry.waiting_at(now));
+                }
+            }
+            assert_eq!(
+                retry.attach_failure(&shell_gone, true, start),
+                Coverage::Interrupted
+            );
+        }
+
+        #[test]
+        fn scene_switch_during_reattach_is_applied_not_rejected() {
+            // The wallpaper is being rebuilt: the switch applies to the surviving outputs and the
+            // new surface shows it.
+            assert!(scene_switch_ready(false, Coverage::Complete, true));
+            assert!(scene_switch_ready(false, Coverage::Interrupted, false));
+            assert!(scene_switch_ready(false, Coverage::Retry, true));
+            // A live wallpaper waits only for the previous transition and for coverage.
+            assert!(scene_switch_ready(true, Coverage::Complete, false));
+            assert!(!scene_switch_ready(true, Coverage::Complete, true));
+            assert!(!scene_switch_ready(true, Coverage::Retry, false));
+
+            let mut pending = None;
+            queue_scene_request(&mut pending, None, Some(SceneChoice::Particles));
+            assert_eq!(
+                pending,
+                Some(PendingScene {
+                    choice: SceneChoice::Particles,
+                    from_client: true
+                })
+            );
+            // The newest request wins and a UI click beats a client in the same tick.
+            let ui = *offered_scenes().last().unwrap();
+            queue_scene_request(&mut pending, Some(ui), Some(SceneChoice::Particles));
+            assert_eq!(
+                pending,
+                Some(PendingScene {
+                    choice: ui,
+                    from_client: false
+                })
+            );
+            // No new request keeps the queued one until it can be applied.
+            queue_scene_request(&mut pending, None, None);
+            assert_eq!(pending.map(|scene| scene.choice), Some(ui));
+        }
+
+        #[test]
+        fn device_loss_rebuilds_the_host_instead_of_ending_the_loop() {
+            let lost: Box<dyn std::error::Error> = WindowsHostError::RecoveryUnavailable.into();
+            assert!(is_host_device_loss(lost.as_ref()));
+            let lost: Box<dyn std::error::Error> = WindowsHostError::DeviceLost.into();
+            assert!(is_host_device_loss(lost.as_ref()));
+            let other: Box<dyn std::error::Error> = std::io::Error::other("unrelated").into();
+            assert!(!is_host_device_loss(other.as_ref()));
+            assert_eq!(host_rebuild_delay(1), HOST_REBUILD_BASE_DELAY);
+            assert!(host_rebuild_delay(3) > host_rebuild_delay(2));
+            assert_eq!(host_rebuild_delay(1_000), HOST_REBUILD_MAX_DELAY);
         }
 
         #[test]
@@ -4050,7 +4255,7 @@ mod desktop {
             let mut retry = NewOutputAttachRetry::default();
             let start = Instant::now();
             let shell_gone = WindowsHostError::ShellUnavailable;
-            let coverage = retry.attach_failure(&shell_gone, false, start).unwrap();
+            let coverage = retry.attach_failure(&shell_gone, false, start);
             assert_eq!(coverage, Coverage::Retry);
             assert!(!coverage.wallpaper_available(HostHealth::Healthy, false));
 
@@ -4100,7 +4305,7 @@ mod desktop {
             );
             assert_eq!(
                 retry.attach_failure(&WindowsHostError::SessionUnavailable, true, paused_at),
-                Some(Coverage::Interrupted)
+                Coverage::Interrupted
             );
 
             registry.retire(old_lease).unwrap();
@@ -4135,15 +4340,14 @@ mod desktop {
             );
 
             let mut now = start + DISPLAY_COVERAGE_CHECK_INTERVAL;
-            for _ in 2..MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS {
+            for _ in 0..12 {
                 assert_eq!(retry.waiting_coverage_at(now), None);
                 assert_eq!(
                     retry.attach_failure(&shell_gone, false, now),
-                    Some(Coverage::Retry)
+                    Coverage::Retry
                 );
                 now += DISPLAY_COVERAGE_CHECK_INTERVAL;
             }
-            assert_eq!(retry.attach_failure(&shell_gone, false, now), None);
             retry.clear();
             assert_eq!(retry.waiting_coverage_at(now), None);
         }
