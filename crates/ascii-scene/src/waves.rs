@@ -285,7 +285,9 @@ impl<'a> WaveFieldGenerator<'a> {
     fn coverage_index_bytes(&self) -> Result<u64, Error> {
         u64::try_from(self.glyph_table.glyphs().len())
             .ok()
-            .and_then(|glyphs| glyphs.checked_mul(crate::coverage_index::COVERAGE_INDEX_BYTES_PER_GLYPH))
+            .and_then(|glyphs| {
+                glyphs.checked_mul(crate::coverage_index::COVERAGE_INDEX_BYTES_PER_GLYPH)
+            })
             .and_then(|bytes| bytes.checked_add(WAVE_FIXED_BYTES))
             .ok_or(Error::SizeOverflow)
     }
@@ -435,7 +437,8 @@ impl crate::generator::sealed::Sealed for WaveFieldGenerator<'_> {
         simulation_steps: u64,
     ) -> Result<Option<u64>, Error> {
         let cells = u64::try_from(dimensions.cell_count()).map_err(|_| Error::SizeOverflow)?;
-        let glyphs = crate::coverage_index::CoverageIndex::query_cost(self.glyph_table.glyphs().len());
+        let glyphs =
+            crate::coverage_index::CoverageIndex::query_cost(self.glyph_table.glyphs().len());
         cells
             .checked_mul(glyphs)
             .and_then(|work| work.checked_mul(1 + u64::from(simulation_steps != 0)))
@@ -508,7 +511,8 @@ impl SceneGenerator for WaveFieldGenerator<'_> {
         _max_catch_up_steps: u8,
     ) -> Result<u64, Error> {
         let cells = u64::try_from(dimensions.cell_count()).map_err(|_| Error::SizeOverflow)?;
-        let glyphs = crate::coverage_index::CoverageIndex::query_cost(self.glyph_table.glyphs().len());
+        let glyphs =
+            crate::coverage_index::CoverageIndex::query_cost(self.glyph_table.glyphs().len());
         cells.checked_mul(glyphs).ok_or(Error::SizeOverflow)
     }
 

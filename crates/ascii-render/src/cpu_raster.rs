@@ -181,7 +181,9 @@ pub fn rasterize_viewport(
         cancellation,
     )?;
     if width == 0 || height == 0 {
-        return Err(Error::Malformed(ascii_core::MalformedReason::EmptyDimensions));
+        return Err(Error::Malformed(
+            ascii_core::MalformedReason::EmptyDimensions,
+        ));
     }
     let pixel_count = u64::from(width) * u64::from(height);
     let bytes = pixel_count.checked_mul(4).ok_or(Error::SizeOverflow)?;

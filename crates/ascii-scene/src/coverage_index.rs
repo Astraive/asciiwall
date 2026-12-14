@@ -82,7 +82,9 @@ impl CoverageIndex {
         if !target.is_finite() || !(0.0..=1.0).contains(&target) {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
-        let upper = self.entries.partition_point(|entry| entry.coverage < target);
+        let upper = self
+            .entries
+            .partition_point(|entry| entry.coverage < target);
         let candidate = |index: usize| self.entries.get(index).copied();
         let best = match (upper.checked_sub(1).and_then(candidate), candidate(upper)) {
             (Some(low), Some(high)) => {

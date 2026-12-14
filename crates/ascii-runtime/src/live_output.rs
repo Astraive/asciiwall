@@ -181,7 +181,11 @@ impl<'a> LiveOutput<'a> {
     ///
     /// The replacement is prepared while the current scene is still alive, so `budget` must
     /// admit two scenes of this output; on failure the current grid and scene stay in use.
-    pub fn apply(&mut self, metrics: OutputMetrics, budget: &SceneResourceBudget) -> Result<(), Error> {
+    pub fn apply(
+        &mut self,
+        metrics: OutputMetrics,
+        budget: &SceneResourceBudget,
+    ) -> Result<(), Error> {
         let (plan, scene) = Self::build(
             self.table,
             self.scene.kind(),
@@ -204,7 +208,11 @@ impl<'a> LiveOutput<'a> {
         frame_ns: u64,
         budget: &SceneResourceBudget,
     ) -> Result<bool, Error> {
-        if self.ladder.observe(frame_ns, self.config.deadline_ns).is_none() {
+        if self
+            .ladder
+            .observe(frame_ns, self.config.deadline_ns)
+            .is_none()
+        {
             return Ok(false);
         }
         self.apply(self.metrics, budget)?;
@@ -218,7 +226,8 @@ impl<'a> LiveOutput<'a> {
         budget: &SceneResourceBudget,
     ) -> Result<(), Error> {
         let dimensions = self.scene.dimensions();
-        let replacement = LiveScene::new(kind, self.table, dimensions, self.config.parameters, budget)?;
+        let replacement =
+            LiveScene::new(kind, self.table, dimensions, self.config.parameters, budget)?;
         self.scene = replacement;
         Ok(())
     }
@@ -239,7 +248,9 @@ impl<'a> LiveOutput<'a> {
         budget: &Budget,
         cancellation: &CancellationToken,
     ) -> Result<AsciiFrame, Error> {
-        let frame = self.scene.render_ascii_frame(metadata, budget, cancellation)?;
+        let frame = self
+            .scene
+            .render_ascii_frame(metadata, budget, cancellation)?;
         debug_assert_eq!(
             (frame.size().columns(), frame.size().rows()),
             (self.plan.columns, self.plan.rows)
