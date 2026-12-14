@@ -152,6 +152,26 @@ pub struct Scene {
     pub edges: Vec<SceneEdge>,
     pub output: String,
     pub controls: Vec<SceneControl>,
+    /// Scene 1.4 program sections (`authoring`, `params`, `style`, `programs`), decoded and
+    /// validated by `ascii-program` rather than serde. Serialized flattened at the top level,
+    /// so a scene 1.4 document round-trips; `None` for every older document.
+    #[serde(
+        skip_deserializing,
+        flatten,
+        serialize_with = "serialize_program_sections"
+    )]
+    pub program: Option<std::sync::Arc<ascii_program::SceneProgram>>,
+}
+
+fn serialize_program_sections<S: serde::Serializer>(
+    program: &Option<std::sync::Arc<ascii_program::SceneProgram>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut sections = serde_json::Map::new();
+    if let Some(program) = program {
+        ascii_program::encode::encode_sections(program, &mut sections);
+    }
+    serde::Serialize::serialize(&sections, serializer)
 }
 
 /// Closed built-in node union from the draft scene schema.
@@ -218,6 +238,27 @@ pub enum SceneNode {
     EventHorizonV2 {
         id: String,
         params: EventHorizonV2Params,
+    },
+    /// Scene 1.4 node: a verified `field` program evaluated per cell; requires
+    /// `scene-program-v1`.
+    #[serde(rename = "program-field")]
+    ProgramField {
+        id: String,
+        params: ascii_program::ProgramFieldParams,
+    },
+    /// Scene 1.4 node: a fixed-capacity particle pool driven by spawn/update/draw programs;
+    /// requires `scene-program-v1`.
+    #[serde(rename = "particle-system")]
+    ParticleSystem {
+        id: String,
+        params: ascii_program::ParticleSystemParams,
+    },
+    /// Scene 1.4 node: text and clock widgets laid out by the style tables' flex/grid subset;
+    /// requires `scene-program-v1`.
+    #[serde(rename = "overlay-layout")]
+    OverlayLayout {
+        id: String,
+        params: ascii_program::OverlayLayoutParams,
     },
 }
 

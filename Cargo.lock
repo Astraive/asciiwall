@@ -192,6 +192,7 @@ dependencies = [
  "ascii-ipc",
  "ascii-library",
  "ascii-media",
+ "ascii-program",
  "ascii-runtime",
  "crc32fast",
  "flate2",
@@ -217,6 +218,15 @@ dependencies = [
  "raw-window-handle",
  "wgpu",
  "windows-sys",
+]
+
+[[package]]
+name = "ascii-program"
+version = "0.1.0"
+dependencies = [
+ "ascii-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

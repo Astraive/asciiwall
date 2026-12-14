@@ -2,7 +2,7 @@
 
 ## Status
 
-**Design, not implemented.** This document is the design for epic [SDK-EPIC](https://github.com/Astraive/asciiwall/issues/618). Nothing here describes shipped behaviour; limits are proposed values for the implementation tickets to confirm or tighten. Delivery is tracked by the ordered tickets in [Delivery plan](#delivery-plan). Windows and portable crates are in scope; macOS and Linux items are deferred by user decision.
+**Design, partly implemented.** SDK-001 has landed the scene 1.4 compiled format and its validation ([scene schema reference](../package/scene-schema.md#scene-14-compiled-program-sections-sdk-001)). This document is the design for epic [SDK-EPIC](https://github.com/Astraive/asciiwall/issues/618). Apart from that format, nothing here describes shipped behaviour; limits are proposed values for the implementation tickets to confirm or tighten. Delivery is tracked by the ordered tickets in [Delivery plan](#delivery-plan). Windows and portable crates are in scope; macOS and Linux items are deferred by user decision.
 
 User decisions this design implements:
 
@@ -35,9 +35,9 @@ Non-goals:
 
 | Question | Decision |
 | --- | --- |
-| Where does TypeScript run? | Nowhere at runtime. `asciiwall build` compiles it to scene 1.3 data. |
+| Where does TypeScript run? | Nowhere at runtime. `asciiwall build` compiles it to scene 1.4 data. |
 | What runs in the engine? | Verified programs in an enumerated, structured, fixed-point instruction set, interpreted by a total VM with static cost bounds. |
-| Schema/version | Scene document version `1.3` (scene 1.2 plus new sections and node kinds); engine feature `scene-program-v1`; IR version 1. |
+| Schema/version | Scene document version `1.4` (scene 1.3, which MON-004 took for responsive layout, plus new sections and node kinds); engine feature `scene-program-v1`; IR version 1. |
 | Numbers | Q16.16 fixed point (`i32`), saturating, round-half-even; integer literals only in the new JSON sections. |
 | Layout | MON-004's viewport, fit policies, units and breakpoints. CSS lengths, @media and @container compile onto it. |
 | Compiler toolchain | Pure Rust in a new `ascii-author` crate linked only by the CLI: oxc for TypeScript, an in-house CSS Syntax Level 3 subset parser. No Node.js. |
@@ -51,11 +51,11 @@ Non-goals:
  author project                         asciiwall build (CLI, ascii-author)                package / engine
  ----------------                       -----------------------------------                -----------------
  src/scene.ts  --oxc parse--> subset checker --> typed HIR --+
-                                                             +--> codegen --> scene.json (scene 1.3) --+--> package pack
+                                                             +--> codegen --> scene.json (scene 1.4) --+--> package pack
  src/style.css --CSS tokenizer/parser--> cascade, values ----+        |            |                   |      (scene.json only)
                                                                       |            +--> scene.map.json |
                                                                       v                 (dev only)     v
-                                                    ascii-program verifier (same code    import staging: schema 1.3,
+                                                    ascii-program verifier (same code    import staging: schema 1.4,
                                                     the engine runs; must accept)        feature check, verifier,
                                                                                          budget preflight
                                                                                                    |
@@ -225,15 +225,15 @@ Diagnostics carry a code (SDK-TS, SDK-TY, SDK-CSS, SDK-IR for verifier rejection
 
 The compiler writes `scene.map.json` beside `scene.json`: for each program, op index to source file, line and column. The engine never reads it. `asciiwall dev` uses it to point VM-side reports (cost per program, verifier rejections of hand-edited output) back to source.
 
-## Compiled IR and scene 1.3
+## Compiled IR and scene 1.4
 
 ### Document shape
 
-Scene 1.3 is scene 1.2 plus four top-level sections and three node kinds. Everything that 1.0 to 1.2 accept keeps its exact meaning, and 1.0 to 1.2 keep rejecting everything new.
+Scene 1.4 is scene 1.3 (the MON-004 responsive `layout`) plus four top-level sections and three node kinds. Everything that 1.0 to 1.3 accept keeps its exact meaning, and 1.0 to 1.3 keep rejecting everything new.
 
 ```json
 {
-  "scene_version": "1.3",
+  "scene_version": "1.4",
   "seed": 1,
   "authoring": { "compiler": "ascii-author", "compiler_version": "0.1.0", "ir_version": 1, "input_sha256": "..." },
   "params": [
@@ -296,7 +296,7 @@ Each op has a fixed cost in work units (most are 1; table intrinsics 4; noise 16
 
 ### Versioning and feature flag
 
-- `scene_version: "1.3"` selects the 1.3 validator. As with SCN-012/SCN-013, `PackageFacts::from_manifest` implies `scene-program-v1` from any new node kind or section, and `validate_scene_semantics` rejects a manifest that does not declare it (`UndeclaredExtensionFeature`). Hosts without the feature report `feature-unknown` and use the package fallback.
+- `scene_version: "1.4"` selects the 1.4 validator. As with SCN-012/SCN-013, `PackageFacts::from_manifest` implies `scene-program-v1` from any new node kind or section, and `validate_scene_semantics` rejects a manifest that does not declare it (`UndeclaredExtensionFeature`). Hosts without the feature report `feature-unknown` and use the package fallback.
 - `ir_version` is per program. A new opcode, intrinsic, table change or semantic change creates IR version 2 with a new feature `scene-program-v2`; an engine supporting v2 keeps v1 semantics byte-for-byte for v1 programs.
 - Pinned tables (trig, exp/log, noise gradients, oklab) are part of IR version 1 and are hashed into the scene cache key, so a table change can never silently alter cached output.
 
@@ -308,7 +308,7 @@ Both live in the new leaf crate `ascii-program`, which depends only on `ascii-co
 
 `VerifiedProgram` is a typestate: its only constructor is `verify`, and the VM's entry points accept nothing else. Verification steps:
 
-1. Structural: schema 1.3, known `ir_version`, known mnemonics, operand counts, register and constant indices in range, limits below.
+1. Structural: schema 1.4, known `ir_version`, known mnemonics, operand counts, register and constant indices in range, limits below.
 2. Types: register declarations and each op's operand and result types; vector arity; conversions explicit.
 3. Control: balanced `if`/`else`/`end` and `loop`/`end`; loop counts are constants; nesting and trip-product limits; `break_if`/`continue_if` only inside loops.
 4. Bindings: `ld.param` names a declared parameter of the right type; `ld.var` names a declared custom property whose computed type matches; `ld.state`/`st.state` name a declared state field; role-specific loads and outputs only (for example `recycle` only in `particle-update`).
@@ -525,9 +525,9 @@ error[SDK-TS005]: loop bound is not a compile-time constant
 
 ## Packaging into the library format
 
-- The packed scene is the compiled `scene.json` (scene 1.3). `src/`, `*.ts`, `*.css` and `*.map.json` are build inputs like `manifest-source.json`; `package pack` refuses to include them, and the manifest's media-type allowlist would reject them anyway.
+- The packed scene is the compiled `scene.json` (scene 1.4). `src/`, `*.ts`, `*.css` and `*.map.json` are build inputs like `manifest-source.json`; `package pack` refuses to include them, and the manifest's media-type allowlist would reject them anyway.
 - The manifest declares `scene-program-v1` in `engine.features_required`.
-- `package validate` and import staging run schema 1.3 validation, the program verifier and the budget preflight. A package whose programs fail verification is rejected before activation and the current wallpaper is kept.
+- `package validate` and import staging run schema 1.4 validation, the program verifier and the budget preflight. A package whose programs fail verification is rejected before activation and the current wallpaper is kept.
 - Older hosts report `feature-unknown` and show the package's fallback image.
 - Library layout: `wallpapers/<slug>/src/` holds the TypeScript and CSS sources next to `manifest-source.json`; `scene.json` is the build output. Curated intake rebuilds from `src/` with the pinned CLI (`asciiwall build --check`) and requires byte equality with the submitted `scene.json`, so reviewers review readable sources and the archive provably matches them. The `authoring` block records compiler version and input hash for that check.
 
@@ -535,7 +535,7 @@ error[SDK-TS005]: loop bound is not a compile-time constant
 
 ### Why compiled output stays declarative
 
-SEC-007 forbids executable payloads in packages: native code, JavaScript, shell, WebAssembly, arbitrary WGSL and process commands. Scene 1.3 adds none of them:
+SEC-007 forbids executable payloads in packages: native code, JavaScript, shell, WebAssembly, arbitrary WGSL and process commands. Scene 1.4 adds none of them:
 
 - **No source text and no evaluated strings.** Packages contain no TypeScript, CSS or expression strings. Programs are JSON arrays of enumerated mnemonics and integer operands, validated by a closed schema.
 - **A closed, engine-owned instruction set.** Every operation is implemented, reviewed and versioned in engine Rust, like a built-in node. A package selects and parameterises engine operations; it cannot introduce one.
@@ -552,7 +552,7 @@ This follows ADR 0003's "Revisit when" guidance (extend the declarative registry
 | Malicious `scene.json` (type confusion, out-of-range indices, unbalanced control flow) | Closed schema, verifier typestate, re-verification at activation, fuzzing (SDK-012). |
 | Resource exhaustion (huge loops, pools, grids) | Static cost and memory preflight before allocation, fuel metering, cancellation, existing quality step-down. |
 | Hidden pointer tracking | `ld.pointer` requires the declared capability and user consent; without consent the uniform is zero; programs have no output channel other than pixels on the user's own screen. |
-| Smuggling code-like fields | SEC-007 smuggled-name tests extended to 1.3 and the new sections; no free-form string fields are interpreted. |
+| Smuggling code-like fields | SEC-007 smuggled-name tests extended to 1.4 and the new sections; no free-form string fields are interpreted. |
 | Non-determinism as a side channel or bug source | No wall clock, no OS randomness, fixed point only. |
 | Compiler as attack surface in library CI | Size and depth caps, no execution of input, fuzzed front ends, runs in the unprivileged CI job described by the library's privilege-separation rules. |
 | Reviewer cannot read compiled IR | Library intake reviews `src/` and requires a byte-identical rebuild. |
@@ -677,7 +677,7 @@ Epic [SDK-EPIC #618](https://github.com/Astraive/asciiwall/issues/618), mileston
 
 | Ticket | Issue | Scope | Depends on |
 | --- | --- | --- | --- |
-| SDK-001 | [#619](https://github.com/Astraive/asciiwall/issues/619) | Scene 1.3 IR, style tables, `scene-program-v1`, `ascii-program` types | MON-004 |
+| SDK-001 | [#619](https://github.com/Astraive/asciiwall/issues/619) | Scene 1.4 IR, style tables, `scene-program-v1`, `ascii-program` types | MON-004 |
 | SDK-002 | [#620](https://github.com/Astraive/asciiwall/issues/620) | Verifier, fixed-point VM, program-field and particle-system generators | SDK-001 |
 | SDK-003 | [#621](https://github.com/Astraive/asciiwall/issues/621) | CSS parser, cascade, values, @media/@container on the layout layer | SDK-001 |
 | SDK-004 | [#622](https://github.com/Astraive/asciiwall/issues/622) | Keyframes, transitions, easing, transforms, opacity, blend modes | SDK-003 |

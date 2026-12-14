@@ -298,7 +298,7 @@ fn unsupported_versions_report_precisely_without_conversion() {
     assert_eq!(list[0].supported, ["1.0"]);
 
     // Axes are independent: a supported format with a newer scene reports only the scene.
-    let versions = inspect_versions(&manifest("1.0"), Some(&scene("1.4"))).unwrap();
+    let versions = inspect_versions(&manifest("1.0"), Some(&scene("1.5"))).unwrap();
     let Assessment::Unsupported(list) = registry.assess(&versions) else {
         panic!("newer scene must be unsupported");
     };

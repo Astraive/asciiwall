@@ -234,6 +234,7 @@ fn comp_scene(mode: CompositeMode, opacity: f64, edges: Vec<SceneEdge>) -> Scene
         scene_version: "1.0".into(),
         seed: 7,
         controls: Vec::new(),
+        program: None,
         nodes: vec![
             solid("a", "#ff000080"),
             solid("b", "#0000ffff"),
