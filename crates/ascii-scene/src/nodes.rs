@@ -138,9 +138,11 @@ pub enum NodeOp {
         color: [u8; 4],
         strength_q8: u16,
     },
-    /// Reaction node; passes its input through while its capability feed is missing.
+    /// Reaction node. It reacts to its approved feed and passes its input through unchanged
+    /// while that feed is missing.
     Reaction {
         kind: &'static str,
+        config: crate::reaction_nodes::ReactionConfig,
     },
     Trails {
         /// Per-step decay as Q16 fixed point, within `0..=0.99`.
@@ -172,7 +174,7 @@ fn q8(value: f64) -> Result<u16, Error> {
     crate::effects::composite::opacity_to_q8(value)
 }
 
-pub(crate) fn op_for(node: &SceneNode) -> Result<NodeOp, Error> {
+pub(crate) fn op_for(scene_seed: u32, node: &SceneNode) -> Result<NodeOp, Error> {
     Ok(match node {
         SceneNode::Solid { params, .. } => NodeOp::Solid {
             color: parse_color(&params.color)?,
@@ -203,6 +205,8 @@ pub(crate) fn op_for(node: &SceneNode) -> Result<NodeOp, Error> {
         | SceneNode::ClickRipple { .. }
         | SceneNode::WindowAvoid { .. } => NodeOp::Reaction {
             kind: node.kind_name(),
+            config: crate::reaction_nodes::ReactionConfig::for_node(scene_seed, node)?
+                .ok_or_else(invalid)?,
         },
         SceneNode::Trails { params, .. } => NodeOp::Trails {
             decay_q16: TrailConfig::new(true, params.decay)?.decay_q16(),

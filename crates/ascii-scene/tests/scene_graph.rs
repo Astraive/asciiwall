@@ -433,6 +433,70 @@ fn trails_history_is_released_when_the_cache_scope_changes() {
 }
 
 #[test]
+fn invalid_candidate_graphs_leave_the_active_program_unmodified() {
+    // The active wallpaper: a trails graph with retained history, mirrored by a
+    // control executor that never sees a candidate.
+    let active_graph = || {
+        scene(
+            vec![solid("s", "#336699ff"), trails("t", 0.5)],
+            vec![edge("s", "t", 0)],
+            "t",
+        )
+    };
+    let cancel = CancellationToken::new();
+    let step = |executor: &mut SceneExecutor, time_millis: u64, budget: &Budget| {
+        executor.execute(
+            &ExecutionContext {
+                cache: cache(6, 4),
+                time_millis,
+                budget,
+                cancellation: &cancel,
+            },
+            &mut NoSources,
+        )
+    };
+    let mut active = SceneExecutor::new(compile_scene(active_graph(), &BUDGET).unwrap());
+    let mut control = SceneExecutor::new(compile_scene(active_graph(), &BUDGET).unwrap());
+    for time in [0, 16, 33] {
+        assert_eq!(
+            step(&mut active, time, &BUDGET),
+            step(&mut control, time, &BUDGET)
+        );
+    }
+    let retained = active.retained_bytes();
+    assert_eq!(active.retained_frames(), 1);
+
+    // A structurally invalid candidate never produces a program to swap in.
+    let cycle = scene(
+        vec![solid("s", "#000000ff"), glyph("a", 0.5), glyph("b", 0.5)],
+        vec![edge("s", "a", 0), edge("a", "b", 0), edge("b", "a", 0)],
+        "b",
+    );
+    assert!(compile_scene(cycle, &BUDGET).is_err());
+    // A candidate that compiles but does not fit the host budget fails before it
+    // allocates, and dropping it releases everything it held.
+    let small = Budget::new(1 << 24, 1 << 24, 4);
+    let mut candidate = SceneExecutor::new(compile_scene(chain(8), &BUDGET).unwrap());
+    assert_eq!(
+        step(&mut candidate, 50, &small),
+        Err(Error::BudgetExceeded(BudgetKind::WorkUnits))
+    );
+    assert_eq!(candidate.retained_frames(), 0);
+    assert_eq!(candidate.retained_bytes(), 0);
+    drop(candidate);
+
+    // The active program is untouched: same retained history, and its next
+    // frames match the control that never saw a candidate.
+    assert_eq!(active.retained_bytes(), retained);
+    for time in [50, 66, 83] {
+        assert_eq!(
+            step(&mut active, time, &BUDGET),
+            step(&mut control, time, &BUDGET)
+        );
+    }
+}
+
+#[test]
 fn closed_model_has_no_typed_ports_or_code_and_reaction_nodes_pass_through() {
     // Reaction node with a missing feed returns exactly its input.
     let graph = scene(

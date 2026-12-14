@@ -92,8 +92,12 @@ impl CompiledNode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CostEstimate {
     pub cells: u64,
+    /// Output frames, trail history and reaction-node state; checked against
+    /// `Budget::max_frame_bytes`.
     pub frame_bytes: u64,
     pub history_frames: u64,
+    /// Worst-case reaction-node interaction state, included in `frame_bytes`.
+    pub reaction_bytes: u64,
     pub particles: u64,
     pub decoders: u64,
     pub work_units: u64,
@@ -202,6 +206,7 @@ impl SceneProgram {
         let mut particles = 0_u64;
         let mut decoders = 0_u64;
         let mut history = 0_u64;
+        let mut reaction_bytes = 0_u64;
         for node in &self.nodes {
             match &node.op {
                 NodeOp::GeneratorSource { kind } => {
@@ -215,6 +220,13 @@ impl SceneProgram {
                 }
                 NodeOp::RasterSource { .. } => decoders += 1,
                 NodeOp::Trails { .. } => history += 1,
+                NodeOp::Reaction { config, .. } => {
+                    reaction_bytes = cells
+                        .checked_mul(config.state_bytes_per_cell())
+                        .and_then(|bytes| bytes.checked_add(config.state_fixed_bytes()))
+                        .and_then(|bytes| bytes.checked_add(reaction_bytes))
+                        .ok_or(Error::SizeOverflow)?;
+                }
                 _ => {}
             }
         }
@@ -223,6 +235,7 @@ impl SceneProgram {
         let frame_bytes = cells
             .checked_mul(CELL_BYTES)
             .and_then(|bytes| bytes.checked_mul(frames))
+            .and_then(|bytes| bytes.checked_add(reaction_bytes))
             .ok_or(Error::SizeOverflow)?;
         let work_units = cells
             .checked_mul(nodes)
@@ -232,6 +245,7 @@ impl SceneProgram {
             cells,
             frame_bytes,
             history_frames: history,
+            reaction_bytes,
             particles,
             decoders,
             work_units,
@@ -331,7 +345,7 @@ pub fn compile_scene_diagnosed(
             .iter()
             .position(|candidate| node_id(candidate) == id.as_str())
             .unwrap_or(0);
-        let op = op_for(node).map_err(|error| {
+        let op = op_for(scene.seed, node).map_err(|error| {
             diagnostic(
                 &format!("$.nodes[{index}].params"),
                 "node parameters are not valid",

@@ -4,7 +4,10 @@
 
 use ascii_core::MonitorIdentity;
 
-use crate::{Confidence, PointerPosition, WindowIdentity, WindowRectangle, WindowState};
+use crate::{
+    Confidence, ConsentFeature, ConsentState, PointerPosition, WindowIdentity, WindowRectangle,
+    WindowState,
+};
 
 #[allow(unsafe_code)]
 mod windows;
@@ -60,6 +63,35 @@ impl WindowsObserverConsent {
     pub const fn approve_desktop_click_classification(mut self) -> Self {
         self.desktop_click_classification = true;
         self
+    }
+
+    /// Derives the native grants from the application consent gate's effective features.
+    ///
+    /// Pointer observation runs when pointer position or buttons are effective; window metadata
+    /// when window rectangles or window state are; desktop-click classification only when both
+    /// pointer buttons and window rectangles are, because it inspects the window under a click.
+    /// Anything not effective (not requested, OS-denied, locked, unhealthy) yields no grant, so
+    /// the observer can never be started wider than the user's current consent.
+    #[must_use]
+    pub fn from_consent(state: &ConsentState) -> Self {
+        let effective = state.effective_features();
+        let pointer = effective.contains(ConsentFeature::PointerPosition)
+            || effective.contains(ConsentFeature::PointerButtons);
+        let windows = effective.contains(ConsentFeature::WindowRectangles)
+            || effective.contains(ConsentFeature::WindowState);
+        let classification = effective.contains(ConsentFeature::PointerButtons)
+            && effective.contains(ConsentFeature::WindowRectangles);
+        Self {
+            pointer_buttons: pointer,
+            window_metadata: windows,
+            desktop_click_classification: classification,
+        }
+    }
+
+    /// Whether no native observation is granted at all.
+    #[must_use]
+    pub const fn is_disabled(self) -> bool {
+        !self.pointer_buttons && !self.window_metadata && !self.desktop_click_classification
     }
 
     /// Whether pointer observation was explicitly approved.
@@ -219,6 +251,16 @@ mod tests {
                 .availability(),
             CapabilityAvailability::PermissionRequired
         );
+    }
+
+    #[test]
+    fn consented_start_without_effective_consent_creates_no_observer() {
+        let mut gate = crate::ConsentGate::new();
+        assert!(WindowsObserver::start_consented(&gate).unwrap().is_none());
+        // Requested but locked: still nothing native is started.
+        gate.set_requested(crate::ConsentFeature::PointerPosition, true, 0);
+        gate.set_session_locked(true, 1);
+        assert!(WindowsObserver::start_consented(&gate).unwrap().is_none());
     }
 
     #[test]
