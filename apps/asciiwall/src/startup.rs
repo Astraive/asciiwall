@@ -1,15 +1,19 @@
-// Desktop startup adapter (PWR-004).
+// Desktop startup adapter (PWR-004, REL-003).
 //
 // Windows side of `ascii_runtime::startup`:
 //
 // - `RunKeyStore` registers the opt-in per-user startup entry under
-//   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. It never touches `HKLM` or a service, so
-//   no administrator rights are needed or used.
-// - `GuardFile` persists the crash-loop guard as a small bounded file in
-//   `%LOCALAPPDATA%\AsciiWall\startup-guard.json`, replaced atomically.
+//   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` through the injectable registry port
+//   (`ascii_runtime::install::RegistryPort`). It never touches `HKLM` or a service, so no
+//   administrator rights are needed or used. Tests bind the port to a private application hive.
+// - `GuardFile` persists the crash-loop guard as a small bounded file in the data root
+//   (`%LOCALAPPDATA%\AsciiWall\startup-guard.json`, or the portable data root), replaced atomically.
 // - `LaunchOptions` parses `asciiwall-desktop` arguments. The management commands
 //   (`--enable-autostart`, `--disable-autostart`, `--remove-autostart`) run before any font, scene,
-//   decoder, or host is loaded, so they work even when the current wallpaper is broken.
+//   decoder, or host is loaded, so they work even when the current wallpaper is broken. Portable
+//   copies refuse them: a portable launch never changes sign-in startup.
+// - `--inspect-package <file>` (the `.asciiwall` association) inspects and optionally imports a
+//   package; it never applies or activates it and never runs package hooks.
 // - `HostCrashRecord` (QA-001) persists `ascii_runtime::recovery::CrashHistory` with a run marker,
 //   so a desktop process that dies after attaching counts as a host crash on the next launch and
 //   repeated crashes suppress autoload through `decide_startup` until the user repairs.
@@ -21,33 +25,27 @@ use std::{
     ffi::OsString,
     fmt, fs, io,
     path::{Path, PathBuf},
-    ptr::null_mut,
     time::Duration,
 };
 
+use ascii_runtime::install::engine::STARTUP_GUARD_FILE;
+use ascii_runtime::install::portable::{self, StorageLimits, StorageMode, StorageReport};
+use ascii_runtime::install::{APP_ID, RegistryAutostartStore, measure_usage};
 use ascii_runtime::recovery::{
     CrashHistory, CrashHistoryStore, CrashPolicy, StartupDecision, decide_startup,
 };
 use ascii_runtime::startup::{
     AssignmentId, AttachBackoff, AutostartController, AutostartEntry, AutostartError,
-    AutostartStatus, AutostartStore, MAX_GUARD_RECORD_BYTES, StartupGuard, StartupScope,
+    AutostartStatus, AutostartStore, MAX_GUARD_RECORD_BYTES, StartupGuard,
 };
-use windows_sys::Win32::{
-    Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, WIN32_ERROR,
-    },
-    System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
-        RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegSetValueExW,
-    },
-};
+use ascii_runtime::storage::{DirectoryInputs, StorageRoots};
+
+use super::install_windows::HkcuRegistry;
 
 /// Name of the per-user startup entry.
-pub(crate) const AUTOSTART_ENTRY_NAME: &str = "AsciiWall";
-/// Per-user startup key used by the Windows shell.
-pub(crate) const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+pub(crate) const AUTOSTART_ENTRY_NAME: &str = ascii_runtime::install::surfaces::AUTOSTART_NAME;
 /// Argument the startup entry passes so the launch waits for the desktop.
-pub(crate) const AUTOSTART_FLAG: &str = "--autostart";
+pub(crate) const AUTOSTART_FLAG: &str = ascii_runtime::install::surfaces::AUTOSTART_ARGUMENT;
 /// Argument that opens safe mode without loading the last wallpaper.
 pub(crate) const SAFE_MODE_FLAG: &str = "--safe-mode";
 const ENABLE_FLAG: &str = "--enable-autostart";
@@ -55,8 +53,11 @@ const DISABLE_FLAG: &str = "--disable-autostart";
 const REMOVE_FLAG: &str = "--remove-autostart";
 /// Opt-in consent to re-apply the captured static wallpaper after detach (WND-002).
 const RESTORE_STATIC_WALLPAPER_FLAG: &str = "--restore-static-wallpaper";
-const USAGE: &str = "usage: asciiwall-desktop [--safe-mode] [--autostart] [--restore-static-wallpaper] [licensed-font-file.ttf]\n       asciiwall-desktop --enable-autostart | --disable-autostart | --remove-autostart";
-const MAX_COMMAND_UNITS: usize = ascii_runtime::startup::MAX_AUTOSTART_COMMAND_BYTES;
+/// Explicit writable data root (portable mode).
+const DATA_ROOT_FLAG: &str = "--data-root";
+/// Inspect (and optionally import) a package; used by the `.asciiwall` association.
+const INSPECT_PACKAGE_FLAG: &str = ascii_runtime::install::surfaces::INSPECT_ARGUMENT;
+const USAGE: &str = "usage: asciiwall-desktop [--data-root <folder>] [--safe-mode] [--autostart] [--restore-static-wallpaper] [licensed-font-file.ttf]\n       asciiwall-desktop [--data-root <folder>] --inspect-package <package.asciiwall>\n       asciiwall-desktop --enable-autostart | --disable-autostart | --remove-autostart";
 
 /// This app has one shared scene and no persisted per-monitor assignment, so the "last wallpaper"
 /// is the built-in default scene.
@@ -80,13 +81,18 @@ pub(crate) struct LaunchOptions {
     /// Consent for re-applying the captured static wallpaper; denied unless the flag is given.
     pub(crate) restore_static_wallpaper: bool,
     pub(crate) font: Option<PathBuf>,
+    /// Explicit writable data root; selects portable storage.
+    pub(crate) data_root: Option<PathBuf>,
+    /// Package to inspect instead of starting the wallpaper.
+    pub(crate) inspect_package: Option<PathBuf>,
 }
 
 impl LaunchOptions {
     pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, io::Error> {
         let usage = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
         let mut options = Self::default();
-        for arg in args {
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
             let command = match arg.to_str() {
                 Some(ENABLE_FLAG) => Some(StartupCommand::Enable),
                 Some(DISABLE_FLAG) => Some(StartupCommand::Disable),
@@ -103,6 +109,14 @@ impl LaunchOptions {
                     options.restore_static_wallpaper = true;
                     None
                 }
+                Some(DATA_ROOT_FLAG) if options.data_root.is_none() => {
+                    options.data_root = Some(PathBuf::from(args.next().ok_or_else(usage)?));
+                    None
+                }
+                Some(INSPECT_PACKAGE_FLAG) if options.inspect_package.is_none() => {
+                    options.inspect_package = Some(PathBuf::from(args.next().ok_or_else(usage)?));
+                    None
+                }
                 Some(flag) if flag.starts_with("--") => return Err(usage()),
                 _ if options.font.is_none() => {
                     options.font = Some(PathBuf::from(arg));
@@ -116,12 +130,16 @@ impl LaunchOptions {
                 return Err(usage());
             }
         }
+        let launch_flags = options.autostart
+            || options.safe_mode
+            || options.restore_static_wallpaper
+            || options.font.is_some();
         if options.command.is_some()
-            && (options.autostart
-                || options.safe_mode
-                || options.restore_static_wallpaper
-                || options.font.is_some())
+            && (launch_flags || options.data_root.is_some() || options.inspect_package.is_some())
         {
+            return Err(usage());
+        }
+        if options.inspect_package.is_some() && launch_flags {
             return Err(usage());
         }
         Ok(options)
@@ -132,142 +150,75 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn registry_error(code: WIN32_ERROR) -> AutostartError {
-    match code {
-        ERROR_ACCESS_DENIED => AutostartError::Denied,
-        _ => AutostartError::Unknown(format!("Win32 error {code}")),
-    }
+/// Per-user startup entries through the injectable registry port (`HKCU\...\Run` in production,
+/// a private application hive in tests).
+pub(crate) type RunKeyStore = RegistryAutostartStore<HkcuRegistry>;
+
+/// The production store: the signed-in user's `Run` key.
+pub(crate) fn current_user_run() -> RunKeyStore {
+    RegistryAutostartStore::new(HkcuRegistry::current_user())
 }
 
-struct OwnedKey(HKEY);
-
-impl Drop for OwnedKey {
-    fn drop(&mut self) {
-        unsafe { RegCloseKey(self.0) };
-    }
-}
-
-/// Per-user startup entries in a `HKCU` subkey (the shell's `Run` key in production).
-#[derive(Debug)]
-pub(crate) struct RunKeyStore {
-    subkey: String,
-}
-
-impl RunKeyStore {
-    pub(crate) fn current_user_run() -> Self {
-        Self::at(RUN_SUBKEY)
-    }
-
-    pub(crate) fn at(subkey: &str) -> Self {
-        Self {
-            subkey: subkey.to_owned(),
-        }
-    }
-
-    fn open(&self, access: u32) -> Result<OwnedKey, AutostartError> {
-        let subkey = wide(&self.subkey);
-        let mut key: HKEY = null_mut();
-        let status = unsafe {
-            RegCreateKeyExW(
-                HKEY_CURRENT_USER,
-                subkey.as_ptr(),
-                0,
-                std::ptr::null(),
-                REG_OPTION_NON_VOLATILE,
-                access,
-                std::ptr::null(),
-                &mut key,
-                null_mut(),
-            )
-        };
-        if status != ERROR_SUCCESS {
-            return Err(registry_error(status));
-        }
-        Ok(OwnedKey(key))
-    }
-}
-
-impl AutostartStore for RunKeyStore {
-    fn scope(&self) -> StartupScope {
-        StartupScope::CurrentUser
-    }
-
-    fn read(&self, name: &str) -> Result<Option<String>, AutostartError> {
-        let key = self.open(KEY_QUERY_VALUE)?;
-        let name = wide(name);
-        let mut buffer = vec![0_u16; MAX_COMMAND_UNITS + 1];
-        let mut bytes = u32::try_from(buffer.len() * 2).unwrap_or(u32::MAX);
-        let status = unsafe {
-            RegGetValueW(
-                key.0,
-                std::ptr::null(),
-                name.as_ptr(),
-                RRF_RT_REG_SZ,
-                null_mut(),
-                buffer.as_mut_ptr().cast(),
-                &mut bytes,
-            )
-        };
-        match status {
-            ERROR_SUCCESS => {
-                let units = (bytes as usize / 2).min(buffer.len());
-                let text = &buffer[..units];
-                let end = text
-                    .iter()
-                    .position(|unit| *unit == 0)
-                    .unwrap_or(text.len());
-                String::from_utf16(&text[..end])
-                    .map(Some)
-                    .map_err(|_| AutostartError::Unknown("startup entry is not UTF-16".into()))
-            }
-            ERROR_FILE_NOT_FOUND => Ok(None),
-            // Oversized or wrong-typed values are not ours; report them as foreign text.
-            ERROR_MORE_DATA => Ok(Some(String::from("<oversized startup entry>"))),
-            other => Err(registry_error(other)),
-        }
-    }
-
-    fn write(&mut self, name: &str, command: &str) -> Result<(), AutostartError> {
-        let key = self.open(KEY_SET_VALUE)?;
-        let name = wide(name);
-        let data = wide(command);
-        let bytes = u32::try_from(data.len() * 2)
-            .map_err(|_| AutostartError::Unknown("startup command too long".into()))?;
-        let status =
-            unsafe { RegSetValueExW(key.0, name.as_ptr(), 0, REG_SZ, data.as_ptr().cast(), bytes) };
-        if status != ERROR_SUCCESS {
-            return Err(registry_error(status));
-        }
-        Ok(())
-    }
-
-    fn delete(&mut self, name: &str) -> Result<bool, AutostartError> {
-        let key = self.open(KEY_SET_VALUE)?;
-        let name = wide(name);
-        match unsafe { RegDeleteValueW(key.0, name.as_ptr()) } {
-            ERROR_SUCCESS => Ok(true),
-            ERROR_FILE_NOT_FOUND => Ok(false),
-            other => Err(registry_error(other)),
-        }
-    }
-}
-
-/// The startup command for this executable: quoted path plus `--autostart`.
+/// The startup command for this executable: quoted path plus `--autostart` (the same value the
+/// installer writes, so either side recognises the other's entry as AsciiWall's).
 pub(crate) fn autostart_entry(executable: &Path) -> Result<AutostartEntry, Box<dyn Error>> {
-    let path = executable.to_str().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidData, "executable path is not UTF-8")
-    })?;
-    if path.contains('"') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "executable path contains a quote",
-        )
-        .into());
+    let command =
+        ascii_runtime::install::surfaces::autostart_command(executable).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "executable path is not UTF-8 or contains a quote",
+            )
+        })?;
+    Ok(AutostartEntry::new(AUTOSTART_ENTRY_NAME, command)?)
+}
+
+/// Where this copy keeps its data.
+#[derive(Clone, Debug)]
+pub(crate) struct StorageLocation {
+    pub(crate) mode: StorageMode,
+    pub(crate) roots: StorageRoots,
+    /// Folder shown to the user.
+    pub(crate) shown_root: PathBuf,
+}
+
+/// Resolves portable (marker next to the executable, or `--data-root`) or installed storage. A
+/// portable root must be writable; nothing in the user profile is used for it.
+pub(crate) fn resolve_storage(
+    executable: &Path,
+    explicit_root: Option<&Path>,
+) -> Result<StorageLocation, Box<dyn Error>> {
+    let exe_dir = executable
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "executable has no folder"))?;
+    match portable::detect(exe_dir, explicit_root)? {
+        Some(root) => {
+            portable::ensure_writable(&root)?;
+            Ok(StorageLocation {
+                mode: StorageMode::Portable,
+                roots: portable::portable_roots(&root)?,
+                shown_root: root,
+            })
+        }
+        None => {
+            let roots = StorageRoots::resolve(APP_ID, &DirectoryInputs::current()?)?;
+            Ok(StorageLocation {
+                mode: StorageMode::Installed,
+                shown_root: roots.data.clone(),
+                roots,
+            })
+        }
     }
-    Ok(AutostartEntry::new(
-        AUTOSTART_ENTRY_NAME,
-        format!("\"{path}\" {AUTOSTART_FLAG}"),
-    )?)
+}
+
+/// Measures the storage classes and the free space of the data volume for display.
+pub(crate) fn storage_report(location: &StorageLocation) -> StorageReport {
+    StorageReport {
+        mode: location.mode,
+        data_root: location.shown_root.clone(),
+        usage: measure_usage(&location.roots),
+        limits: StorageLimits::default(),
+        free_bytes: super::install_windows::free_space(&location.shown_root),
+    }
 }
 
 /// Bounded crash-loop guard persistence.
@@ -281,14 +232,10 @@ impl GuardFile {
         Self { path }
     }
 
-    /// `%LOCALAPPDATA%\AsciiWall\startup-guard.json`, or `None` without a local profile.
-    pub(crate) fn default_location() -> Option<Self> {
-        let base = std::env::var_os("LOCALAPPDATA")?;
-        Some(Self::at(
-            PathBuf::from(base)
-                .join("AsciiWall")
-                .join("startup-guard.json"),
-        ))
+    /// `startup-guard.json` in the data root (`%LOCALAPPDATA%\AsciiWall` when installed, the
+    /// portable data root otherwise).
+    pub(crate) fn for_storage(location: &StorageLocation) -> Self {
+        Self::at(location.roots.data.join(STARTUP_GUARD_FILE))
     }
 
     /// Loads the guard. A missing file is a fresh guard; an unreadable one opens safe mode.
@@ -368,16 +315,26 @@ pub(crate) fn run_command<S: AutostartStore>(
     }))
 }
 
-/// Production wiring for [`run_command`].
+/// Production wiring for [`run_command`]. Portable copies refuse: a launch from a portable folder
+/// (for example a USB drive) never changes sign-in startup.
 pub(crate) fn run_command_for_current_user(
     command: StartupCommand,
+    location: &StorageLocation,
 ) -> Result<CommandReport, Box<dyn Error>> {
+    if location.mode == StorageMode::Portable {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "This is a portable copy of AsciiWall: it never changes sign-in startup. Install \
+             AsciiWall with asciiwall-setup.exe to start it when you sign in.",
+        )
+        .into());
+    }
     let entry = autostart_entry(&std::env::current_exe()?)?;
     run_command(
         command,
-        RunKeyStore::current_user_run(),
+        current_user_run(),
         entry,
-        GuardFile::default_location().as_ref(),
+        Some(&GuardFile::for_storage(location)),
     )
 }
 
@@ -495,7 +452,6 @@ impl HostCrashRecord {
 mod startup_tests {
     use super::*;
     use ascii_runtime::startup::{CrashLoopPolicy, LaunchDecision, LaunchRequest, SafeModeReason};
-    use windows_sys::Win32::System::Registry::RegDeleteTreeW;
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -572,21 +528,6 @@ mod startup_tests {
         ));
     }
 
-    struct TestKey(String);
-
-    impl Drop for TestKey {
-        fn drop(&mut self) {
-            let subkey = wide(&self.0);
-            unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, subkey.as_ptr()) };
-            unsafe {
-                windows_sys::Win32::System::Registry::RegDeleteKeyW(
-                    HKEY_CURRENT_USER,
-                    subkey.as_ptr(),
-                )
-            };
-        }
-    }
-
     fn scratch(name: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -599,13 +540,12 @@ mod startup_tests {
 
     #[test]
     fn hkcu_entry_enable_disable_remove_with_corrupt_guard_and_scene() {
-        // An isolated HKCU subkey stands in for the shell's Run key: same API, no login side effect.
-        let key = TestKey(format!(
-            r"Software\AsciiWall-PWR004-Test-{}",
-            scratch("key").file_name().unwrap().to_string_lossy()
-        ));
+        // A private application hive stands in for the user's registry: the same Win32 registry
+        // code writes the real `Software\...\Run` key path, but never the signed-in user's hive.
         let directory = scratch("guard");
         fs::create_dir_all(&directory).unwrap();
+        let hive = directory.join("user.dat");
+        let store = || RegistryAutostartStore::new(HkcuRegistry::app_hive(&hive).unwrap());
         let guard_file = GuardFile::at(directory.join("startup-guard.json"));
         fs::write(directory.join("startup-guard.json"), b"\xff corrupt").unwrap();
         fs::write(directory.join("scene.toml"), b"[scene\x00 corrupt").unwrap();
@@ -624,48 +564,33 @@ mod startup_tests {
         );
         let report = run_command(
             StartupCommand::Enable,
-            RunKeyStore::at(&key.0),
+            store(),
             entry.clone(),
             Some(&guard_file),
         )
         .unwrap();
         assert!(report.0.contains("start when you sign in"));
         assert_eq!(
-            RunKeyStore::at(&key.0)
-                .read(AUTOSTART_ENTRY_NAME)
-                .unwrap()
-                .as_deref(),
+            store().read(AUTOSTART_ENTRY_NAME).unwrap().as_deref(),
             Some(entry.command())
         );
         run_command(
             StartupCommand::Disable,
-            RunKeyStore::at(&key.0),
+            store(),
             entry.clone(),
             Some(&guard_file),
         )
         .unwrap();
-        assert_eq!(
-            RunKeyStore::at(&key.0).read(AUTOSTART_ENTRY_NAME).unwrap(),
-            None
-        );
+        assert_eq!(store().read(AUTOSTART_ENTRY_NAME).unwrap(), None);
         run_command(
             StartupCommand::Enable,
-            RunKeyStore::at(&key.0),
+            store(),
             entry.clone(),
             Some(&guard_file),
         )
         .unwrap();
-        run_command(
-            StartupCommand::Remove,
-            RunKeyStore::at(&key.0),
-            entry,
-            Some(&guard_file),
-        )
-        .unwrap();
-        assert_eq!(
-            RunKeyStore::at(&key.0).read(AUTOSTART_ENTRY_NAME).unwrap(),
-            None
-        );
+        run_command(StartupCommand::Remove, store(), entry, Some(&guard_file)).unwrap();
+        assert_eq!(store().read(AUTOSTART_ENTRY_NAME).unwrap(), None);
         assert!(
             !directory.join("startup-guard.json").exists(),
             "no leftover startup state"
@@ -750,5 +675,47 @@ mod startup_tests {
             Some(CrashReason::CrashLoop)
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn data_root_and_package_inspection_options_are_exclusive_with_commands() {
+        let options = LaunchOptions::parse(args(&["--data-root", "D:\\data", "font.ttf"])).unwrap();
+        assert_eq!(options.data_root, Some(PathBuf::from("D:\\data")));
+        let options = LaunchOptions::parse(args(&["--inspect-package", "a.asciiwall"])).unwrap();
+        assert_eq!(options.inspect_package, Some(PathBuf::from("a.asciiwall")));
+        assert!(LaunchOptions::parse(args(&["--data-root"])).is_err());
+        assert!(LaunchOptions::parse(args(&["--inspect-package", "a", "--autostart"])).is_err());
+        assert!(LaunchOptions::parse(args(&["--enable-autostart", "--data-root", "x"])).is_err());
+        assert!(LaunchOptions::parse(args(&["--data-root", "a", "--data-root", "b"])).is_err());
+    }
+
+    #[test]
+    fn portable_copy_keeps_state_in_its_root_and_refuses_startup_changes() {
+        let directory = scratch("portable");
+        fs::create_dir_all(&directory).unwrap();
+        let exe = directory.join("asciiwall-desktop.exe");
+        fs::write(directory.join("portable.marker"), b"data-root = data\n").unwrap();
+        let location = resolve_storage(&exe, None).unwrap();
+        assert_eq!(location.mode, StorageMode::Portable);
+        assert_eq!(location.shown_root, directory.join("data"));
+        assert!(
+            GuardFile::for_storage(&location)
+                .path
+                .starts_with(directory.join("data"))
+        );
+        let error = run_command_for_current_user(StartupCommand::Enable, &location).unwrap_err();
+        assert!(error.to_string().contains("portable copy"), "{error}");
+        let report = storage_report(&location);
+        assert!(report.summary().starts_with("Portable data:"));
+        assert!(report.free_bytes.is_some());
+        // An explicit root overrides the marker; a marker without a root is refused.
+        let explicit = directory.join("elsewhere");
+        assert_eq!(
+            resolve_storage(&exe, Some(&explicit)).unwrap().shown_root,
+            explicit
+        );
+        fs::write(directory.join("portable.marker"), b"# no root\n").unwrap();
+        assert!(resolve_storage(&exe, None).is_err());
+        fs::remove_dir_all(&directory).unwrap();
     }
 }

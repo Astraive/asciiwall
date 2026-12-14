@@ -8,8 +8,9 @@
 //!
 //! Signature handling: the manifest records the SHA-256 of the exact manifest bytes that were
 //! signed. [`ReleaseManifest::from_bytes`] hashes the bytes actually read, so a manifest whose
-//! bytes differ from what was signed is rejected. Cryptographic verification of the detached
-//! signature itself belongs to the signing pipeline (REL-004/REL-005) and is not done here.
+//! bytes differ from what was signed is rejected. [`crate::signing::verify_release_signed`] adds
+//! the cryptographic check: a detached Ed25519 signature over those exact bytes, verified against
+//! a pinned release public key (the production key itself is a release-owner decision).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -271,6 +272,9 @@ pub struct ReleaseReceipt {
     pub support_promotion: bool,
     /// True only for a signed release-channel manifest.
     pub release_eligible: bool,
+    /// True only when [`crate::signing::verify_release_signed`] checked the detached Ed25519
+    /// signature over the exact manifest bytes against a pinned release public key.
+    pub signature_verified: bool,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -561,6 +565,7 @@ pub fn verify_release(manifest: &ReleaseManifest) -> Result<ReleaseReceipt, Erro
         advertised_platforms: manifest.advertised_platforms.clone(),
         support_promotion: false,
         release_eligible,
+        signature_verified: false,
     })
 }
 

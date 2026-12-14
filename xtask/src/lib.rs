@@ -2,4 +2,5 @@
 
 pub mod incident;
 pub mod release;
+pub mod signing;
 pub mod update;

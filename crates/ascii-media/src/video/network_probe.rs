@@ -20,6 +20,27 @@ use windows_sys::Win32::NetworkManagement::WindowsFirewall::{
     NETISO_ERROR_TYPE_PRIVATE_NETWORK,
 };
 
+/// Probe slots in the access-probe reply: a `u32` denial mask followed by one
+/// `status:u8, code:u32` record per attempt, in the order of [`PROBES`].
+pub(super) const PROBES: [(&str, &str); 6] = [
+    ("boundary_probe.file_read_open", "win32"),
+    ("boundary_probe.file_write_open", "win32"),
+    ("boundary_probe.loopback_connect", "wsa"),
+    ("boundary_probe.child_spawn", "win32"),
+    ("boundary_probe.dns_resolve", "wsa"),
+    ("boundary_probe.nested_media_open", "win32"),
+];
+pub(super) const REPLY_BYTES: usize = 4 + PROBES.len() * 5;
+/// Every attempt must be explicitly refused by the OS for the strict scenario to pass.
+#[cfg(test)]
+pub(super) const DENIAL_MASK: u32 = (1 << PROBES.len()) - 1;
+/// Resolver name used by the DNS probe. `.invalid` is reserved (RFC 6761) and can never
+/// legitimately resolve; only the OS-level refusal `WSAEACCES` counts as denial.
+pub(super) const DNS_PROBE_NAME: &str = "asciiwall-sec002-dns-probe.invalid";
+/// The nested-media probe opens `<approved sentinel path><suffix>`, standing in for a
+/// playlist/concat entry that a demuxer would resolve next to the approved input.
+pub(super) const NESTED_MEDIA_SUFFIX: &str = ".nested-media";
+
 // Each record is a Win32 status plus a numeric result. MAX status means not attempted,
 // not a Win32 success or denial. Nothing here serializes SIDs, pointers, or names.
 const NOT_ATTEMPTED: u32 = u32::MAX;
