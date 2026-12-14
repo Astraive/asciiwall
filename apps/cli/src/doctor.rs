@@ -1,4 +1,4 @@
-//! `asciiwall doctor`: build-accurate image and animation decode capability report.
+//! `asciiwall doctor`: build-accurate image, animation and video decode capability report.
 
 use std::io::Write;
 use std::path::Path;
@@ -6,7 +6,7 @@ use std::path::Path;
 use ascii_core::CancellationToken;
 use ascii_media::{
     ImageCapabilities, MAX_ANIMATION_DURATION, MAX_ANIMATION_FRAMES, MIN_FRAME_DURATION,
-    image_capabilities,
+    image_capabilities, video_capabilities,
 };
 use ascii_runtime::privacy::scan_for_sensitive;
 use ascii_runtime::storage::StorageRoots;
@@ -43,7 +43,25 @@ pub fn report(request: &DoctorArgs) -> Result<Report, CliError> {
         human.push_str(&line);
         human.push('\n');
     }
+    let video = video_capabilities();
+    human.push_str("video decode capabilities\n");
+    let video_lines = video.doctor_lines();
+    for line in &video_lines {
+        human.push_str(line);
+        human.push('\n');
+    }
     let mut json = capabilities_json(&capabilities);
+    if let Some(target) = json.as_object_mut() {
+        target.insert(
+            "video".to_owned(),
+            json!({
+                "decoder_built": video.build.decoder_built,
+                "encoders": video.encoders.len(),
+                "zero_copy_interop": video.zero_copy_interop,
+                "lines": video_lines,
+            }),
+        );
+    }
     let diagnostics = diagnostics_json(&capabilities, &adapters);
     human.push_str(&format!(
         "graphics adapters observed: {}\n",

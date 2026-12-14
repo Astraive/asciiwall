@@ -48,3 +48,30 @@ fn doctor_human_output_names_each_gated_variant() {
     assert_eq!(code, 0);
     assert!(quiet.is_empty());
 }
+
+#[test]
+fn doctor_reports_exact_video_capabilities_in_both_outputs() {
+    let (code, stdout) = run(&["--json", "doctor"]);
+    assert_eq!(code, 0);
+    let status: Value = serde_json::from_str(&stdout).unwrap();
+    let video = &status["result"]["video"];
+    // The CLI links no FFmpeg decoder, so the report must not claim any codec.
+    assert_eq!(video["decoder_built"], false);
+    assert_eq!(video["encoders"], 0);
+    assert_eq!(video["zero_copy_interop"], false);
+    let lines: Vec<&str> = video["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line.as_str().unwrap())
+        .collect();
+    assert!(lines.contains(&"video decoder built: false"));
+    assert!(lines.contains(&"encode: none"));
+    assert!(lines.iter().any(|line| line.starts_with("audio playback:")));
+
+    let (code, human) = run(&["doctor"]);
+    assert_eq!(code, 0);
+    assert!(human.contains("video decode capabilities"));
+    assert!(human.contains("video decoder built: false"));
+    assert!(human.contains("decode: none"));
+}
