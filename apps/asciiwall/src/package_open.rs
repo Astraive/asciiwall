@@ -24,6 +24,8 @@ use ascii_package::{
 fn options() -> ImportOptions {
     ImportOptions {
         host: Some(Arc::new(super::library_scenes::desktop_host_profile())),
+        // PKG-007: decode in the restricted worker process when it is installed.
+        worker: ascii_package::default_resource_worker(),
         ..ImportOptions::default()
     }
 }
