@@ -30,6 +30,10 @@
 //! from the live assignment's copied settings and commit through the VID-014 transaction in
 //! `ascii-render`; nothing there uploads or changes the live assignment.
 //!
+//! The Library page (UIX-004) lives in [`library`]: offline list, filters and details, the
+//! separately enabled catalog view, per-item import receipts with cancel, ID/version conflicts
+//! and dependency-aware removal. It also holds source and font repair (UIX-005).
+//!
 //! Nothing here renders widgets: a native egui front end binds to these models.
 #![deny(unsafe_code)]
 

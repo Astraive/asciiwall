@@ -492,7 +492,9 @@ impl ImportBatch {
                 self.items[index].outcome =
                     ItemOutcome::Rejected(RejectReason::Inspection(rejection));
             }
-            InspectionReceipt::Media { kind } if kind == MediaKind::Package => {
+            InspectionReceipt::Media {
+                kind: MediaKind::Package,
+            } => {
                 self.items[index].outcome = ItemOutcome::Rejected(RejectReason::UnexpectedReceipt);
             }
             InspectionReceipt::Media { kind } => {
