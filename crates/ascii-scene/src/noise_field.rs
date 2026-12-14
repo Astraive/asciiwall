@@ -16,9 +16,26 @@ use crate::params::{
 };
 use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
-use crate::snapshots::{ApprovedSnapshots, SignalKind};
+use crate::snapshots::{ApprovedSnapshots, NormalizedPoint, SignalKind};
+use crate::viewport::{Layout, Length};
+
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::COVER_CENTER;
 
 const Q16: u64 = 65_536;
+/// Radius of the pointer lens, in `vmin` (MON-004).
+const POINTER_LENS_VMIN: f64 = 10.0;
+/// Fraction of the distance to the cursor removed at the lens centre (local magnification).
+const POINTER_LENS_STRENGTH: f64 = 0.5;
+
+/// Per-render responsive geometry.
+struct NoiseGeometry {
+    layout: Layout,
+    /// Hosted grids sample the lattice in `rem` on both axes (isotropic); legacy grids in cells.
+    hosted: bool,
+    pointer_px: Option<(f64, f64)>,
+    lens_radius_px: f64,
+}
 const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor {
         name: "scale",
@@ -257,6 +274,7 @@ pub struct NoiseFieldGenerator<'a> {
     parallax_x_q16: i32,
     parallax_y_q16: i32,
     static_motion: bool,
+    pointer: Option<NormalizedPoint>,
 }
 impl<'a> NoiseFieldGenerator<'a> {
     #[must_use]
@@ -271,6 +289,7 @@ impl<'a> NoiseFieldGenerator<'a> {
             parallax_x_q16: 0,
             parallax_y_q16: 0,
             static_motion: config.speed_q16 == 0,
+            pointer: None,
         }
     }
     #[must_use]
@@ -285,9 +304,63 @@ impl<'a> NoiseFieldGenerator<'a> {
         self
     }
 
-    fn glyph_index(&self, x: u32, y: u32, glyph_count: usize, scale: u64, spacing: u64) -> usize {
-        let px = offset_coordinate(spatial_coordinate(x, scale), self.parallax_x_q16);
-        let py = offset_coordinate(spatial_coordinate(y, scale), self.parallax_y_q16);
+    fn geometry(&self, dimensions: SceneDimensions) -> NoiseGeometry {
+        let layout = Layout::for_table(dimensions, self.glyph_table);
+        NoiseGeometry {
+            hosted: layout.is_hosted(),
+            pointer_px: self.pointer.map(|point| layout.point_px(point)),
+            lens_radius_px: layout.resolve(Length::Vmin(POINTER_LENS_VMIN)),
+            layout,
+        }
+    }
+
+    /// Lattice coordinates of cell `(x, y)`: exact cell units on legacy grids, isotropic `rem`
+    /// units on hosted grids, magnified around the consented pointer.
+    fn lattice_point(&self, geometry: &NoiseGeometry, x: u32, y: u32, scale: u64) -> (u32, u32) {
+        let mut shift_px = (0.0, 0.0);
+        if let Some((cx, cy)) = geometry.pointer_px {
+            let (px, py) = geometry.layout.cell_to_px(f64::from(x), f64::from(y));
+            let (dx, dy) = (px - cx, py - cy);
+            let distance = (dx * dx + dy * dy).sqrt();
+            if distance < geometry.lens_radius_px {
+                let t = 1.0 - distance / geometry.lens_radius_px;
+                let pull = POINTER_LENS_STRENGTH * t * t;
+                shift_px = (-dx * pull, -dy * pull);
+            }
+        }
+        if !geometry.hosted && shift_px == (0.0, 0.0) {
+            return (spatial_coordinate(x, scale), spatial_coordinate(y, scale));
+        }
+        let rem = geometry.layout.cell_height_px();
+        let (units_x, units_y) = if geometry.hosted {
+            (
+                (f64::from(x) * geometry.layout.cell_width_px() + shift_px.0) / rem,
+                f64::from(y) + shift_px.1 / rem,
+            )
+        } else {
+            (
+                f64::from(x) + shift_px.0 / geometry.layout.cell_width_px(),
+                f64::from(y) + shift_px.1 / rem,
+            )
+        };
+        (
+            fractional_coordinate(units_x, scale),
+            fractional_coordinate(units_y, scale),
+        )
+    }
+
+    fn glyph_index(
+        &self,
+        geometry: &NoiseGeometry,
+        x: u32,
+        y: u32,
+        glyph_count: usize,
+        scale: u64,
+        spacing: u64,
+    ) -> usize {
+        let (lattice_x, lattice_y) = self.lattice_point(geometry, x, y, scale);
+        let px = offset_coordinate(lattice_x, self.parallax_x_q16);
+        let py = offset_coordinate(lattice_y, self.parallax_y_q16);
         let value = sample(self.seed, px, py.wrapping_add(self.phase_q16));
         if spacing > 0 && u64::from(value) % spacing < spacing.min(1_311) {
             0
@@ -326,12 +399,14 @@ impl<'a> NoiseFieldGenerator<'a> {
         let foreground = self.config.color_rgba.to_be_bytes();
         let scale = u64::from(self.config.scale_q16);
         let spacing = self.terrain.map_or(0, |t| u64::from(t.contour_spacing_q16));
+        let geometry = self.geometry(dimensions);
         for y in 0..dimensions.rows() {
             for x in 0..dimensions.columns() {
                 if cells.len() % 256 == 0 && cancellation.is_cancelled() {
                     return Err(Error::Cancelled);
                 }
-                let glyph = self.glyph_index(x, y, glyph_count as usize, scale, spacing) as u32;
+                let glyph =
+                    self.glyph_index(&geometry, x, y, glyph_count as usize, scale, spacing) as u32;
                 cells.push(AsciiCell::new(glyph, foreground, [0; 4]));
             }
         }
@@ -390,6 +465,7 @@ impl SceneGenerator for NoiseFieldGenerator<'_> {
         self.phase_q16 = 0;
         self.parallax_x_q16 = 0;
         self.parallax_y_q16 = 0;
+        self.pointer = None;
         self.static_motion = parameters.is_static()
             || (self.config.speed_q16 == 0 && !self.terrain.is_some_and(TerrainControls::parallax));
         Ok(())
@@ -404,6 +480,8 @@ impl SceneGenerator for NoiseFieldGenerator<'_> {
         if parameters.is_static() {
             return;
         }
+        // Consented pointer only: an absent position leaves the field bit-identical.
+        self.pointer = snapshots.pointer_position();
         if self.config.speed_q16 > 0 {
             self.phase_q16 = time_coordinate(
                 context.step_index(),
@@ -431,9 +509,10 @@ impl SceneGenerator for NoiseFieldGenerator<'_> {
         }
         let scale = u64::from(self.config.scale_q16);
         let spacing = self.terrain.map_or(0, |t| u64::from(t.contour_spacing_q16));
+        let geometry = self.geometry(dims);
         for y in 0..dims.rows() {
             for x in 0..dims.columns() {
-                let index = self.glyph_index(x, y, glyphs.len(), scale, spacing);
+                let index = self.glyph_index(&geometry, x, y, glyphs.len(), scale, spacing);
                 output[y as usize * dims.columns() as usize + x as usize] =
                     glyphs[index].character();
             }
@@ -443,6 +522,12 @@ impl SceneGenerator for NoiseFieldGenerator<'_> {
 // Coordinates wrap at the Q16.16 representable period, not at each lattice cell.
 fn spatial_coordinate(cell: u32, scale_q16: u64) -> u32 {
     (u64::from(cell) * Q16 * Q16 / scale_q16) as u32
+}
+
+/// Lattice coordinate of a fractional sample position, wrapping like [`spatial_coordinate`].
+fn fractional_coordinate(units: f64, scale_q16: u64) -> u32 {
+    let value = (units * (Q16 * Q16) as f64 / scale_q16 as f64).floor();
+    (value as i64) as u32
 }
 
 fn time_coordinate(step: u64, speed_q16: u32, simulation_hz: u16) -> u32 {

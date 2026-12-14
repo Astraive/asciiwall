@@ -1,3 +1,6 @@
+#[path = "support/generated_viewports.rs"]
+mod viewports;
+
 use std::time::{Duration, Instant};
 
 #[allow(dead_code)]
@@ -904,5 +907,100 @@ fn benchmark_noise_field_process_working_set_27_sixty_second_timelines() {
                 );
             }
         }
+    }
+}
+
+fn hosted_noise(
+    glyphs: &ascii_convert::GlyphTable,
+    dimensions: SceneDimensions,
+    snapshots: ApprovedSnapshots<'_>,
+    frames: u32,
+) -> Vec<char> {
+    let parameters = SceneParameters::new(7, 1.0, 0, 60, true).unwrap();
+    let mut runtime = SceneRuntime::try_new(
+        parameters,
+        dimensions,
+        NoiseFieldGenerator::new(glyphs, NoiseFieldConfig::cloud()),
+        &SceneResourceBudget::default(),
+    )
+    .unwrap();
+    for _ in 0..frames {
+        runtime
+            .advance(Duration::from_nanos(16_666_667), &snapshots)
+            .unwrap();
+    }
+    runtime.frame().to_vec()
+}
+
+#[test]
+fn hosted_noise_samples_square_physical_pixels_on_generated_viewports() {
+    // MON-004: hosted grids sample the lattice in rem on both axes. Doubling the columns over
+    // the same output halves the column pitch, and each shared pixel edge keeps its glyph.
+    let glyphs = viewports::fine_table();
+    let denied = ApprovedSnapshots::filter(
+        SnapshotCapabilities::new(false, false, false, false),
+        SnapshotCandidates::new(Some(NormalizedPoint::new(1_000, 60_000)), None, None, None),
+    );
+    for output in viewports::generated(24, 0x0004_0003, 8_192, 512) {
+        let (columns, rows) = (output.columns, output.rows);
+        let base = hosted_noise(&glyphs, output.dimensions(), ApprovedSnapshots::empty(), 3);
+        let wide = hosted_noise(
+            &glyphs,
+            output.grid(columns * 2, rows),
+            ApprovedSnapshots::empty(),
+            3,
+        );
+        for row in 0..rows as usize {
+            for column in 0..columns as usize {
+                assert_eq!(
+                    wide[row * 2 * columns as usize + 2 * column],
+                    base[row * columns as usize + column],
+                    "{output:?}"
+                );
+            }
+        }
+        // Denied pointer input is never read: the field stays bit-identical.
+        assert_eq!(hosted_noise(&glyphs, output.dimensions(), denied, 3), base);
+    }
+}
+
+#[test]
+fn pointer_lens_is_round_in_physical_pixels_on_generated_viewports() {
+    let glyphs = viewports::fine_table();
+    for output in viewports::generated(16, 0x0004_0004, 16_384, 1_024) {
+        let point = NormalizedPoint::new(30_000, 36_000);
+        let approved = ApprovedSnapshots::filter(
+            SnapshotCapabilities::new(true, false, false, false),
+            SnapshotCandidates::new(Some(point), None, None, None),
+        );
+        let idle = hosted_noise(&glyphs, output.dimensions(), ApprovedSnapshots::empty(), 2);
+        let lensed = hosted_noise(&glyphs, output.dimensions(), approved, 2);
+        let (cell_w, cell_h) = output.cell_px();
+        let centre = (
+            (f64::from(point.x_q16()) + 0.5) / 65_536.0 * f64::from(output.width),
+            (f64::from(point.y_q16()) + 0.5) / 65_536.0 * f64::from(output.height),
+        );
+        let radius = 0.10 * output.vmin();
+        let slack = (cell_w * cell_w + cell_h * cell_h).sqrt();
+        let (mut reach_x, mut reach_y) = (0.0_f64, 0.0_f64);
+        for (index, (a, b)) in idle.iter().zip(&lensed).enumerate() {
+            if a == b {
+                continue;
+            }
+            let column = (index % output.columns as usize) as f64;
+            let row = (index / output.columns as usize) as f64;
+            let (dx, dy) = (column * cell_w - centre.0, row * cell_h - centre.1);
+            assert!(
+                (dx * dx + dy * dy).sqrt() <= radius + slack,
+                "a lens change at ({dx:.0}, {dy:.0}) px lies outside the round 10vmin lens on {output:?}"
+            );
+            reach_x = reach_x.max(dx.abs());
+            reach_y = reach_y.max(dy.abs());
+        }
+        // The lens reaches well out along both axes: a circle, not a squashed ellipse.
+        assert!(
+            reach_x >= 0.5 * radius && reach_y >= 0.5 * radius,
+            "{reach_x} {reach_y} on {output:?}"
+        );
     }
 }

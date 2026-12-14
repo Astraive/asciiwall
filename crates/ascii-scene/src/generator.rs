@@ -23,6 +23,9 @@ use crate::solid::SolidGenerator;
 use crate::starfield::StarfieldGenerator;
 use crate::waves::WaveFieldGenerator;
 
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const PARTICLE_FIELD_LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::COVER_CENTER;
+
 const Q16_ONE: i32 = 1 << 16;
 const INITIAL_MAX_SPEED_Q16: i32 = 4 * Q16_ONE;
 const INITIAL_MAX_ACCELERATION_Q16: i32 = Q16_ONE;
@@ -126,6 +129,12 @@ impl<'a> ParticleFieldGenerator<'a> {
             random: RandomStream::new(0),
         }
     }
+
+    /// Declared responsive placement: a toroidal field covering the whole viewport.
+    #[must_use]
+    pub const fn layout_policy() -> crate::SceneLayoutPolicy {
+        PARTICLE_FIELD_LAYOUT
+    }
 }
 impl sealed::Sealed for ParticleFieldGenerator<'_> {}
 
@@ -189,6 +198,14 @@ impl SceneGenerator for ParticleFieldGenerator<'_> {
         let hz = i32::from(context.simulation_hz());
         let width_q16 = dimensions.columns() as i32 * Q16_ONE;
         let height_q16 = dimensions.rows() as i32 * Q16_ONE;
+        // Velocities and the pointer pull are isotropic in row heights; a hosted viewport converts
+        // horizontal motion to columns with its physical cell aspect (exactly 1 without one).
+        let layout = crate::viewport::Layout::new(dimensions, (1.0, 1.0));
+        let aspect_q16 = if layout.is_hosted() {
+            ((layout.cell_aspect() * f64::from(Q16_ONE)).round() as i64).clamp(1, 64 << 16)
+        } else {
+            i64::from(Q16_ONE)
+        };
         let pointer_target = snapshots.pointer_position().map(|pointer| {
             (
                 i32::from(pointer.x_q16()) * dimensions.columns() as i32,
@@ -199,8 +216,9 @@ impl SceneGenerator for ParticleFieldGenerator<'_> {
             let (acceleration_x_q16, acceleration_y_q16) = pointer_target.map_or(
                 (particle.acceleration_x_q16, particle.acceleration_y_q16),
                 |(target_x_q16, target_y_q16)| {
+                    let delta_x = shortest_toroidal_delta(particle.x_q16, target_x_q16, width_q16);
                     let attraction_x =
-                        shortest_toroidal_delta(particle.x_q16, target_x_q16, width_q16) / 8;
+                        (i64::from(delta_x) * aspect_q16 / i64::from(Q16_ONE)) as i32 / 8;
                     let attraction_y =
                         shortest_toroidal_delta(particle.y_q16, target_y_q16, height_q16) / 8;
                     (
@@ -215,7 +233,9 @@ impl SceneGenerator for ParticleFieldGenerator<'_> {
                 .clamp(-MAX_VELOCITY_Q16, MAX_VELOCITY_Q16);
             particle.velocity_y_q16 = (particle.velocity_y_q16 + acceleration_y_q16 / hz)
                 .clamp(-MAX_VELOCITY_Q16, MAX_VELOCITY_Q16);
-            particle.x_q16 = (particle.x_q16 + particle.velocity_x_q16 / hz).rem_euclid(width_q16);
+            let step_x =
+                (i64::from(particle.velocity_x_q16 / hz) * i64::from(Q16_ONE) / aspect_q16) as i32;
+            particle.x_q16 = (particle.x_q16 + step_x).rem_euclid(width_q16);
             particle.y_q16 = (particle.y_q16 + particle.velocity_y_q16 / hz).rem_euclid(height_q16);
             particle.age_ticks = particle.age_ticks.saturating_add(1);
             if particle.age_ticks >= particle.lifetime_ticks {

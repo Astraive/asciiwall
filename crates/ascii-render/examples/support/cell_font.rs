@@ -1,8 +1,8 @@
-//! A tiny TrueType font generated entirely from the constants in this file.
-//!
-//! It exists so engine-rendered previews of first-party scenes do not rasterize a system or
-//! third-party font. Every glyph is a union of straight-edged quadrilaterals on a 600 x 1000 em
-//! (ascent 800, descent 200). The font has no name table and is not intended for text layout.
+// A tiny TrueType font generated entirely from the constants in this file.
+//
+// It exists so engine-rendered previews of first-party scenes do not rasterize a system or
+// third-party font. Every glyph is a union of straight-edged quadrilaterals on a 600 x 1000 em
+// (ascent 800, descent 200). The font has no name table and is not intended for text layout.
 
 type Quad = [(i16, i16); 4];
 

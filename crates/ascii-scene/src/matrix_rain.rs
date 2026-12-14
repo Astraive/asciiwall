@@ -16,7 +16,11 @@ use crate::params::{
 };
 use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
-use crate::snapshots::ApprovedSnapshots;
+use crate::snapshots::{ApprovedSnapshots, NormalizedPoint, SignalKind};
+use crate::viewport::{Layout, Length};
+
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::COVER_CENTER;
 
 const Q16_ONE: i64 = 1 << 16;
 const MAX_TRAIL_CELLS: u16 = 200;
@@ -25,6 +29,10 @@ const MAX_DENSITY_Q16: u32 = 1 << 16;
 const MATRIX_PARAMETER_SCHEMA_VERSION: u32 = 1;
 const COLUMN_RECORD_BYTES: u64 = core::mem::size_of::<ColumnStream>() as u64;
 const MOTION_REMAINDER_BYTES: u64 = core::mem::size_of::<u32>() as u64;
+/// Radius of the clearing the rain parts around the pointer.
+const PARTING_RADIUS: Length = Length::Vmin(6.0);
+/// Parting strength ramp per fixed step, in Q16 (about a quarter second at 60 Hz).
+const PARTING_RAMP_Q16: u32 = 4_369;
 
 const MATRIX_PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor {
@@ -106,7 +114,7 @@ pub const MATRIX_RAIN_DESCRIPTOR: GeneratorDescriptor = GeneratorDescriptor {
         max_acceleration_q16: 0,
         max_lifetime_ticks: 0,
     },
-    supported_signals: &[],
+    supported_signals: &[SignalKind::PointerPosition],
     reduced_motion: MotionPolicy::FreezeWhenBackgroundMotionDisabled,
     deterministic_export: true,
     presets: &[],
@@ -124,6 +132,7 @@ pub struct MatrixRainConfig {
     speed_q16: u32,
     trail_cells: u16,
     color_rgba: u32,
+    trail_fade: bool,
 }
 
 impl MatrixRainConfig {
@@ -142,7 +151,21 @@ impl MatrixRainConfig {
             speed_q16: (f64::from(speed) * f64::from(1 << 16)).round() as u32,
             trail_cells,
             color_rgba,
+            trail_fade: false,
         })
+    }
+
+    /// Opt-in live quality: the head glyph is drawn near white and the trail fades toward the
+    /// tail. The character grid is unchanged; only the coloured frame differs.
+    #[must_use]
+    pub const fn with_trail_fade(mut self, trail_fade: bool) -> Self {
+        self.trail_fade = trail_fade;
+        self
+    }
+
+    #[must_use]
+    pub const fn trail_fade(self) -> bool {
+        self.trail_fade
     }
     /// Parses the exact portable hexadecimal spelling `#RRGGBBAA`.
     pub fn from_hex_rgba(
@@ -169,6 +192,7 @@ impl MatrixRainConfig {
             speed_q16: 32_768,
             trail_cells: 20,
             color_rgba: 0x00ff_66ff,
+            trail_fade: false,
         }
     }
 
@@ -179,6 +203,7 @@ impl MatrixRainConfig {
             speed_q16: 131_072,
             trail_cells: 60,
             color_rgba: 0x00ff_66ff,
+            trail_fade: false,
         }
     }
 
@@ -189,6 +214,7 @@ impl MatrixRainConfig {
             speed_q16: 0,
             trail_cells: 20,
             color_rgba: 0x00ff_66ff,
+            trail_fade: false,
         }
     }
 
@@ -249,6 +275,9 @@ pub struct MatrixRainGenerator<'a> {
     columns: Vec<ColumnStream>,
     random: RandomStream,
     motion_remainder: u32,
+    /// Last pointer point and the Q16 parting strength easing toward 1 while it is present.
+    pointer: Option<NormalizedPoint>,
+    parting_q16: u32,
 }
 
 impl<'a> MatrixRainGenerator<'a> {
@@ -266,6 +295,8 @@ impl<'a> MatrixRainGenerator<'a> {
             columns: Vec::new(),
             random: RandomStream::new(0),
             motion_remainder: 0,
+            pointer: None,
+            parting_q16: 0,
         }
     }
 
@@ -303,8 +334,15 @@ impl<'a> MatrixRainGenerator<'a> {
             .map_err(|_| Error::AllocationFailed)?;
         cells.resize(grid.cell_count_usize(), AsciiCell::new(0, [0; 4], [0; 4]));
         let color = self.config.color_rgba.to_be_bytes();
-        self.for_each_visible_cell(dimensions, glyph_count, |index, glyph| {
-            cells[index] = AsciiCell::new(glyph, color, [0; 4]);
+        let fade = self.config.trail_fade;
+        let trail = u32::from(self.config.trail_cells).max(1);
+        self.for_each_visible_cell(dimensions, glyph_count, |index, glyph, distance| {
+            let foreground = if fade {
+                faded_color(color, distance, trail)
+            } else {
+                color
+            };
+            cells[index] = AsciiCell::new(glyph, foreground, [0; 4]);
         });
         AsciiFrame::try_new(
             dimensions.grid_size(),
@@ -316,15 +354,17 @@ impl<'a> MatrixRainGenerator<'a> {
         )
     }
 
+    /// Visits every drawn trail cell with its glyph and its distance from the stream head.
     fn for_each_visible_cell(
         &self,
         dimensions: SceneDimensions,
         glyph_count: u32,
-        mut write_cell: impl FnMut(usize, u32),
+        mut write_cell: impl FnMut(usize, u32, u32),
     ) {
         let columns = dimensions.columns() as usize;
         let bottom_row = i64::from(dimensions.rows()) - 1;
         let trail_cells = i64::from(self.config.trail_cells);
+        let parting = self.parting(dimensions);
         for (column_index, stream) in self.columns.iter().take(columns).enumerate() {
             if !stream.active {
                 continue;
@@ -333,11 +373,32 @@ impl<'a> MatrixRainGenerator<'a> {
             let top = (head_row - trail_cells + 1).max(0);
             let bottom = head_row.min(bottom_row);
             for row in (top..=bottom).rev() {
+                if parting.is_some_and(|parting| parting.covers(column_index, row)) {
+                    continue;
+                }
                 let cell_index = row as usize * columns + column_index;
                 let glyph_index = (stream.glyph_offset.wrapping_add(row as u32)) % glyph_count;
-                write_cell(cell_index, glyph_index);
+                write_cell(cell_index, glyph_index, (head_row - row) as u32);
             }
         }
+    }
+
+    /// The isotropic clearing around the pointer, or `None` when the rain is not parted.
+    fn parting(&self, dimensions: SceneDimensions) -> Option<Parting> {
+        let point = self.pointer?;
+        if self.parting_q16 == 0 {
+            return None;
+        }
+        let layout = Layout::for_table(dimensions, self.glyph_table);
+        let radius = layout.resolve(PARTING_RADIUS) * f64::from(self.parting_q16) / 65_536.0;
+        let (x, y) = layout.point_px(point);
+        Some(Parting {
+            x,
+            y,
+            radius_squared: radius * radius,
+            cell_width: layout.cell_width_px(),
+            cell_height: layout.cell_height_px(),
+        })
     }
 
     fn column_render_work(&self, dimensions: SceneDimensions) -> u64 {
@@ -440,6 +501,8 @@ impl SceneGenerator for MatrixRainGenerator<'_> {
         }
         self.checked_glyphs()?;
         self.motion_remainder = 0;
+        self.pointer = None;
+        self.parting_q16 = 0;
         if self.config.density_q16 == 0 {
             return Ok(());
         }
@@ -472,8 +535,18 @@ impl SceneGenerator for MatrixRainGenerator<'_> {
         context: FixedStepContext,
         dimensions: SceneDimensions,
         _parameters: &SceneParameters,
-        _snapshots: &ApprovedSnapshots<'_>,
+        snapshots: &ApprovedSnapshots<'_>,
     ) {
+        // The rain parts around a consented pointer; the clearing closes once it leaves.
+        if let Some(point) = snapshots.pointer_position() {
+            self.pointer = Some(point);
+            self.parting_q16 = (self.parting_q16 + PARTING_RAMP_Q16).min(1 << 16);
+        } else if self.parting_q16 > 0 {
+            self.parting_q16 = self.parting_q16.saturating_sub(PARTING_RAMP_Q16);
+            if self.parting_q16 == 0 {
+                self.pointer = None;
+            }
+        }
         // The shared runtime clock already applies time scale when it schedules fixed steps.
         let hz = u32::from(context.simulation_hz());
         let accumulated = self.config.speed_q16 + self.motion_remainder;
@@ -509,8 +582,38 @@ impl SceneGenerator for MatrixRainGenerator<'_> {
         }
         output.fill(' ');
         let glyphs = self.glyph_table.glyphs();
-        self.for_each_visible_cell(dimensions, glyphs.len() as u32, |index, glyph| {
+        self.for_each_visible_cell(dimensions, glyphs.len() as u32, |index, glyph, _| {
             output[index] = glyphs[glyph as usize].character();
         });
     }
+}
+
+/// A circular clearing in physical pixels, tested against cell centres.
+#[derive(Clone, Copy, Debug)]
+struct Parting {
+    x: f64,
+    y: f64,
+    radius_squared: f64,
+    cell_width: f64,
+    cell_height: f64,
+}
+
+impl Parting {
+    fn covers(self, column: usize, row: i64) -> bool {
+        let dx = (column as f64 + 0.5) * self.cell_width - self.x;
+        let dy = (row as f64 + 0.5) * self.cell_height - self.y;
+        dx * dx + dy * dy < self.radius_squared
+    }
+}
+
+/// Head near white, then a linear fade to a quarter brightness at the tail.
+fn faded_color(color: [u8; 4], distance: u32, trail: u32) -> [u8; 4] {
+    if distance == 0 {
+        let lift = |channel: u8| (u16::from(channel) + (255 - u16::from(channel)) * 3 / 4) as u8;
+        return [lift(color[0]), lift(color[1]), lift(color[2]), color[3]];
+    }
+    let remaining = trail.saturating_sub(distance.min(trail));
+    let scale = 64 + 192 * remaining / trail;
+    let dim = |channel: u8| (u32::from(channel) * scale / 256) as u8;
+    [dim(color[0]), dim(color[1]), dim(color[2]), color[3]]
 }

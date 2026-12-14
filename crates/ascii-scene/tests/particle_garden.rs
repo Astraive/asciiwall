@@ -632,3 +632,197 @@ fn benchmark_27_sixty_second_timelines() {
         }
     }
 }
+
+/// Deterministic generator for responsive property tests (MON-004); no external crates.
+struct Lcg(u64);
+
+impl Lcg {
+    fn unit(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 11) as f64 / (1_u64 << 53) as f64
+    }
+}
+
+/// A random hosted grid: viewports from 640x480-class to 7680x4320-class, aspects 9:21 to 32:9,
+/// DPI 100-300%, with an 8x16 logical cell scaled uniformly until at most `max_cells` cells.
+fn random_hosted_dimensions(random: &mut Lcg, max_cells: u32) -> ascii_scene::SceneDimensions {
+    let aspect = ((9.0_f64 / 21.0).ln()
+        + random.unit() * ((32.0_f64 / 9.0).ln() - (9.0_f64 / 21.0).ln()))
+    .exp();
+    let long = 640.0 + random.unit() * (7_680.0 - 640.0);
+    let (width, height) = if aspect >= 1.0 {
+        (long, (long / aspect).max(240.0))
+    } else {
+        ((long * aspect).max(240.0), long)
+    };
+    let scale = 100 + (random.unit() * 200.0) as u16;
+    let mut cell = (
+        8.0 * f64::from(scale) / 100.0,
+        16.0 * f64::from(scale) / 100.0,
+    );
+    let grid = |cell: (f64, f64)| {
+        (
+            ((width / cell.0) as u32).clamp(1, 1_024),
+            ((height / cell.1) as u32).clamp(1, 1_024),
+        )
+    };
+    while grid(cell).0 * grid(cell).1 > max_cells {
+        cell = (cell.0 * 1.1, cell.1 * 1.1);
+    }
+    let (columns, rows) = grid(cell);
+    let viewport = ascii_scene::SceneViewport::new(width as u32, height as u32)
+        .unwrap()
+        .with_scale_percent(scale)
+        .unwrap();
+    ascii_scene::SceneDimensions::new(columns, rows)
+        .unwrap()
+        .with_viewport(viewport)
+        .unwrap()
+}
+
+/// Physical cell pitch `(width, height)` of a hosted grid.
+fn cell_pitch(dimensions: ascii_scene::SceneDimensions) -> (f64, f64) {
+    let viewport = dimensions.viewport().unwrap();
+    (
+        f64::from(viewport.width_px()) / f64::from(dimensions.columns()),
+        f64::from(viewport.height_px()) / f64::from(dimensions.rows()),
+    )
+}
+
+fn hosted_garden<'a>(
+    dimensions: SceneDimensions,
+    glyphs: &'a GlyphTable,
+) -> SceneRuntime<ParticleGardenGenerator<'a>> {
+    let config = ParticleGardenConfig::new(ParticleGardenControls {
+        drag: 0.0,
+        max_speed_cells_per_second: 100.0,
+        lifetime_seconds: 30.0,
+        initial_particles: 400,
+        ..controls()
+    })
+    .unwrap();
+    SceneRuntime::try_new(
+        SceneParameters::new(SEED, 1.0, 2_000, 60, true).unwrap(),
+        dimensions,
+        ParticleGardenGenerator::new("garden", config, glyphs),
+        &SceneResourceBudget::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn pointer_force_points_at_the_cursor_and_falls_off_with_physical_distance() {
+    let glyphs = table();
+    let mut random = Lcg(0x06a7_de11);
+    let step = Duration::from_nanos(16_666_667);
+    let accel = 24.0 * 65_536.0;
+    let dt = ((65_536 + 30) / 60) as f64;
+    let mut checked = 0;
+    for case in 0..24 {
+        let dimensions = random_hosted_dimensions(&mut random, 12_000);
+        let viewport = dimensions.viewport().unwrap();
+        let (width, height) = (
+            f64::from(viewport.width_px()),
+            f64::from(viewport.height_px()),
+        );
+        let (cell_w, cell_h) = cell_pitch(dimensions);
+        let _ = random.unit();
+        let point = NormalizedPoint::new(
+            (16_384.0 + random.unit() * 32_768.0) as u16,
+            (16_384.0 + random.unit() * 32_768.0) as u16,
+        );
+        let held = [NormalizedButtonEvent::new(0, true)];
+        let attract = ApprovedSnapshots::filter(
+            SnapshotCapabilities::new(true, true, false, false),
+            SnapshotCandidates::new(Some(point), None, None, None),
+        );
+        let repel = ApprovedSnapshots::filter(
+            SnapshotCapabilities::new(true, true, false, false),
+            SnapshotCandidates::new(Some(point), Some(&held), None, None),
+        );
+        let mut scenes = [
+            hosted_garden(dimensions, &glyphs),
+            hosted_garden(dimensions, &glyphs),
+            hosted_garden(dimensions, &glyphs),
+        ];
+        for scene in &mut scenes {
+            for _ in 0..30 {
+                scene.advance(step, &ApprovedSnapshots::empty()).unwrap();
+            }
+        }
+        let before: Vec<_> = scenes[0].particles().collect();
+        scenes[0]
+            .advance(step, &ApprovedSnapshots::empty())
+            .unwrap();
+        scenes[1].advance(step, &attract).unwrap();
+        scenes[2].advance(step, &repel).unwrap();
+        let free: Vec<_> = scenes[0].particles().collect();
+        let pulled: Vec<_> = scenes[1].particles().collect();
+        let pushed: Vec<_> = scenes[2].particles().collect();
+        let target_x = (f64::from(point.x_q16()) * f64::from(dimensions.columns())) / 65_536.0;
+        let target_y = (f64::from(point.y_q16()) * f64::from(dimensions.rows())) / 65_536.0;
+        let radius_px = width.max(height) / 3.0;
+        let columns = f64::from(dimensions.columns());
+        let rows = f64::from(dimensions.rows());
+        for (index, particle) in before.iter().enumerate().take(free.len().min(pulled.len())) {
+            let x = f64::from(particle.x_q16) / 65_536.0;
+            let y = f64::from(particle.y_q16) / 65_536.0;
+            if x < 2.0 || y < 2.0 || x > columns - 2.0 || y > rows - 2.0 {
+                continue; // edge bounces are not part of the force law
+            }
+            let dx_px = (target_x - x) * cell_w;
+            let dy_px = (target_y - y) * cell_h;
+            let distance_px = (dx_px * dx_px + dy_px * dy_px).sqrt();
+            // Velocities are in row heights per second: one rem is one cell height.
+            let dvx = f64::from(pulled[index].vx_q16 - free[index].vx_q16);
+            let dvy = f64::from(pulled[index].vy_q16 - free[index].vy_q16);
+            let magnitude = (dvx * dvx + dvy * dvy).sqrt();
+            if distance_px > radius_px * 1.01 {
+                assert_eq!(magnitude, 0.0, "case {case}: no force beyond the radius");
+                continue;
+            }
+            let expected = accel * (1.0 - distance_px / radius_px) * dt / 65_536.0;
+            if expected < 2_000.0 || distance_px < 4.0 * cell_h {
+                continue; // too weak or too close for integer rounding to stay within 3%
+            }
+            let cross = (dvx * dy_px - dvy * dx_px).abs() / (magnitude * distance_px);
+            assert!(
+                cross < 0.03,
+                "case {case}: force must point at the cursor ({cross})"
+            );
+            assert!(dvx * dx_px + dvy * dy_px > 0.0, "case {case}: attraction");
+            assert!(
+                (magnitude / expected - 1.0).abs() < 0.03,
+                "case {case}: {magnitude} vs {expected}"
+            );
+            let rx = f64::from(pushed[index].vx_q16 - free[index].vx_q16);
+            let ry = f64::from(pushed[index].vy_q16 - free[index].vy_q16);
+            assert!(
+                rx * dx_px + ry * dy_px < 0.0,
+                "case {case}: held button repels"
+            );
+            checked += 1;
+        }
+    }
+    assert!(
+        checked > 100,
+        "only {checked} particles exercised the force law"
+    );
+}
+
+#[test]
+fn hosted_garden_without_pointer_is_unchanged_by_absent_snapshots() {
+    let glyphs = table();
+    let mut random = Lcg(0x0bad_5eed);
+    for _ in 0..12 {
+        let dimensions = random_hosted_dimensions(&mut random, 12_000);
+        let mut first = hosted_garden(dimensions, &glyphs);
+        let mut second = hosted_garden(dimensions, &glyphs);
+        run(&mut first, 2, 30, &ApprovedSnapshots::empty(), |_| {});
+        run(&mut second, 2, 30, &ApprovedSnapshots::default(), |_| {});
+        assert_eq!(first.frame(), second.frame());
+    }
+}
