@@ -41,7 +41,7 @@ mod desktop {
     use ascii_platform::{
         CapabilityFeature, CapabilityReason, CapabilityScope, Confidence, FeedEvent, HostAdapter,
         HostEvent, HostEventBatch, HostHealth, HostStateSnapshot, MAX_WINDOWS_HOST_DISPLAYS,
-        ObservationReason, PointerInputSource, PointerInteraction, PointerLocation, ProbeStatus,
+        ObservationReason, PointerInputSource, PointerInteraction, ProbeStatus,
         StaticWallpaperConsent, SurfaceLease, SurfaceLeaseError, WindowsDisplayError, WindowsHost,
         WindowsHostConfig, WindowsHostError, WindowsObserver, WindowsObserverConsent,
         WindowsOutputBounds, WindowsOutputDescriptor, build_windows_topology,
@@ -52,19 +52,21 @@ mod desktop {
         cancel::{CancelLevel, CancelScope},
         startup::{CrashLoopPolicy, LaunchDecision, LaunchRequest, SafeModeReason, StartupGuard},
     };
-    use ascii_scene::{
-        ApprovedSnapshots, ParticleFieldGenerator, SceneDimensions, SceneParameters,
-        SceneResourceBudget, SceneRuntime,
-    };
+    use ascii_scene::{ApprovedSnapshots, SceneParameters, SceneResourceBudget};
     use windows_sys::Win32::{
+        Foundation::POINT,
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{
-            COLOR_WINDOW, GetMonitorInfoW, HBRUSH, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-            MonitorFromWindow,
+            COLOR_WINDOW, GetMonitorInfoW, HBRUSH, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+            MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Controls::SetScrollInfo,
+            HiDpi::{
+                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+                SetThreadDpiAwarenessContext,
+            },
             Input::KeyboardAndMouse::{GetFocus, SetFocus},
             WindowsAndMessaging::{
                 AdjustWindowRectEx, BN_CLICKED, BN_SETFOCUS, BS_NOTIFY, BS_PUSHBUTTON,
@@ -89,11 +91,18 @@ mod desktop {
 
     const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
     const MAX_GLYPH_RASTER_BYTES: u64 = 32 * 1024 * 1024;
-    const MAX_ASCII_FRAME_BYTES: u64 = 512 * 1024;
-    const MAX_SCENE_RUNTIME_BYTES: u64 = 1024 * 1024;
+    // MON-004: frames are sized per display by the quality profile; the presenter keeps three
+    // copies of a frame's cell records, so the largest profile's frame bytes bound every frame.
+    const LIVE_PROFILE: ascii_runtime::quality::QualityProfile =
+        ascii_runtime::quality::QualityProfile::Performance;
+    const MAX_ASCII_FRAME_BYTES: u64 = ascii_runtime::responsive::tier_frame_bytes(LIVE_PROFILE);
     const MAX_WORK_UNITS: u64 = 1_000_000_000;
+    // Pointer routing uses normalized per-output positions; this grid only labels transforms.
     const SCENE_COLUMNS: u32 = 120;
     const SCENE_ROWS: u32 = 68;
+    // Display metrics (size, DPI, work area) are re-read this often, or at once on a
+    // display/DPI/setting message; re-layout itself is debounced per output.
+    const DISPLAY_METRICS_INTERVAL: Duration = Duration::from_millis(500);
     const CONTROL_STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_HSCROLL | WS_VSCROLL;
     const CONTROL_CLIENT_WIDTH: i32 = 452;
     const CONTROL_CLIENT_HEIGHT: i32 = 410;
@@ -269,10 +278,24 @@ mod desktop {
             MAX_GLYPH_RASTER_BYTES,
             MAX_WORK_UNITS,
         );
-        let glyph_repertoire = GlyphRepertoire::new(" .+*")?;
-        let glyph_config = super::font_geometry::default_glyph_config(
+        // MON-004: every live scene draws from the preview glyph ramp. Grids are planned from the
+        // 96-DPI cell (font advance x line height) scaled per monitor; the atlas itself is
+        // rasterized at the system DPI so high-DPI monitors sample a sharp glyph.
+        let glyph_repertoire = GlyphRepertoire::new(ascii_scene::LIVE_REPERTOIRE)?;
+        let base_config = super::font_geometry::default_glyph_config(
             &font_bytes,
             &glyph_repertoire,
+            &frame_budget,
+            &CancellationToken::new(),
+        )?;
+        let font_cell = ascii_runtime::responsive::FontCell::new(
+            base_config.cell_width(),
+            base_config.cell_height(),
+        );
+        let glyph_config = super::font_geometry::scaled_glyph_config(
+            &font_bytes,
+            &glyph_repertoire,
+            system_scale_percent(),
             &frame_budget,
             &CancellationToken::new(),
         )?;
@@ -284,28 +307,25 @@ mod desktop {
             &CancellationToken::new(),
         )?);
         drop(font_bytes);
-        let scene_glyphs = SceneGlyphs::from_table(&glyph_table)?;
-        let scene_dimensions = SceneDimensions::new(SCENE_COLUMNS, SCENE_ROWS)?;
-        let scene_budget = SceneResourceBudget::new(MAX_SCENE_RUNTIME_BYTES);
-        let mut scene = DesktopScene::new(
-            SceneChoice::Particles,
-            &glyph_table,
-            scene_dimensions,
-            &scene_budget,
-        )?;
         // Application -> assignment cancellation hierarchy (COR-006). The renderer and the native
         // host share the assignment token, so shutdown cancels both before detaching surfaces.
         let root_scope = CancelScope::application();
         let assignment_scope = root_scope.child(CancelLevel::Assignment)?;
         let cancellation = Arc::clone(assignment_scope.token());
         let frame_context = FrameContext {
-            glyphs: scene_glyphs,
             glyph_table: &glyph_table,
             budget: frame_budget,
             cancellation: &cancellation,
         };
+        let outputs = DesktopOutputs::new(
+            &glyph_table,
+            font_cell,
+            LIVE_PROFILE,
+            SceneChoice::Particles,
+        )?;
         let next_frame_id = 0_u64;
-        let initial_frame = scene.render(&frame_context, next_frame_id)?;
+        // Surfaces attach hidden with a blank frame; each display then gets its own planned grid.
+        let initial_frame = blank_frame(&frame_context)?;
 
         let mut host = pollster::block_on(WindowsHost::new(WindowsHostConfig::new(
             Arc::clone(&glyph_table),
@@ -319,7 +339,8 @@ mod desktop {
         let mut frames = DesktopFrameState {
             context: frame_context,
             next_frame_id,
-            current_frame: initial_frame,
+            blank: initial_frame,
+            outputs,
             leases: new_lease_set()?,
         };
         let mut pointer = PointerRuntime {
@@ -328,14 +349,7 @@ mod desktop {
             topology: None,
         };
 
-        let run_result = animate(
-            &mut host,
-            &mut controls,
-            &mut scene,
-            &mut frames,
-            &scene_budget,
-            &mut pointer,
-        );
+        let run_result = animate(&mut host, &mut controls, &mut frames, &mut pointer);
         let mode = super::shutdown::desktop_shutdown_mode(controls.is_session_ending());
         let shutdown_result = super::shutdown::run_desktop_shutdown(
             mode,
@@ -430,6 +444,104 @@ mod desktop {
         })
     }
 
+    /// MON-004: physical size, effective DPI scale and work-area insets of one display.
+    ///
+    /// The host keeps its per-monitor-v1 thread context to match Explorer; DPI and work area are
+    /// read under a temporary per-monitor-v2 context so neither is virtualized, then restored.
+    fn output_metrics(
+        display: &ascii_platform::DisplayInfo,
+    ) -> ascii_runtime::responsive::OutputMetrics {
+        let width = display.width_px();
+        let height = display.height_px();
+        let base = ascii_runtime::responsive::OutputMetrics::new(width, height, 100);
+        let center = POINT {
+            x: display.left_px().saturating_add((width / 2) as i32),
+            y: display.top_px().saturating_add((height / 2) as i32),
+        };
+        // SAFETY: plain Win32 queries on the calling thread; the previous DPI context is restored
+        // before returning and every out-pointer refers to a live local.
+        unsafe {
+            let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let monitor = MonitorFromPoint(center, MONITOR_DEFAULTTONULL);
+            let mut metrics = base;
+            if !monitor.is_null() {
+                let (mut dpi_x, mut dpi_y) = (0_u32, 0_u32);
+                if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0
+                    && dpi_y > 0
+                {
+                    metrics.scale_percent = scale_from_dpi(dpi_y);
+                }
+                let mut info: MONITORINFO = std::mem::zeroed();
+                info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(monitor, &mut info) != 0 {
+                    metrics = metrics.with_insets(work_area_insets(
+                        (
+                            info.rcMonitor.left,
+                            info.rcMonitor.top,
+                            info.rcMonitor.right,
+                            info.rcMonitor.bottom,
+                        ),
+                        (
+                            info.rcWork.left,
+                            info.rcWork.top,
+                            info.rcWork.right,
+                            info.rcWork.bottom,
+                        ),
+                    ));
+                }
+            }
+            if !previous.is_null() {
+                SetThreadDpiAwarenessContext(previous);
+            }
+            metrics
+        }
+    }
+
+    /// The system DPI scale (primary monitor at sign-in), used to raster the glyph atlas.
+    fn system_scale_percent() -> u16 {
+        // SAFETY: as in `output_metrics`; the previous thread DPI context is restored.
+        unsafe {
+            let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            let (mut dpi_x, mut dpi_y) = (0_u32, 0_u32);
+            let scale = if !monitor.is_null()
+                && GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0
+                && dpi_y > 0
+            {
+                scale_from_dpi(dpi_y)
+            } else {
+                100
+            };
+            if !previous.is_null() {
+                SetThreadDpiAwarenessContext(previous);
+            }
+            scale
+        }
+    }
+
+    fn scale_from_dpi(dpi: u32) -> u16 {
+        let percent = (u64::from(dpi) * 100 + 48) / 96;
+        percent.clamp(
+            u64::from(ascii_scene::MIN_SCALE_PERCENT),
+            u64::from(ascii_scene::MAX_SCALE_PERCENT),
+        ) as u16
+    }
+
+    /// Insets of the work area (taskbar, docked app bars) inside the monitor rectangle.
+    fn work_area_insets(
+        monitor: (i32, i32, i32, i32),
+        work: (i32, i32, i32, i32),
+    ) -> ascii_runtime::responsive::SafeInsets {
+        let inset =
+            |outer: i32, inner: i32| u32::try_from(inner.saturating_sub(outer)).unwrap_or(0);
+        ascii_runtime::responsive::SafeInsets {
+            left: inset(monitor.0, work.0),
+            top: inset(monitor.1, work.1),
+            right: inset(work.2, monitor.2),
+            bottom: inset(work.3, monitor.3),
+        }
+    }
+
     fn default_font_path() -> PathBuf {
         let windows_directory = std::env::var_os("WINDIR")
             .map(PathBuf::from)
@@ -466,40 +578,7 @@ mod desktop {
         Ok(bytes)
     }
 
-    #[derive(Clone, Copy)]
-    struct SceneGlyphs {
-        space: u32,
-        dot: u32,
-        plus: u32,
-        star: u32,
-    }
-
-    impl SceneGlyphs {
-        fn from_table(table: &GlyphTable) -> io::Result<Self> {
-            Ok(Self {
-                space: glyph_position(table, ' ')?,
-                dot: glyph_position(table, '.')?,
-                plus: glyph_position(table, '+')?,
-                star: glyph_position(table, '*')?,
-            })
-        }
-
-        fn index(self, character: char) -> io::Result<u32> {
-            match character {
-                ' ' => Ok(self.space),
-                '.' => Ok(self.dot),
-                '+' => Ok(self.plus),
-                '*' => Ok(self.star),
-                _ => Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "scene emitted a character outside its declared glyph repertoire",
-                )),
-            }
-        }
-    }
-
     struct FrameContext<'a> {
-        glyphs: SceneGlyphs,
         glyph_table: &'a GlyphTable,
         budget: Budget,
         cancellation: &'a CancellationToken,
@@ -508,7 +587,9 @@ mod desktop {
     struct DesktopFrameState<'a> {
         context: FrameContext<'a>,
         next_frame_id: u64,
-        current_frame: Arc<AsciiFrame>,
+        /// Shown on a lease whose display has no planned output yet.
+        blank: Arc<AsciiFrame>,
+        outputs: DesktopOutputs<'a>,
         leases: Vec<SurfaceLease>,
     }
 
@@ -516,123 +597,6 @@ mod desktop {
         interaction: PointerInteraction,
         observer: Option<WindowsObserver>,
         topology: Option<TopologySnapshot<MAX_WINDOWS_HOST_DISPLAYS>>,
-    }
-
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    struct CursorHalo {
-        column: usize,
-        row: usize,
-    }
-
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    struct OutputHalo {
-        monitor: MonitorId,
-        cell: CursorHalo,
-    }
-
-    impl CursorHalo {
-        fn at(point: PointerLocation, dimensions: SceneDimensions) -> Self {
-            Self {
-                column: ((u32::from(point.x_q16()) * dimensions.columns()) >> 16) as usize,
-                row: ((u32::from(point.y_q16()) * dimensions.rows()) >> 16) as usize,
-            }
-        }
-
-        fn covers(self, column: usize, row: usize) -> bool {
-            let horizontal = self.column.abs_diff(column);
-            match self.row.abs_diff(row) {
-                0 | 1 => horizontal == 5,
-                2 => horizontal == 4,
-                3 => horizontal <= 3,
-                _ => false,
-            }
-        }
-    }
-
-    fn styled_cells(
-        characters: &[char],
-        columns: usize,
-        glyphs: SceneGlyphs,
-        halo: Option<CursorHalo>,
-    ) -> impl Iterator<Item = io::Result<AsciiCell>> + '_ {
-        let accent = AsciiCell::new(glyphs.plus, [80, 255, 229, 255], [0, 50, 59, 255]);
-        characters
-            .chunks(columns)
-            .enumerate()
-            .flat_map(move |(row, line)| {
-                line.iter().enumerate().map(move |(column, &character)| {
-                    glyphs.index(character).map(|glyph| {
-                        if halo.is_some_and(|halo| halo.covers(column, row)) {
-                            accent
-                        } else {
-                            AsciiCell::new(glyph, [224, 238, 255, 255], [0, 0, 0, 255])
-                        }
-                    })
-                })
-            })
-    }
-    fn glyph_position(table: &GlyphTable, character: char) -> io::Result<u32> {
-        table
-            .glyphs()
-            .iter()
-            .position(|glyph| glyph.character() == character)
-            .and_then(|position| u32::try_from(position).ok())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "scene glyph is missing"))
-    }
-
-    fn build_ascii_frame(
-        characters: &[char],
-        dimensions: SceneDimensions,
-        halo: Option<CursorHalo>,
-        context: &FrameContext<'_>,
-        frame_id: u64,
-        simulation_step: u64,
-    ) -> Result<Arc<AsciiFrame>, Box<dyn Error>> {
-        let cell_bytes = characters
-            .len()
-            .checked_mul(std::mem::size_of::<AsciiCell>())
-            .ok_or(ascii_core::Error::SizeOverflow)?;
-        let cell_bytes = u64::try_from(cell_bytes).map_err(|_| ascii_core::Error::SizeOverflow)?;
-        if cell_bytes > context.budget.max_frame_bytes() {
-            return Err(
-                ascii_core::Error::BudgetExceeded(ascii_core::BudgetKind::FrameBytes).into(),
-            );
-        }
-        let mut cells = Vec::new();
-        cells
-            .try_reserve_exact(characters.len())
-            .map_err(|_| ascii_core::Error::AllocationFailed)?;
-        for cell in styled_cells(
-            characters,
-            dimensions.columns() as usize,
-            context.glyphs,
-            halo,
-        ) {
-            cells.push(cell?);
-        }
-        let frame_id_duration = u64::from(SceneParameters::DEFAULT.simulation_hz());
-        let pts_us = simulation_step
-            .checked_mul(1_000_000)
-            .and_then(|value| value.checked_div(frame_id_duration))
-            .and_then(|value| i64::try_from(value).ok())
-            .ok_or(ascii_core::Error::SizeOverflow)?;
-        let duration_us = 1_000_000 / frame_id_duration;
-        let frame = AsciiFrame::try_new(
-            dimensions.grid_size(),
-            FrameMetadata::new(
-                GlyphTableId::new(*context.glyph_table.fingerprint()),
-                frame_id,
-                1,
-                pts_us,
-                duration_us,
-            ),
-            cells,
-            u32::try_from(context.glyph_table.glyphs().len())
-                .map_err(|_| ascii_core::Error::SizeOverflow)?,
-            &context.budget,
-            context.cancellation,
-        )?;
-        Ok(Arc::new(frame))
     }
 
     #[derive(Default)]
@@ -944,51 +908,47 @@ mod desktop {
         Interrupted,
     }
 
+    /// MON-004: each lease presents its own display's frame, planned for that display's size,
+    /// DPI and work area; nothing is shared or stretched across outputs.
     fn present_frame(
         host: &mut WindowsHost,
         leases: &[SurfaceLease],
-        base: &Arc<AsciiFrame>,
-        overlay: Option<(MonitorId, &AsciiFrame)>,
+        outputs: &DesktopOutputs<'_>,
+        blank: &Arc<AsciiFrame>,
         submitted: &mut SubmittedFrames,
     ) -> Result<bool, WindowsHostError> {
+        let frame_for = |lease: SurfaceLease| outputs.frame_for(lease.display()).unwrap_or(blank);
         present_leases(
             leases,
-            base.frame_id(),
-            overlay.map(|(monitor, frame)| (monitor, frame.frame_id())),
+            |lease| frame_for(lease).frame_id(),
+            None,
             submitted,
-            |lease, use_overlay| {
-                let frame = if use_overlay {
-                    overlay.map(|(_, frame)| frame)
-                } else {
-                    None
-                };
-                match host.present_with_overlay(lease, Arc::clone(base), frame) {
-                    Ok(
-                        PresentOutcome::Presented { suboptimal: false }
-                        | PresentOutcome::Skipped(SkippedReason::Unchanged),
-                    ) => Ok(LeaseSubmission::Current),
-                    Ok(
-                        PresentOutcome::Recoverable(RecoverableReason::SurfaceTimeout)
-                        | PresentOutcome::Skipped(SkippedReason::ZeroSized),
-                    ) => Ok(LeaseSubmission::Deferred),
-                    Ok(PresentOutcome::Recoverable(RecoverableReason::DeviceLost)) => {
-                        Err((WindowsHostError::DeviceLost, host.capabilities().health()))
-                    }
-                    Ok(
-                        PresentOutcome::Presented { suboptimal: true }
-                        | PresentOutcome::Recoverable(
-                            RecoverableReason::SurfaceLost | RecoverableReason::SurfaceOutdated,
-                        ),
-                    ) => Ok(LeaseSubmission::Interrupted),
-                    Err(error) => Err((error, host.capabilities().health())),
+            |lease, _| match host.present_with_overlay(lease, Arc::clone(frame_for(lease)), None) {
+                Ok(
+                    PresentOutcome::Presented { suboptimal: false }
+                    | PresentOutcome::Skipped(SkippedReason::Unchanged),
+                ) => Ok(LeaseSubmission::Current),
+                Ok(
+                    PresentOutcome::Recoverable(RecoverableReason::SurfaceTimeout)
+                    | PresentOutcome::Skipped(SkippedReason::ZeroSized),
+                ) => Ok(LeaseSubmission::Deferred),
+                Ok(PresentOutcome::Recoverable(RecoverableReason::DeviceLost)) => {
+                    Err((WindowsHostError::DeviceLost, host.capabilities().health()))
                 }
+                Ok(
+                    PresentOutcome::Presented { suboptimal: true }
+                    | PresentOutcome::Recoverable(
+                        RecoverableReason::SurfaceLost | RecoverableReason::SurfaceOutdated,
+                    ),
+                ) => Ok(LeaseSubmission::Interrupted),
+                Err(error) => Err((error, host.capabilities().health())),
             },
         )
     }
 
     fn present_leases(
         leases: &[SurfaceLease],
-        base: u64,
+        base: impl Fn(SurfaceLease) -> u64,
         overlay: Option<(MonitorId, u64)>,
         submitted: &mut SubmittedFrames,
         mut present: impl FnMut(
@@ -1012,7 +972,7 @@ mod desktop {
         let base_leases = leases
             .iter()
             .filter(|&&lease| !overlay_lease.is_some_and(|(target, _)| target == lease))
-            .map(|&lease| (lease, base, false));
+            .map(|&lease| (lease, base(lease), false));
         let overlay_leases = overlay_lease.map(|(lease, frame)| (lease, frame, true));
         for (lease, frame, use_overlay) in base_leases.chain(overlay_leases) {
             // Do not draw on a new output until the previous output has lost its overlay.
@@ -1242,30 +1202,27 @@ mod desktop {
         io::Error::other(format!("Windows observer operation failed: {error:?}"))
     }
 
-    fn animate<'a>(
+    fn animate(
         host: &mut WindowsHost,
         controls: &mut ControlWindow,
-        scene: &mut DesktopScene<'a>,
-        frames: &mut DesktopFrameState<'a>,
-        scene_budget: &SceneResourceBudget,
+        frames: &mut DesktopFrameState<'_>,
         pointer: &mut PointerRuntime,
     ) -> Result<(), Box<dyn Error>> {
         // Observer revocation and surface detach run in the shutdown sequence after this returns.
-        animate_loop(host, controls, scene, frames, scene_budget, pointer)
+        animate_loop(host, controls, frames, pointer)
     }
 
-    fn animate_loop<'a>(
+    fn animate_loop(
         host: &mut WindowsHost,
         controls: &mut ControlWindow,
-        scene: &mut DesktopScene<'a>,
-        frames: &mut DesktopFrameState<'a>,
-        scene_budget: &SceneResourceBudget,
+        frames: &mut DesktopFrameState<'_>,
         pointer_runtime: &mut PointerRuntime,
     ) -> Result<(), Box<dyn Error>> {
         let DesktopFrameState {
             context,
             next_frame_id,
-            current_frame,
+            blank,
+            outputs,
             leases,
         } = frames;
         let PointerRuntime {
@@ -1282,7 +1239,8 @@ mod desktop {
         let mut topology_is_native = false;
         let mut last_pointer_topology_check = None;
         let mut last_paused = controls.is_paused();
-        let mut overlay: Option<(OutputHalo, Arc<AsciiFrame>)> = None;
+        let mut last_metrics_check: Option<Instant> = None;
+        let started = Instant::now();
         let mut submitted = [None; MAX_WINDOWS_HOST_DISPLAYS];
         let mut presentation_pending = false;
         while !controls.is_stopped() {
@@ -1437,42 +1395,56 @@ mod desktop {
                 active.revoke().map_err(observer_error_to_io)?;
             }
 
+            // MON-004: re-plan each display's grid when its size, DPI or work area changes. The
+            // check is cheap; it runs on lease changes, on display/DPI/setting messages, and
+            // at least every DISPLAY_METRICS_INTERVAL. Re-layout itself is debounced per output.
+            let now_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let mut outputs_changed = false;
+            if wallpaper_available
+                && (leases_changed
+                    || controls.take_display_change()
+                    || last_metrics_check
+                        .is_none_or(|last: Instant| last.elapsed() >= DISPLAY_METRICS_INTERVAL))
+            {
+                last_metrics_check = Some(Instant::now());
+                let displays = host.display_snapshot();
+                let mut metrics = Vec::new();
+                metrics
+                    .try_reserve_exact(leases.len())
+                    .map_err(|_| io::Error::other("unable to reserve display metrics"))?;
+                for lease in leases.iter() {
+                    if let Some(display) = displays
+                        .iter()
+                        .find(|display| display.identity() == lease.display())
+                    {
+                        metrics.push((lease.display(), output_metrics(display)));
+                    }
+                }
+                outputs_changed |= outputs.sync(&metrics, context, next_frame_id, now_ms)?;
+            }
+            outputs_changed |= outputs.poll_relayouts(context, next_frame_id, now_ms)?;
+            if outputs_changed {
+                submitted.fill(None);
+            }
+
             let mut scene_changed = false;
             if let Some(choice) = controls.take_scene_request() {
                 if !wallpaper_available || coverage != Coverage::Complete || presentation_pending {
                     controls.scene_selection_result(choice, false);
                 } else {
-                    // A transition never inherits transient pointer content. Invalidate the
-                    // per-lease cache after both success and rollback.
-                    overlay = None;
+                    // A transition never inherits transient pointer content.
                     submitted.fill(None);
                     presentation_pending = true;
-                    let result = switch_scene(
-                        choice,
-                        scene,
-                        context,
-                        scene_budget,
-                        current_frame,
-                        next_frame_id,
-                        |frame| {
-                            host.present_replacement(leases, Arc::clone(frame))
-                                .map_err(|error| Box::new(error) as Box<dyn Error>)
-                        },
-                    );
-                    match result {
-                        Ok(true) => {
+                    match outputs.switch(choice, context, next_frame_id) {
+                        Ok(()) => {
                             scene_changed = true;
                             last_update = None;
                             pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
                             controls.scene_selection_result(choice, true);
                         }
-                        Ok(false) | Err(_) => {
+                        Err(_) => {
                             controls.scene_selection_result(choice, false);
                             last_update = None;
-                            // The attempt may have retired leases. Reconcile them before
-                            // any further animation or presentation.
-                            std::thread::sleep(Duration::from_millis(8));
-                            continue;
                         }
                     }
                 }
@@ -1486,71 +1458,36 @@ mod desktop {
                 leases_changed,
                 covered_topology != previous_topology,
             );
-            let (refreshed, halo) = if let Some(elapsed) = elapsed {
+            let mut base_changed = scene_changed || outputs_changed;
+            if let Some(elapsed) = elapsed {
                 if elapsed > Duration::from_millis(250) {
                     pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
                 }
+                // Consent gate: pointer data reaches a scene only while the user-approved
+                // observer runs, and only the display under the pointer receives it.
                 let step = pointer.pending_step();
-                let halo = step
-                    .output
-                    .zip(step.position)
-                    .and_then(|(monitor, position)| {
+                let routed = observer
+                    .is_some()
+                    .then(|| RoutedPointer::from_step(&step))
+                    .flatten()
+                    .filter(|routed| {
                         leases
                             .iter()
-                            .any(|lease| lease.display().id() == monitor)
-                            .then(|| OutputHalo {
-                                monitor,
-                                cell: CursorHalo::at(position, scene.dimensions()),
-                            })
+                            .any(|lease| lease.display().id() == routed.monitor)
                     });
-                // The scene is shared; pointer feedback remains lease-local.
-                let report = scene.advance(elapsed)?;
-                if report.simulation_steps() > 0 {
+                let (stepped, changed) =
+                    outputs.advance(elapsed, routed.as_ref(), context, next_frame_id)?;
+                if stepped {
                     pointer.consume_step();
                 }
-                (report.output_refreshed(), halo)
-            } else {
-                (false, None)
-            };
+                base_changed |= changed;
+            }
             if wallpaper_available {
-                let mut base_changed = scene_changed;
-                if refreshed {
-                    let id = next_frame_id
-                        .checked_add(1)
-                        .ok_or(ascii_core::Error::SizeOverflow)?;
-                    let candidate = scene.render(context, id)?;
-                    if candidate.cells() != current_frame.cells() {
-                        *current_frame = candidate;
-                        *next_frame_id = id;
-                        base_changed = true;
-                    }
-                }
-                let halo_changed = halo != overlay.as_ref().map(|(halo, _)| *halo);
-                if base_changed || halo_changed {
-                    overlay = if let Some(halo) = halo {
-                        let id = next_frame_id
-                            .checked_add(1)
-                            .ok_or(ascii_core::Error::SizeOverflow)?;
-                        let frame = build_halo_frame(current_frame, halo.cell, context, id)?;
-                        *next_frame_id = id;
-                        Some((halo, frame))
-                    } else {
-                        None
-                    };
-                }
-                if base_changed || halo_changed || leases_changed || presentation_pending {
-                    presentation_pending = !present_frame(
-                        host,
-                        leases,
-                        current_frame,
-                        overlay
-                            .as_ref()
-                            .map(|(halo, frame)| (halo.monitor, frame.as_ref())),
-                        &mut submitted,
-                    )?;
+                if base_changed || leases_changed || presentation_pending {
+                    presentation_pending =
+                        !present_frame(host, leases, outputs, blank, &mut submitted)?;
                 }
             } else {
-                overlay = None;
                 presentation_pending = true;
             }
             std::thread::sleep(Duration::from_millis(8));
@@ -1592,6 +1529,8 @@ mod desktop {
         pointer_observation_enabled: bool,
         recovery_requested: bool,
         scene_request: Option<SceneChoice>,
+        /// MON-004: a display, DPI or work-area message arrived; re-read output metrics.
+        display_changed: bool,
     }
 
     impl PlaybackState {
@@ -2153,6 +2092,10 @@ mod desktop {
             self.state.playback.scene_request.take()
         }
 
+        fn take_display_change(&mut self) -> bool {
+            std::mem::take(&mut self.state.playback.display_changed)
+        }
+
         fn scene_selection_result(&mut self, choice: SceneChoice, success: bool) {
             if success {
                 let label = wide(scene_label(choice));
@@ -2615,6 +2558,7 @@ mod desktop {
                 0
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_EXITSIZEMOVE => {
+                unsafe { (*state_pointer).playback.display_changed = true };
                 unsafe { fit_control_window(hwnd) };
                 0
             }
@@ -2775,14 +2719,13 @@ mod desktop {
     mod tests {
         include!("../scene_picker_tests.rs");
         use super::{
-            Coverage, CursorHalo, DISPLAY_COVERAGE_CHECK_INTERVAL, LeaseSubmission,
+            Coverage, DISPLAY_COVERAGE_CHECK_INTERVAL, LeaseSubmission,
             MAX_NEW_OUTPUT_SHELL_ATTACH_ATTEMPTS, NewOutputAttachRetry, ObserverNoticeState,
-            ObserverStop, ParticleFieldGenerator, PlaybackState, PlaybackStatus,
-            RETRY_CONTROL_LABEL, SCENE_COLUMNS, SCENE_ROWS, SceneDimensions, SceneGlyphs,
-            SceneParameters, SceneResourceBudget, SceneRuntime, detach_all, new_lease_set,
-            observer_stop, observer_suspension_message, playback_elapsed,
-            pointer_observation_label, present_leases, privacy_label_text, reduce_lease_events,
-            replace_leases_from_snapshot, styled_cells,
+            ObserverStop, PlaybackState, PlaybackStatus, RETRY_CONTROL_LABEL, SceneParameters,
+            SceneResourceBudget, detach_all, new_lease_set, observer_stop,
+            observer_suspension_message, playback_elapsed, pointer_observation_label,
+            present_leases, privacy_label_text, reduce_lease_events, replace_leases_from_snapshot,
+            scale_from_dpi, work_area_insets,
         };
         use ascii_core::{MonitorFallbackMatch, MonitorId, MonitorIdentity};
         use ascii_platform::{
@@ -2793,6 +2736,7 @@ mod desktop {
             SurfaceLeaseRegistry, SurfaceRetirementReason, WindowsHostError,
         };
         use ascii_scene::ApprovedSnapshots;
+        use ascii_scene::{ParticleFieldGenerator, SceneDimensions, SceneRuntime};
         use std::time::{Duration, Instant};
 
         #[test]
@@ -3190,14 +3134,20 @@ mod desktop {
             ] {
                 let mut submitted = [None; MAX_WINDOWS_HOST_DISPLAYS];
                 let mut calls = Vec::new();
-                let complete = present_leases(&leases, 1, None, &mut submitted, |lease, _| {
-                    calls.push(lease);
-                    if lease == leases[0] {
-                        Ok(LeaseSubmission::Current)
-                    } else {
-                        Err((interruption.clone(), HostHealth::Unavailable))
-                    }
-                })
+                let complete = present_leases(
+                    &leases,
+                    |_| 1,
+                    None,
+                    &mut submitted,
+                    |lease, _| {
+                        calls.push(lease);
+                        if lease == leases[0] {
+                            Ok(LeaseSubmission::Current)
+                        } else {
+                            Err((interruption.clone(), HostHealth::Unavailable))
+                        }
+                    },
+                )
                 .unwrap();
                 assert!(!complete);
                 assert_eq!(calls, leases[..2]);
@@ -3209,13 +3159,19 @@ mod desktop {
 
             let mut calls = 0;
             let mut submitted = [None; MAX_WINDOWS_HOST_DISPLAYS];
-            let result = present_leases(&leases, 1, None, &mut submitted, |_, _| {
-                calls += 1;
-                Err((
-                    WindowsHostError::Lease(SurfaceLeaseError::HostNotPresentable),
-                    HostHealth::Faulted,
-                ))
-            });
+            let result = present_leases(
+                &leases,
+                |_| 1,
+                None,
+                &mut submitted,
+                |_, _| {
+                    calls += 1;
+                    Err((
+                        WindowsHostError::Lease(SurfaceLeaseError::HostNotPresentable),
+                        HostHealth::Faulted,
+                    ))
+                },
+            );
             assert!(matches!(
                 result,
                 Err(WindowsHostError::Lease(
@@ -3224,23 +3180,35 @@ mod desktop {
             ));
             assert_eq!(calls, 1);
 
-            let result = present_leases(&leases, 1, None, &mut submitted, |_, _| {
-                Err((
-                    WindowsHostError::Lease(SurfaceLeaseError::StaleGeneration),
-                    HostHealth::Unavailable,
-                ))
-            });
+            let result = present_leases(
+                &leases,
+                |_| 1,
+                None,
+                &mut submitted,
+                |_, _| {
+                    Err((
+                        WindowsHostError::Lease(SurfaceLeaseError::StaleGeneration),
+                        HostHealth::Unavailable,
+                    ))
+                },
+            );
             assert!(matches!(
                 result,
                 Err(WindowsHostError::Lease(SurfaceLeaseError::StaleGeneration))
             ));
 
-            let result = present_leases(&leases, 1, None, &mut submitted, |_, _| {
-                Err((
-                    WindowsHostError::PlacementVerificationFailed,
-                    HostHealth::Healthy,
-                ))
-            });
+            let result = present_leases(
+                &leases,
+                |_| 1,
+                None,
+                &mut submitted,
+                |_, _| {
+                    Err((
+                        WindowsHostError::PlacementVerificationFailed,
+                        HostHealth::Healthy,
+                    ))
+                },
+            );
             assert!(matches!(
                 result,
                 Err(WindowsHostError::PlacementVerificationFailed)
@@ -3262,7 +3230,7 @@ mod desktop {
             assert!(
                 present_leases(
                     &[first, second],
-                    1,
+                    |_| 1,
                     Some((first.display().id(), 2)),
                     &mut submitted,
                     |lease, overlay| {
@@ -3278,7 +3246,7 @@ mod desktop {
             assert!(
                 !present_leases(
                     &[second, first],
-                    1,
+                    |_| 1,
                     Some((second.display().id(), 3)),
                     &mut submitted,
                     |lease, overlay| {
@@ -3294,7 +3262,7 @@ mod desktop {
             assert!(
                 present_leases(
                     &[second, first],
-                    1,
+                    |_| 1,
                     Some((second.display().id(), 3)),
                     &mut submitted,
                     |lease, overlay| {
@@ -3310,7 +3278,7 @@ mod desktop {
             assert!(
                 present_leases(
                     &[first, second],
-                    1,
+                    |_| 1,
                     None,
                     &mut submitted,
                     |lease, overlay| {
@@ -3328,7 +3296,7 @@ mod desktop {
             assert!(
                 present_leases(
                     &[first, replacement],
-                    1,
+                    |_| 1,
                     None,
                     &mut submitted,
                     |lease, overlay| {
@@ -3468,31 +3436,30 @@ mod desktop {
         }
 
         #[test]
-        fn cursor_halo_is_position_styled_without_button_input() {
-            let glyphs = SceneGlyphs {
-                space: 0,
-                dot: 1,
-                plus: 2,
-                star: 3,
-            };
-            let characters = [' '; 20 * 20];
-            let halo = CursorHalo {
-                column: 10,
-                row: 10,
-            };
-            let cells: Vec<_> = styled_cells(&characters, 20, glyphs, Some(halo))
-                .collect::<Result<_, _>>()
-                .unwrap();
+        fn monitor_dpi_and_work_area_become_output_metrics() {
+            assert_eq!(scale_from_dpi(96), 100);
+            assert_eq!(scale_from_dpi(120), 125);
+            assert_eq!(scale_from_dpi(144), 150);
+            assert_eq!(scale_from_dpi(192), 200);
+            assert_eq!(scale_from_dpi(0), ascii_scene::MIN_SCALE_PERCENT);
             assert_eq!(
-                cells[10 * 20 + 15],
-                ascii_core::AsciiCell::new(2, [80, 255, 229, 255], [0, 50, 59, 255])
+                scale_from_dpi(u32::MAX / 200),
+                ascii_scene::MAX_SCALE_PERCENT
             );
+            // A bottom taskbar on a secondary monitor left of the primary.
+            let insets = work_area_insets((-1920, 0, 0, 1080), (-1920, 0, 0, 1032));
             assert_eq!(
-                cells[10 * 20 + 10],
-                ascii_core::AsciiCell::new(0, [224, 238, 255, 255], [0, 0, 0, 255])
+                (insets.left, insets.top, insets.right, insets.bottom),
+                (0, 0, 0, 48)
             );
-            let _scene_size = SceneDimensions::new(SCENE_COLUMNS, SCENE_ROWS).unwrap();
+            // A work area reported outside the monitor never yields negative insets.
+            let insets = work_area_insets((0, 0, 1920, 1080), (-10, -10, 1930, 1090));
+            assert_eq!(
+                (insets.left, insets.top, insets.right, insets.bottom),
+                (0, 0, 0, 0)
+            );
         }
+
         #[test]
         fn pause_resume_stop_and_lease_cleanup_are_owned() {
             let mut state = PlaybackState::default();
