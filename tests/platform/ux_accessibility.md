@@ -14,11 +14,20 @@ and `docs/quality/acceptance-criteria.md` ("Evidence policy").
 | EC-119 | integration (automated, plan-level) | pass | `tests/evidence/qa-124/ec-119.json` |
 | EC-120 | native-manual | NOT RUN (automated support: pass) | `tests/evidence/qa-124/ec-120.json` |
 
-No gallery, editor draft/output-switch flow or reaction-capability UI exists on `main`
-(UIX-001, UIX-002, UIX-004, UIX-007 and ACC-004 are not landed); the REL-003 uninstaller now
-exists and is exercised automatically (see EC-120), and the
-native scenarios need a named claimed-support Windows host and reviewer, which this run
-does not have. `not-run` receipts are never a pass. EC-119 passes only at the plan level:
+Model-level automated coverage now exists for EC-116, EC-117 and EC-118 (portable
+`ascii-ui` models, no native window). It is supporting evidence only: the rows above stay
+NOT RUN until the native procedures below are executed on a named claimed-support Windows
+host with a reviewer. The REL-003 uninstaller now exists and EC-120 has automated
+end-to-end support (see below), which is likewise not the native receipt.
+
+| ID | Model | Command | Result |
+| --- | --- | --- | --- |
+| EC-116 | `ascii_ui::gallery::Gallery` | `cargo test -p ascii-ui --test ux_scenarios ec_116 -- --nocapture` | pass: 1000 animated entries drawn still by default; at most 4 still decodes in flight and 32 decodes for a 24-entry screen; scrolling cancels off-screen decodes; motion refused while preview motion is off; when opted in, one bounded preview (12 fps, 5000 ms) at a time, stopped by reduced motion or scrolling |
+| EC-117 | `ascii_ui::reaction::ReactionStatus` | `cargo test -p ascii-ui --test ux_scenarios ec_117 -- --nocapture` | pass: pointer reaction requested `attract` (package) shown with effective `none`, rule `uix.reaction.pointer-position` and the missing capability; request kept; no grant offered when unsupported, a separate grant when permission is required; Apply still emitted |
+| EC-118 | `ascii_ui::editor::EditorPanel` over `EditorModel` | `cargo test -p ascii-ui --test editor_model panel_switch -- --nocapture` | pass: the switch prompt offers Apply then switch / Discard / Keep as draft / Stay, Apply is blocked while it is open, Apply then switch targets only the draft's own output through the WPH-002 transaction, Keep as draft never applies |
+
+The native scenarios need a named claimed-support Windows host and reviewer, which this run
+does not have, and the desktop application does not host these models yet. `not-run` receipts are never a pass. EC-119 passes only at the plan level:
 `tests/quality/ux_accessibility.rs` executes the `remove_managed_library` plan against a real
 temporary tree and shows the referenced original stays byte-identical; there is no gallery
 "delete entry" action to drive yet. P0 loss/escape cannot be waived. macOS/Linux variants are

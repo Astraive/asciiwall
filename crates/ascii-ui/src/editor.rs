@@ -22,11 +22,16 @@ use crate::library::{LibraryCommand, RepairCommand};
 use crate::settings::{ControlState, SettingsGroup, control_state};
 
 mod model;
+mod panel;
 
 pub use model::{
     AllOutputsMode, ApplyFailure, ApplyReply, ApplyRequest, ApplyTarget, ConflictChoice,
     EditorAction, EditorError, EditorModel, EditorPrompt, MAX_CONTENT_LABEL_BYTES, MAX_NOTICES,
     MAX_RETAINED_DRAFTS, Notice, OutputDraft, SavedAssignment, SwitchChoice,
+};
+pub use panel::{
+    EditorPanel, OutputTab, PanelAction, PanelActionId, PanelChoice, PanelPrompt, draft_controls,
+    draft_effective, refusal_text,
 };
 
 /// Maximum draft snapshots kept for undo.
