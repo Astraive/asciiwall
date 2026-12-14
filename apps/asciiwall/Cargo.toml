@@ -17,6 +17,7 @@ path = "src/bin/asciiwall-desktop.rs"
 [target.'cfg(windows)'.dependencies]
 ascii-convert = { path = "../../crates/ascii-convert" }
 ascii-core = { path = "../../crates/ascii-core" }
+ascii-ipc = { path = "../../crates/ascii-ipc" }
 ascii-media = { path = "../../crates/ascii-media" }
 ascii-platform = { path = "../../crates/ascii-platform" }
 ascii-render = { path = "../../crates/ascii-render" }
@@ -34,3 +35,6 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+serde_json = "=1.0.149"
