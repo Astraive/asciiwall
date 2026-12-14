@@ -663,8 +663,17 @@ fn execute(
                 .map_err(Into::into);
         }
         Command::Bake(request) => {
-            return bake::run(&request, json, offline, config.as_deref(), cancellation)
-                .map_err(Into::into);
+            return bake::run(
+                &request,
+                bake::Context {
+                    json,
+                    quiet,
+                    offline,
+                    config: config.as_deref(),
+                },
+                cancellation,
+                stdout,
+            );
         }
         Command::Package(_)
         | Command::Library(_)

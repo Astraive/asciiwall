@@ -225,22 +225,24 @@ pub struct BakeArgs {
     /// Duration such as 12s or 1500ms.
     #[arg(long, value_name = "TIME")]
     pub duration: String,
-    /// Output width in pixels (video) or columns (ascii-clip).
+    /// Video canvas width in pixels (grid columns = width / 8 px cells) or clip columns;
+    /// defaults to 240 columns.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     pub width: Option<u32>,
-    /// Output height in pixels (video) or rows (ascii-clip).
+    /// Video canvas height in pixels (the grid is centered, padded or cropped); clip rows
+    /// follow the source aspect ratio.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     pub height: Option<u32>,
     /// Deterministic seed; recorded in the recipe. Defaults to 0.
     #[arg(long)]
     pub seed: Option<u64>,
-    /// Video encoder; must be present in this build's encoder inventory.
+    /// Video encoder (`gif` or `apng` in this build); inferred from a .gif/.apng output.
     #[arg(long)]
     pub encoder: Option<String>,
-    /// Explicit local font path recorded with the recipe.
+    /// Local font path; required because no built-in font is supplied.
     #[arg(long, value_name = "PATH")]
     pub font: Option<PathBuf>,
-    /// Event replay choice recorded with the recipe.
+    /// Event replay choice recorded with the recipe; `recorded` needs a scene event log.
     #[arg(long, value_enum, default_value = "none")]
     pub event_replay: EventReplay,
     /// Replace an existing output only after a complete successful export.

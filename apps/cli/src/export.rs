@@ -10,7 +10,7 @@ use ascii_render::commit::{
     CommitError, Committer, ExportAdmission, ExportFailure, ExportProducer, ExportReceipt,
     ExportRequest, FailureReason,
 };
-use ascii_render::{ExportError, PngExportError};
+use ascii_render::{ExportError, PngExportError, SequenceExportError, VideoExportError};
 
 use crate::diagnostic::CliError;
 use crate::output::{PublishError, publish_file};
@@ -120,10 +120,25 @@ pub(crate) fn failure_error(failure: ExportFailure) -> CliError {
         }
         FailureReason::Producer(error) => match error.downcast::<PngExportError>() {
             Ok(png) => crate::png_export_error(*png),
-            Err(error) => match error.downcast_ref::<ExportError>() {
-                Some(export) => crate::export_error(*export),
-                None => CliError::io("cannot produce conversion output"),
-            },
+            Err(error) => {
+                if let Some(export) = error.downcast_ref::<ExportError>() {
+                    crate::export_error(*export)
+                } else if let Some(video) = error.downcast_ref::<VideoExportError>() {
+                    video_error(video)
+                } else if let Some(sequence) = error.downcast_ref::<SequenceExportError>() {
+                    match sequence {
+                        SequenceExportError::Frame(error) => crate::core_error(*error),
+                        SequenceExportError::GridChanged { .. } => {
+                            CliError::validation("a converted frame changed the exported grid")
+                        }
+                        SequenceExportError::Clip(_) => {
+                            CliError::io("cannot write ascii-clip output")
+                        }
+                    }
+                } else {
+                    CliError::io("cannot produce conversion output")
+                }
+            }
         },
         FailureReason::Validation(_) => {
             CliError::graphics("exported output failed pre-commit validation")
@@ -132,6 +147,28 @@ pub(crate) fn failure_error(failure: ExportFailure) -> CliError {
             CliError::permission("cannot write conversion output")
         }
         FailureReason::Io(_) => CliError::io("cannot write conversion output"),
+    }
+}
+
+fn video_error(error: &VideoExportError) -> CliError {
+    match error {
+        VideoExportError::Canceled => {
+            CliError::cancelled("export was cancelled before output publication")
+        }
+        VideoExportError::Capability(capability) => {
+            CliError::capability_detail(capability.to_string(), None)
+        }
+        VideoExportError::BudgetDenied { .. } | VideoExportError::InFlightLimit(_) => {
+            CliError::resource("video export exceeds configured memory limits")
+        }
+        VideoExportError::Source(_) => CliError::graphics("cannot render video frames"),
+        VideoExportError::InvalidPixelFormat(_) | VideoExportError::Encoder(_) => {
+            CliError::graphics("the video encoder rejected the rendered frames")
+        }
+        VideoExportError::Validation(_) => {
+            CliError::graphics("exported output failed pre-commit validation")
+        }
+        VideoExportError::Target(_) => CliError::io("cannot write video output"),
     }
 }
 
