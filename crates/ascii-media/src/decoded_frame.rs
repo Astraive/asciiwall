@@ -230,9 +230,7 @@ mod tests {
     /// that trails the final row.
     #[test]
     fn decoder_added_row_padding_is_ignored_by_normalization() {
-        use ascii_convert::{
-            LinearPremultipliedRgba, NormalizedRasterResources, normalize_raster,
-        };
+        use ascii_convert::{LinearPremultipliedRgba, NormalizedRasterResources, normalize_raster};
 
         // Visible rows: black, white, mid-red / white, black, mid-blue.
         let tight = [
@@ -242,8 +240,8 @@ mod tests {
         // Stride 12 leaves three padding bytes after every row, the last row included.
         let padded = |poison: [u8; 3]| {
             let mut bytes = Vec::new();
-            for row in tight.chunks_exact(9) {
-                bytes.extend_from_slice(row);
+            for row in tight.as_chunks::<9>().0 {
+                bytes.extend_from_slice(row.as_slice());
                 bytes.extend_from_slice(&poison);
             }
             bytes

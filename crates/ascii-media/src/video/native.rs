@@ -1,7 +1,6 @@
 use ascii_core::{
     AlphaMode, BudgetKind, CancellationToken, ColorDescription, ColorPrimaries, Error,
-    MalformedReason,
-    PixelChannels, TransferFunction, UnsupportedReason,
+    MalformedReason, PixelChannels, TransferFunction, UnsupportedReason,
 };
 
 use std::sync::Arc;

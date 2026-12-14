@@ -62,6 +62,31 @@ impl Drop for SentinelFile {
     }
 }
 
+/// Self-owned stand-in for a file a demuxer would reach through the approved input
+/// (a playlist or concat entry). The probe worker derives this exact sibling path.
+struct NestedMediaFile(PathBuf);
+
+impl NestedMediaFile {
+    fn create_beside(sentinel: &SentinelFile) -> Self {
+        let mut path = sentinel.0.as_os_str().to_owned();
+        path.push(super::network_probe::NESTED_MEDIA_SUFFIX);
+        let path = PathBuf::from(path);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .expect("could not create self-owned nested-media sentinel");
+        file.write_all(ACCESS_SENTINEL_BYTES).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for NestedMediaFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 fn fixture() -> Cursor<Vec<u8>> {
     // First keyframe of the synthetic monochrome VP8 IVF fixture in tests/video_decode.rs.
     let encoded = b"b002009d012a12000a003e6d2c9145a422a19804004006c4b480003d900000fefb9cc000";
@@ -72,7 +97,9 @@ fn fixture() -> Cursor<Vec<u8>> {
     bytes.extend_from_slice(&3u64.to_le_bytes());
     bytes.extend(
         encoded
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()),
     );
     Cursor::new(bytes)
@@ -178,6 +205,13 @@ fn assert_loopback_positive_control(listener: &TcpListener, port: u16) {
 fn boundary_contract_appcontainer_denies_user_file_loopback_and_child_process() {
     let sentinel = SentinelFile::create();
     let before = fs::read(&sentinel.0).unwrap();
+    let nested = NestedMediaFile::create_beside(&sentinel);
+    // Positive control: the unrestricted controller can read what the worker must not.
+    assert_eq!(fs::read(&nested.0).unwrap(), ACCESS_SENTINEL_BYTES);
+    assert!(
+        fs::read_dir(sentinel.0.parent().unwrap()).is_ok(),
+        "unrestricted controller must be able to enumerate the sentinel directory"
+    );
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -222,14 +256,22 @@ fn boundary_contract_appcontainer_denies_user_file_loopback_and_child_process() 
     drop(probe_worker);
     assert_reaped(&process.unwrap(), &limits);
     assert_eq!(fs::read(&sentinel.0).unwrap(), before);
+    assert_eq!(fs::read(&nested.0).unwrap(), ACCESS_SENTINEL_BYTES);
     assert!(
         matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
         "the worker connected to a controller-owned loopback sentinel"
     );
+    let observed = observed.expect("probe reports its denial mask");
+    for (bit, (stage, _)) in super::network_probe::PROBES.into_iter().enumerate() {
+        assert!(
+            u32::from(observed) & (1 << bit) != 0,
+            "worker did not observe an explicit OS denial for {stage} (mask {observed:#04x})"
+        );
+    }
     assert_eq!(
-        observed,
-        Some(0x0f),
-        "worker must observe actual access denials for file read/write, loopback, and child creation"
+        u32::from(observed),
+        super::network_probe::DENIAL_MASK,
+        "worker must observe actual access denials for file read/write, loopback, child creation, DNS resolution and nested media I/O"
     );
 }
 
