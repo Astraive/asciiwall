@@ -34,6 +34,9 @@
 //! separately enabled catalog view, per-item import receipts with cancel, ID/version conflicts
 //! and dependency-aware removal. It also holds source and font repair (UIX-005).
 //!
+//! Scene-defined custom controls (UIX-008) live in [`custom_controls`]; local variants, preset
+//! sections and portable variant export live in [`variant`].
+//!
 //! Nothing here renders widgets: a native egui front end binds to these models.
 #![deny(unsafe_code)]
 
@@ -42,6 +45,7 @@ pub mod accessibility;
 pub mod capability;
 pub mod compare;
 pub mod controls;
+pub mod custom_controls;
 pub mod displays;
 pub mod editor;
 pub mod errors;
@@ -56,6 +60,7 @@ pub mod settings;
 pub mod shell;
 pub mod simulation;
 pub mod status;
+pub mod variant;
 
 pub use compare::{
     BasisField, BeforeAfterComparison, CellInspection, ComparisonError, InspectError, MatchScore,
@@ -64,7 +69,7 @@ pub use compare::{
 pub use controls::{
     Applicability, Availability, BasicItem, CONTROL_SPECS, CatalogError, ControlGroup,
     ControlInput, ControlSpec, ControlTier, EditorControl, EffectiveExplanation, EntryError,
-    SourceKind, Unit, basic_panel, build_controls, control_spec, editor_registry,
+    SliderKey, SourceKind, Unit, basic_panel, build_controls, control_spec, editor_registry,
 };
 pub use preview::{
     ComparisonBasis, ConversionPlan, DEFAULT_PREVIEW_MAX_CELLS, Delivery, Matcher, PreviewError,

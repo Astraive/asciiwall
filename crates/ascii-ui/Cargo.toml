@@ -20,5 +20,7 @@ ascii-scene = { path = "../ascii-scene" }
 # controller. Dev-dependencies are outside the enforced crate graph (`engine_boundaries`).
 [dev-dependencies]
 ascii-runtime = { path = "../ascii-runtime" }
+# `sha2` also hashes the inert UIX-008 base-package fixture; the UI itself never hashes package
+# bytes (the library records the archive hash).
 sha2 = "=0.10.9"
 tempfile = "=3.23.0"

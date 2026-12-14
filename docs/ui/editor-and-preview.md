@@ -12,6 +12,8 @@ Basic: source, preset, colors, character density, speed, Apply. Advanced: sampli
 
 Each slider has a typed numeric entry, unit, bounds, reset button, default marker, and effective-value explanation. A control disabled by a capability still exposes help text. Expensive controls debounce changes and show a generation-aware preview state.
 
+Scene-defined controls (UIX-008) appear in their own group and behave like ordinary controls. They can only target allowlisted core visual settings and built-in node parameters. See "Implementation status (UIX-008)" in `docs/settings/settings-precedence-and-presets.md`.
+
 ## Comparison tools
 
 Offer original raster versus ASCII, density versus structural matching, before/after settings, and a paused frame inspector. Inspect a cell's chosen glyph, luminance, foreground/background, and matching score in developer mode without logging source pixels.

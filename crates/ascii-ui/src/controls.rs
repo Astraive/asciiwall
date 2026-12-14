@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use ascii_config::{
-    ConstraintReason, EffectiveSettings, Registry, SettingDescriptor, SettingSource, SettingType,
-    SettingValue,
+    ConstraintReason, EffectiveSettings, Registry, ResolvedValue, SettingDescriptor, SettingSource,
+    SettingType, SettingValue,
 };
 
 /// Which panel a control belongs to.
@@ -639,31 +639,132 @@ impl EditorControl {
 
     /// Parses the typed numeric alternative of a slider, enforcing its bounds.
     pub fn parse_entry(&self, text: &str) -> Result<SettingValue, EntryError> {
-        let text = text.trim();
-        match self.input {
-            ControlInput::IntegerSlider { min, max } => {
-                let value: i64 = text.parse().map_err(|_| EntryError::NotANumber)?;
-                if value < min || value > max {
-                    #[allow(clippy::cast_precision_loss)]
-                    return Err(EntryError::OutOfRange {
-                        min: min as f64,
-                        max: max as f64,
-                    });
-                }
-                Ok(SettingValue::Integer(value))
+        parse_numeric_entry(&self.input, text)
+    }
+
+    /// Default keyboard step: one unit for integer sliders, one hundredth of the range for real
+    /// sliders. Non-slider controls have no step.
+    #[must_use]
+    pub fn step(&self) -> Option<f64> {
+        default_step(&self.input)
+    }
+
+    /// The value a slider key moves the requested value to, clamped to the bounds. `None` for
+    /// non-slider controls or a requested value of the wrong type.
+    #[must_use]
+    pub fn keyboard_value(&self, key: SliderKey) -> Option<SettingValue> {
+        keyboard_value(&self.input, &self.requested, self.step()?, key)
+    }
+}
+
+/// Keyboard semantics shared by every slider (ordinary and scene-defined): arrows move one step,
+/// Page Up/Down move ten steps, Home/End jump to the bounds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SliderKey {
+    Increase,
+    Decrease,
+    PageIncrease,
+    PageDecrease,
+    Home,
+    End,
+}
+
+impl SliderKey {
+    /// Maps a key name (`ArrowUp`, `ArrowRight`, `PageUp`, `Home`, ...) to a slider key.
+    #[must_use]
+    pub fn from_key(name: &str) -> Option<Self> {
+        Some(match name {
+            "ArrowUp" | "ArrowRight" => Self::Increase,
+            "ArrowDown" | "ArrowLeft" => Self::Decrease,
+            "PageUp" => Self::PageIncrease,
+            "PageDown" => Self::PageDecrease,
+            "Home" => Self::Home,
+            "End" => Self::End,
+            _ => return None,
+        })
+    }
+}
+
+/// Parses a typed numeric alternative against a slider input's inclusive bounds.
+pub(crate) fn parse_numeric_entry(
+    input: &ControlInput,
+    text: &str,
+) -> Result<SettingValue, EntryError> {
+    let text = text.trim();
+    match *input {
+        ControlInput::IntegerSlider { min, max } => {
+            let value: i64 = text.parse().map_err(|_| EntryError::NotANumber)?;
+            if value < min || value > max {
+                #[allow(clippy::cast_precision_loss)]
+                return Err(EntryError::OutOfRange {
+                    min: min as f64,
+                    max: max as f64,
+                });
             }
-            ControlInput::NumberSlider { min, max } => {
-                let value: f64 = text.parse().map_err(|_| EntryError::NotANumber)?;
-                if !value.is_finite() {
-                    return Err(EntryError::NotANumber);
-                }
-                if value < min || value > max {
-                    return Err(EntryError::OutOfRange { min, max });
-                }
-                SettingValue::number(value).map_err(|_| EntryError::NotANumber)
-            }
-            _ => Err(EntryError::NotNumeric),
+            Ok(SettingValue::Integer(value))
         }
+        ControlInput::NumberSlider { min, max } => {
+            let value: f64 = text.parse().map_err(|_| EntryError::NotANumber)?;
+            if !value.is_finite() {
+                return Err(EntryError::NotANumber);
+            }
+            if value < min || value > max {
+                return Err(EntryError::OutOfRange { min, max });
+            }
+            SettingValue::number(value).map_err(|_| EntryError::NotANumber)
+        }
+        _ => Err(EntryError::NotNumeric),
+    }
+}
+
+pub(crate) fn default_step(input: &ControlInput) -> Option<f64> {
+    match *input {
+        ControlInput::IntegerSlider { .. } => Some(1.0),
+        ControlInput::NumberSlider { min, max } => Some((max - min) / 100.0),
+        _ => None,
+    }
+}
+
+/// Applies a slider key to `current`, clamping to the input's bounds.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "integer slider bounds and steps are validated integral values within i64"
+)]
+pub(crate) fn keyboard_value(
+    input: &ControlInput,
+    current: &SettingValue,
+    step: f64,
+    key: SliderKey,
+) -> Option<SettingValue> {
+    if !step.is_finite() || step <= 0.0 {
+        return None;
+    }
+    let delta = match key {
+        SliderKey::Increase => step,
+        SliderKey::Decrease => -step,
+        SliderKey::PageIncrease => step * 10.0,
+        SliderKey::PageDecrease => -step * 10.0,
+        SliderKey::Home | SliderKey::End => 0.0,
+    };
+    match (input, current) {
+        (&ControlInput::IntegerSlider { min, max }, &SettingValue::Integer(value)) => {
+            let next = match key {
+                SliderKey::Home => min,
+                SliderKey::End => max,
+                _ => value.saturating_add(delta as i64),
+            };
+            Some(SettingValue::Integer(next.clamp(min, max)))
+        }
+        (&ControlInput::NumberSlider { min, max }, &SettingValue::Number(value)) => {
+            let next = match key {
+                SliderKey::Home => min,
+                SliderKey::End => max,
+                _ => value + delta,
+            };
+            SettingValue::number(next.clamp(min, max)).ok()
+        }
+        _ => None,
     }
 }
 
@@ -714,7 +815,29 @@ fn build_control(
     let resolved = effective
         .get_str(spec.key)
         .ok_or(CatalogError::Unresolved(spec.key))?;
-    let input = match descriptor.value_type() {
+    let input = input_for(descriptor);
+    let explanation = explanation_for(resolved);
+    let availability = availability_for(
+        descriptor,
+        resolved,
+        spec.applicability,
+        source,
+        capabilities,
+    );
+    Ok(EditorControl {
+        spec,
+        input,
+        default: descriptor.default().clone(),
+        requested: resolved.requested().clone(),
+        effective: resolved.effective().clone(),
+        explanation,
+        availability,
+    })
+}
+
+/// The input widget a registry descriptor's type maps to.
+pub(crate) fn input_for(descriptor: &SettingDescriptor) -> ControlInput {
+    match descriptor.value_type() {
         SettingType::Boolean => ControlInput::Toggle,
         SettingType::Integer { min, max } => ControlInput::IntegerSlider {
             min: *min,
@@ -730,8 +853,12 @@ fn build_control(
         SettingType::Enum { values } => ControlInput::Choice {
             values: values.iter().map(|value| value.to_string()).collect(),
         },
-    };
-    let explanation = match (resolved.constraint_reason(), resolved.source()) {
+    }
+}
+
+/// Why the resolver produced this effective value.
+pub(crate) fn explanation_for(resolved: &ResolvedValue) -> EffectiveExplanation {
+    match (resolved.constraint_reason(), resolved.source()) {
         (Some(reason), source) => EffectiveExplanation::Constrained {
             source,
             reason,
@@ -741,8 +868,18 @@ fn build_control(
         },
         (None, Some(source)) => EffectiveExplanation::Requested { source },
         (None, None) => EffectiveExplanation::Default,
-    };
-    let availability = if spec.applicability == ConversionOnly && !source.runs_conversion() {
+    }
+}
+
+/// Whether a control can be edited for this source kind and host-approved capability set.
+pub(crate) fn availability_for(
+    descriptor: &SettingDescriptor,
+    resolved: &ResolvedValue,
+    applicability: Applicability,
+    source: SourceKind,
+    capabilities: &BTreeSet<String>,
+) -> Availability {
+    if applicability == ConversionOnly && !source.runs_conversion() {
         Availability::NotApplicable {
             reason: match source {
                 SourceKind::BakedVideo => "Baked video already contains its characters; conversion controls do not apply.".to_owned(),
@@ -769,14 +906,5 @@ fn build_control(
         }
     } else {
         Availability::Enabled
-    };
-    Ok(EditorControl {
-        spec,
-        input,
-        default: descriptor.default().clone(),
-        requested: resolved.requested().clone(),
-        effective: resolved.effective().clone(),
-        explanation,
-        availability,
-    })
+    }
 }
