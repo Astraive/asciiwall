@@ -63,6 +63,8 @@ mod queues;
 mod raster_consumer;
 pub mod recovery;
 pub mod refresh;
+pub mod live_output;
+pub mod responsive;
 pub mod rules;
 pub mod schedule;
 pub mod scheduler;
