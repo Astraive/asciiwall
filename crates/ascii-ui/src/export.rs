@@ -33,7 +33,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -44,8 +43,8 @@ use ascii_core::CancellationToken;
 use ascii_render::AnsiColorMode;
 use ascii_render::commit::{
     Committer, ExportAdmission, ExportFailure, ExportProducer, ExportReceipt, ExportRequest,
-    FailureOutcome, FailureReason, ProduceError, ProducedMetadata, TargetKind, ValidationReport,
-    export,
+    ExportSink, FailureOutcome, FailureReason, ProduceError, ProducedMetadata, TargetKind,
+    ValidationReport, export,
 };
 
 /// Maximum items in one batch.
@@ -1530,7 +1529,7 @@ impl ExportProducer for PlanChecked<'_> {
 
     fn produce(
         &self,
-        out: &mut dyn Write,
+        out: &mut dyn ExportSink,
         cancel: &CancellationToken,
     ) -> Result<ProducedMetadata, ProduceError> {
         let metadata = self.inner.produce(out, cancel)?;
