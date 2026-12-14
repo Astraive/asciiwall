@@ -77,3 +77,18 @@ CPU contract tests therefore need neither GPU drivers nor FFmpeg. The native vid
 - Never place external backlog files, personal media, proprietary fonts, or unredacted host paths in the repository.
 - Never commit unverified placeholder manifests or fake CI passes.
 - Keep documentation paths lowercase kebab-case and verify internal relative links before a pull request.
+
+## Settings app frontend build
+
+Planned by [ADR 0005](decisions/0005-daemon-and-tauri-settings-app.md) and delivered by APP-002; until that ticket lands these commands do not exist yet. The settings app lives in `apps/asciiwall` (`src-tauri` Rust backend, `ui` frontend). Expected workflow on Windows with Node 24 and pnpm:
+
+| Task | Command |
+|---|---|
+| Install frontend dependencies | `pnpm --dir apps/asciiwall/ui install --frozen-lockfile` |
+| Typecheck, lint and unit tests | `pnpm --dir apps/asciiwall/ui typecheck`, `pnpm --dir apps/asciiwall/ui lint`, `pnpm --dir apps/asciiwall/ui test` |
+| Frontend with mocked Tauri IPC | `pnpm --dir apps/asciiwall/ui dev:mock` |
+| Headless Edge UI snapshots | `pnpm --dir apps/asciiwall/ui snapshots` |
+| Production frontend bundle | `pnpm --dir apps/asciiwall/ui build` (Cargo builds of `asciiwall-app` embed `ui/dist`) |
+| npm production licence gate | `python scripts/npm_license_check.py apps/asciiwall/ui` |
+
+The always-on daemon (`apps/daemon`, `asciiwall-daemon`) builds with Cargo alone; its efficiency harness is `python scripts/measure-daemon.py` (APP-001). See [app design](ui/app-design.md) for the snapshot harness and the daemon budgets.

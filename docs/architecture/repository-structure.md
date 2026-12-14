@@ -13,12 +13,12 @@ asciiwall/
   license-mit
   license-apache
   apps/
-    desktop/                 # controller, egui UI, tray, local commands
-      Cargo.toml
-      src/{main.rs,app.rs,supervisor.rs,commands.rs}
-    host/                    # native surfaces, render loop, simulation
-      Cargo.toml
-      src/{main.rs,host.rs,session.rs}
+    daemon/                  # always-on asciiwall-daemon: wallpaper host, render loop,
+      Cargo.toml             #   tray, scheduler/playlists, ascii-ipc controller; no UI
+      src/{main.rs,host.rs,tray.rs,scheduler.rs,ipc.rs}
+    asciiwall/               # Tauri 2 settings app (asciiwall-app.exe), ADR 0005
+      src-tauri/             #   Rust backend: Tauri commands over ascii-ui + ascii-ipc
+      ui/                    #   TypeScript + Vite + React + CSS frontend (pnpm)
     media-worker/            # bounded untrusted-media decoding jobs
       Cargo.toml
       src/{main.rs,decode.rs,limits.rs}
@@ -40,7 +40,7 @@ asciiwall/
     ascii-library/           # local catalog, optional remote index client
     ascii-config/            # typed settings, overrides, migrations
     ascii-ipc/               # versioned local envelopes and frame handles
-    ascii-ui/                # reusable egui editor and preview panels
+    ascii-ui/                # portable UI view models exposed as Tauri commands
   integrations/
     plasma/                  # QML plugin + minimal reviewed bridge
     gnome/                   # GJS extension; no conversion in Shell
