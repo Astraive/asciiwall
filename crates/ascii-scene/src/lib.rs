@@ -7,6 +7,7 @@
 mod activation;
 mod calibration;
 mod clock_typography;
+mod coverage_index;
 mod cube_wireframe;
 mod descriptor;
 mod determinism;
@@ -18,6 +19,8 @@ mod export;
 mod fire;
 mod generator;
 mod graph;
+mod layout_document;
+mod live;
 mod matrix_rain;
 mod nodes;
 mod noise_field;
@@ -30,6 +33,7 @@ mod simulation;
 mod snapshots;
 mod solid;
 mod starfield;
+mod viewport;
 mod waves;
 
 pub use activation::{
@@ -162,6 +166,10 @@ pub use graph::{
     CacheContext, CompileDiagnostic, CompiledNode, CostEstimate, FitFailure, SceneDocument,
     SceneProgram, compile_scene, compile_scene_diagnosed, compile_scene_with_registry,
 };
+pub use layout_document::{
+    DocumentLayout, OwnedBreakpoint, OwnedBreakpoints, OwnedOverride, document_layout,
+};
+pub use live::{LIVE_REPERTOIRE, LiveScene, LiveSceneKind};
 pub use matrix_rain::{
     MATRIX_RAIN_DESCRIPTOR, MATRIX_RAIN_PRESETS, MatrixRainConfig, MatrixRainGenerator,
     MatrixRainPresetDescriptor,
@@ -202,6 +210,12 @@ pub use solid::{
 pub use starfield::{
     STARFIELD_DESCRIPTOR, STARFIELD_PRESETS, StarfieldConfig, StarfieldGenerator,
     StarfieldPresetDescriptor,
+};
+pub use viewport::{
+    Anchor, AnchorPosition, Breakpoint, Breakpoints, Fluid, Insets, Layout, Length,
+    MAX_CELL_ASPECT, MAX_SCALE_PERCENT, MAX_VIEWPORT_EXTENT, MIN_CELL_ASPECT, MIN_SCALE_PERCENT,
+    MediaQuery, ObjectFit, Orientation, ParamOverride, RectPx, SceneLayoutPolicy, SceneViewport,
+    WorldFrame,
 };
 pub use waves::{
     WAVE_FIELD_DESCRIPTOR, WAVE_FIELD_NODE_ID, WAVE_FIELD_PRESETS, WaveFieldConfig,

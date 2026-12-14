@@ -157,6 +157,102 @@ pub fn rasterize_static(
     })
 }
 
+/// Rasterizes `frame` stretched uniformly over a `width x height` target, like the live
+/// presenter does on a wallpaper surface (MON-004).
+///
+/// Each target pixel belongs to the cell containing its centre, and samples the glyph mask with
+/// nearest filtering at the same local position, exactly as the presenter's vertex/fragment
+/// mapping. Cells are composited over the presenter's opaque black clear, so the result is
+/// always opaque. Budgets are charged like [`rasterize_static`].
+pub fn rasterize_viewport(
+    frame: &AsciiFrame,
+    table: &GlyphTable,
+    width: u32,
+    height: u32,
+    budget: &Budget,
+    cancellation: &CancellationToken,
+) -> Result<StaticRaster, Error> {
+    let glyph_count = u32::try_from(table.glyphs().len()).map_err(|_| Error::SizeOverflow)?;
+    validate_frame(
+        frame,
+        GlyphTableId::new(*table.fingerprint()),
+        glyph_count,
+        budget,
+        cancellation,
+    )?;
+    if width == 0 || height == 0 {
+        return Err(Error::Malformed(
+            ascii_core::MalformedReason::EmptyDimensions,
+        ));
+    }
+    let pixel_count = u64::from(width) * u64::from(height);
+    let bytes = pixel_count.checked_mul(4).ok_or(Error::SizeOverflow)?;
+    if bytes > budget.max_raster_bytes() {
+        return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+    }
+    let work = pixel_count
+        .checked_add(frame.size().cell_count())
+        .ok_or(Error::SizeOverflow)?;
+    if work > budget.max_work_units() {
+        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
+    }
+    let byte_len = usize::try_from(bytes).map_err(|_| Error::SizeOverflow)?;
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(byte_len)
+        .map_err(|_| Error::AllocationFailed)?;
+    pixels.resize(byte_len, 0);
+    let columns = u64::from(frame.size().columns());
+    let rows = u64::from(frame.size().rows());
+    let (cell_width, cell_height) = (table.cell_width() as usize, table.cell_height() as usize);
+    let glyphs = table.glyphs();
+    let cells = frame.cells();
+    // Per-column lookups: owning cell and mask x for every target column.
+    let axis = |pixel: u32, count: u64, extent: u32, cell_extent: usize| {
+        let numerator = (2 * u64::from(pixel) + 1) * count;
+        let cell = numerator / (2 * u64::from(extent));
+        // Position of the pixel centre inside its cell, in [0, 1).
+        let local = (numerator as f64 / (2 * u64::from(extent)) as f64) - cell as f64;
+        let mask = ((local * cell_extent as f64) as usize).min(cell_extent.saturating_sub(1));
+        (cell as usize, mask)
+    };
+    let column_map: Vec<(usize, usize)> = (0..width)
+        .map(|x| axis(x, columns, width, cell_width))
+        .collect();
+    let mut palettes: Vec<Option<CellColors>> = Vec::new();
+    palettes
+        .try_reserve_exact(cells.len())
+        .map_err(|_| Error::AllocationFailed)?;
+    palettes.resize_with(cells.len(), || None);
+    for y in 0..height {
+        if cancellation.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let (row, mask_y) = axis(y, rows, height, cell_height);
+        let row_offset = y as usize * width as usize * 4;
+        for (x, &(column, mask_x)) in column_map.iter().enumerate() {
+            let index = row * columns as usize + column;
+            let cell = cells[index];
+            let palette = palettes[index].get_or_insert_with(|| CellColors::new(cell));
+            let coverage = glyphs[cell.glyph() as usize]
+                .mask()
+                .get(mask_y * cell_width + mask_x)
+                .copied()
+                .unwrap_or(0);
+            let mut pixel = palette.pixel(coverage);
+            // Composite premultiplied output over the opaque black surface clear.
+            pixel[3] = u8::MAX;
+            let offset = row_offset + x * 4;
+            pixels[offset..offset + 4].copy_from_slice(&pixel);
+        }
+    }
+    Ok(StaticRaster {
+        width,
+        height,
+        pixels,
+    })
+}
+
 struct CellColors {
     foreground: [f32; 3],
     foreground_alpha: f32,

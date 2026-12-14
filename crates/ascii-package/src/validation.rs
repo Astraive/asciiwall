@@ -22,7 +22,17 @@ pub enum ErrorKind {
 }
 
 /// Validates scene structure and its bounded, declarative parameter values.
+///
+/// A scene 1.3 `layout` object is validated and then dropped; use
+/// [`validate_scene_document`] to keep it.
 pub fn validate_scene(bytes: &[u8]) -> Result<Scene, Error> {
+    validate_scene_document(bytes).map(|document| document.scene)
+}
+
+/// Validates a scene document and returns it with its optional scene 1.3 responsive layout.
+pub fn validate_scene_document(
+    bytes: &[u8],
+) -> Result<crate::scene_layout::ValidatedSceneDocument, Error> {
     if bytes.len() > MAX_SCENE_BYTES {
         return Err(Error {
             kind: ErrorKind::TooLarge,
@@ -42,6 +52,7 @@ pub fn validate_scene(bytes: &[u8]) -> Result<Scene, Error> {
         .get("scene_version")
         .and_then(serde_json::Value::as_str)
     {
+        Some("1.3") => scene_layout_validator()?,
         Some("1.2") => scene_extension_v2_validator()?,
         Some("1.1") => scene_extension_validator()?,
         None | Some("1.0") => scene_validator()?,
@@ -49,11 +60,23 @@ pub fn validate_scene(bytes: &[u8]) -> Result<Scene, Error> {
             return Err(Error {
                 kind: ErrorKind::UnsupportedSceneVersion,
                 location: "$.scene_version".into(),
-                message: "only scene versions 1.0, 1.1 and 1.2 are supported".into(),
+                message: "only scene versions 1.0, 1.1, 1.2 and 1.3 are supported".into(),
             });
         }
     };
     validate_schema(validator, &document, "scene")?;
+    let mut document = document;
+    // Only the 1.3 schema admits `layout`; older documents were already rejected above.
+    let layout = match document
+        .as_object_mut()
+        .and_then(|object| object.remove("layout"))
+    {
+        Some(value) => Some(
+            serde_json::from_value::<crate::scene_layout::SceneLayout>(value)
+                .map_err(|_| structural("$.layout", "layout type conversion failed"))?,
+        ),
+        None => None,
+    };
     let scene: Scene = serde_json::from_value(document)
         .map_err(|_| structural("$", "scene type conversion failed"))?;
     // Cross-field bound the schema cannot express: the disk must span at least 4M.
@@ -67,7 +90,10 @@ pub fn validate_scene(bytes: &[u8]) -> Result<Scene, Error> {
             ));
         }
     }
-    Ok(scene)
+    if let Some(layout) = &layout {
+        crate::scene_layout::validate_layout_semantics(&scene, layout)?;
+    }
+    Ok(crate::scene_layout::ValidatedSceneDocument { scene, layout })
 }
 
 /// Bounded validation failure. Structural errors include a stable JSON path.
@@ -215,6 +241,8 @@ static SCENE_EXTENSION_VALIDATOR: LazyLock<Result<jsonschema::Validator, String>
     LazyLock::new(|| compile_schema(include_str!("../schemas/scene-1.1.json")));
 static SCENE_EXTENSION_V2_VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> =
     LazyLock::new(|| compile_schema(include_str!("../schemas/scene-1.2.json")));
+static SCENE_LAYOUT_VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> =
+    LazyLock::new(|| compile_schema(include_str!("../schemas/scene-1.3.json")));
 
 fn compile_schema(source: &str) -> Result<jsonschema::Validator, String> {
     let schema: serde_json::Value =
@@ -236,6 +264,10 @@ fn scene_extension_validator() -> Result<&'static jsonschema::Validator, Error> 
 
 fn scene_extension_v2_validator() -> Result<&'static jsonschema::Validator, Error> {
     get_validator(&SCENE_EXTENSION_V2_VALIDATOR)
+}
+
+fn scene_layout_validator() -> Result<&'static jsonschema::Validator, Error> {
+    get_validator(&SCENE_LAYOUT_VALIDATOR)
 }
 
 fn get_validator(

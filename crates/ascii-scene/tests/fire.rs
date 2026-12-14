@@ -7,6 +7,9 @@ mod synthetic_font {
     ));
 }
 
+#[path = "support/generated_viewports.rs"]
+mod viewports;
+
 use std::time::{Duration, Instant};
 
 use ascii_convert::{GlyphConfig, GlyphRepertoire, build_glyph_table};
@@ -651,4 +654,69 @@ fn benchmark_nine_dimension_rate_cases_for_each_preset() {
             }
         }
     }
+}
+
+/// Mean flame height in physical pixels over `samples` steps after a warm-up: the highest row,
+/// counted from the bottom, where at least a quarter of the cells hold visible heat.
+fn flame_height_px(glyphs: &ascii_convert::GlyphTable, dims: SceneDimensions, cell_h: f64) -> f64 {
+    let mut scene = runtime(SEED, true, dims, FireConfig::hearth(), glyphs);
+    let (columns, rows) = (dims.columns() as usize, dims.rows() as usize);
+    step(&mut scene, 120);
+    let mut total = 0.0;
+    let samples = 60;
+    for _ in 0..samples {
+        step(&mut scene, 1);
+        let heat = scene.heat();
+        let lit = (0..rows)
+            .rev()
+            .take_while(|row| {
+                let hot = heat[row * columns..(row + 1) * columns]
+                    .iter()
+                    .filter(|h| **h >= FIRE_VISIBLE_HEAT)
+                    .count();
+                hot * 4 >= columns
+            })
+            .count();
+        total += lit as f64 * cell_h;
+    }
+    total / f64::from(samples)
+}
+
+#[test]
+fn hosted_flame_height_is_physical_on_generated_viewports() {
+    // MON-004: hosted fire scales its per-row loss by the measured cell height and its lateral
+    // reach by the cell aspect, so a flame keeps its physical height (in vmin) whether the
+    // host lays 1x or 2x as many rows over the same output.
+    let glyphs = table();
+    for output in viewports::generated(12, 0x0004_0005, 6_000, 256) {
+        let (columns, rows) = (output.columns, output.rows);
+        let (_, cell_h) = output.cell_px();
+        let coarse = flame_height_px(&glyphs, output.dimensions(), cell_h);
+        let fine = flame_height_px(&glyphs, output.grid(columns, rows * 2), cell_h / 2.0);
+        let vmin = output.vmin();
+        assert!(coarse > 0.0, "{output:?}");
+        assert!(
+            (fine - coarse).abs() <= 0.10 * coarse + cell_h,
+            "flame {:.1} vs {:.1} vmin on {output:?}",
+            coarse / vmin * 100.0,
+            fine / vmin * 100.0
+        );
+    }
+}
+
+#[test]
+fn unhosted_fire_keeps_the_native_kernel() {
+    // Without a viewport the legacy integer kernel runs unchanged (the pinned hashes above
+    // cover it); a viewport whose cells are exactly the reference 1:2 at 40 rows per vmin
+    // reproduces it bit for bit.
+    let glyphs = table();
+    let native = SceneDimensions::new(80, 40).unwrap();
+    let hosted = native
+        .with_viewport(ascii_scene::SceneViewport::new(640, 640).unwrap())
+        .unwrap();
+    let mut a = runtime(SEED, true, native, FireConfig::hearth(), &glyphs);
+    let mut b = runtime(SEED, true, hosted, FireConfig::hearth(), &glyphs);
+    step(&mut a, 90);
+    step(&mut b, 90);
+    assert_eq!(a.heat(), b.heat());
 }

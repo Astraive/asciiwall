@@ -671,19 +671,15 @@ fn colored_snapshot_checks_font_binding_budget_and_cancellation() {
 }
 
 #[test]
-fn matrix_export_rejects_pointer_tracks_without_a_reaction_operator() {
+fn matrix_export_replays_pointer_parting_but_rejects_button_tracks() {
+    // MON-004: the rain parts around a consented pointer, so pointer-position tracks are a
+    // supported signal; pointer buttons still have no reaction operator.
     let glyphs = table();
     let dimensions = SceneDimensions::new(2, 2).unwrap();
     let parameters = SceneParameters::new(0x0153, 1.0, 0, 60, true).unwrap();
-    for kind in [
-        RecordedEventKind::PointerPosition(NormalizedPoint::new(32_768, 32_768)),
-        RecordedEventKind::PointerButton {
-            button: 1,
-            pressed: true,
-        },
-    ] {
+    let export = |kind| {
         let events = [RecordedEvent::new(1, kind)];
-        let exported = ExportContext::new(
+        ExportContext::new(
             parameters,
             0,
             [0; 32],
@@ -696,12 +692,22 @@ fn matrix_export_rejects_pointer_tracks_without_a_reaction_operator() {
             1,
             &SceneResourceBudget::default(),
             MatrixRainGenerator::new("matrix", MatrixRainConfig::ambient(), &glyphs),
-        );
-        assert!(matches!(
-            exported,
-            Err(Error::Malformed(MalformedReason::InvalidConfiguration))
-        ));
-    }
+        )
+        .map(|frame| frame.cells().to_vec())
+    };
+    assert!(
+        export(RecordedEventKind::PointerPosition(NormalizedPoint::new(
+            32_768, 32_768
+        )))
+        .is_ok()
+    );
+    assert!(matches!(
+        export(RecordedEventKind::PointerButton {
+            button: 1,
+            pressed: true,
+        }),
+        Err(Error::Malformed(MalformedReason::InvalidConfiguration))
+    ));
 }
 
 #[test]
@@ -795,4 +801,165 @@ fn benchmark_nine_dimension_rate_cases_for_each_preset() {
             }
         }
     }
+}
+
+/// Deterministic generator for responsive property tests (MON-004); no external crates.
+struct Lcg(u64);
+
+impl Lcg {
+    fn unit(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 11) as f64 / (1_u64 << 53) as f64
+    }
+}
+
+/// A random hosted grid: viewports from 640x480-class to 7680x4320-class, aspects 9:21 to 32:9,
+/// DPI 100-300%, with an 8x16 logical cell scaled uniformly until at most `max_cells` cells.
+fn random_hosted_dimensions(random: &mut Lcg, max_cells: u32) -> ascii_scene::SceneDimensions {
+    let aspect = ((9.0_f64 / 21.0).ln()
+        + random.unit() * ((32.0_f64 / 9.0).ln() - (9.0_f64 / 21.0).ln()))
+    .exp();
+    let long = 640.0 + random.unit() * (7_680.0 - 640.0);
+    let (width, height) = if aspect >= 1.0 {
+        (long, (long / aspect).max(240.0))
+    } else {
+        ((long * aspect).max(240.0), long)
+    };
+    let scale = 100 + (random.unit() * 200.0) as u16;
+    let mut cell = (
+        8.0 * f64::from(scale) / 100.0,
+        16.0 * f64::from(scale) / 100.0,
+    );
+    let grid = |cell: (f64, f64)| {
+        (
+            ((width / cell.0) as u32).clamp(1, 1_024),
+            ((height / cell.1) as u32).clamp(1, 1_024),
+        )
+    };
+    while grid(cell).0 * grid(cell).1 > max_cells {
+        cell = (cell.0 * 1.1, cell.1 * 1.1);
+    }
+    let (columns, rows) = grid(cell);
+    let viewport = ascii_scene::SceneViewport::new(width as u32, height as u32)
+        .unwrap()
+        .with_scale_percent(scale)
+        .unwrap();
+    ascii_scene::SceneDimensions::new(columns, rows)
+        .unwrap()
+        .with_viewport(viewport)
+        .unwrap()
+}
+
+/// Physical cell pitch `(width, height)` of a hosted grid.
+fn cell_pitch(dimensions: ascii_scene::SceneDimensions) -> (f64, f64) {
+    let viewport = dimensions.viewport().unwrap();
+    (
+        f64::from(viewport.width_px()) / f64::from(dimensions.columns()),
+        f64::from(viewport.height_px()) / f64::from(dimensions.rows()),
+    )
+}
+
+fn pointer_snapshots(point: NormalizedPoint) -> ascii_scene::ApprovedSnapshots<'static> {
+    ascii_scene::ApprovedSnapshots::filter(
+        ascii_scene::SnapshotCapabilities::new(true, false, false, false),
+        ascii_scene::SnapshotCandidates::new(Some(point), None, None, None),
+    )
+}
+
+fn advance_steps(
+    scene: &mut SceneRuntime<MatrixRainGenerator<'_>>,
+    steps: u32,
+    snapshots: &ascii_scene::ApprovedSnapshots<'_>,
+) {
+    for _ in 0..steps {
+        scene
+            .advance(Duration::from_nanos(16_666_667), snapshots)
+            .unwrap();
+    }
+}
+
+#[test]
+fn rain_parts_in_a_physical_circle_around_the_pointer_on_any_viewport() {
+    let glyphs = table();
+    let config = MatrixRainConfig::new(1.0, 10.0, 200, 0x00ff_66ff).unwrap();
+    let mut random = Lcg(0x03a7_41c5);
+    let empty = ascii_scene::ApprovedSnapshots::empty();
+    let mut cleared = 0;
+    for case in 0..32 {
+        let dimensions = random_hosted_dimensions(&mut random, 12_000);
+        let viewport = dimensions.viewport().unwrap();
+        let (width, height) = (
+            f64::from(viewport.width_px()),
+            f64::from(viewport.height_px()),
+        );
+        let point = NormalizedPoint::new(
+            (random.unit() * 65_535.0) as u16,
+            (random.unit() * 65_535.0) as u16,
+        );
+        let mut base = runtime(0x0153, dimensions, config, &glyphs);
+        let mut parted = runtime(0x0153, dimensions, config, &glyphs);
+        advance_steps(&mut base, 60, &empty);
+        advance_steps(&mut parted, 60, &pointer_snapshots(point));
+        let radius = width.min(height) * 0.06;
+        let pointer_x = (f64::from(point.x_q16()) + 0.5) / 65_536.0 * width;
+        let pointer_y = (f64::from(point.y_q16()) + 0.5) / 65_536.0 * height;
+        let (cell_w, cell_h) = cell_pitch(dimensions);
+        let columns = dimensions.columns() as usize;
+        for (index, (&before, &after)) in base.frame().iter().zip(parted.frame()).enumerate() {
+            let dx = ((index % columns) as f64 + 0.5) * cell_w - pointer_x;
+            let dy = ((index / columns) as f64 + 0.5) * cell_h - pointer_y;
+            let distance = (dx * dx + dy * dy).sqrt();
+            // Exactly the cells whose physical centre lies inside the 6vmin circle change.
+            if distance < radius * 0.999 {
+                assert_eq!(after, ' ', "case {case}: cell inside the clearing");
+                cleared += usize::from(before != ' ');
+            } else if distance > radius * 1.001 {
+                assert_eq!(after, before, "case {case}: cell outside the clearing");
+            }
+        }
+        // The clearing closes once the pointer leaves; streams never stopped falling.
+        advance_steps(&mut base, 30, &empty);
+        advance_steps(&mut parted, 30, &empty);
+        assert_eq!(base.frame(), parted.frame(), "case {case}: clearing closed");
+    }
+    assert!(
+        cleared > 20,
+        "the clearing removed only {cleared} rain cells"
+    );
+}
+
+#[test]
+fn trail_fade_changes_only_colours_and_keeps_the_head_brightest() {
+    let glyphs = table();
+    let dimensions = SceneDimensions::new(40, 30).unwrap();
+    let plain_config = MatrixRainConfig::new(1.0, 10.0, 20, 0x00ff_66ff).unwrap();
+    let faded_config = plain_config.with_trail_fade(true);
+    assert!(faded_config.trail_fade() && !plain_config.trail_fade());
+    let mut plain = runtime(0x0153, dimensions, plain_config, &glyphs);
+    let mut faded = runtime(0x0153, dimensions, faded_config, &glyphs);
+    let empty = ascii_scene::ApprovedSnapshots::empty();
+    advance_steps(&mut plain, 90, &empty);
+    advance_steps(&mut faded, 90, &empty);
+    assert_eq!(plain.frame(), faded.frame());
+    let metadata = FrameMetadata::new(GlyphTableId::new(*glyphs.fingerprint()), 1, 1, 0, 16_667);
+    let budget = Budget::new(1_000_000, 0, 1_000_000);
+    let token = CancellationToken::new();
+    let plain = plain.render_ascii_frame(metadata, &budget, &token).unwrap();
+    let faded = faded.render_ascii_frame(metadata, &budget, &token).unwrap();
+    let mut differing = 0;
+    for (a, b) in plain.cells().iter().zip(faded.cells()) {
+        assert_eq!(a.glyph(), b.glyph());
+        differing += usize::from(a.fg_srgba8() != b.fg_srgba8());
+    }
+    assert!(differing > 0);
+    let brightest = faded
+        .cells()
+        .iter()
+        .map(|cell| u32::from(cell.fg_srgba8()[0]))
+        .max()
+        .unwrap();
+    assert!(brightest > 0x80, "heads are lifted toward white");
 }

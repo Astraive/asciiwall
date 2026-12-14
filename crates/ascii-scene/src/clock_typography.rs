@@ -25,6 +25,9 @@ use crate::resource::GeneratorPreparationPermit;
 use crate::simulation::FixedStepContext;
 use crate::snapshots::ApprovedSnapshots;
 
+/// Declared responsive placement of this scene's subject (MON-004).
+pub const LAYOUT: crate::SceneLayoutPolicy = crate::SceneLayoutPolicy::CONTAIN_CENTER;
+
 /// Maximum number of Unicode scalar values in the supplied text.
 pub const CLOCK_TYPOGRAPHY_MAX_TEXT_SCALARS: usize = 4_096;
 /// Largest accepted glyph scale; each glyph covers `scale` columns by `(scale + 1) / 2` rows.
@@ -537,18 +540,40 @@ impl<'a> ClockTypographyGenerator<'a> {
     }
 
     fn lay_out(&self, dimensions: SceneDimensions, place: impl FnMut(u32, u32, char)) {
+        // Hosted grids size each glyph block from the measured cell aspect so it keeps its
+        // physical proportions (MON-004); legacy grids keep the half-height terminal rule.
+        let layout = crate::viewport::Layout::for_table(dimensions, self.glyph_table);
+        let (glyph_rows, area) = if layout.is_hosted() {
+            // The declared contain frame centres the block in the safe area, not the raw grid.
+            let frame = LAYOUT.frame(&layout);
+            let safe = layout.safe_area();
+            let (origin_x, origin_y) = frame.origin_px();
+            let (cell_w, cell_h) = (layout.cell_width_px(), layout.cell_height_px());
+            (
+                hosted_glyph_rows(self.config.scale, layout.cell_aspect()),
+                Some(BlockArea {
+                    left: (safe.x / cell_w).ceil() as i64,
+                    right: ((safe.x + safe.width) / cell_w).floor() as i64,
+                    center_x: origin_x / cell_w,
+                    center_y: origin_y / cell_h,
+                }),
+            )
+        } else {
+            (legacy_glyph_rows(self.config.scale), None)
+        };
         lay_out_cells(
             &self.display,
             dimensions,
             self.config.alignment,
-            self.config.scale,
+            (self.config.scale, glyph_rows),
+            area,
             place,
         );
     }
 
     fn layout_work(&self) -> u64 {
         let scale = u64::from(self.config.scale);
-        (self.config.display_capacity() as u64) * scale * scale.div_ceil(2)
+        (self.config.display_capacity() as u64) * scale * scale
     }
 
     pub(crate) fn render_ascii_frame(
@@ -645,26 +670,60 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
+/// Hosted placement area in cells: safe-area edges and the declared frame's centre.
+#[derive(Clone, Copy)]
+struct BlockArea {
+    left: i64,
+    right: i64,
+    center_x: f64,
+    center_y: f64,
+}
+
+/// Legacy block height: half the width, rounded up, for 1:2 terminal cells.
+fn legacy_glyph_rows(scale: u8) -> u8 {
+    scale.div_ceil(2)
+}
+
+/// Block height that keeps a `scale`-column glyph block physically square, as the legacy rule
+/// does on 1:2 cells: `ceil(scale * aspect)` rows, never above `scale` (the work bound).
+fn hosted_glyph_rows(scale: u8, cell_aspect: f64) -> u8 {
+    let rows = (f64::from(scale) * cell_aspect - 1e-9).ceil();
+    (rows.max(1.0) as u8).min(scale)
+}
+
 /// Aspect-aware deterministic layout: each glyph covers `scale` columns by `(scale + 1) / 2`
 /// rows, the block is vertically centered, and overflow is clipped per the alignment.
 fn lay_out_cells(
     display: &[char],
     dimensions: SceneDimensions,
     alignment: ClockAlignment,
-    scale: u8,
+    (scale, glyph_rows): (u8, u8),
+    area: Option<BlockArea>,
     mut place: impl FnMut(u32, u32, char),
 ) {
     let scale = i64::from(scale);
-    let glyph_rows = (scale + 1) / 2;
+    let glyph_rows = i64::from(glyph_rows);
     let columns = i64::from(dimensions.columns());
     let rows = i64::from(dimensions.rows());
     let width = display.len() as i64 * scale;
-    let left = match alignment {
-        ClockAlignment::Left => 0,
-        ClockAlignment::Center => (columns - width).div_euclid(2),
-        ClockAlignment::Right => columns - width,
+    let (left, top) = match area {
+        None => (
+            match alignment {
+                ClockAlignment::Left => 0,
+                ClockAlignment::Center => (columns - width).div_euclid(2),
+                ClockAlignment::Right => columns - width,
+            },
+            (rows - glyph_rows).div_euclid(2),
+        ),
+        Some(area) => (
+            match alignment {
+                ClockAlignment::Left => area.left,
+                ClockAlignment::Center => (area.center_x - width as f64 / 2.0).round() as i64,
+                ClockAlignment::Right => area.right - width,
+            },
+            (area.center_y - glyph_rows as f64 / 2.0).round() as i64,
+        ),
     };
-    let top = (rows - glyph_rows).div_euclid(2);
     for (position, &character) in display.iter().enumerate() {
         let x0 = left + position as i64 * scale;
         if x0 >= columns {

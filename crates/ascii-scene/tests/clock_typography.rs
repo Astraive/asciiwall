@@ -63,6 +63,9 @@ mod clock_font {
     }
 }
 
+#[path = "support/generated_viewports.rs"]
+mod viewports;
+
 use std::time::{Duration, Instant};
 
 use ascii_convert::{GlyphConfig, GlyphRepertoire, GlyphTable, build_glyph_table};
@@ -71,11 +74,11 @@ use ascii_core::{
     validate_frame,
 };
 use ascii_scene::{
-    ApprovedSnapshots, CLOCK_TYPOGRAPHY_DESCRIPTOR, CLOCK_TYPOGRAPHY_MAX_TEXT_SCALARS,
-    CLOCK_TYPOGRAPHY_MAX_TIMESTAMP_MS, CLOCK_TYPOGRAPHY_PRESETS, ClockAlignment, ClockFormat,
-    ClockLocale, ClockTypographyConfig, ClockTypographyGenerator, ExportContext, ExportSignalTrack,
-    ParameterKind, PresetMotion, SceneDimensions, SceneParameters, SceneResourceBudget,
-    SceneRuntime,
+    ApprovedSnapshots, CLOCK_TYPOGRAPHY_DESCRIPTOR, CLOCK_TYPOGRAPHY_MAX_SCALE,
+    CLOCK_TYPOGRAPHY_MAX_TEXT_SCALARS, CLOCK_TYPOGRAPHY_MAX_TIMESTAMP_MS, CLOCK_TYPOGRAPHY_PRESETS,
+    ClockAlignment, ClockFormat, ClockLocale, ClockTypographyConfig, ClockTypographyGenerator,
+    ExportContext, ExportSignalTrack, ParameterKind, PresetMotion, SceneDimensions,
+    SceneParameters, SceneResourceBudget, SceneRuntime,
 };
 
 const REPERTOIRE: &str = " -.0123456789:?ACIMPSWamnpv";
@@ -872,4 +875,76 @@ fn benchmark_sixty_second_timelines() {
             }
         }
     }
+}
+
+fn ink_box(frame: &[char], columns: usize) -> Option<(usize, usize, usize, usize)> {
+    let mut bounds: Option<(usize, usize, usize, usize)> = None;
+    for (index, character) in frame.iter().enumerate() {
+        if *character != ' ' {
+            let (x, y) = (index % columns, index / columns);
+            bounds = Some(bounds.map_or((x, y, x, y), |b| {
+                (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y))
+            }));
+        }
+    }
+    bounds
+}
+
+#[test]
+fn hosted_glyph_blocks_are_physically_square_on_generated_viewports() {
+    // MON-004: with a viewport each glyph block is `scale` columns by ceil(scale * aspect) rows
+    // of the measured cell, so it is square in physical pixels to within one cell row. Without
+    // a viewport the legacy half-height rule still applies.
+    let glyphs = table_for(REPERTOIRE);
+    let scale = CLOCK_TYPOGRAPHY_MAX_SCALE;
+    let config = ClockTypographyConfig::new(
+        ClockFormat::Hours24Minutes,
+        "",
+        ClockAlignment::Center,
+        ClockLocale::EnUs,
+        scale,
+        T0,
+        0,
+        0xffff_ffff,
+    )
+    .unwrap();
+    for output in viewports::generated(32, 0x0004_0007, 65_536, 1_024) {
+        let dimensions = output.dimensions();
+        let scene = SceneRuntime::try_new(
+            params(60, false),
+            dimensions,
+            ClockTypographyGenerator::new(&glyphs, config.clone()),
+            &SceneResourceBudget::default(),
+        )
+        .unwrap();
+        let (cell_w, cell_h) = output.cell_px();
+        let (x0, y0, x1, y1) = ink_box(scene.frame(), output.columns as usize).unwrap();
+        let block_width = f64::from(scale) * cell_w;
+        let block_height = (y1 - y0 + 1) as f64 * cell_h;
+        assert!(
+            block_height >= block_width - 1e-6 && block_height <= block_width + cell_h + 1e-6,
+            "block {block_width:.1}x{block_height:.1} px on {output:?}"
+        );
+        // Centred on the output in both axes to within one block.
+        let centre_x = (x0 + x1 + 1) as f64 / 2.0 * cell_w;
+        let centre_y = (y0 + y1 + 1) as f64 / 2.0 * cell_h;
+        assert!(
+            (centre_x - f64::from(output.width) / 2.0).abs() <= block_width,
+            "{output:?}"
+        );
+        assert!(
+            (centre_y - f64::from(output.height) / 2.0).abs() <= cell_h,
+            "{output:?}"
+        );
+    }
+    // Unhosted: the legacy (scale + 1) / 2 rows.
+    let scene = SceneRuntime::try_new(
+        params(60, false),
+        SceneDimensions::new(80, 24).unwrap(),
+        ClockTypographyGenerator::new(&glyphs, config),
+        &SceneResourceBudget::default(),
+    )
+    .unwrap();
+    let (_, y0, _, y1) = ink_box(scene.frame(), 80).unwrap();
+    assert_eq!(y1 - y0 + 1, usize::from(scale.div_ceil(2)));
 }
