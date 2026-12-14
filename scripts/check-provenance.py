@@ -153,7 +153,10 @@ def check() -> tuple[list[str], dict[str, int], str]:
               "recipe briefs": len(recipes)}
     counts["JSON blocks (>= 9 baseline)"] = jsons
     for name, want in EXPECTED.items():
-        if counts[name] != want:
+        if name == "documents":  # the 100-document baseline may only grow through reviewed additions
+            if counts[name] < want:
+                errors.append(f"documents: expected at least the {want}-document baseline, found {counts[name]}")
+        elif counts[name] != want:
             errors.append(f"{name}: expected {want}, found {counts[name]}")
     for rel in docs:  # every inline source label resolves
         for sid in re.findall(r"source-register\.md#(s\d\d)", read(rel)):
