@@ -334,6 +334,7 @@ fn scene(decay: f64) -> Scene {
         scene_version: "1.0".into(),
         seed: 7,
         controls: Vec::new(),
+        program: None,
     }
 }
 

@@ -23,7 +23,7 @@ use ascii_scene::{
     ApprovedRaster, ApprovedRasterAssets, BundledSources, CacheContext, CharFrame,
     ExecutionContext, MAX_SOURCE_CATCH_UP_STEPS, NormalizedPoint, PointerFeedSample, RasterAssets,
     RasterKind, RasterRequest, ReactionFeeds, SceneExecutor, SceneProgram, SceneResourceBudget,
-    compile_scene,
+    SceneViewport, compile_scene,
 };
 
 const BUDGET: Budget = Budget::new(1 << 26, 1 << 26, 1 << 26);
@@ -148,6 +148,7 @@ fn single(node: SceneNode, seed: u32) -> Scene {
         edges: Vec::new(),
         output,
         controls: Vec::new(),
+        program: None,
     }
 }
 
@@ -297,6 +298,78 @@ fn grid_change_rebuilds_the_generator_at_the_new_size() {
         )
         .unwrap();
     assert_eq!(smaller.grid(), GridSize::new(12, 6));
+}
+
+/// Non-blank cells in the outer quarter columns on each side of `frame`.
+fn outer_cells(frame: &CharFrame) -> usize {
+    let columns = frame.grid().columns() as usize;
+    frame
+        .cells()
+        .iter()
+        .enumerate()
+        .filter(|(index, cell)| {
+            let column = index % columns;
+            cell.ch != ' ' && (column < columns / 4 || column >= columns - columns / 4)
+        })
+        .count()
+}
+
+#[test]
+fn viewport_switches_generators_to_the_hosted_layout() {
+    let table = table();
+    let scene = single(generator_nodes().remove(1), 4);
+    let run = |viewport: Option<SceneViewport>| {
+        let mut sources = BundledSources::generators_only(&scene, &table, budget()).unwrap();
+        sources.set_viewport(viewport);
+        let mut executor = SceneExecutor::new(program(&scene));
+        let mut last = None;
+        for frame in 0..30_u64 {
+            last = Some(execute(&mut executor, &mut sources, frame * 100).unwrap());
+        }
+        last.unwrap()
+    };
+    // The grid fills a viewport of exactly its native cell size (8 x 12 pixel cells).
+    let native = SceneViewport::new(COLUMNS * 8, ROWS * 12).unwrap();
+    let legacy = run(None);
+    let hosted = run(Some(native));
+    assert_ne!(
+        legacy, hosted,
+        "the hosted layout must change the projection"
+    );
+    assert_eq!(
+        hosted,
+        run(Some(native)),
+        "hosted output stays deterministic"
+    );
+    // Legacy cell space spreads stars over a square of the shorter side only; the hosted cover
+    // frame reaches the outer columns of a wide grid.
+    assert!(
+        outer_cells(&hosted) > outer_cells(&legacy),
+        "hosted {} vs legacy {}",
+        outer_cells(&hosted),
+        outer_cells(&legacy)
+    );
+
+    let mut sources = BundledSources::generators_only(&scene, &table, budget()).unwrap();
+    let mut executor = SceneExecutor::new(program(&scene));
+    assert_eq!(sources.viewport(), None);
+    execute(&mut executor, &mut sources, 0).unwrap();
+    assert_eq!(sources.live_generators(), 1);
+    // Re-attaching the same viewport keeps the prepared runtime; a change releases it.
+    sources.set_viewport(None);
+    assert_eq!(sources.live_generators(), 1);
+    sources.set_viewport(Some(native));
+    assert_eq!(sources.viewport(), Some(native));
+    assert_eq!(sources.live_generators(), 0);
+    execute(&mut executor, &mut sources, 0).unwrap();
+    assert_eq!(sources.live_generators(), 1);
+    sources.set_viewport(Some(native));
+    assert_eq!(sources.live_generators(), 1);
+
+    // A viewport whose implied cell aspect is out of range fails the execution, holding nothing.
+    sources.set_viewport(SceneViewport::new(COLUMNS * 8, 2));
+    assert!(execute(&mut executor, &mut sources, 100).is_err());
+    assert_eq!(sources.live_generators(), 0);
 }
 
 #[test]
@@ -561,6 +634,7 @@ fn composed_graph_runs_generators_rasters_and_reactions_end_to_end() {
         ],
         output: "force".into(),
         controls: Vec::new(),
+        program: None,
     };
     let mut sources = BundledSources::new(&scene, &table, budget(), assets).unwrap();
     assert_eq!(sources.source_count(), 2);

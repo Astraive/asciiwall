@@ -144,6 +144,14 @@ pub(crate) fn validate_layout_semantics(scene: &Scene, layout: &SceneLayout) -> 
             }
             let (kind, params) = node_kind_and_params(&scene.nodes, node_id)
                 .ok_or_else(|| semantic(location.clone(), "override names an unknown node"))?;
+            // Scene 1.4 program nodes are made responsive by the style tables; their parameters
+            // (pool sizes, program bindings) are fixed at activation.
+            if ascii_program::ProgramNodeKind::parse(kind).is_some() {
+                return Err(semantic(
+                    location,
+                    "program nodes are styled through the style tables, not layout overrides",
+                ));
+            }
             let schema = parameter_schema(kind)
                 .and_then(|schema| schema.pointer(&format!("/properties/{param}")))
                 .ok_or_else(|| semantic(location.clone(), "override names an unknown parameter"))?;

@@ -65,6 +65,7 @@ fn scene(nodes: Vec<SceneNode>, edges: Vec<SceneEdge>, output: &str) -> Scene {
         edges,
         output: output.into(),
         controls: Vec::new(),
+        program: None,
     }
 }
 fn chain(count: usize) -> Scene {

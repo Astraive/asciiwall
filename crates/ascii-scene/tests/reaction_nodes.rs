@@ -66,6 +66,7 @@ fn graph(reaction: SceneNode) -> Scene {
         }],
         output: id,
         controls: Vec::new(),
+        program: None,
     }
 }
 
@@ -137,6 +138,7 @@ fn baseline() -> CharFrame {
             edges: Vec::new(),
             output: "src".into(),
             controls: Vec::new(),
+            program: None,
         },
         &BUDGET,
     )
@@ -444,6 +446,7 @@ fn cost_estimate_counts_worst_case_reaction_state_before_execution() {
             edges: Vec::new(),
             output: "src".into(),
             controls: Vec::new(),
+            program: None,
         },
         &BUDGET,
     )

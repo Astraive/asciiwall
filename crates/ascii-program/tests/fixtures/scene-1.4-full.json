@@ -1,0 +1,175 @@
+{
+  "scene_version": "1.4",
+  "seed": 7,
+  "authoring": {
+    "compiler": "ascii-author",
+    "compiler_version": "0.1.0",
+    "ir_version": 1,
+    "input_sha256": "5f2b0c0e6c1d4a3b8e7f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d"
+  },
+  "params": [
+    { "id": "count", "type": "int", "default": 500, "min": 1, "max": 20000, "label": "Stars", "group": "Field" },
+    { "id": "speed", "type": "number", "default": 32768, "min": 0, "max": 655360, "step": 6554, "label": "Speed", "group": "Motion" },
+    { "id": "depth", "type": "number", "default": 1310720, "min": 6554, "max": 6553600, "step": 6554, "label": "Depth", "group": "Field" },
+    { "id": "tint", "type": "color", "default": "#d8e8ffff", "label": "Star colour", "group": "Look", "description": "Colour of near stars." },
+    { "id": "show-hud", "type": "bool", "default": true, "label": "Show clock" },
+    { "id": "mode", "type": "choice", "default": "ambient", "options": ["ambient", "warp", "still"], "label": "Mode" }
+  ],
+  "style": {
+    "properties": [
+      { "name": "--warp", "syntax": "number", "inherits": true, "initial": { "num": 65536 } },
+      { "name": "--star", "syntax": "color", "inherits": true, "initial": { "color": "#ffffffff" } },
+      { "name": "--ramp", "syntax": "glyphs", "inherits": true, "initial": { "glyphs": [32, 46, 58, 43, 42] } }
+    ],
+    "conditions": [
+      { "feature": "orientation", "cmp": "eq", "value": { "kw": "portrait" } },
+      { "feature": "width", "cmp": "ge", "value": { "len": 167772160, "unit": "px" } },
+      { "feature": "resolution", "cmp": "ge", "value": { "num": 98304 } },
+      { "all": [1, 2] },
+      { "feature": "prefers-reduced-motion", "cmp": "eq", "value": { "kw": "reduce" } },
+      { "container": { "node": "hud" }, "feature": "width", "cmp": "lt", "value": { "len": 2621440, "unit": "cells" } },
+      { "not": 4 },
+      { "any": [0, 6] }
+    ],
+    "rules": [
+      { "decls": [
+        { "prop": "--star", "value": { "param": "tint" } },
+        { "prop": "color", "value": { "var": "--star", "fallback": { "color": "#ffffffff" } } }
+      ] },
+      { "node": "stars", "decls": [
+        { "prop": "object-fit", "value": { "kw": "cover" } },
+        { "prop": "--glyph-ramp", "value": { "var": "--ramp" } },
+        { "prop": "animation", "value": { "anims": [0] } },
+        { "prop": "transition", "value": { "transitions": [0] } },
+        { "prop": "opacity", "value": { "expr": [{ "num": 65536 }, { "var": "--warp" }, "min"] } },
+        { "prop": "transform", "value": { "calls": [
+          { "call": "translate", "args": [{ "num": 0 }, { "len": 65536, "unit": "cells" }] },
+          { "call": "rotate", "args": [{ "angle": 327680 }] }
+        ] } },
+        { "prop": "object-position", "value": { "list": [{ "kw": "center" }, { "len": 3276800, "unit": "%" }] } }
+      ] },
+      { "node": "sky", "decls": [
+        { "prop": "background-image", "value": { "call": "linear-gradient", "args": [
+          { "angle": 5898240 }, { "color": "#10203aff" }, { "len": 0, "unit": "%" }, { "var": "--star" }, { "len": 6553600, "unit": "%" }
+        ] } },
+        { "prop": "mix-blend-mode", "value": { "kw": "normal" } },
+        { "prop": "inset", "value": { "list": [{ "num": 0 }, { "len": 65536, "unit": "vw" }, { "kw": "auto" }, { "expr": [{ "len": 655360, "unit": "vmin" }, { "len": 131072, "unit": "rem" }, "max"] }] } }
+      ] },
+      { "node": "stars", "when": 7, "decls": [
+        { "prop": "--warp", "value": { "num": 52429 } },
+        { "prop": "animation", "value": { "kw": "none" } }
+      ] },
+      { "when": 3, "decls": [
+        { "prop": "--star", "value": { "expr": [{ "param": "tint" }, { "color": "#ffffffff" }, { "num": 9830 }, "mix-oklab"] } }
+      ] },
+      { "node": "hud", "decls": [
+        { "prop": "z-index", "value": { "int": 10 } },
+        { "prop": "visibility", "value": { "kw": "visible" } }
+      ] },
+      { "node": "hud", "widget": "root", "decls": [
+        { "prop": "display", "value": { "kw": "grid" } },
+        { "prop": "grid-template-columns", "value": { "list": [{ "fr": 65536 }, { "len": 655360, "unit": "ch" }, { "kw": "auto" }] } },
+        { "prop": "gap", "value": { "list": [{ "len": 65536, "unit": "cells" }] } },
+        { "prop": "padding", "value": { "len": 65536, "unit": "cells" } }
+      ] },
+      { "node": "hud", "widget": "title", "decls": [
+        { "prop": "grid-column", "value": { "list": [{ "int": 1 }, { "int": 3 }] } },
+        { "prop": "text-align", "value": { "kw": "center" } }
+      ] },
+      { "node": "hud", "widget": "row", "decls": [
+        { "prop": "display", "value": { "kw": "flex" } },
+        { "prop": "justify-content", "value": { "kw": "space-between" } },
+        { "prop": "flex-grow", "value": { "num": 65536 } }
+      ] },
+      { "node": "hud", "widget": "clock", "when": 5, "decls": [
+        { "prop": "font-size", "value": { "len": 131072, "unit": "em" } }
+      ] }
+    ],
+    "keyframes": [
+      { "name": "breathe", "stops": [
+        { "at": 0, "decls": [{ "prop": "--warp", "value": { "num": 55705 } }] },
+        { "at": 32768, "easing": { "call": "steps", "args": [{ "int": 4 }, { "kw": "jump-end" }] }, "decls": [{ "prop": "--warp", "value": { "num": 65536 } }] },
+        { "at": 65536, "decls": [{ "prop": "--warp", "value": { "num": 81920 } }, { "prop": "color", "value": { "color": "#ffeeddff" } }] }
+      ] }
+    ],
+    "animations": [
+      { "keyframes": 0, "duration_ms": 16000, "delay_ms": -500, "iterations": "infinite", "direction": "alternate",
+        "fill_mode": "none", "play_state": "running", "easing": { "kw": "ease-in-out" } }
+    ],
+    "transitions": [
+      { "prop": "color", "duration_ms": 300, "delay_ms": 0,
+        "easing": { "call": "cubic-bezier", "args": [{ "num": 16384 }, { "num": 0 }, { "num": 16384 }, { "num": 65536 }] } }
+    ]
+  },
+  "programs": [
+    { "id": "aurora", "role": "field", "ir_version": 1,
+      "regs": ["vec2", "fx", "fx", "fx", "color", "fx", "i32", "bool"],
+      "consts": [196608, 9830],
+      "ops": [
+        ["ld.cell", 0, "pos"], ["x", 1, 0], ["ld.const", 2, 0], ["mul.fx", 1, 1, 2],
+        ["call", 3, "sin", 1], ["ld.var", 5, "--warp"], ["mul.fx", 3, 3, 5],
+        ["call", 5, "noise.fbm2", 0, 4], ["add.fx", 3, 3, 5],
+        ["loop", 4, 6],
+          ["i2fx", 1, 6], ["lt.fx", 7, 1, 2],
+          ["if", 7], ["add.fx", 3, 3, 1], ["else"], ["sub.fx", 3, 3, 1], ["end"],
+          ["break_if", 7],
+        ["end"],
+        ["ld.param", 4, "tint"], ["st.out", "fg", 4], ["st.out", "intensity", 3]
+      ] },
+    { "id": "stars-spawn", "role": "particle-spawn", "ir_version": 1,
+      "regs": ["fx", "fx", "fx", "fx", "fx"],
+      "consts": [-65536, 65536, 6554],
+      "ops": [
+        ["ld.const", 0, 0], ["ld.const", 1, 1],
+        ["call", 2, "rand.range", 0, 1], ["st.state", "x", 2],
+        ["call", 3, "rand.range", 0, 1], ["st.state", "y", 3],
+        ["ld.const", 0, 2], ["ld.param", 1, "depth"],
+        ["call", 4, "rand.range", 0, 1], ["st.state", "z", 4]
+      ] },
+    { "id": "stars-update", "role": "particle-update", "ir_version": 1,
+      "regs": ["fx", "fx", "fx", "bool"],
+      "consts": [6554],
+      "ops": [
+        ["ld.state", 0, "z"], ["ld.param", 1, "speed"], ["ld.time", 2, "dt"], ["mul.fx", 1, 1, 2],
+        ["ld.var", 2, "--warp"], ["mul.fx", 1, 1, 2],
+        ["sub.fx", 0, 0, 1], ["ld.const", 2, 0], ["le.fx", 3, 0, 2],
+        ["if", 3], ["recycle"], ["end"], ["st.state", "z", 0]
+      ] },
+    { "id": "stars-draw", "role": "particle-draw", "ir_version": 1,
+      "regs": ["fx", "fx", "fx", "vec2", "fx", "vec2"],
+      "consts": [],
+      "ops": [
+        ["ld.state", 0, "x"], ["ld.state", 1, "y"], ["ld.state", 2, "z"],
+        ["div.fx", 0, 0, 2], ["div.fx", 1, 1, 2], ["vec2", 3, 0, 1],
+        ["ld.pointer", 5, "pos"], ["add.v2", 3, 3, 5], ["st.pos", 3],
+        ["ld.param", 4, "depth"], ["div.fx", 4, 2, 4], ["st.out", "intensity", 4]
+      ] }
+  ],
+  "nodes": [
+    { "id": "sky", "kind": "noise-field", "params": { "scale": 0.4, "speed": 0.2, "color": "#10203aff" } },
+    { "id": "aurora", "kind": "program-field", "params": { "program": "aurora" } },
+    { "id": "stars", "kind": "particle-system", "params": {
+      "capacity": 20000, "state": ["x", "y", "z"], "spawn": "stars-spawn", "update": "stars-update",
+      "draw": "stars-draw", "emit_per_step_max": 256, "active_param": "count" } },
+    { "id": "hud", "kind": "overlay-layout", "params": { "widgets": [
+      { "id": "root", "type": "box" },
+      { "id": "title", "type": "text", "parent": 0, "text": "Aurora ✦" },
+      { "id": "row", "type": "box", "parent": 0 },
+      { "id": "clock", "type": "clock", "parent": 2, "format": "HH:mm" },
+      { "id": "date", "type": "clock", "parent": 2, "format": "yyyy-MM-dd" }
+    ] } },
+    { "id": "sky-aurora", "kind": "composite", "params": { "mode": "add", "opacity": 0.8 } },
+    { "id": "with-stars", "kind": "composite", "params": { "mode": "over", "opacity": 1 } },
+    { "id": "final", "kind": "composite", "params": { "mode": "over", "opacity": 1 } }
+  ],
+  "edges": [
+    { "from": "sky", "to": "sky-aurora", "slot": 0 },
+    { "from": "aurora", "to": "sky-aurora", "slot": 1 },
+    { "from": "sky-aurora", "to": "with-stars", "slot": 0 },
+    { "from": "stars", "to": "with-stars", "slot": 1 },
+    { "from": "with-stars", "to": "final", "slot": 0 },
+    { "from": "hud", "to": "final", "slot": 1 }
+  ],
+  "output": "final",
+  "controls": []
+}
