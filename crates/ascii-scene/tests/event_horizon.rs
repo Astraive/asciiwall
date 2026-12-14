@@ -16,9 +16,10 @@ use ascii_core::{
 use ascii_scene::{
     ApprovedSnapshots, EVENT_HORIZON_CELL_RECORD_BYTES, EVENT_HORIZON_DESCRIPTOR,
     EVENT_HORIZON_PRESETS, EventHorizonConfig, EventHorizonGenerator, ExportContext,
-    ExportSignalTrack, MAX_RUNTIME_RESOURCE_BYTES, MAX_SIMULATION_WORK_UNITS, NormalizedPoint,
-    ParameterDefault, ParameterKind, PresetMotion, RecordedEvent, RecordedEventKind,
-    SceneDimensions, SceneParameters, SceneResourceBudget, SceneRuntime,
+    ExportSignalTrack, Insets, MAX_RUNTIME_RESOURCE_BYTES, MAX_SIMULATION_WORK_UNITS,
+    NormalizedPoint, ParameterDefault, ParameterKind, PresetMotion, RecordedEvent,
+    RecordedEventKind, SceneDimensions, SceneParameters, SceneResourceBudget, SceneRuntime,
+    SceneViewport, SnapshotCandidates, SnapshotCapabilities,
 };
 
 const SEED: u32 = 0x0160;
@@ -766,4 +767,343 @@ fn benchmark_27_sixty_second_timelines() {
             }
         }
     }
+}
+
+// ---- MON-004: responsive layout properties -------------------------------------------------
+
+/// Deterministic LCG for generated viewports (no extra crates).
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 33
+    }
+
+    fn unit(&mut self) -> f64 {
+        self.next() as f64 / f64::from(1u32 << 31)
+    }
+}
+
+/// A generated output: viewport, its host-like grid and the safe area.
+#[derive(Clone, Copy, Debug)]
+struct GeneratedOutput {
+    width: u32,
+    height: u32,
+    scale: u16,
+    columns: u32,
+    rows: u32,
+}
+
+/// Viewports from 640x480 to 7680x4320, aspects 9:21 to 32:9 and DPI 100% to 300%, with a grid
+/// chosen like a host: cells keep the font's aspect, are at least the font's DPI-scaled height
+/// and the grid stays within `max_cells`.
+fn generated_outputs(seed: u64, count: usize, max_cells: f64) -> Vec<GeneratedOutput> {
+    let mut random = Lcg(seed);
+    let (font_w, font_h) = (8.0_f64, 12.0_f64);
+    let mut outputs = Vec::new();
+    while outputs.len() < count {
+        let aspect = (9.0_f64 / 21.0) * ((32.0 / 9.0) / (9.0 / 21.0_f64)).powf(random.unit());
+        let width = 640.0 + random.unit() * (7_680.0 - 640.0);
+        let height = width / aspect;
+        if !(480.0..=4_320.0).contains(&height) {
+            continue;
+        }
+        let (width, height) = (width.round() as u32, height.round() as u32);
+        let scale = 100 + (random.unit() * 200.0).round() as u16;
+        let factor = f64::from(scale) / 100.0;
+        // Smallest uniform cell size that fits the cell cap, but never below the DPI-scaled font.
+        let fit = ((f64::from(width) * f64::from(height)) / (max_cells * font_w * font_h)).sqrt();
+        let cell = fit.max(factor);
+        let columns = ((f64::from(width) / (font_w * cell)).floor() as u32).clamp(1, 1_024);
+        let rows = ((f64::from(height) / (font_h * cell)).floor() as u32).clamp(1, 1_024);
+        if f64::from(columns * rows) > max_cells {
+            continue;
+        }
+        outputs.push(GeneratedOutput {
+            width,
+            height,
+            scale,
+            columns,
+            rows,
+        });
+    }
+    outputs
+}
+
+fn hosted_dimensions(output: GeneratedOutput, insets: Insets) -> SceneDimensions {
+    let viewport = SceneViewport::new(output.width, output.height)
+        .unwrap()
+        .with_scale_percent(output.scale)
+        .unwrap()
+        .with_safe_insets(insets)
+        .unwrap();
+    SceneDimensions::new(output.columns, output.rows)
+        .unwrap()
+        .with_viewport(viewport)
+        .unwrap()
+}
+
+/// Measured shadow: centre in cells and physical width / height ratio.
+#[derive(Debug)]
+struct ShadowMeasure {
+    center_column: f64,
+    ratio: f64,
+    height_cells: f64,
+}
+
+/// Measures the upper half of the shadow centred at `(center_column, center_row)` (fractional
+/// cells; the art-directed near band hides the lower half). The blank run up from the centre
+/// gives the vertical radius; blank chords on several upper rows, corrected for their offset,
+/// give the horizontal radius (median, robust to one leaking chord).
+fn measure_shadow(
+    frame: &[char],
+    columns: u32,
+    (cell_w, cell_h): (f64, f64),
+    (center_column, center_row): (f64, f64),
+) -> ShadowMeasure {
+    let at = |c: u32, r: u32| frame[(r * columns + c) as usize];
+    let column = center_column as u32;
+    let start = center_row as u32;
+    let first = (1..=8)
+        .map(|offset| start.saturating_sub(offset))
+        .find(|&r| at(column, r) == ' ')
+        .expect("blank shadow above the band");
+    let mut top = first;
+    while top > 0 && at(column, top - 1) == ' ' {
+        top -= 1;
+    }
+    let radius_y = (center_row - f64::from(top)) * cell_h;
+    let mut radii = Vec::new();
+    let mut centers = Vec::new();
+    for fraction in [0.3, 0.4, 0.5, 0.6, 0.7] {
+        let r = (center_row - fraction * radius_y / cell_h).floor().max(0.0) as u32;
+        if at(column, r) != ' ' {
+            continue;
+        }
+        let mut left = column;
+        while left > 0 && at(left - 1, r) == ' ' {
+            left -= 1;
+        }
+        let mut right = column;
+        while right + 1 < columns && at(right + 1, r) == ' ' {
+            right += 1;
+        }
+        let width = f64::from(right + 1 - left);
+        let offset_px = (f64::from(r) + 0.5 - center_row) * cell_h;
+        let half_width_px = width * cell_w / 2.0;
+        radii.push((half_width_px * half_width_px + offset_px * offset_px).sqrt());
+        centers.push(f64::from(left) + width / 2.0);
+    }
+    assert!(!radii.is_empty(), "no blank chords above the band");
+    radii.sort_by(f64::total_cmp);
+    centers.sort_by(f64::total_cmp);
+    ShadowMeasure {
+        center_column: centers[centers.len() / 2],
+        ratio: radii[radii.len() / 2] / radius_y,
+        height_cells: radius_y / cell_h,
+    }
+}
+
+fn pointer_snapshots(point: NormalizedPoint) -> ApprovedSnapshots<'static> {
+    ApprovedSnapshots::filter(
+        SnapshotCapabilities::new(true, false, false, false),
+        SnapshotCandidates::new(Some(point), None, None, None),
+    )
+}
+
+fn measured_config() -> EventHorizonConfig {
+    EventHorizonConfig::new(
+        3.0,
+        1.0,
+        0.0,
+        0.4,
+        6.0,
+        1.0,
+        0.0,
+        0.0,
+        0xfff4_e2ff,
+        0xe078_2cff,
+    )
+    .unwrap()
+}
+
+fn hosted_runtime<'a>(
+    config: EventHorizonConfig,
+    glyphs: &'a GlyphTable,
+    dimensions: SceneDimensions,
+) -> SceneRuntime<EventHorizonGenerator<'a>> {
+    SceneRuntime::try_new(
+        parameters(60, true),
+        dimensions,
+        EventHorizonGenerator::new(glyphs, config),
+        &SceneResourceBudget::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_shadow_stays_round_on_generated_viewports() {
+    let table = table();
+    let mut strict = 0;
+    let mut skew = Lcg(0x0005_7e7c);
+    for (index, host_like) in generated_outputs(0x5eed_0402, 18, 24_000.0)
+        .into_iter()
+        .enumerate()
+    {
+        // Every other output stretches a grid whose cells do not keep the font's aspect (like
+        // the old fixed 120x68 desktop grid): the layout must still keep the shadow round.
+        let mut output = host_like;
+        if index % 2 == 1 {
+            let factor = 0.6 + skew.unit();
+            output.columns = ((f64::from(output.columns) * factor) as u32)
+                .clamp(8, 24_000 / output.rows)
+                .min(1_024);
+        }
+        let dimensions = hosted_dimensions(output, Insets::default());
+        let scene = hosted_runtime(measured_config(), &table, dimensions);
+        let cell = (
+            f64::from(output.width) / f64::from(output.columns),
+            f64::from(output.height) / f64::from(output.rows),
+        );
+        let measure = measure_shadow(
+            scene.frame(),
+            output.columns,
+            cell,
+            (
+                f64::from(output.columns) / 2.0,
+                f64::from(output.rows) / 2.0,
+            ),
+        );
+        // One cell of quantization on each measured extent; strictly 3% once it is resolvable.
+        // `height_cells` is the measured radius here.
+        let tolerance = if measure.height_cells >= 20.0 {
+            strict += 1;
+            0.03
+        } else {
+            0.03 + 0.75 / measure.height_cells
+        };
+        assert!(
+            (measure.ratio - 1.0).abs() <= tolerance,
+            "{output:?}: shadow width/height {:.4} ({measure:?})",
+            measure.ratio
+        );
+    }
+    assert!(
+        strict >= 6,
+        "only {strict} viewports resolved the shadow finely"
+    );
+}
+
+#[test]
+fn the_shadow_is_centred_in_the_safe_area() {
+    let table = table();
+    let output = GeneratedOutput {
+        width: 2_560,
+        height: 1_440,
+        scale: 125,
+        columns: 256,
+        rows: 96,
+    };
+    for insets in [
+        Insets {
+            bottom: 96,
+            ..Insets::default()
+        },
+        Insets {
+            left: 400,
+            top: 60,
+            ..Insets::default()
+        },
+    ] {
+        let dimensions = hosted_dimensions(output, insets);
+        let scene = hosted_runtime(measured_config(), &table, dimensions);
+        let cell = (10.0, 15.0);
+        let safe_x = f64::from(insets.left) + f64::from(2_560 - insets.left - insets.right) / 2.0;
+        let safe_y = f64::from(insets.top) + f64::from(1_440 - insets.top - insets.bottom) / 2.0;
+        let (column, row) = (safe_x / cell.0, safe_y / cell.1);
+        let measure = measure_shadow(scene.frame(), output.columns, cell, (column, row));
+        assert!(
+            (measure.center_column - column).abs() <= 1.0,
+            "{insets:?} {measure:?}"
+        );
+        // The centre row is the safe-area centre by construction here; a vertically misplaced
+        // shadow would break the radius agreement asserted below.
+        assert!(
+            (measure.ratio - 1.0).abs() <= 0.03,
+            "{insets:?} {measure:?}"
+        );
+    }
+}
+
+#[test]
+fn the_cursor_lenses_only_nearby_cells_and_needs_pointer_data() {
+    let table = table();
+    let output = GeneratedOutput {
+        width: 1_920,
+        height: 1_080,
+        scale: 100,
+        columns: 240,
+        rows: 90,
+    };
+    let dimensions = hosted_dimensions(output, Insets::default());
+    let config = EventHorizonConfig::default_preset();
+    let mut lensed = hosted_runtime(config, &table, dimensions);
+    let mut plain = hosted_runtime(config, &table, dimensions);
+    let mut denied = hosted_runtime(config, &table, dimensions);
+    let point = NormalizedPoint::new(19_660, 32_768);
+    let step = Duration::from_millis(50);
+    lensed.advance(step, &pointer_snapshots(point)).unwrap();
+    plain.advance(step, &ApprovedSnapshots::empty()).unwrap();
+    // Pointer data the host did not approve never reaches the scene.
+    let refused = ApprovedSnapshots::filter(
+        SnapshotCapabilities::new(false, false, false, false),
+        SnapshotCandidates::new(Some(point), None, None, None),
+    );
+    denied.advance(step, &refused).unwrap();
+    assert_eq!(denied.frame(), plain.frame());
+    let meta = metadata(&table, 1);
+    let budget = Budget::new(16 << 20, 16 << 20, 1 << 30);
+    let cancellation = CancellationToken::new();
+    assert_eq!(
+        frame_hash(
+            &denied
+                .render_ascii_frame(meta, &budget, &cancellation)
+                .unwrap()
+        ),
+        frame_hash(
+            &plain
+                .render_ascii_frame(meta, &budget, &cancellation)
+                .unwrap()
+        )
+    );
+
+    // Influence radius 8vmin = 86.4 px, plus one cell of rounding.
+    let (cursor_x, cursor_y) = (
+        (19_660.5 / 65_536.0) * 1_920.0,
+        (32_768.5 / 65_536.0) * 1_080.0,
+    );
+    let mut changed = 0;
+    for (index, (a, b)) in lensed.frame().iter().zip(plain.frame()).enumerate() {
+        if a == b {
+            continue;
+        }
+        changed += 1;
+        let (column, row) = (index as u32 % 240, index as u32 / 240);
+        let dx = (f64::from(column) + 0.5) * 8.0 - cursor_x;
+        let dy = (f64::from(row) + 0.5) * 12.0 - cursor_y;
+        assert!(
+            (dx * dx + dy * dy).sqrt() <= 86.4 + 12.0,
+            "cell {column},{row} changed outside the lens"
+        );
+    }
+    assert!(changed > 0, "the cursor lens bends nearby streaks");
+
+    // Without pointer data the next frame is exactly the unlensed one again.
+    lensed.advance(step, &ApprovedSnapshots::empty()).unwrap();
+    plain.advance(step, &ApprovedSnapshots::empty()).unwrap();
+    assert_eq!(lensed.frame(), plain.frame());
 }

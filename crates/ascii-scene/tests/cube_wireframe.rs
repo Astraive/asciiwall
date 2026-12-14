@@ -6,6 +6,9 @@ mod synthetic_font {
     ));
 }
 
+#[path = "support/generated_viewports.rs"]
+mod viewports;
+
 use std::time::{Duration, Instant};
 
 use ascii_convert::{GlyphConfig, GlyphRepertoire, GlyphTable, build_glyph_table};
@@ -616,5 +619,91 @@ fn benchmark_presets_600_step_timelines() {
                 r.resource_estimate().generator_scratch_bytes()
             );
         }
+    }
+}
+
+fn hosted_cube(
+    glyphs: &GlyphTable,
+    controls: CubeWireframeControls,
+    dimensions: SceneDimensions,
+    snapshots: &ApprovedSnapshots<'_>,
+) -> Vec<char> {
+    let mut scene = SceneRuntime::try_new(
+        parameters(true),
+        dimensions,
+        CubeWireframeGenerator::new(glyphs, CubeWireframeConfig::ambient()).with_controls(controls),
+        &SceneResourceBudget::default(),
+    )
+    .unwrap();
+    for _ in 0..20 {
+        scene.advance(STEP, snapshots).unwrap();
+    }
+    scene.frame().to_vec()
+}
+
+/// Ink bounding box in physical pixels: (left, top, right, bottom) cell edges.
+fn box_px(frame: &[char], columns: u32, cell: (f64, f64)) -> (f64, f64, f64, f64) {
+    let (x0, y0, x1, y1) = bounding_box(frame, columns as usize);
+    (
+        x0 as f64 * cell.0,
+        y0 as f64 * cell.1,
+        (x1 + 1) as f64 * cell.0,
+        (y1 + 1) as f64 * cell.1,
+    )
+}
+
+#[test]
+fn hosted_cube_uses_the_measured_cell_aspect_on_generated_viewports() {
+    // MON-004: with a viewport the projection uses the layout's measured cell aspect, not the
+    // configured one, so the cube covers the same physical pixels on any grid over an output.
+    let glyphs = table();
+    let configured = [
+        CubeWireframeControls::new(4.0, 0.5, true).unwrap(),
+        CubeWireframeControls::new(4.0, 1.5, true).unwrap(),
+    ];
+    for output in viewports::generated(24, 0x0004_0006, 20_000, 512) {
+        let (columns, rows) = (output.columns, output.rows);
+        let cell = output.cell_px();
+        let empty = ApprovedSnapshots::empty();
+        let base = hosted_cube(&glyphs, configured[0], output.dimensions(), &empty);
+        assert_eq!(
+            hosted_cube(&glyphs, configured[1], output.dimensions(), &empty),
+            base,
+            "the configured cell aspect is ignored when hosted: {output:?}"
+        );
+        let wide = hosted_cube(
+            &glyphs,
+            configured[0],
+            output.grid(columns * 2, rows),
+            &empty,
+        );
+        let a = box_px(&base, columns, cell);
+        let b = box_px(&wide, columns * 2, (cell.0 / 2.0, cell.1));
+        let tolerance = (cell.0 + cell.1) * 1.5;
+        for (edge_a, edge_b) in [(a.0, b.0), (a.1, b.1), (a.2, b.2), (a.3, b.3)] {
+            assert!(
+                (edge_a - edge_b).abs() <= tolerance,
+                "{a:?} {b:?} on {output:?}"
+            );
+        }
+        // The contain frame keeps the cube inside the shorter side, centred.
+        let (width, height) = (a.2 - a.0, a.3 - a.1);
+        assert!(
+            width <= output.vmin() * 1.02 && height <= output.vmin() * 1.02,
+            "{a:?} on {output:?}"
+        );
+        let centre = ((a.0 + a.2) / 2.0, (a.1 + a.3) / 2.0);
+        let middle = (
+            f64::from(output.width) / 2.0,
+            f64::from(output.height) / 2.0,
+        );
+        assert!(
+            (centre.0 - middle.0).abs() <= 0.15 * output.vmin(),
+            "{a:?} on {output:?}"
+        );
+        assert!(
+            (centre.1 - middle.1).abs() <= 0.15 * output.vmin(),
+            "{a:?} on {output:?}"
+        );
     }
 }

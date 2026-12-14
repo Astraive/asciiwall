@@ -26,7 +26,7 @@ pub use color::{
     reference_cell_pixel, srgb_to_linear,
 };
 pub use commit_targets::{PngExportProducer, TextExportProducer};
-pub use cpu_raster::{StaticRaster, rasterize_static};
+pub use cpu_raster::{StaticRaster, rasterize_static, rasterize_viewport};
 pub use export::{AnsiColorMode, ExportError, ExportOutput, ExportTarget, export};
 pub use layout::{
     CellGeometry, LayoutError, MAX_SCALE_PERCENT, MAX_TARGET_EXTENT, MIN_SCALE_PERCENT,
