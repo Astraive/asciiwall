@@ -319,15 +319,15 @@ Procedures and receipt index are in [`tests/platform/cli_diagnostics.md`](../../
 
 ### QA-114 scenario status (EC-066 to EC-070)
 
-Automated on Windows 11 x64 (headless, CPU-only) via `cargo test -p ascii-package --test archive_packages -- --nocapture` ([`tests/quality/archive_packages.rs`](../../tests/quality/archive_packages.rs)); each run prints a `QA-114 receipt` line and records are in `tests/evidence/qa-114/`.
+Automated on Windows 11 x64 (headless, CPU-only) via `cargo test -p ascii-package --test archive_packages -- --nocapture` ([`tests/quality/archive_packages.rs`](../../tests/quality/archive_packages.rs)); each run prints a `QA-114 receipt` line and records are in `tests/evidence/qa-114/`. Every scenario drives the real end-to-end import (`ascii_library::Library::import_archive`: shared importer with private staging, streamed extraction, validation and atomic commit, then the index handoff) against an isolated library that already holds an installed baseline package and an assignment pinned to it.
 
 | ID | Result | What was observed |
 | --- | --- | --- |
-| EC-066 | FAIL (partial) | Undeclared files, hash/size mismatches, missing and duplicate entries are rejected by `validate_manifest` and no files are created. Deletion of private staging is not demonstrable: no staging importer exists. |
-| EC-067 | FAIL (partial) | Lying central/local size headers, over-cap entries and over-cap declared totals are rejected by `inspect_archive` before extraction. Counting actual output while extracting is not demonstrable: no extractor exists. |
-| EC-068 | PASS | Missing license listing, `LicenseRef` without text, missing font/source/preview declarations, absent license/source bytes and a missing license field are all rejected. |
-| EC-069 | PASS (core layer) | Same package ID and version with a different content digest yields `ReleaseConflict::ContentDigestChanged`; an assignment cannot be silently rebound. Install-time wiring awaits an installed-package store. |
-| EC-070 | FAIL (not exercised) | Cancel/crash/disk-full during import cannot be exercised: no importer, staging area or installed-package store exists. No pass is inferred. |
+| EC-066 | PASS | An undeclared file, a hash mismatch, a size mismatch and an absent declared asset are rejected (`import.manifest`). Private staging is observed during each import and is gone afterwards; package trees, index, overlay and the assignment are byte-identical. |
+| EC-067 | PASS | The extractor counts actual inflated output: a lying size header stops at its declared size and a ZIP bomb at the role cap (`bytes_counted` reported); over-cap declared totals are refused before output. The full library import rejects both (`import.archive`), deletes staging and changes nothing. |
+| EC-068 | PASS | Seven invalid portable packages (license file, `LicenseRef` text or license field missing; font, source declaration or bytes absent; license bytes absent) are rejected by the importer; nothing is installed. |
+| EC-069 | PASS | Same ID and version with a different archive hash returns `LibraryImportError::Conflict` carrying `ascii_core::ReleaseConflict::ContentDigestChanged` (stored and proposed digests), from the committed tree and from the index identity guard alike; nothing is replaced, identical re-imports deduplicate and other versions coexist. |
+| EC-070 | PASS | Cancel, disk-full and I/O faults at every pre-commit phase, a real mid-stream cancel, a staging-quota disk-full, a real process abort (no unwinding) at stage, validate, before-commit and commit followed by `Library::recover`, and an index write failure after the commit (`IndexPending`) all leave existing packages, index entries and assignments unchanged. |
 
 Blocked on the importer/extractor/store work (PKG-006, PKG-008). No native desktop, GPU or assistive-technology result is claimed. macOS/Linux variants are deferred by user decision.
 

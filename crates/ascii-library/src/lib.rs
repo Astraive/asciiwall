@@ -11,12 +11,15 @@
 //! search metadata over committed package trees; see `docs/library/local-index.md`.
 //! Local variants, exact version pins and safe deletion (LIBAPP-002) are
 //! [`Variant`]/[`Assignment`] state next to the index; see `docs/library/local-index.md`.
+//! End-to-end local import ([`Library::import_archive`]) and crash recovery
+//! ([`Library::recover`]) join the shared importer to the index; see `import.rs`.
 //! Trust roots, key roles, revocation, rotation and root-anchored catalog
 //! policy ([`verify_catalog_with_root`]) are SEC-008.
 mod catalog;
 #[cfg(feature = "online-catalog")]
 mod download;
 mod error;
+mod import;
 mod index;
 mod persist;
 mod rebuild;
@@ -34,6 +37,7 @@ pub use download::{
     MAX_PREVIEW_BYTES, NETWORK_DISCLOSURE, Request, Response, Transport, TransportError,
 };
 pub use error::{Error, ErrorCode};
+pub use import::{LibraryImport, LibraryImportError, LibraryRecovery};
 pub use index::{
     INDEX_DIR, INDEX_FILE, INDEX_SCHEMA_VERSION, IndexFault, IndexHook, IndexPhase, InstallOptions,
     Library, LibraryEntry, LibraryQuery, MAX_INDEX_BYTES, MAX_INDEX_ENTRIES, MAX_TAG_BYTES,
