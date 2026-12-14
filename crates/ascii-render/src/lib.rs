@@ -52,7 +52,7 @@ pub use surface::{
     required_device_limits,
 };
 pub use video_export::{
-    ByteLedger, MAX_VIDEO_EXPORT_EXTENT, Reservation, VIDEO_EXPORT_NOTICE, VideoExportBudget,
-    VideoExportError, VideoExportReceipt, VideoExportRequest, VideoFrameSource, VideoProbe,
-    VideoTarget, export_video,
+    ByteLedger, CancelSignal, MAX_VIDEO_EXPORT_EXTENT, Reservation, VIDEO_EXPORT_NOTICE,
+    VideoExportBudget, VideoExportError, VideoExportReceipt, VideoExportRequest, VideoFrameSource,
+    VideoProbe, VideoTarget, export_video,
 };

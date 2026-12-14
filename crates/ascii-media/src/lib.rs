@@ -6,7 +6,13 @@
 //! JPEG uses strict pure-Rust `zune-jpeg`. APNG and GIF subframes are composed into budgeted
 //! full-canvas frames on a shared normalized timeline. WebP is limited to bounded container and
 //! image-header classification and is never pixel-decoded until a codec meets decoder budgets.
+//!
+//! Export side: deterministic ASCII clip writing and pure-Rust animated GIF/APNG encoders with
+//! independent-decoder reopen probes (no FFmpeg).
 
+mod animated_apng;
+mod animated_export;
+mod animated_gif;
 mod animation;
 mod capabilities;
 mod clip;
@@ -19,6 +25,10 @@ mod encoder;
 mod image;
 mod resources;
 
+pub use animated_export::{
+    AnimatedExportProbe, AnimatedProbeError, ApngFrameEncoder, ApngMuxer, DEFAULT_ENCODER_QUEUE,
+    ExportFrameRate, GifFrameEncoder, GifMuxer, ProbeLimits, probe_apng, probe_gif,
+};
 pub use animation::{
     Animation, AnimationFrame, AnimationLoops, MAX_ANIMATION_DURATION, MAX_ANIMATION_FRAMES,
     MIN_FRAME_DURATION,
@@ -64,7 +74,8 @@ pub use decoded_frame::DecodedFrame;
 pub use encoder::{
     EncodeFrame, EncodeTimeBase, EncodedPacket, EncoderFailure, FrameEncoder, ReceiveOutcome,
     SendOutcome, VideoEncodeCapabilityError, VideoEncodeMode, VideoEncoderCapabilities,
-    VideoEncoderCombination, VideoExportAudio, video_encoder_capabilities,
+    VideoEncoderCombination, VideoExportAudio, encoder_name, pixel_format_name,
+    video_encoder_capabilities,
 };
 pub use image::{DecodeLimits, ReadSeek, decode_animation, decode_image};
 pub use resources::DecodeResources;
