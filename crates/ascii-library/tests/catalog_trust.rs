@@ -45,7 +45,7 @@ fn real_hash() -> String {
 
 fn entry(id: &str, version: &str) -> String {
     format!(
-        r#"{{"id":"{id}","version":"{version}","name":"Matrix Rain - Documentation Fixture","summary":"A proposed built-in rain scene with optional passive click ripples; not a published wallpaper.","source_kind":"scene","license":"CC0-1.0","authors":["AsciiWall documentation example"],"tags":["procedural","rain","monochrome"],"engine_min_version":"0.1.0","features_required":["scene-v1"],"capabilities_required":[],"capabilities_optional":["pointer-buttons"],"package":{{"url":"https://downloads.asciiwall.test/{id}.asciiwall","sha256":"{}","size":{}}}}}"#,
+        r#"{{"id":"{id}","version":"{version}","name":"Matrix Rain - Documentation Fixture","summary":"A proposed built-in rain scene with optional passive click ripples; not a published wallpaper.","source_kind":"scene","license":"CC0-1.0","authors":["AsciiWall documentation example"],"tags":["procedural","rain","monochrome"],"engine_min_version":"0.1.0","features_required":["scene-v1"],"capabilities_required":[],"capabilities_optional":["pointer-buttons","pointer-position"],"package":{{"url":"https://downloads.asciiwall.test/{id}.asciiwall","sha256":"{}","size":{}}}}}"#,
         real_hash(),
         FIXTURE_MANIFEST.len()
     )

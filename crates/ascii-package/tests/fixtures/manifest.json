@@ -48,7 +48,8 @@
   "capabilities": {
     "required": [],
     "optional": [
-      "pointer-buttons"
+      "pointer-buttons",
+      "pointer-position"
     ]
   },
   "tags": [

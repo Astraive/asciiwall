@@ -246,7 +246,8 @@ The URL below deliberately uses `example.invalid`; the hash and size are illustr
       ],
       "capabilities_required": [],
       "capabilities_optional": [
-        "pointer-buttons"
+        "pointer-buttons",
+        "pointer-position"
       ],
       "package": {
         "url": "https://example.invalid/asciiwall/matrix-rain-1.0.0.asciiwall",
