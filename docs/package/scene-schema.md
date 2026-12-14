@@ -838,6 +838,39 @@ The engine converts the validated layout with `ascii_scene::document_layout`, wh
 
 A host that supports only scenes up to 1.2 reports `scene-version-unsupported` for a 1.3 package. It never ignores `layout` silently. To stay installable on such hosts, keep publishing a 1.2 variant.
 
+## Scene 1.4: compiled program sections (SDK-001)
+
+[`scene-1.4.json`](../../crates/ascii-package/schemas/scene-1.4.json) (`urn:asciiwall:schema:scene:1.4`) is scene 1.3 plus four optional top-level sections (`authoring`, `params`, `style`, `programs`) and three source node kinds (`program-field`, `particle-system`, `overlay-layout`). It is the output format of TypeScript and CSS scene authoring; the design, including the instruction set, the style model and the budgets, is [docs/engine/ts-css-authoring.md](../engine/ts-css-authoring.md#compiled-ir-and-scene-14). `crates/ascii-package/tests/scene_extensions_v3.rs` fails if the 1.4 schema drifts from 1.3 anywhere other than these sections and kinds, if the schema's mnemonic enum differs from the opcode table, or if a schema bound differs from the decoder's limit.
+
+The sections are data, never code (SEC-007). A program is an array of `[mnemonic, operands...]` tuples from the closed IR version 1 opcode table, with structured control flow only (`if`/`else`/`end`, `loop <trips> <counter>`/`end`, `break_if`, `continue_if`) and no jump targets, indirect calls or evaluated strings. The style tables are the compiled cascade of the scene's CSS: typed custom properties, flat `@media`/`@container` condition trees, rules in cascade order, `@keyframes`, animations and transitions. Every value is a closed JSON shape. No CSS text is shipped. All numbers in the new sections are JSON integers: Q16.16 raw values, `i32` or table indices. JSON floats and out-of-range integers are rejected, so encoding is exact and canonical.
+
+| Node kind | Parameters | Feature |
+| --- | --- | --- |
+| `program-field` | `program`: a `field` program id | `scene-program-v1` |
+| `particle-system` | `capacity` (1..20,000), `state` (1..16 unique field names), `spawn`/`update`/`draw` (programs of the matching role), `emit_per_step_max` (1..`capacity`), optional `active_param` (an `int` parameter) | `scene-program-v1` |
+| `overlay-layout` | `widgets`: up to 64 `box`/`text`/`clock` widgets in pre-order, the root box first, every other widget naming an earlier box as `parent`, at most 8 deep | `scene-program-v1` |
+
+The `ascii-program` crate owns the IR types, the limits, the opcode and intrinsic tables and the canonical decoder and encoder. For a 1.4 document, `validate_scene` runs these steps in order:
+
+1. It decodes the program node parameters and the four sections with `ascii-program`. Every array length and integer is checked against its limit before the IR is allocated, and each rejection carries the RFC 6901 pointer of the offending value (for example `/programs/0/ops/12/2`) and a stable code (for example `float-literal`, `unknown-mnemonic`, `unbalanced-control`, `limit-exceeded`).
+2. It checks the whole document against the closed 1.4 schema.
+3. It checks references. Nodes resolve to programs of the right role, programs to declared parameters, custom properties and state fields, and style rules to nodes, widgets, conditions, keyframes, animations and transitions. Ids are unique, and an unreferenced program or condition is dead data and is rejected. A reference failure is `ErrorKind::Semantic`; every other failure is `ErrorKind::Structural`.
+
+| Limit | Value |
+| --- | --- |
+| Programs per scene | 32 |
+| Ops per program / per scene | 4,096 / 16,384 |
+| Registers / constants per program | 256 / 1,024 |
+| Loop nesting / trip-count product | 3 / 256 |
+| Particle capacity per system / per scene | 20,000 / 20,000 |
+| Particle state fields | 16 |
+| Params / custom properties / style rules / conditions | 64 / 256 / 512 / 256 |
+| Keyframes (stops each) / animations / transitions | 32 (16) / 64 / 64 |
+
+The node kinds and the sections imply the engine feature `scene-program-v1`. `required_scene_features` and `PackageFacts::from_manifest` report it, and a manifest that does not list it in `engine.features_required` fails with `UndeclaredExtensionFeature`. A host without the feature reports `feature-unknown`. Scenes 1.0 to 1.3 reject the new kinds and sections as unknown. A particle pool counts toward the particle budget (and `scene.max-particles`) at its full `capacity`, and its `capacity x fields x 4` bytes count toward the aggregate memory budget. Layout breakpoints cannot override program node parameters; the style tables position and size those nodes instead.
+
+This release defines the format and its validation only. Typing, cost verification and the VM are SDK-002, and style evaluation is SDK-003. Until they land, no host advertises `scene-program-v1`, and the scene runtime reports program nodes as unsupported generators.
+
 ## Graph semantics
 
 All node IDs are unique. Every edge references existing nodes; the output references one existing node. Graphs must be acyclic after sorting and all nodes must contribute to the selected output, preventing hidden unreachable work. Resource allocation is computed before execution.
