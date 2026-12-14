@@ -1164,3 +1164,216 @@ fn d12_native_walkthrough_manual() {
          never reported as a CI pass."
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Editor panel view model: the projection the native panel draws, checked against the same
+// controller-backed rig.
+
+mod panel {
+    use std::collections::BTreeSet;
+
+    use ascii_ui::controls::SourceKind;
+    use ascii_ui::editor::{EditorPanel, PanelActionId, draft_controls};
+
+    use super::*;
+
+    fn panel(rig: &Rig) -> EditorPanel {
+        EditorPanel::build(&rig.editor)
+    }
+
+    fn enabled(panel: &EditorPanel, id: PanelActionId) -> bool {
+        panel.action(id).unwrap().enabled
+    }
+
+    fn reason(panel: &EditorPanel, id: PanelActionId) -> String {
+        panel
+            .action(id)
+            .unwrap()
+            .disabled_reason
+            .clone()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn panel_actions_mirror_model_refusals_and_name_the_apply_target() {
+        let mut rig = Rig::new();
+        let (visual, _, _) = visual_keys(&rig.registry);
+        let view = panel(&rig);
+        assert_eq!(view.outputs.len(), 2);
+        assert_eq!(view.outputs[0].label, "Display 1");
+        assert!(view.outputs[0].selected, "first output selected by default");
+        assert!(!enabled(&view, PanelActionId::Undo));
+        assert_eq!(
+            reason(&view, PanelActionId::Undo),
+            "There is nothing to undo."
+        );
+        assert!(!enabled(&view, PanelActionId::Apply));
+        assert_eq!(
+            reason(&view, PanelActionId::Apply),
+            "There are no unapplied changes."
+        );
+        assert!(
+            enabled(&view, PanelActionId::Export),
+            "saved content exports"
+        );
+        assert_eq!(view.draft_status, None);
+        assert!(view.accessibility_model(1).validate().is_empty());
+
+        rig.run(EditorAction::Import("panel.awp".to_owned()))
+            .unwrap();
+        rig.edit(&visual, flipped(&rig.registry, &visual));
+        let view = panel(&rig);
+        assert!(view.outputs[0].unapplied);
+        assert!(
+            view.outputs[0]
+                .accessible_name()
+                .contains("unapplied changes")
+        );
+        assert!(enabled(&view, PanelActionId::Undo));
+        assert!(enabled(&view, PanelActionId::Revert));
+        let apply = view.action(PanelActionId::Apply).unwrap();
+        assert!(apply.enabled);
+        assert_eq!(apply.label, "Apply to Display 1 only");
+        assert_eq!(apply.shortcut, Some("Ctrl+Enter"));
+        assert!(
+            view.draft_status
+                .as_deref()
+                .unwrap()
+                .contains("applies only to that display")
+        );
+        assert_eq!(view.content.as_deref(), Some("panel.awp"));
+        // The draft's controls show the unapplied request.
+        let controls = draft_controls(&rig.editor, SourceKind::Raster, &BTreeSet::new())
+            .unwrap()
+            .unwrap();
+        assert!(!controls.is_empty());
+        // Building the panel never changed the model.
+        assert!(rig.editor.draft().unwrap().is_dirty());
+        assert_eq!(rig.editor.apply_in_flight(), None);
+
+        // Dispatching the panel's Apply sends exactly the selected output.
+        let commands = rig.run(PanelActionId::Apply.action()).unwrap();
+        let requests = apply_requests(&commands);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].targets.len(), 1);
+        assert_eq!(requests[0].targets[0].output, rig.a);
+        let busy = panel(&rig);
+        assert_eq!(
+            reason(&busy, PanelActionId::Apply),
+            "An Apply is still in progress."
+        );
+        assert!(busy.activity[0].starts_with("Applying"));
+        rig.release();
+        let done = panel(&rig);
+        assert!(
+            done.notices
+                .iter()
+                .any(|notice| notice.starts_with("Applied to Display 1"))
+        );
+        assert!(enabled(&done, PanelActionId::Export));
+        rig.print_trace("editor panel apply");
+    }
+
+    #[test]
+    fn panel_switch_prompt_offers_apply_discard_keep_and_stay_and_never_targets_new_output() {
+        let mut rig = Rig::new();
+        let (visual, _, _) = visual_keys(&rig.registry);
+        let (a, b) = (rig.a, rig.b);
+        let b_before = rig.controller.saved_content(b);
+        rig.run(EditorAction::Import("for-a.awp".to_owned()))
+            .unwrap();
+        rig.edit(&visual, flipped(&rig.registry, &visual));
+        rig.run(EditorAction::SelectOutput(b)).unwrap();
+        let view = panel(&rig);
+        let prompt = view.prompt.as_ref().expect("unsaved-switch prompt");
+        let labels: Vec<&str> = prompt.choices.iter().map(|choice| choice.label).collect();
+        assert_eq!(
+            labels,
+            ["Apply then switch", "Discard", "Keep as draft", "Stay"]
+        );
+        assert!(prompt.message.contains("(Display 1 to Display 2)"));
+        assert_eq!(
+            reason(&view, PanelActionId::Apply),
+            "Answer the open question first."
+        );
+        let tree = view.accessibility_model(1);
+        assert!(tree.validate().is_empty(), "{:?}", tree.validate());
+        assert_eq!(tree.modals.len(), 1);
+
+        // "Apply then switch" applies to the draft's own output only, then switches.
+        let save = prompt.choices[0].action.clone();
+        let commands = rig.run(save).unwrap();
+        let requests = apply_requests(&commands);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0]
+                .targets
+                .iter()
+                .map(|target| target.output)
+                .collect::<Vec<_>>(),
+            vec![a],
+            "never the newly selected output"
+        );
+        rig.release();
+        assert_eq!(rig.editor.selected(), Some(b));
+        assert_eq!(
+            rig.controller.saved_content(b),
+            b_before,
+            "Display 2 untouched"
+        );
+        assert_eq!(rig.controller.saved_content(a).0, "for-a.awp");
+
+        // Keep as draft: the draft stays with its output and is shown on its tab.
+        rig.run(EditorAction::Import("for-b.awp".to_owned()))
+            .unwrap();
+        rig.run(EditorAction::SelectOutput(a)).unwrap();
+        let keep = panel(&rig).prompt.unwrap().choices[2].action.clone();
+        rig.run(keep).unwrap();
+        let view = panel(&rig);
+        let b_tab = view.outputs.iter().find(|tab| tab.output == b).unwrap();
+        assert!(b_tab.retained_draft);
+        assert!(b_tab.accessible_name().ends_with("kept draft"));
+        assert!(
+            view.notices
+                .iter()
+                .any(|notice| notice.contains("kept as a draft for Display 2"))
+        );
+        assert_eq!(
+            rig.controller.saved_content(b),
+            b_before,
+            "retaining never applies"
+        );
+        rig.print_trace("editor panel switch prompt");
+    }
+
+    #[test]
+    fn panel_conflict_prompt_offers_keep_or_reload_and_blocks_apply() {
+        let mut rig = Rig::new();
+        let (visual, _, _) = visual_keys(&rig.registry);
+        rig.run(EditorAction::Import("mine.awp".to_owned()))
+            .unwrap();
+        rig.edit(&visual, flipped(&rig.registry, &visual));
+        let base = rig.editor.draft().unwrap().base_revision();
+        rig.editor
+            .dispatch(EditorAction::SavedChanged {
+                output: rig.a,
+                saved: SavedAssignment {
+                    content: "cli.awp".to_owned(),
+                    layers: SettingLayers::default(),
+                    revision: base + 1,
+                },
+            })
+            .unwrap();
+        let view = panel(&rig);
+        let prompt = view.prompt.as_ref().expect("conflict prompt");
+        assert_eq!(prompt.title, "Changed elsewhere");
+        assert!(prompt.message.contains(&format!("revision {}", base + 1)));
+        assert_eq!(prompt.choices.len(), 2);
+        assert!(!enabled(&view, PanelActionId::Apply));
+        assert!(view.accessibility_model(1).validate().is_empty());
+        let reload = prompt.choices[1].action.clone();
+        rig.run(reload).unwrap();
+        assert_eq!(rig.editor.draft().unwrap().content(), "cli.awp");
+        assert!(panel(&rig).prompt.is_none());
+    }
+}
