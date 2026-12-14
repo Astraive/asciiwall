@@ -479,6 +479,9 @@ impl SettingsController {
     }
 }
 #[cfg(test)]
+mod generated_properties;
+
+#[cfg(test)]
 mod persistence_tests {
     use super::{SettingChange, SettingsController};
     use crate::{
