@@ -11,8 +11,9 @@
 //!
 //! * `display: flex` implements `flex-direction` (including the reverse directions),
 //!   `flex-wrap` (`wrap-reverse` too), `justify-content`, `align-items`, `row-gap` /
-//!   `column-gap` / `gap`, `flex-grow`, `flex-shrink` (weighted by the base size, as CSS does)
-//!   and `flex-basis`. There is no baseline alignment (`baseline` aligns to the start) and no
+//!   `column-gap` / `gap`, `flex-grow`, `flex-shrink` (weighted by the base size, as CSS does,
+//!   with text and clock leaves in a row floored at their longest unbreakable run, the CSS
+//!   automatic minimum) and `flex-basis`. There is no baseline alignment (`baseline` aligns to the start) and no
 //!   `align-content`: the lines of a wrapping container share extra cross space equally, which
 //!   is the CSS default (`normal` behaves as `stretch`).
 //! * `display: grid` implements fixed, percentage, `fr` and `auto` tracks, `repeat()` (expanded
@@ -94,7 +95,7 @@ pub const OVERLAY_LAYOUT_DESCRIPTOR: GeneratorDescriptor = GeneratorDescriptor {
         max_particles: 0,
         default_catch_up_steps: 4,
         max_catch_up_steps: MAX_CATCH_UP_STEPS,
-        max_runtime_resource_bytes: MAX_RUNTIME_RESOURCE_BYTES,
+        max_runtime_resource_bytes: OVERLAY_RUNTIME_LIMITS.max_bytes,
         max_work_units_per_advance: MAX_SIMULATION_WORK_UNITS,
         max_velocity_q16: 0,
         max_acceleration_q16: 0,
@@ -192,6 +193,17 @@ impl Default for OverlayClock {
         }
     }
 }
+
+/// The overlay's runtime ceilings: the shared work ceiling, and the shared byte ceiling plus
+/// the frames of the deepest transformed widget chain at the largest grid.
+const OVERLAY_RUNTIME_LIMITS: crate::generator::sealed::RuntimeLimits =
+    crate::generator::sealed::RuntimeLimits {
+        max_bytes: MAX_RUNTIME_RESOURCE_BYTES
+            + (3 + ascii_program::limits::MAX_WIDGET_DEPTH as u64)
+                * MAX_GRID_CELLS
+                * core::mem::size_of::<CharCell>() as u64,
+        max_work_units: MAX_SIMULATION_WORK_UNITS,
+    };
 
 /// One widget's laid-out boxes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -540,6 +552,19 @@ impl Pass<'_> {
     }
 
     /// The max-content border-box size.
+    /// The automatic minimum main size of a flex item: in a row, a `text` or `clock` leaf
+    /// does not shrink below its longest unbreakable run (its whole line when it does not
+    /// wrap); boxes and column items may shrink to zero.
+    fn min_main(&self, widget: usize, row: bool) -> i64 {
+        let spec = &self.specs[widget];
+        if !row || spec.display != Display::Leaf {
+            return 0;
+        }
+        let lines = text_lines(spec, &self.texts[widget], Some(0));
+        let width = text_size(spec, &lines).0 + self.padding_x(widget);
+        spec.width.map_or(width, |explicit| explicit.min(width))
+    }
+
     fn measure(&mut self, widget: usize) -> (i64, i64) {
         if let Some(size) = self.measured[widget] {
             return size;
@@ -652,7 +677,8 @@ impl Pass<'_> {
             let count = count as i64;
             let line = |n: i32| -> i64 {
                 let n = i64::from(n);
-                let zero_based = if n > 0 { n - 1 } else { count + 1 + n - 1 };
+                // Line `n` counts from 1; line `-1` is the last line (`count + 1`).
+                let zero_based = if n > 0 { n - 1 } else { count + 1 + n };
                 zero_based.clamp(0, count)
             };
             let (start, end) = match place {
@@ -845,12 +871,44 @@ impl Pass<'_> {
                     main[*j] += share;
                 }
             } else if free < 0 {
-                let weights: Vec<i128> = line
+                // Shrink weighted by base size; an item that would go below its automatic
+                // minimum is frozen there and the rest of the overflow is shared again.
+                let floors: Vec<i64> = line
                     .iter()
-                    .map(|j| i128::from(self.specs[kids[*j]].shrink) * i128::from(main[*j]))
+                    .map(|j| self.min_main(kids[*j], row).min(main[*j]))
                     .collect();
-                for (j, share) in line.iter().zip(distribute(-free, &weights)) {
-                    main[*j] = (main[*j] - share).max(0);
+                let mut frozen = vec![false; line.len()];
+                let mut overflow = -free;
+                for _ in 0..=line.len() {
+                    let weights: Vec<i128> = line
+                        .iter()
+                        .zip(&frozen)
+                        .map(|(j, frozen)| {
+                            if *frozen {
+                                0
+                            } else {
+                                i128::from(self.specs[kids[*j]].shrink) * i128::from(main[*j])
+                            }
+                        })
+                        .collect();
+                    if overflow <= 0 || weights.iter().all(|w| *w == 0) {
+                        break;
+                    }
+                    let shares = distribute(overflow, &weights);
+                    let violated: Vec<usize> = (0..line.len())
+                        .filter(|n| !frozen[*n] && main[line[*n]] - shares[*n] < floors[*n])
+                        .collect();
+                    if violated.is_empty() {
+                        for (j, share) in line.iter().zip(shares) {
+                            main[*j] -= share;
+                        }
+                        break;
+                    }
+                    for n in violated {
+                        overflow -= main[line[n]] - floors[n];
+                        main[line[n]] = floors[n];
+                        frozen[n] = true;
+                    }
                 }
             }
         }
@@ -986,10 +1044,14 @@ impl Pass<'_> {
                 })
                 .collect();
             let free = available - sizes.iter().sum::<i64>();
+            // Free space goes to the fr tracks; with none, `auto` tracks stretch equally
+            // (CSS `justify-content` / `align-content: normal`).
+            let has_fr = tracks.iter().any(|track| matches!(track, Track::Fr(_)));
             let weights: Vec<i128> = tracks
                 .iter()
                 .map(|track| match track {
                     Track::Fr(weight) => i128::from(*weight),
+                    Track::Auto if !has_fr => 1,
                     _ => 0,
                 })
                 .collect();
@@ -1214,10 +1276,14 @@ impl Drawing<'_> {
         if b.border.width <= 0 || b.border.height <= 0 {
             return Ok(());
         }
-        // Off-screen: the subtree in its own box, then painted through the transform.
-        let mut layer = blank_frame(self.metrics)?;
-        self.draw_direct(widget, &mut layer, b.border)?;
-        let source = crop(&layer, b.border)?;
+        // Off-screen: the subtree in its own box, then painted through the transform. The
+        // full-grid layer is released before painting, so a chain of transformed ancestors
+        // holds one layer each plus one crop (see `scratch_bytes_for_dimensions`).
+        let source = {
+            let mut layer = blank_frame(self.metrics)?;
+            self.draw_direct(widget, &mut layer, b.border)?;
+            crop(&layer, b.border)?
+        };
         paint(
             frame,
             self.metrics,
@@ -1595,6 +1661,20 @@ impl<'a> OverlayLayoutGenerator<'a> {
         Ok(())
     }
 
+    /// The nesting depth of the widget tree (1 for a lone root; at most
+    /// [`ascii_program::limits::MAX_WIDGET_DEPTH`]).
+    fn tree_depth(&self) -> u64 {
+        let mut depths: Vec<u64> = Vec::with_capacity(self.params.widgets.len());
+        for widget in &self.params.widgets {
+            let depth = widget
+                .parent
+                .and_then(|parent| depths.get(usize::from(parent)))
+                .map_or(1, |parent| parent + 1);
+            depths.push(depth);
+        }
+        depths.into_iter().max().unwrap_or(1)
+    }
+
     fn work_per_advance(&self, dimensions: SceneDimensions) -> Result<u64, Error> {
         let cells = dimensions.cell_count() as u64;
         let widgets = self.params.widgets.len() as u64;
@@ -1612,6 +1692,23 @@ impl<'a> OverlayLayoutGenerator<'a> {
 }
 
 impl crate::generator::sealed::Sealed for OverlayLayoutGenerator<'_> {
+    fn runtime_limits(&self) -> crate::generator::sealed::RuntimeLimits {
+        OVERLAY_RUNTIME_LIMITS
+    }
+
+    /// Steps only advance the scene clock; the layout, style and drawing work runs once per
+    /// rendered frame, so an export of any length pays for one refresh.
+    fn additional_export_work_units(
+        &self,
+        dimensions: SceneDimensions,
+        simulation_steps: u64,
+    ) -> Result<Option<u64>, Error> {
+        if simulation_steps == 0 {
+            return Ok(Some(0));
+        }
+        self.work_per_advance(dimensions).map(Some)
+    }
+
     fn refresh_output(&mut self, dimensions: SceneDimensions) {
         let Some(env) = self.env else {
             return;
@@ -1648,8 +1745,9 @@ impl SceneGenerator for OverlayLayoutGenerator<'_> {
         _parameters: &SceneParameters,
         dimensions: SceneDimensions,
     ) -> Result<u64, Error> {
-        // The drawn frame, one off-screen frame per nesting level of transforms and a crop.
-        let frames = 2 + ascii_program::limits::MAX_WIDGET_DEPTH as u64;
+        // The overlay content and output frames, one off-screen layer per nesting level of
+        // transformed widgets and one crop.
+        let frames = 3 + self.tree_depth();
         (dimensions.cell_count() as u64)
             .checked_mul(core::mem::size_of::<CharCell>() as u64)
             .and_then(|bytes| bytes.checked_mul(frames))

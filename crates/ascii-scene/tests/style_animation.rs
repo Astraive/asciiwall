@@ -24,6 +24,14 @@ use ascii_scene::{
 };
 use serde_json::{Value, json};
 
+#[allow(dead_code)]
+mod synthetic_font {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ascii-convert/tests/support/synthetic_font.rs"
+    ));
+}
+
 const Q: i64 = 1 << 16;
 const GOLDENS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -579,4 +587,127 @@ fn rotated_and_scaled_layers_keep_physical_proportions_at_two_resolutions() {
         read_goldens(),
         "goldens differ (UPDATE_GOLDENS=1 to regenerate)"
     );
+}
+
+// --- export determinism -------------------------------------------------------------------------
+
+/// An `overlay-layout` node whose label spins (`rotate`, alternate, ease-in-out) and pulses
+/// its scale (`steps(4)`) while a second label fades: the motion a scene export replays.
+fn spinning_overlay() -> (
+    ascii_program::OverlayLayoutParams,
+    Vec<ParamDecl>,
+    StyleTables,
+) {
+    let params = ascii_program::decode_overlay_layout_at(
+        &json!({"widgets": [
+            {"id": "root", "type": "box"},
+            {"id": "spin", "type": "text", "parent": 0, "text": "ABBA BAAB"},
+            {"id": "fade", "type": "text", "parent": 0, "text": "BBBB"}
+        ]}),
+        None,
+    )
+    .unwrap();
+    let rotate = |deg: i64| json!({"call": "rotate", "args": [{"angle": deg * Q}]});
+    let scale = |factor: i64| json!({"call": "scale", "args": [num(factor), num(factor)]});
+    let (decls, tables) = decode(&json!({"style": {
+        "keyframes": [
+            {"name": "spin", "stops": [
+                {"at": 0, "decls": [{"prop": "transform", "value": {"calls": [rotate(0), scale(Q)]}}]},
+                {"at": Q, "decls": [{"prop": "transform", "value": {"calls": [rotate(270), scale(2 * Q)]}}]}
+            ]},
+            {"name": "fade", "stops": [{"at": Q, "decls": [{"prop": "opacity", "value": num(0)}]}]}
+        ],
+        "animations": [
+            {"keyframes": 0, "duration_ms": 1_700, "delay_ms": 250, "iterations": "infinite",
+             "direction": "alternate", "fill_mode": "both", "play_state": "running",
+             "easing": kw("ease-in-out")},
+            {"keyframes": 1, "duration_ms": 900, "delay_ms": 0, "iterations": "infinite",
+             "direction": "normal", "fill_mode": "none", "play_state": "running",
+             "easing": {"call": "steps", "args": [{"int": 4}, kw("end")]}}
+        ],
+        "rules": [
+            {"node": "hud", "widget": "root", "decls": [
+                {"prop": "display", "value": kw("flex")},
+                {"prop": "justify-content", "value": kw("space-around")},
+                {"prop": "align-items", "value": kw("center")}
+            ]},
+            {"node": "hud", "widget": "spin", "decls": [{"prop": "animation", "value": {"anims": [0]}}]},
+            {"node": "hud", "widget": "fade", "decls": [{"prop": "animation", "value": {"anims": [1]}}]}
+        ]
+    }}));
+    (params, decls, tables)
+}
+
+#[test]
+fn a_600_step_animated_scene_export_is_byte_identical_across_runs() {
+    use ascii_scene::{
+        ApprovedSnapshots, ExportContext, ExportSignalTrack, OverlayClock, OverlayLayoutGenerator,
+        SceneParameters, SceneResourceBudget, SceneRuntime,
+    };
+    let glyphs = ascii_convert::build_glyph_table(
+        &synthetic_font::synthetic_font(false),
+        &ascii_convert::GlyphRepertoire::new("BA ").unwrap(),
+        &ascii_convert::GlyphConfig::new(8.0, 8, 12, 9).unwrap(),
+        &ascii_core::Budget::new(1_000_000, 1_000_000, 1_000_000),
+        &ascii_core::CancellationToken::new(),
+    )
+    .unwrap();
+    let (params, decls, tables) = spinning_overlay();
+    let generator = || {
+        let mut tree = StyleTree::new();
+        let hud = tree.add_layer(id("hud"), None).unwrap();
+        let root = tree.add_widget(hud, id("root"), None).unwrap();
+        for name in ["spin", "fade"] {
+            tree.add_widget(hud, id(name), Some(root)).unwrap();
+        }
+        let engine = StyleEngine::new(tables.clone(), &decls, tree).unwrap();
+        OverlayLayoutGenerator::new(
+            &glyphs,
+            "hud",
+            params.clone(),
+            engine,
+            hud,
+            OverlayClock::default(),
+        )
+        .unwrap()
+    };
+    let parameters = SceneParameters::new(7, 1.0, 0, 60, true).unwrap();
+    let dimensions = SceneDimensions::new(48, 16).unwrap();
+    let export = |steps: u64| {
+        ExportContext::new(
+            parameters,
+            0,
+            [9; 32],
+            *glyphs.fingerprint(),
+            ExportSignalTrack::IdleFallback,
+        )
+        .unwrap()
+        .execute_frame_with(
+            dimensions,
+            steps,
+            &SceneResourceBudget::default(),
+            generator(),
+        )
+        .unwrap()
+        .cells()
+        .to_vec()
+    };
+    let first = export(600);
+    assert_eq!(first, export(600), "byte-identical across two runs");
+    // The scene really moves: frames along the way differ from the final one.
+    assert_ne!(export(0), first);
+    assert_ne!(export(45), export(90));
+    // Live playback at 60 Hz reaches the same bytes at step 600.
+    let mut live = SceneRuntime::try_new(
+        parameters,
+        dimensions,
+        generator(),
+        &SceneResourceBudget::default(),
+    )
+    .unwrap();
+    let step = std::time::Duration::from_nanos(1_000_000_000_u64.div_ceil(60));
+    while live.simulation_step_count() < 600 {
+        live.advance(step, &ApprovedSnapshots::empty()).unwrap();
+    }
+    assert_eq!(live.frame(), first.as_slice());
 }

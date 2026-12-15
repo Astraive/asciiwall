@@ -783,6 +783,14 @@ impl SceneRuntime<crate::ParticleSystemGenerator<'_>> {
     }
 }
 
+impl SceneRuntime<crate::OverlayLayoutGenerator<'_>> {
+    /// The generator, for diagnostics (laid-out boxes, style engine, static state).
+    #[must_use]
+    pub const fn generator(&self) -> &crate::OverlayLayoutGenerator<'_> {
+        &self.generator
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
