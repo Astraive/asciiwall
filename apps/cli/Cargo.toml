@@ -21,6 +21,8 @@ ascii-render = { path = "../../crates/ascii-render" }
 ascii-package = { path = "../../crates/ascii-package" }
 ascii-library = { path = "../../crates/ascii-library" }
 ascii-runtime = { path = "../../crates/ascii-runtime", features = ["catalog"] }
+ascii-program = { path = "../../crates/ascii-program" }
+ascii-scene = { path = "../../crates/ascii-scene" }
 flate2 = "=1.1.11"
 sha2 = "=0.10.9"
 pollster = "=0.3.0"

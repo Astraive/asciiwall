@@ -229,6 +229,34 @@ pub fn initial_value(property: &PropertyDecl) -> InitialValue {
     }
 }
 
+/// The register value of a computed custom property, for a program's `ld.var` load.
+///
+/// The conversions are exactly those of [`initial_value`]: numbers and integers as Q16.16 or
+/// exact integers, colours packed, angles as Q16.16 radians, times as Q16.16 seconds and
+/// percentages as Q16.16 fractions. Lengths are `None`, like their deferred initial values:
+/// a program reads lengths in world units, which only the layer's layout can provide.
+#[must_use]
+pub fn computed_register(syntax: Syntax, value: &crate::style_math::Scalar) -> Option<Reg> {
+    use crate::style_math::Scalar;
+    let register = match (syntax, *value) {
+        (Syntax::Number, Scalar::Num(value)) => [value, 0, 0],
+        (Syntax::Number, Scalar::Int(value)) => [fixed::from_int(value), 0, 0],
+        (Syntax::Integer, Scalar::Int(value)) => [value, 0, 0],
+        (Syntax::Color, Scalar::Color(rgba)) => [intrinsics::pack(rgba) as i32, 0, 0],
+        (Syntax::Angle, Scalar::Deg(degrees)) => [
+            sat128(div_round(
+                i128::from(degrees) * i128::from(fixed::PI_Q30),
+                180_i128 << 30,
+            )),
+            0,
+            0,
+        ],
+        (Syntax::Time, Scalar::Ms(ms)) => [sat128(div_round(i128::from(ms) << 16, 1_000)), 0, 0],
+        _ => return None,
+    };
+    Some(register)
+}
+
 impl Uniforms {
     /// A zeroed block for a layer seed and step rate.
     #[must_use]

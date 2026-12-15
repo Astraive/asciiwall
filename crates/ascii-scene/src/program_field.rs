@@ -119,6 +119,17 @@ impl<'a> ProgramFieldGenerator<'a> {
         &self.runtime.uniforms
     }
 
+    /// Sets a computed custom property (the `ld.var` slot `slot`). A changed value schedules
+    /// one re-evaluation at the next refresh; returns whether the value changed.
+    pub fn set_var(&mut self, slot: usize, value: ascii_program::vm::Reg) -> bool {
+        if self.runtime.uniforms.var(slot) == value {
+            return false;
+        }
+        self.runtime.uniforms.set_var(slot, value);
+        self.dirty = true;
+        true
+    }
+
     fn plan(&self, dimensions: SceneDimensions) -> LayerPlan<'_> {
         LayerPlan::Field {
             program: &self.program,
