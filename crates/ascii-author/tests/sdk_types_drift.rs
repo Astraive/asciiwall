@@ -1,6 +1,6 @@
 //! SDK-008: the checked-in `@asciiwall/sdk` package equals what the surface registry generates.
 //!
-//! Regenerate with `cargo xtask sdk-types` (or `asciiwall scene sdk-types --out sdk/asciiwall-sdk`)
+//! Regenerate with `cargo run -p xtask -- sdk-types` (or `asciiwall scene sdk-types --out sdk/asciiwall-sdk`)
 //! after changing `sdk_surface.rs`, then review the diff.
 
 use std::path::PathBuf;
@@ -74,7 +74,7 @@ fn checked_in_sdk_package_matches_the_registry() {
     assert!(
         problems.is_empty(),
         "sdk/asciiwall-sdk is out of date with crates/ascii-author/src/sdk_surface.rs:\n{}\n\
-         regenerate with `cargo xtask sdk-types` and review the diff",
+         regenerate with `cargo run -p xtask -- sdk-types` and review the diff",
         problems.join("\n")
     );
 }

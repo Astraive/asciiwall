@@ -127,6 +127,16 @@ pub enum SceneCommand {
         /// TypeScript entry module (for example src/scene.ts).
         source: PathBuf,
     },
+    /// Write the @asciiwall/sdk type package (index.d.ts, package.json, tsconfig.base.json,
+    /// README.md) embedded in this build, or compare a directory with it.
+    SdkTypes {
+        /// Directory to write (for example sdk or sdk/asciiwall-sdk); created if missing.
+        #[arg(long)]
+        out: PathBuf,
+        /// Compare instead of writing: exit 3 if any file differs or is missing.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

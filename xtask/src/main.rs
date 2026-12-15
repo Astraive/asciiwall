@@ -5,15 +5,21 @@
 //! xtask sign-file <file> --key <secret-key> [--out <sig>]      (signing hook; default <file>.sig)
 //! xtask verify-file <file> --signature <sig> --public-key <key>
 //! xtask public-key --key <secret-key>
+//! xtask sdk-types [--check]
 //! ```
 //!
 //! Keys and signatures are raw bytes or hex text. `sign-file` is the hook the protected signing
 //! environment runs over a release manifest or a Windows payload `inventory.json`; the production
 //! key is chosen there, never committed.
+//!
+//! `sdk-types` regenerates `sdk/asciiwall-sdk` (the `@asciiwall/sdk` type package, SDK-008)
+//! from the compiler's surface registry, or with `--check` reports drift. The generator lives
+//! in `ascii-author`, which only the CLI may link, so this runs the CLI's
+//! `asciiwall scene sdk-types` through Cargo.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
 
 use xtask::release::{ReleaseManifest, verify_artifacts_on_disk, verify_release};
 use xtask::signing::{
@@ -21,7 +27,7 @@ use xtask::signing::{
     verify_release_signed,
 };
 
-const USAGE: &str = "usage: xtask verify-release <manifest.json> [--root <dir>] [--signature <sig> --public-key <key>]\n       xtask sign-file <file> --key <secret-key> [--out <sig>]\n       xtask verify-file <file> --signature <sig> --public-key <key>\n       xtask public-key --key <secret-key>";
+const USAGE: &str = "usage: xtask verify-release <manifest.json> [--root <dir>] [--signature <sig> --public-key <key>]\n       xtask sign-file <file> --key <secret-key> [--out <sig>]\n       xtask verify-file <file> --signature <sig> --public-key <key>\n       xtask public-key --key <secret-key>\n       xtask sdk-types [--check]";
 
 fn flags<'a>(rest: &'a [String], allowed: &[&str]) -> Result<BTreeMap<&'a str, &'a str>, String> {
     let mut out = BTreeMap::new();
@@ -90,7 +96,60 @@ fn run(args: &[String]) -> Result<String, String> {
             let secret = parse_key(&read(key, "secret key")?).map_err(|e| e.to_string())?;
             Ok(to_hex(&public_key(&secret)))
         }
+        [cmd, rest @ ..] if cmd == "sdk-types" => {
+            let check = match rest {
+                [] => false,
+                [flag] if flag == "--check" => true,
+                _ => return Err(USAGE.into()),
+            };
+            sdk_types(check)
+        }
         _ => Err(USAGE.into()),
+    }
+}
+
+/// The repository root (the parent of this crate).
+fn repository_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
+/// Runs `asciiwall scene sdk-types --out sdk/asciiwall-sdk [--check]` through Cargo.
+fn sdk_types(check: bool) -> Result<String, String> {
+    let root = repository_root();
+    let out = root.join("sdk").join("asciiwall-sdk");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    command
+        .current_dir(&root)
+        .args([
+            "run",
+            "--quiet",
+            "-p",
+            "asciiwall-cli",
+            "--",
+            "scene",
+            "sdk-types",
+            "--out",
+        ])
+        .arg(&out);
+    if check {
+        command.arg("--check");
+    }
+    let status = command
+        .status()
+        .map_err(|e| format!("cannot run cargo: {e}"))?;
+    if status.success() {
+        Ok(if check {
+            format!("{} is up to date", out.display())
+        } else {
+            format!("regenerated {}", out.display())
+        })
+    } else {
+        Err(format!(
+            "asciiwall scene sdk-types failed ({status}); see the output above"
+        ))
     }
 }
 
