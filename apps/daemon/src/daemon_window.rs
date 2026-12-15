@@ -486,8 +486,11 @@ impl DaemonWindow {
             Woke::Timeout
         } else if result == WAIT_OBJECT_0 + count {
             Woke::Message
-        } else if result >= WAIT_OBJECT_0 && result < WAIT_OBJECT_0 + count {
-            let index = (result - WAIT_OBJECT_0) as usize;
+        } else if let Some(index) = result
+            .checked_sub(WAIT_OBJECT_0)
+            .filter(|index| *index < count)
+            .map(|index| index as usize)
+        {
             if Some(index) == timer_index {
                 Woke::FrameTimer
             } else {
