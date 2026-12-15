@@ -39,7 +39,7 @@ fn check_with(
     token: &CancellationToken,
 ) -> Result<Report, CliError> {
     let name = display_name(source);
-    let output = match read_source(source, limits)? {
+    let (bytes, output) = match read_source(source, limits)? {
         Source::Text(bytes) => run_front_end(&bytes, limits, token)
             .map(|output| (bytes, output))
             .ok_or_else(cancelled)?,
@@ -52,7 +52,6 @@ fn check_with(
             },
         ),
     };
-    let (bytes, output) = output;
     if output.cancelled || token.is_cancelled() {
         return Err(cancelled());
     }

@@ -1075,12 +1075,11 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
         out: &mut Block,
     ) -> Option<()> {
         let result = self.declarator_inner(declarator, mutable, out);
-        if result.is_none() {
-            if let BindingPattern::BindingIdentifier(id) = &declarator.id {
-                if let Some(symbol) = id.symbol_id.get() {
-                    self.env.insert(symbol, Binding::Poisoned);
-                }
-            }
+        if result.is_none()
+            && let BindingPattern::BindingIdentifier(id) = &declarator.id
+            && let Some(symbol) = id.symbol_id.get()
+        {
+            self.env.insert(symbol, Binding::Poisoned);
         }
         result
     }
