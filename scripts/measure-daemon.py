@@ -14,6 +14,11 @@ AsciiWall process (such as a wallpaper running from another folder). Scene and s
 with launch flags (`--measure-scene`, `--measure-state`) instead of IPC overrides, so a measuring
 build exposes no test-only control surface.
 
+The fps budgets are checked on evaluated frames (scene evaluations on a slot of the cap): a frame
+whose cells did not change is evaluated but deliberately not presented, so presented fps of a
+scene that changes more slowly than the cap (matrix rain steps at about 10 Hz) is reported, not
+gated.
+
 Per second the harness samples `GetProcessTimes`, `GetProcessMemoryInfo` (`PrivateUsage`,
 `WorkingSetSize`, `PeakWorkingSetSize`), `GetProcessHandleCount` and the counters the daemon
 writes to `<data-root>/data/measure-stats.json` (frames presented, loop wakeups, idle trims,
@@ -199,6 +204,7 @@ class Trial:
     handles_min: int
     handles_max: int
     fps: float | None
+    evaluated_fps: float | None
     frames_in_window: int | None
     wakeups_per_second: float | None
     idle_trims: int | None
@@ -235,10 +241,11 @@ def summarize(scene: str, state: str, samples: list[Sample], cores: int) -> Tria
     # The daemon writes its counters at most once a second, and only every housekeeping period
     # while idle: rates use the daemon's own uptime between the first and last snapshots.
     stats = [s.stats for s in samples if s.stats.get("uptime_ms") is not None]
-    fps = wakeups = None
+    fps = evaluated = wakeups = None
     frames = trims = first_frame = cap = None
     if len(stats) >= 2 and stats[-1]["uptime_ms"] > stats[0]["uptime_ms"]:
         fps = stats_rate(stats[0], stats[-1], "frames_presented")
+        evaluated = stats_rate(stats[0], stats[-1], "frames_evaluated")
         wakeups = stats_rate(stats[0], stats[-1], "wakeups")
         frames = int(stats[-1]["frames_presented"]) - int(stats[0]["frames_presented"])
     if stats:
@@ -258,6 +265,7 @@ def summarize(scene: str, state: str, samples: list[Sample], cores: int) -> Tria
         handles_min=min(s.handles for s in samples),
         handles_max=max(s.handles for s in samples),
         fps=fps,
+        evaluated_fps=evaluated,
         frames_in_window=frames,
         wakeups_per_second=wakeups,
         idle_trims=trims,
@@ -335,6 +343,7 @@ AGGREGATED = (
     "working_set_final_mib",
     "private_max_mib",
     "fps",
+    "evaluated_fps",
     "wakeups_per_second",
     "first_frame_ms",
 )
@@ -406,14 +415,18 @@ def evaluate(scene: str, state: str, summary: dict[str, dict[str, float]]) -> li
     if state == "battery":
         if scene in E2_SCENES:
             verdicts.append(at_most("E4", "cpu_percent", E4_CPU))
-        verdicts.append(within("E4", "fps", BATTERY_FPS, E4_FPS_TOLERANCE))
+        verdicts.append(within("E4", "evaluated_fps", BATTERY_FPS, E4_FPS_TOLERANCE))
     elif scene == E3_SCENE:
         verdicts.append(at_most("E3", "cpu_percent", E3_CPU))
-        verdicts.append(within("E3", "fps", DEFAULT_FPS, DEFAULT_FPS * E2_FPS_TOLERANCE))
+        verdicts.append(
+            within("E3", "evaluated_fps", DEFAULT_FPS, DEFAULT_FPS * E2_FPS_TOLERANCE)
+        )
     else:
         verdicts.append(at_most("E2", "cpu_percent", E2_CPU))
         verdicts.append(at_most("E2", "single_core_percent", E2_SINGLE_CORE))
-        verdicts.append(within("E2", "fps", DEFAULT_FPS, DEFAULT_FPS * E2_FPS_TOLERANCE))
+        verdicts.append(
+            within("E2", "evaluated_fps", DEFAULT_FPS, DEFAULT_FPS * E2_FPS_TOLERANCE)
+        )
     verdicts.append(at_most("E8", "first_frame_ms", E8_FIRST_FRAME_MS))
     return verdicts
 
@@ -503,7 +516,8 @@ def machine_facts(exe: Path) -> dict[str, Any]:
 def markdown_table(groups: list[dict[str, Any]]) -> str:
     lines = [
         "| Scene | State | CPU % p50 / p95 | 1 core % p95 | WS avg MiB p50 | WS max MiB p95 | "
-        "WS final MiB p95 | Private max MiB p95 | fps p50 | wakeups/s p95 | first frame ms p95 "
+        "WS final MiB p95 | Private max MiB p95 | evaluated / presented fps p50 | wakeups/s p95 | "
+        "first frame ms p95 "
         "| Budgets |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
@@ -522,7 +536,8 @@ def markdown_table(groups: list[dict[str, Any]]) -> str:
             f"{cell(s, 'cpu_percent', 'p95', 3)} | {cell(s, 'single_core_percent', 'p95', 2)} | "
             f"{cell(s, 'working_set_avg_mib', 'p50')} | {cell(s, 'working_set_max_mib', 'p95')} | "
             f"{cell(s, 'working_set_final_mib', 'p95')} | {cell(s, 'private_max_mib', 'p95')} | "
-            f"{cell(s, 'fps', 'p50', 2)} | {cell(s, 'wakeups_per_second', 'p95', 2)} | "
+            f"{cell(s, 'evaluated_fps', 'p50', 2)} / {cell(s, 'fps', 'p50', 2)} | "
+            f"{cell(s, 'wakeups_per_second', 'p95', 2)} | "
             f"{cell(s, 'first_frame_ms', 'p95', 0)} | {status} |"
         )
     return "\n".join(lines)

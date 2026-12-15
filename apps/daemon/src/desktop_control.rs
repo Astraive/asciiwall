@@ -274,6 +274,11 @@ impl DesktopControl {
 
     /// True when at least one display is assigned and every assigned display carries the user
     /// pause reason: the Pause button shows "Resume".
+    /// How many displays have an assignment.
+    pub(crate) fn assignment_count(&self) -> usize {
+        self.state().map_or(0, |state| state.assignments().count())
+    }
+
     pub(crate) fn user_paused(&self) -> bool {
         let Some(state) = self.state() else {
             return false;

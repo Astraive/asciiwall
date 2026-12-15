@@ -147,6 +147,11 @@ impl DisplaySnapshot {
 }
 
 /// Inputs needed to build the host-owned WGPU presenter and its first valid frame.
+/// Shader-visible descriptor capacity of the wallpaper device: a handful of bindings per output
+/// across [`MAX_WINDOWS_HOST_DISPLAYS`] outputs, with headroom for surfaces that are rebuilt
+/// before their old bind groups are released.
+const WALLPAPER_MAX_NON_SAMPLER_BINDINGS: u32 = 8_192;
+
 pub struct WindowsHostConfig {
     glyph_table: Arc<GlyphTable>,
     initial_frame: Arc<AsciiFrame>,
@@ -201,19 +206,21 @@ impl WindowsHostConfig {
 /// a discrete GPU still selects it.
 pub const WALLPAPER_POWER_PREFERENCE: wgpu::PowerPreference = wgpu::PowerPreference::LowPower;
 
-/// The GPU instance of the resident wallpaper (APP-001): Direct3D 12 only, so the always-on process
-/// never loads the Vulkan or OpenGL loaders and their per-driver state. Only when no Direct3D 12
-/// adapter exists does it fall back to every backend.
+/// The GPU instance of the resident wallpaper (APP-001): Vulkan only, the backend the wallpaper
+/// has always attached with (the default instance selects it first), without also loading the
+/// Direct3D 12 runtime. Measured on an integrated GPU, a Direct3D 12 device costs about three
+/// times the private memory of a Vulkan one (docs/quality/daemon-efficiency.md). Only when no
+/// Vulkan adapter exists does it fall back to every backend.
 #[must_use]
 pub fn wallpaper_gpu_instance() -> wgpu::Instance {
-    let dx12 = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::DX12,
+    let vulkan = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
         ..wgpu::InstanceDescriptor::default()
     });
-    if dx12.enumerate_adapters(wgpu::Backends::DX12).is_empty() {
+    if vulkan.enumerate_adapters(wgpu::Backends::VULKAN).is_empty() {
         wgpu::Instance::default()
     } else {
-        dx12
+        vulkan
     }
 }
 
@@ -676,6 +683,10 @@ impl WindowsHost {
         }
         let mut required_limits = wgpu::Limits::downlevel_defaults();
         required_limits.max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d;
+        // APP-001: the Direct3D 12 backend (the fallback) sizes its one shader-visible
+        // CBV/SRV/UAV heap from this limit; the default of 1,000,000 descriptors commits tens of
+        // megabytes before the first frame. The wallpaper binds a few descriptors per output.
+        required_limits.max_non_sampler_bindings = WALLPAPER_MAX_NON_SAMPLER_BINDINGS;
         let device_result = adapter
             .request_device(
                 &wgpu::DeviceDescriptor {

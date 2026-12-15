@@ -567,6 +567,7 @@ mod desktop {
             library_root: launch.library_root.clone(),
             started: Instant::now(),
             frames_presented: 0,
+            frames_evaluated: 0,
             first_frame: None,
             idle_trim: super::pacing::IdleTrim::default(),
         };
@@ -1593,6 +1594,9 @@ mod desktop {
         library_root: PathBuf,
         started: Instant,
         frames_presented: u64,
+        /// Frames the scenes were evaluated for on a slot of the fps cap; a frame whose cells did
+        /// not change is evaluated but not presented.
+        frames_evaluated: u64,
         /// E8: time from process start to the first presented frame.
         first_frame: Option<Duration>,
         idle_trim: super::pacing::IdleTrim,
@@ -1632,6 +1636,7 @@ mod desktop {
                 "pid": std::process::id(),
                 "uptime_ms": u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "frames_presented": self.frames_presented,
+                "frames_evaluated": self.frames_evaluated,
                 "first_frame_ms": self
                     .first_frame
                     .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
@@ -1982,6 +1987,7 @@ mod desktop {
         let mut current_choice = shell.initial;
         let mut excluded: Vec<MonitorId> = Vec::new();
         let mut last_ui_paused = window.is_paused();
+        let mut last_assignments = 0_usize;
         let mut last_report: Option<Instant> = None;
         // Host truth the tray reads; refreshed every iteration once coverage is known.
         let mut host_status = tray_status(false, window.is_paused(), false, current_choice, None);
@@ -2087,11 +2093,16 @@ mod desktop {
                     None => control.scene_rejected(),
                 }
             }
-            if window.is_paused() != last_ui_paused {
+            // A pause chosen before a display had an assignment (or a display added while
+            // paused) applies to the new assignments too, instead of being lost to them.
+            let assignments = control.assignment_count();
+            if window.is_paused() != last_ui_paused || assignments != last_assignments {
                 control.set_user_paused(window.is_paused());
+                last_assignments = assignments;
             }
+            // Without assignments the controller has no pause to report; the window keeps its own.
             let user_paused = control.user_paused();
-            if user_paused != window.is_paused() {
+            if assignments > 0 && user_paused != window.is_paused() {
                 window.set_paused(user_paused);
             }
             last_ui_paused = window.is_paused();
@@ -2441,6 +2452,7 @@ mod desktop {
             };
             if !paused && wallpaper_available && frame_due {
                 pacer.frame_done(frame_now);
+                shell.frames_evaluated += 1;
             } else if paused || !wallpaper_available {
                 pacer.reset();
             }
