@@ -963,3 +963,25 @@ fn overlay_grid_and_widget_container_queries_lay_out_through_the_engine() {
     let boxes = lay_out(&mut engine, 1600);
     assert_eq!((boxes[1].border.x, boxes[1].border.width), (0, 46));
 }
+
+/// `animation: none` and `transition: none` compile to the keyword `none`, which the package
+/// format accepts, rather than an empty list, which it rejects (found by SDK-007's verify-on-emit).
+#[test]
+fn motion_none_compiles_to_the_none_keyword() {
+    let tables = compile_ok(
+        "@keyframes fade { from { opacity: 0; } to { opacity: 1; } } \
+         #stars { animation: fade 1s; transition: opacity 1s; } \
+         @media (orientation: portrait) { #stars { animation: none; transition: none; } }",
+    );
+    let none = |prop: &str| {
+        tables
+            .rules
+            .iter()
+            .flat_map(|rule| &rule.decls)
+            .filter(|decl| matches!(&decl.prop, PropertyName::Supported(p) if p.name == prop))
+            .any(|decl| matches!(&decl.value, Value::Term(Term::Leaf(Leaf::Kw(kw))) if kw.as_str() == "none"))
+    };
+    assert!(none("animation"), "{:#?}", tables.rules);
+    assert!(none("transition"), "{:#?}", tables.rules);
+    through_the_package_format(&param_decls(), &tables);
+}

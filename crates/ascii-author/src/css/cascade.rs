@@ -16,9 +16,9 @@ use ascii_program::limits::{
     MAX_LIST_REFERENCES, MAX_STYLE_RULES, MAX_TRANSITIONS,
 };
 use ascii_program::style::{
-    Animation, Applies, Condition, ContainerRef, Decl, KeyframeStop, Keyframes, Leaf, PropertyDecl,
-    PropertyName, PropertySpec, Rule as TableRule, StyleTables, Syntax, Term, Transition, Unit,
-    Value, property_spec,
+    Animation, Applies, Condition, ContainerRef, Decl, KeyframeStop, Keyframes, Keyword, Leaf,
+    PropertyDecl, PropertyName, PropertySpec, Rule as TableRule, StyleTables, Syntax, Term,
+    Transition, Unit, Value, property_spec,
 };
 use ascii_program::style_math::Dimension;
 
@@ -1516,7 +1516,7 @@ pub fn compile_with_cancel(
                 match motion_tables.animations(&resolved, &keyframe_blocks) {
                     Ok(list) => decls.push(Decl {
                         prop: PropertyName::Supported(animation_spec),
-                        value: Value::Animations(list),
+                        value: motion_list(list, Value::Animations),
                     }),
                     Err(error) => out.push(error),
                 }
@@ -1527,7 +1527,7 @@ pub fn compile_with_cancel(
                 match motion_tables.transitions(&layered.1.resolve(), &declared, &known) {
                     Ok(list) => decls.push(Decl {
                         prop: PropertyName::Supported(transition_spec),
-                        value: Value::Transitions(list),
+                        value: motion_list(list, Value::Transitions),
                     }),
                     Err(error) => out.push(error),
                 }
@@ -1844,6 +1844,20 @@ struct MotionTables {
     transition_list: Vec<Transition>,
     /// The first error span of each table overflow.
     overflow: Option<Span>,
+}
+
+/// A resolved animation or transition list as a declaration value: an empty list (`none`, or
+/// only `none` entries) is the keyword `none`, since the scene format requires lists to name at
+/// least one entry.
+fn motion_list(list: Vec<u16>, make: fn(Vec<u16>) -> Value) -> Value {
+    if list.is_empty() {
+        match Keyword::parse("none") {
+            Some(none) => Value::Term(Term::Leaf(Leaf::Kw(none))),
+            None => make(list),
+        }
+    } else {
+        make(list)
+    }
 }
 
 impl MotionTables {
