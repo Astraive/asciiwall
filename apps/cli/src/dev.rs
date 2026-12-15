@@ -157,7 +157,8 @@ pub(crate) struct DevSession {
     requests: Sender<BuildRequest>,
     results: Receiver<(u64, BuildResult)>,
     worker: Option<std::thread::JoinHandle<()>>,
-    cancel: Arc<CancellationToken>,
+    /// Set when the session ends: stops a running build without touching the CLI's token.
+    stop: Arc<AtomicBool>,
     in_flight: Option<InFlight>,
     queued: bool,
     /// The first change not yet included in a started build.
@@ -218,7 +219,8 @@ impl DevSession {
         }
         let (requests, worker_requests) = mpsc::channel::<BuildRequest>();
         let (worker_results, results) = mpsc::channel();
-        let worker_cancel = Arc::clone(&cancel);
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
         let worker_project = project.clone();
         let worker = std::thread::Builder::new()
             .name("asciiwall-dev-build".to_owned())
@@ -228,7 +230,7 @@ impl DevSession {
                     let result = build_once(
                         &worker_project,
                         request.sources,
-                        &worker_cancel,
+                        &|| cancel.is_cancelled() || worker_stop.load(Ordering::Acquire),
                         request.generation,
                         started,
                     );
@@ -257,7 +259,7 @@ impl DevSession {
             requests,
             results,
             worker: Some(worker),
-            cancel,
+            stop,
             in_flight: None,
             queued: false,
             changed_at: None,
@@ -428,7 +430,7 @@ impl Drop for DevSession {
         let (closed, _) = mpsc::channel();
         self.requests = closed;
         if let Some(worker) = self.worker.take() {
-            self.cancel.cancel();
+            self.stop.store(true, Ordering::Release);
             let _ = worker.join();
         }
     }
@@ -437,11 +439,11 @@ impl Drop for DevSession {
 fn build_once(
     project: &Project,
     sources: Sources,
-    cancel: &CancellationToken,
+    cancelled: &(dyn Fn() -> bool + Sync),
     generation: u64,
     started: Instant,
 ) -> BuildResult {
-    let Some(compiled) = author::compile(project, sources, &|| cancel.is_cancelled()) else {
+    let Some(compiled) = author::compile(project, sources, cancelled) else {
         return BuildResult::Cancelled;
     };
     let Some(build) = compiled
