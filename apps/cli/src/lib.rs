@@ -1,6 +1,8 @@
 //! Standalone CLI request validation and shared-engine integration points.
 
 mod arguments;
+mod author;
+mod author_template;
 mod bake;
 mod bake_package;
 mod batch;
@@ -9,6 +11,9 @@ mod cache;
 mod config;
 pub mod control;
 pub mod convert;
+mod dev;
+#[cfg(windows)]
+mod dev_window;
 mod diagnostic;
 mod diagnostic_report;
 pub mod doctor;
@@ -27,6 +32,7 @@ mod preview_window;
 mod repertoire;
 mod reset;
 mod scene;
+mod scene_test;
 mod settings;
 #[cfg(windows)]
 mod windows_path;
@@ -154,6 +160,8 @@ fn run_with_cancellation_to(
             | Command::Displays(_)
             | Command::Quit(_)
             | Command::Scene(_)
+            | Command::Init(_)
+            | Command::Build(_)
     ) {
         return run_service(cli, cancellation, stdout);
     }
@@ -297,6 +305,17 @@ fn reject_unsupported_globals(
     Ok(())
 }
 
+/// The authoring commands read only the project directory; `--config` does not apply.
+fn reject_authoring_config(config: Option<&Path>, command: &'static str) -> Result<(), CliError> {
+    if config.is_some() {
+        return Err(CliError::capability_detail(
+            format!("--config is only supported by convert; {command} does not read settings"),
+            None,
+        ));
+    }
+    Ok(())
+}
+
 enum ExecutionError {
     Cli(CliError),
     SuccessStatus(CliError),
@@ -407,6 +426,9 @@ fn service_error_command(command: &Command) -> &'static str {
         | Command::Benchmark(_)
         | Command::Quit(_)
         | Command::Batch(_)
+        | Command::Dev(_)
+        | Command::Init(_)
+        | Command::Build(_)
         | Command::Font(_) => command.name(),
         Command::Wallpaper(WallpaperCommand::Apply(_)) => "wallpaper.apply",
         Command::Wallpaper(WallpaperCommand::Pause(_)) => "wallpaper.pause",
@@ -437,6 +459,7 @@ fn service_error_command(command: &Command) -> &'static str {
         Command::Reset(ResetCommand::Factory { .. }) => "reset.factory",
         Command::Scene(SceneCommand::Check { .. }) => "scene.check",
         Command::Scene(SceneCommand::SdkTypes { .. }) => "scene.sdk-types",
+        Command::Scene(SceneCommand::Test { .. }) => "scene.test",
     }
 }
 
@@ -521,6 +544,7 @@ fn dispatch_service(
         | Command::Bake(_)
         | Command::Benchmark(_)
         | Command::Batch(_)
+        | Command::Dev(_)
         | Command::Font(_) => Err(CliError::usage("unsupported command")),
         Command::Scene(SceneCommand::Check { source }) => {
             if config.is_some() {
@@ -537,6 +561,36 @@ fn dispatch_service(
                 ));
             }
             scene::sdk_types(&out, check)
+        }
+        Command::Scene(SceneCommand::Test {
+            project,
+            update,
+            font,
+            case,
+        }) => {
+            reject_authoring_config(config.as_deref(), "scene test")?;
+            scene_test::run(
+                &project,
+                &scene_test::Options {
+                    update,
+                    font: font.as_deref(),
+                    case: case.as_deref(),
+                },
+                cancellation,
+            )
+        }
+        Command::Init(request) => {
+            reject_authoring_config(config.as_deref(), "init")?;
+            author::init(&request.dir, request.id.as_deref())
+        }
+        Command::Build(request) => {
+            reject_authoring_config(config.as_deref(), "build")?;
+            author::build(
+                &request.project,
+                request.out.as_deref(),
+                request.check,
+                cancellation,
+            )
         }
         Command::Doctor(request) => doctor::run(&request, roots().ok().as_ref(), cancellation),
         Command::Config(command) => config::run(&command, &roots()?, config.as_deref()),
@@ -752,8 +806,22 @@ fn execute(
         | Command::Wallpaper(_)
         | Command::Displays(_)
         | Command::Quit(_)
-        | Command::Scene(_) => {
+        | Command::Scene(_)
+        | Command::Init(_)
+        | Command::Build(_) => {
             return Err(CliError::usage("unsupported command").into());
+        }
+        Command::Dev(request) => {
+            return dev::run(
+                &request,
+                dev::Context {
+                    json,
+                    quiet,
+                    config: config.as_deref(),
+                },
+                cancellation,
+                stdout,
+            );
         }
         Command::Batch(request) => {
             let globals = batch::Globals {
