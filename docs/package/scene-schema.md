@@ -866,6 +866,8 @@ The `ascii-program` crate owns the IR types, the limits, the opcode and intrinsi
 | Particle state fields | 16 |
 | Params / custom properties / style rules / conditions | 64 / 256 / 512 / 256 |
 | Keyframes (stops each) / animations / transitions | 32 (16) / 64 / 64 |
+| Animated bindings (animated properties over all rule animations, plus transitions; SDK-004) | 64, rejected at `/style` |
+| Overlay widgets / nesting depth / text scalars per widget (SDK-005) | 64 / 8 / 128 |
 
 The node kinds and the sections imply the engine feature `scene-program-v1`. `required_scene_features` and `PackageFacts::from_manifest` report it, and a manifest that does not list it in `engine.features_required` fails with `UndeclaredExtensionFeature`. A host without the feature reports `feature-unknown`. Scenes 1.0 to 1.3 reject the new kinds and sections as unknown. A particle pool counts toward the particle budget (and `scene.max-particles`) at its full `capacity`, and its `capacity x fields x 4` bytes count toward the aggregate memory budget. Layout breakpoints cannot override program node parameters; the style tables position and size those nodes instead.
 

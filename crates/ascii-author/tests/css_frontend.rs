@@ -896,3 +896,70 @@ fn animation_limits_are_enforced_at_compile_time() {
         .contains(&Code::Css020)
     );
 }
+
+/// SDK-005: grid tracks (`repeat()`, `fr`, lengths), line placement and a container query on a
+/// box widget compile, survive the package format and lay out through the scene engine.
+#[test]
+fn overlay_grid_and_widget_container_queries_lay_out_through_the_engine() {
+    let source = "
+        #card {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr) 6ch;
+            grid-template-rows: 2lh;
+            column-gap: 1ch;
+            width: 50%;
+        }
+        #title { grid-column: 2 / -1; grid-row: 1; }
+        @container card (width > 60ch) { #title { grid-column: 1; } }
+    ";
+    let tables = compile_ok(source);
+    let mut engine = engine(source);
+    let params = ascii_program::decode_overlay_layout_at(
+        &json!({"widgets": [
+            {"id": "card", "type": "box"},
+            {"id": "title", "type": "text", "parent": 0, "text": "hello"}
+        ]}),
+        None,
+    )
+    .unwrap();
+    assert!(tables.rules.iter().any(|rule| rule.widget.is_some()));
+    let lay_out = |engine: &mut StyleEngine, width: u32| {
+        let env = env(width, 160, 100);
+        engine.relayout(env);
+        // The fixture's `#time` is a second root; this overlay node lays out `#card` only.
+        let styles: Vec<_> = ["card", "title"]
+            .iter()
+            .map(|id| engine.computed(index(id)).unwrap())
+            .collect();
+        let texts = vec![Vec::new(), "hello".chars().collect()];
+        let (boxes, _) = ascii_scene::lay_out_overlay(
+            &params,
+            &styles,
+            &texts,
+            engine.computed(index("hud")).unwrap().box_cells(),
+            env.metrics,
+        );
+        engine.set_widget_boxes(&[
+            (index("card"), boxes[0].border),
+            (index("title"), boxes[1].border),
+        ]);
+        boxes
+    };
+    // 800 px = 100 columns: the card is 50 wide; tracks (50 - 6 - 2) / 2 = 21 each, so the
+    // title spans lines 2 to the last: x = 22, width 21 + 1 + 6.
+    let boxes = lay_out(&mut engine, 800);
+    assert_eq!((boxes[0].border.x, boxes[0].border.width), (0, 50));
+    assert_eq!(
+        (
+            boxes[1].border.x,
+            boxes[1].border.width,
+            boxes[1].border.height
+        ),
+        (22, 28, 2)
+    );
+    // 1600 px = 200 columns: the card (100 wide) matches the container query on the next
+    // pass, and the title moves to the first track: (100 - 6 - 2) / 2 = 46.
+    lay_out(&mut engine, 1600);
+    let boxes = lay_out(&mut engine, 1600);
+    assert_eq!((boxes[1].border.x, boxes[1].border.width), (0, 46));
+}
