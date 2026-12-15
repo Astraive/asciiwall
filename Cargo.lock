@@ -323,7 +323,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "asciiwall-windows"
+name = "asciiwall-daemon"
 version = "0.1.0"
 dependencies = [
  "ascii-config",
@@ -337,7 +337,6 @@ dependencies = [
  "ascii-render",
  "ascii-runtime",
  "ascii-scene",
- "ascii-ui",
  "crc32fast",
  "image",
  "pollster 0.4.0",
