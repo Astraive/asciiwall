@@ -644,7 +644,11 @@ fn package_export_commits_a_validated_reproducible_archive() {
     let bytes = fs::read(&first_path).unwrap();
     assert_eq!(bytes, fs::read(&second_path).unwrap());
     assert_eq!(bytes.len() as u64, first.output_bytes);
-    assert_eq!(sha_hex(&bytes), digest.sha256, "PKG-010 hash is the committed hash");
+    assert_eq!(
+        sha_hex(&bytes),
+        digest.sha256,
+        "PKG-010 hash is the committed hash"
+    );
     assert!(digest.validated);
     assert_eq!(digest.licenses, ["CC0-1.0"]);
     assert_eq!(digest.excluded_settings, ["cache.dir"]);
@@ -760,7 +764,9 @@ fn pack_error(failure: ExportFailure) -> PackError {
     let FailureReason::Producer(error) = failure.reason else {
         panic!("producer failure expected, got {:?}", failure.reason);
     };
-    *error.downcast::<PackError>().expect("the package crate's error is preserved")
+    *error
+        .downcast::<PackError>()
+        .expect("the package crate's error is preserved")
 }
 
 #[test]

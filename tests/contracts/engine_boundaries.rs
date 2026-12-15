@@ -77,7 +77,12 @@ fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
         // The video export pipeline drives the encoder capability model from ascii-media (VID-013).
         // `.asciiwall` export delegates planning, packing and import validation to the package
         // crate inside the export transaction (VID-014 with PKG-009/PKG-010).
-        "ascii-render" => &["ascii-core", "ascii-convert", "ascii-media", "ascii-package"],
+        "ascii-render" => &[
+            "ascii-core",
+            "ascii-convert",
+            "ascii-media",
+            "ascii-package",
+        ],
         // Live outputs plan responsive per-output grids on the scene viewport layer (MON-004).
         "ascii-runtime" => &["ascii-core", "ascii-convert", "ascii-scene"],
         "ascii-ipc" => &["ascii-core", "ascii-runtime"],
