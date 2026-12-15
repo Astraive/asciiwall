@@ -59,6 +59,8 @@ const MATRIX: &[(&[&str], i32, &str)] = &[
         8,
         "io",
     ),
+    // scene: a missing TypeScript entry module is an I/O failure
+    (&["--json", "scene", "check", "does-not-exist.ts"], 8, "io"),
     // desktop: no controller in this build
     (&["--json", "quit"], 9, "controller"),
     // conversion: capability or I/O failure is deterministic with a missing source/font

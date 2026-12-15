@@ -64,6 +64,9 @@ fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
         "ascii-convert" => &["ascii-core"],
         // Scene 1.4 program IR, limits and opcode tables (SDK-001): a leaf over the core types.
         "ascii-program" => &["ascii-core"],
+        // The TypeScript/CSS authoring compiler (SDK-006) lowers onto the program IR. It is linked
+        // only by the CLI; no crate may depend on it (checked below).
+        "ascii-author" => &["ascii-program"],
         "ascii-media" => &["ascii-core", "ascii-convert"],
         // The Windows host presents converted frames through the shared render crate.
         "ascii-platform" => &["ascii-core", "ascii-convert", "ascii-render"],
@@ -126,8 +129,9 @@ fn core_has_no_dependencies_and_no_host_or_ui_reach() {
             panic!("ascii-core must stay dependency-free, found: {line}");
         }
     }
-    // Host and UI crates are leaves: no other crate may depend on them.
-    for forbidden in ["ascii-platform", "ascii-ui"] {
+    // Host and UI crates are leaves: no other crate may depend on them. So is the authoring
+    // compiler, which keeps its parser stack (oxc) out of every engine crate (SDK-006).
+    for forbidden in ["ascii-platform", "ascii-ui", "ascii-author"] {
         for name in crate_names() {
             assert!(
                 !internal_dependencies(&name).contains(forbidden),
