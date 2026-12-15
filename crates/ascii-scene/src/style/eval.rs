@@ -349,6 +349,9 @@ pub(super) fn compute_property(
     value: &Value,
 ) -> Option<Computed> {
     let basis = basis_of(property);
+    if matches!(property, "grid-template-columns" | "grid-template-rows") {
+        return tracks(cx, property, value);
+    }
     match value {
         Value::Term(Term::Leaf(Leaf::Kw(keyword)))
             if property == "transform" && keyword.as_str() == "none" =>
@@ -395,6 +398,39 @@ pub(super) fn compute_property(
         Value::Glyphs(glyphs) => Some(Computed::Glyphs(glyphs.clone())),
         // Animations and transitions are read from the cascade by the timeline; grid tracks
         // and placements by the overlay layout.
+        _ => None,
+    }
+}
+
+/// Grid tracks: `none`, or a list of fixed lengths (percentages of the containing box), `fr`
+/// weights and `auto`.
+fn tracks(cx: &Cx<'_>, property: &'static str, value: &Value) -> Option<Computed> {
+    let basis = if property == "grid-template-rows" {
+        Basis::Height
+    } else {
+        Basis::Width
+    };
+    let track = |term: &Term| -> Option<Computed> {
+        match term {
+            Term::Leaf(Leaf::Fr(weight)) => Some(Computed::Fr(*weight)),
+            Term::Leaf(Leaf::Kw(keyword)) => Some(Computed::Keyword(keyword.as_str())),
+            other => match computed_of(cx.term(other, basis)?) {
+                Computed::Num(0) => Some(Computed::Px(0)),
+                px @ Computed::Px(_) => Some(px),
+                _ => None,
+            },
+        }
+    };
+    match value {
+        Value::Term(Term::Leaf(Leaf::Kw(keyword))) if keyword.as_str() == "none" => {
+            Some(Computed::Keyword("none"))
+        }
+        Value::Term(term) => Some(Computed::List(vec![track(term)?])),
+        Value::List(terms) => terms
+            .iter()
+            .map(track)
+            .collect::<Option<Vec<_>>>()
+            .map(Computed::List),
         _ => None,
     }
 }

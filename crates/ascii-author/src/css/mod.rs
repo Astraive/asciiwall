@@ -13,6 +13,7 @@
 pub mod animation;
 pub mod cascade;
 pub mod color;
+pub mod layout;
 pub mod media;
 pub mod parser;
 pub mod selectors;

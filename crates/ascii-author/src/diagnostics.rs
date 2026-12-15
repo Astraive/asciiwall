@@ -147,8 +147,9 @@ pub enum Code {
     Css019,
     /// SDK-CSS020: a static limit of the style tables is exceeded.
     Css020,
-    /// SDK-CSS021: a feature of a later compiler stage (animations, transitions, transforms,
-    /// grid tracks; SDK-004/SDK-005).
+    /// SDK-CSS021: retired. It marked features of later compiler stages (animations,
+    /// transitions, transforms, grid tracks), which SDK-004 and SDK-005 now compile; the code
+    /// is kept so it is never reused with another meaning.
     Css021,
     /// SDK-CSS022: a property that does not apply to the elements its rule matches.
     Css022,

@@ -1280,11 +1280,10 @@ pub fn property_value(
             format!("`{name}` takes a transform, animation or easing list"),
         )),
         ValueClass::Tracks | ValueClass::Placement => Err(Diagnostic::error(
-            Code::Css021,
+            Code::Css010,
             span,
-            format!("`{name}` is not supported by this compiler stage yet"),
-        )
-        .with_help("transforms and animations arrive with SDK-004, grid tracks with SDK-005")),
+            format!("`{name}` takes grid tracks or line numbers"),
+        )),
     }
 }
 

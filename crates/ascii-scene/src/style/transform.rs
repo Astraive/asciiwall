@@ -78,7 +78,8 @@ impl TransformFn {
         }
     }
 
-    const fn is_identity(self) -> bool {
+    #[must_use]
+    pub const fn is_identity(self) -> bool {
         matches!(
             self,
             Self::Translate {

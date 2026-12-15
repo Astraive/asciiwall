@@ -324,6 +324,8 @@ pub enum Computed {
     Gradient(Gradient),
     /// A transform list (empty for `none`).
     Transform(Vec<TransformFn>),
+    /// A flexible grid track (`fr`, Q16.16).
+    Fr(i32),
 }
 
 /// The computed value of a custom property.
@@ -592,6 +594,10 @@ fn initial_values(metrics: ViewportMetrics) -> BTreeMap<&'static str, Computed> 
         ("flex-grow", Num(0)),
         ("flex-shrink", Num(ONE)),
         ("flex-basis", Keyword("auto")),
+        ("grid-template-columns", Keyword("none")),
+        ("grid-template-rows", Keyword("none")),
+        ("grid-column", Keyword("auto")),
+        ("grid-row", Keyword("auto")),
         ("padding", List(vec![px0(), px0(), px0(), px0()])),
         ("margin", List(vec![px0(), px0(), px0(), px0()])),
         (

@@ -25,8 +25,9 @@ pub enum Scope {
     Viewport,
     /// The container of the styled element, resolved per element (`@container`).
     Container,
-    /// A resolved container: the box of this layer.
-    Node(Ident),
+    /// A resolved container: the box of this layer, or of the box widget (second) of this
+    /// overlay layer (SDK-005).
+    Node(Ident, Option<Ident>),
 }
 
 /// A compile-time condition tree.

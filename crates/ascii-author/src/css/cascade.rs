@@ -26,11 +26,12 @@ use crate::css::animation::{
     self, AnimationLists, ResolvedAnimation, ResolvedTransition, TransitionLists, TransitionTarget,
     is_motion,
 };
+use crate::css::layout::{self, LAYOUT_PROPERTIES};
 use crate::css::media::{Cond, ContainerQuery, Scope, parse_container, parse_media};
 use crate::css::parser::{self, Rule, StyleRule, component_values, declarations, rule_list, trim};
 use crate::css::selectors::{Specificity, Target, matches, parse_list};
 use crate::css::tokenizer::{TokenKind, tokenize};
-use crate::css::tree::LayerTree;
+use crate::css::tree::{ElementKind, LayerTree};
 use crate::css::values::{
     CustomType, Expr, ParamInfo, ParamType, TypeCx, UnitKind, parse_terms, property_value,
     syntax_dimension,
@@ -225,7 +226,8 @@ fn parse_declarations(block: &parser::Block, out: &mut Collector) -> Vec<ParsedD
             continue;
         };
         let unparsed = matches!(name, DeclName::Motion)
-            || matches!(name, DeclName::Supported(spec) if spec.name == "transform");
+            || matches!(name, DeclName::Supported(spec)
+                if spec.name == "transform" || LAYOUT_PROPERTIES.contains(&spec.name));
         if unparsed {
             parsed.push(ParsedDecl {
                 name,
@@ -930,10 +932,10 @@ impl Interner {
                 value,
                 scope,
             } => match scope {
-                Scope::Node(node) => Condition::Container {
+                Scope::Node(node, widget) => Condition::Container {
                     container: ContainerRef {
                         node: node.clone(),
-                        widget: None,
+                        widget: widget.clone(),
                     },
                     feature: *feature,
                     cmp: *cmp,
@@ -1006,7 +1008,7 @@ impl Interner {
 }
 
 /// Binds the container leaves of `cond` to the element's container (`None`: the viewport).
-fn bind(cond: &Cond, container: Option<&Ident>) -> Cond {
+fn bind(cond: &Cond, container: Option<&(Ident, Option<Ident>)>) -> Cond {
     match cond {
         Cond::Feature {
             feature,
@@ -1017,7 +1019,9 @@ fn bind(cond: &Cond, container: Option<&Ident>) -> Cond {
             feature: *feature,
             cmp: *cmp,
             value: value.clone(),
-            scope: container.map_or(Scope::Viewport, |id| Scope::Node(id.clone())),
+            scope: container.map_or(Scope::Viewport, |(node, widget)| {
+                Scope::Node(node.clone(), widget.clone())
+            }),
         },
         Cond::All(items) => Cond::All(items.iter().map(|item| bind(item, container)).collect()),
         Cond::Any(items) => Cond::Any(items.iter().map(|item| bind(item, container)).collect()),
@@ -1422,23 +1426,34 @@ pub fn compile_with_cancel(
                 }
             }
         };
-        // Resolve the enclosing container queries for this element.
+        // Resolve the enclosing container queries for this element: a named ancestor layer or
+        // box widget, or the nearest ancestor (a widget's parent box or overlay).
+        let container_ref = |found: usize| -> Option<(Ident, Option<Ident>)> {
+            let element = tree.get(found)?;
+            if element.kind.is_widget() {
+                let overlay = tree.overlay_of(found).and_then(|o| tree.get(o))?;
+                Some((overlay.id.clone(), Some(element.id.clone())))
+            } else {
+                Some((element.id.clone(), None))
+            }
+        };
         let mut parts = vec![rule.media.clone()];
         let mut container_error = None;
         for query in &rule.containers {
             let container = match (&query.name, target) {
                 (Some((name, span)), Target::Element(element)) => {
                     match tree.ancestors(*element).find(|ancestor| {
-                        tree.get(*ancestor)
-                            .is_some_and(|a| !a.kind.is_widget() && a.id == *name)
+                        tree.get(*ancestor).is_some_and(|a| {
+                            a.id == *name && (!a.kind.is_widget() || a.kind == ElementKind::Box)
+                        })
                     }) {
-                        Some(found) => tree.get(found).map(|a| a.id.clone()),
+                        Some(found) => container_ref(found),
                         None => {
                             container_error = Some(Diagnostic::error(
                                 Code::Css017,
                                 *span,
                                 format!(
-                                    "container `{name}` is not an ancestor layer of every element this rule matches"
+                                    "container `{name}` is not an ancestor layer or box of every element this rule matches"
                                 ),
                             ));
                             None
@@ -1453,10 +1468,9 @@ pub fn compile_with_cancel(
                     ));
                     None
                 }
-                (None, Target::Element(element)) => tree
-                    .ancestors(*element)
-                    .find(|ancestor| tree.get(*ancestor).is_some_and(|a| !a.kind.is_widget()))
-                    .and_then(|found| tree.get(found).map(|a| a.id.clone())),
+                (None, Target::Element(element)) => {
+                    tree.ancestors(*element).next().and_then(container_ref)
+                }
                 (None, Target::Root) => None,
             };
             parts.push(bind(&query.condition, container.as_ref()));
@@ -1658,6 +1672,23 @@ fn lower_decl(
         DeclName::Motion => {}
         DeclName::Supported(spec) if spec.name == "transform" => {
             match animation::transform(&decl.raw, decl.value_span, cx) {
+                Ok(value) => lowered.push(Lowered {
+                    prop: PropertyName::Supported(spec),
+                    uses_em: value_uses_em(&value),
+                    value,
+                    span: decl.span,
+                    source,
+                }),
+                Err(error) => out.push(error),
+            }
+        }
+        DeclName::Supported(spec) if LAYOUT_PROPERTIES.contains(&spec.name) => {
+            let value = if spec.name.starts_with("grid-template") {
+                layout::tracks(&decl.raw, decl.value_span, cx)
+            } else {
+                layout::placement(&decl.raw, decl.value_span)
+            };
+            match value {
                 Ok(value) => lowered.push(Lowered {
                     prop: PropertyName::Supported(spec),
                     uses_em: value_uses_em(&value),
