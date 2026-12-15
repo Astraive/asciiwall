@@ -1,14 +1,16 @@
 //! CLI integration of the transactional export pipeline (VID-014): hardened publication
-//! backend, failure mapping and receipt rendering for `convert` file outputs.
+//! backend, failure mapping and receipt rendering for `convert`, `bake` and `package export`
+//! file outputs.
 
 use std::fs::File;
 use std::io;
 use std::path::Path;
 
 use ascii_core::CancellationToken;
+use ascii_package::PackError;
 use ascii_render::commit::{
     CommitError, Committer, ExportAdmission, ExportFailure, ExportProducer, ExportReceipt,
-    ExportRequest, FailureReason,
+    ExportRequest, FailureReason, TargetKind,
 };
 use ascii_render::{ExportError, PngExportError, SequenceExportError, VideoExportError};
 
@@ -101,8 +103,12 @@ pub(crate) fn run_export(
 }
 
 pub(crate) fn failure_error(failure: ExportFailure) -> CliError {
+    let package = failure.target == TargetKind::Package;
     match failure.reason {
         FailureReason::Busy => CliError::resource("too many concurrent exports are running"),
+        FailureReason::Cancelled if package => {
+            CliError::cancelled("package export was cancelled; nothing was published")
+        }
         FailureReason::Cancelled => {
             CliError::cancelled("conversion was cancelled before output publication")
         }
@@ -121,7 +127,9 @@ pub(crate) fn failure_error(failure: ExportFailure) -> CliError {
         FailureReason::Producer(error) => match error.downcast::<PngExportError>() {
             Ok(png) => crate::png_export_error(*png),
             Err(error) => {
-                if let Some(export) = error.downcast_ref::<ExportError>() {
+                if let Some(pack) = error.downcast_ref::<PackError>() {
+                    crate::package::pack_export_error(pack)
+                } else if let Some(export) = error.downcast_ref::<ExportError>() {
                     crate::export_error(*export)
                 } else if let Some(video) = error.downcast_ref::<VideoExportError>() {
                     video_error(video)
@@ -140,12 +148,31 @@ pub(crate) fn failure_error(failure: ExportFailure) -> CliError {
                 }
             }
         },
+        FailureReason::Validation(why) if package => CliError::dynamic(
+            3,
+            "pack.verification_failed",
+            "validation",
+            format!(
+                "the exported package failed import validation before publication; nothing was \
+                 committed: {}",
+                crate::diagnostic::strip_terminal_controls(&why)
+            ),
+        ),
         FailureReason::Validation(_) => {
             CliError::graphics("exported output failed pre-commit validation")
         }
         FailureReason::Io(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             CliError::permission("cannot write conversion output")
         }
+        FailureReason::Io(error) if package && error.kind() == io::ErrorKind::StorageFull => {
+            CliError::dynamic(
+                8,
+                "pack.disk_full",
+                "io",
+                "not enough space for the package; nothing was published",
+            )
+        }
+        FailureReason::Io(_) if package => CliError::io("cannot write package output"),
         FailureReason::Io(_) => CliError::io("cannot write conversion output"),
     }
 }

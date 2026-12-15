@@ -11,7 +11,7 @@ Start with [start-here.md](start-here.md), then use the [documentation index](do
 ## What is settled in this proposal
 
 - Rust owns conversion, scene generation, effects, character grids, scheduling, package validation, and rendering orchestration.
-- `wgpu` is the default glyph presenter; `egui` supplies the control UI; native hosts own wallpaper surfaces, with separately tested shell-native presenters where required.
+- `wgpu` is the default glyph presenter inside the always-on `asciiwall-daemon`; a separate Tauri 2 settings app supplies the control UI ([ADR 0005](decisions/0005-daemon-and-tauri-settings-app.md)); native hosts own wallpaper surfaces, with separately tested shell-native presenters where required.
 - Media codecs are dependencies, not algorithms we reinvent. The image-to-character mapping remains ours.
 - Normal use requires no account, hosted service, database server, or internet connection. Optional catalog downloads are explicit and separable from playback.
 - Packages are declarative data, not installers, executable plugins, JavaScript, shell commands, or arbitrary shaders.

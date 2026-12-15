@@ -29,7 +29,7 @@ use crate::css::values::{
     CustomType, Expr, ParamInfo, ParamType, TypeCx, UnitKind, parse_terms, property_value,
     syntax_dimension,
 };
-use crate::diag::{Code, Diagnostic, Span};
+use crate::diagnostics::{Code, Diagnostic, Span};
 
 /// Diagnostics reported before compilation stops.
 pub const MAX_DIAGNOSTICS: usize = 64;
@@ -149,8 +149,8 @@ fn classify(
         }
         let Some(custom) = CustomName::new(raw) else {
             out.push(
-                Diagnostic::new(
-                    Code::CustomProperty,
+                Diagnostic::error(
+                    Code::Css014,
                     decl.name_span,
                     format!("`{raw}` is not a valid custom property name"),
                 )
@@ -160,8 +160,8 @@ fn classify(
         };
         if custom.is_reserved() {
             out.push(
-                Diagnostic::new(
-                    Code::CustomProperty,
+                Diagnostic::error(
+                    Code::Css014,
                     decl.name_span,
                     format!("`{raw}` is reserved for author parameters"),
                 )
@@ -174,8 +174,8 @@ fn classify(
     let name = raw.to_ascii_lowercase();
     if later_stage_property(&name) {
         out.push(
-            Diagnostic::new(
-                Code::LaterStage,
+            Diagnostic::error(
+                Code::Css021,
                 decl.name_span,
                 format!("`{name}` is not supported by this compiler stage yet"),
             )
@@ -186,8 +186,8 @@ fn classify(
     match property_spec(&name) {
         Some(spec) => Some((DeclName::Supported(spec), name, None)),
         None => {
-            let mut diagnostic = Diagnostic::new(
-                Code::UnsupportedProperty,
+            let mut diagnostic = Diagnostic::error(
+                Code::Css006,
                 decl.name_span,
                 format!("property `{name}` is not supported"),
             );
@@ -276,8 +276,8 @@ impl Walker<'_> {
                     match name.as_str() {
                         "media" => {
                             let Some(contents) = block() else {
-                                self.out.push(Diagnostic::new(
-                                    Code::InvalidMediaQuery,
+                                self.out.push(Diagnostic::error(
+                                    Code::Css016,
                                     at.span,
                                     "@media needs a block",
                                 ));
@@ -293,8 +293,8 @@ impl Walker<'_> {
                         }
                         "container" => {
                             let Some(contents) = block() else {
-                                self.out.push(Diagnostic::new(
-                                    Code::InvalidContainerQuery,
+                                self.out.push(Diagnostic::error(
+                                    Code::Css017,
                                     at.span,
                                     "@container needs a block",
                                 ));
@@ -314,8 +314,8 @@ impl Walker<'_> {
                         }
                         "property" => {
                             if !top_level {
-                                self.out.push(Diagnostic::new(
-                                    Code::InvalidPropertyRule,
+                                self.out.push(Diagnostic::error(
+                                    Code::Css015,
                                     at.name_span,
                                     "@property must be at the top level",
                                 ));
@@ -324,8 +324,8 @@ impl Walker<'_> {
                             self.property_rule(at);
                         }
                         "keyframes" => self.out.push(
-                            Diagnostic::new(
-                                Code::LaterStage,
+                            Diagnostic::error(
+                                Code::Css021,
                                 at.name_span,
                                 "@keyframes is not supported by this compiler stage yet",
                             )
@@ -340,8 +340,8 @@ impl Walker<'_> {
                                     |(_, help)| help,
                                 );
                             self.out.push(
-                                Diagnostic::new(
-                                    Code::UnsupportedAtRule,
+                                Diagnostic::error(
+                                    Code::Css004,
                                     at.name_span,
                                     format!("@{other} is not supported"),
                                 )
@@ -366,8 +366,8 @@ impl Walker<'_> {
         };
         let decls = parse_declarations(&style.block, self.out);
         if decls.len() > MAX_DECLARATIONS {
-            self.out.push(Diagnostic::new(
-                Code::LimitExceeded,
+            self.out.push(Diagnostic::error(
+                Code::Css020,
                 style.block.span,
                 format!("a rule has more than {MAX_DECLARATIONS} declarations"),
             ));
@@ -383,8 +383,7 @@ impl Walker<'_> {
     }
 
     fn property_rule(&mut self, at: &parser::AtRule) {
-        let invalid =
-            |span: Span, message: String| Diagnostic::new(Code::InvalidPropertyRule, span, message);
+        let invalid = |span: Span, message: String| Diagnostic::error(Code::Css015, span, message);
         let name = match at.prelude.as_slice() {
             [value] => value.ident().map(str::to_owned),
             _ => None,
@@ -625,9 +624,8 @@ struct Inference<'a> {
 impl Inference<'_> {
     fn infer(&self, expr: &Expr) -> Result<Infer, Diagnostic> {
         use Infer::Exact;
-        let custom_error = |span: Span, message: &str| {
-            Diagnostic::new(Code::CustomProperty, span, message.to_owned())
-        };
+        let custom_error =
+            |span: Span, message: &str| Diagnostic::error(Code::Css014, span, message.to_owned());
         Ok(match expr {
             Expr::Number(number, _) => {
                 if number.integer {
@@ -642,8 +640,8 @@ impl Inference<'_> {
                 UnitKind::Angle(..) => Exact(Syntax::Angle),
                 UnitKind::Time(_) => Exact(Syntax::Time),
                 UnitKind::Resolution(..) => {
-                    return Err(Diagnostic::new(
-                        Code::UnsupportedUnit,
+                    return Err(Diagnostic::error(
+                        Code::Css007,
                         *span,
                         "resolution units are valid in media queries only",
                     ));
@@ -671,8 +669,8 @@ impl Inference<'_> {
                     let param = Ident::new(id)
                         .and_then(|id| self.params.iter().find(|param| param.id == id))
                         .ok_or_else(|| {
-                            Diagnostic::new(
-                                Code::UndeclaredReference,
+                            Diagnostic::error(
+                                Code::Css013,
                                 *name_span,
                                 format!("`{name}` names no author parameter"),
                             )
@@ -682,8 +680,8 @@ impl Inference<'_> {
                         ParamType::Int => Exact(Syntax::Integer),
                         ParamType::Color => Exact(Syntax::Color),
                         ParamType::Bool | ParamType::Choice => {
-                            return Err(Diagnostic::new(
-                                Code::InvalidValue,
+                            return Err(Diagnostic::error(
+                                Code::Css010,
                                 *name_span,
                                 "boolean and choice parameters cannot be read from CSS",
                             ));
@@ -699,8 +697,8 @@ impl Inference<'_> {
                     } else if let Some(fallback) = fallback {
                         self.infer(fallback)?
                     } else {
-                        return Err(Diagnostic::new(
-                            Code::UndeclaredReference,
+                        return Err(Diagnostic::error(
+                            Code::Css013,
                             *name_span,
                             format!("custom property `{name}` is never declared"),
                         ));
@@ -714,8 +712,8 @@ impl Inference<'_> {
                     Infer::Exact(syntax) => syntax_dimension(syntax),
                 };
                 let mismatch = || {
-                    Diagnostic::new(
-                        Code::Dimension,
+                    Diagnostic::error(
+                        Code::Css011,
                         *span,
                         "operands of this calculation do not combine",
                     )
@@ -757,8 +755,8 @@ impl Inference<'_> {
                     found = Some(match found {
                         None => next,
                         Some(previous) => merge(previous, next).ok_or_else(|| {
-                            Diagnostic::new(
-                                Code::Dimension,
+                            Diagnostic::error(
+                                Code::Css011,
                                 *span,
                                 "arguments of different dimensions",
                             )
@@ -890,16 +888,16 @@ impl Interner {
             }
             Cond::Not(inner) => Condition::Not(self.intern(inner, span)?),
             Cond::True | Cond::False => {
-                return Err(Diagnostic::new(
-                    Code::LimitExceeded,
+                return Err(Diagnostic::error(
+                    Code::Css020,
                     span,
                     "internal: constant condition reached the table",
                 ));
             }
         };
         if self.conditions.len() >= MAX_CONDITIONS {
-            return Err(Diagnostic::new(
-                Code::LimitExceeded,
+            return Err(Diagnostic::error(
+                Code::Css020,
                 span,
                 format!("more than {MAX_CONDITIONS} condition nodes"),
             ));
@@ -981,8 +979,8 @@ pub fn compile_with_cancel(
                         .entry(custom.clone())
                         .or_default()
                         .push((decl, term)),
-                    _ => out.push(Diagnostic::new(
-                        Code::CustomProperty,
+                    _ => out.push(Diagnostic::error(
+                        Code::Css014,
                         decl.value_span,
                         "a custom property holds one typed value",
                     )),
@@ -1046,7 +1044,7 @@ pub fn compile_with_cancel(
                             stack[at..].iter().map(|(n, _)| n.to_string()).collect();
                         path.push(target.to_string());
                         out.push(
-                            Diagnostic::new(Code::VarCycle, *span, format!("var() reference cycle: {}", path.join(" -> ")))
+                            Diagnostic::error(Code::Css012, *span, format!("var() reference cycle: {}", path.join(" -> ")))
                                 .with_help("custom properties cannot depend on themselves, directly or through others"),
                         );
                         cyclic = true;
@@ -1083,8 +1081,8 @@ pub fn compile_with_cancel(
                             Some(merged) => found = Some(merged),
                             None => {
                                 out.push(
-                                    Diagnostic::new(
-                                        Code::CustomProperty,
+                                    Diagnostic::error(
+                                        Code::Css014,
                                         decl.value_span,
                                         format!("`{name}` is declared as {} here and as {} elsewhere", syntax_name(next), syntax_name(previous)),
                                     )
@@ -1124,8 +1122,8 @@ pub fn compile_with_cancel(
         return Err(fail(out.errors));
     }
     if known.len() > MAX_CUSTOM_PROPERTIES {
-        return Err(fail(vec![Diagnostic::new(
-            Code::LimitExceeded,
+        return Err(fail(vec![Diagnostic::error(
+            Code::Css020,
             Span::default(),
             format!("more than {MAX_CUSTOM_PROPERTIES} custom properties"),
         )]));
@@ -1161,8 +1159,8 @@ pub fn compile_with_cancel(
                         3 => [0, 1, 2, 1],
                         4 => [0, 1, 2, 3],
                         _ => {
-                            out.push(Diagnostic::new(
-                                Code::InvalidValue,
+                            out.push(Diagnostic::error(
+                                Code::Css010,
                                 decl.value_span,
                                 "inset takes 1 to 4 values",
                             ));
@@ -1217,8 +1215,8 @@ pub fn compile_with_cancel(
                         continue;
                     };
                     if info.syntax == Syntax::Length && decl.terms.iter().any(contains_percentage) {
-                        out.push(Diagnostic::new(
-                            Code::InvalidValue,
+                        out.push(Diagnostic::error(
+                            Code::Css010,
                             decl.value_span,
                             format!("`{custom}` is a <length>; percentages are not allowed"),
                         ));
@@ -1320,8 +1318,8 @@ pub fn compile_with_cancel(
                     }) {
                         Some(found) => tree.get(found).map(|a| a.id.clone()),
                         None => {
-                            container_error = Some(Diagnostic::new(
-                                Code::InvalidContainerQuery,
+                            container_error = Some(Diagnostic::error(
+                                Code::Css017,
                                 *span,
                                 format!(
                                     "container `{name}` is not an ancestor layer of every element this rule matches"
@@ -1332,8 +1330,8 @@ pub fn compile_with_cancel(
                     }
                 }
                 (Some((name, span)), Target::Root) => {
-                    container_error = Some(Diagnostic::new(
-                        Code::InvalidContainerQuery,
+                    container_error = Some(Diagnostic::error(
+                        Code::Css017,
                         *span,
                         format!("`:root` has no container `{name}`"),
                     ));
@@ -1364,8 +1362,8 @@ pub fn compile_with_cancel(
             if item.uses_em && class != TargetClass::Widget {
                 if em_reported.insert((*index, item.source)) {
                     out.push(
-                        Diagnostic::new(
-                            Code::UnsupportedUnit,
+                        Diagnostic::error(
+                            Code::Css007,
                             item.span,
                             "`em` is valid on overlay widgets only",
                         )
@@ -1417,8 +1415,8 @@ pub fn compile_with_cancel(
         for (position, decl) in rule.decls.iter().enumerate() {
             if !applied[index][position] {
                 out.push(
-                    Diagnostic::new(Code::NotApplicable, decl.span, format!("`{}` does not apply to any element this rule matches", decl.text))
-                        .with_label(rule.span, "matched by this selector")
+                    Diagnostic::error(Code::Css022, decl.span, format!("`{}` does not apply to any element this rule matches", decl.text))
+                        .with_secondary(rule.span, "matched by this selector")
                         .with_help(match decl.name {
                             DeclName::Supported(spec) if spec.applies == Applies::Widgets => "this property styles overlay widgets (box, text, clock)",
                             DeclName::Supported(spec) if spec.applies == Applies::Layers => "this property styles layers, not overlay widgets",
@@ -1429,8 +1427,8 @@ pub fn compile_with_cancel(
         }
     }
     if table.len() > MAX_STYLE_RULES {
-        out.push(Diagnostic::new(
-            Code::LimitExceeded,
+        out.push(Diagnostic::error(
+            Code::Css020,
             Span::default(),
             format!(
                 "the stylesheet compiles to {} rules; the limit is {MAX_STYLE_RULES}",

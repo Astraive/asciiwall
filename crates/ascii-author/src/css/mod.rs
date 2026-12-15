@@ -3,7 +3,7 @@
 //! The pipeline is [`tokenizer`] (CSS Syntax Level 3, 256 KiB cap) then [`parser`] (rules and
 //! declarations, nesting depth 32) then [`selectors`], [`values`], [`media`] and [`cascade`],
 //! which assembles [`ascii_program::style::StyleTables`]. Every rejection carries an
-//! `SDK-CSSnnn` code and a source span (see [`crate::diag::Code`]).
+//! `SDK-CSSnnn` code and a source span (see [`crate::diagnostics::Code`]).
 
 pub mod cascade;
 pub mod color;

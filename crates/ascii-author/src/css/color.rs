@@ -5,12 +5,12 @@
 //! [`ascii_program::color`], the same fixed-point code the engine uses for runtime mixes.
 
 use ascii_program::color::{
-    self as engine, MixSpace, Oklab, Oklch, Rgba8, UNIT, hsl_to_srgb8, hwb_to_srgb8,
+    self as engine, MixSpace, Oklab, Oklch, Rgba8, UNIT, UNIT_BITS, hsl_to_srgb8, hwb_to_srgb8,
 };
 
 use crate::css::parser::{Cv, Function, span_of, trim};
 use crate::css::tokenizer::{Number, TokenKind};
-use crate::diag::{Code, Diagnostic, Span};
+use crate::diagnostics::{Code, Diagnostic, Span};
 
 /// `180 / pi` scaled by 10^18, for radians to degrees.
 const DEGREES_PER_RADIAN_E18: i128 = 57_295_779_513_082_320_877;
@@ -210,7 +210,7 @@ pub fn hex(text: &str) -> Option<Rgba8> {
 }
 
 fn invalid(span: Span, message: impl Into<String>) -> Diagnostic {
-    Diagnostic::new(Code::InvalidColor, span, message)
+    Diagnostic::error(Code::Css018, span, message)
 }
 
 /// One argument of a colour function.
@@ -244,8 +244,8 @@ fn arg(value: &Cv) -> Result<Arg, Diagnostic> {
                 "deg" => Ok(Arg::Angle(*number, AngleUnit::Deg)),
                 "rad" => Ok(Arg::Angle(*number, AngleUnit::Rad)),
                 "turn" => Ok(Arg::Angle(*number, AngleUnit::Turn)),
-                other => Err(Diagnostic::new(
-                    Code::UnsupportedUnit,
+                other => Err(Diagnostic::error(
+                    Code::Css007,
                     span,
                     format!("`{other}` is not a colour component unit"),
                 )),
@@ -350,12 +350,15 @@ fn out_of_range(span: Span) -> Diagnostic {
     invalid(span, "colour component is out of range")
 }
 
-/// A number or percentage scaled into Q20, where 100% equals `percent_scale_q20`.
-fn unit_q20(arg: Arg, span: Span, percent_full: (i128, i128)) -> Result<i64, Diagnostic> {
+/// A number or percentage as a Q8.24 unit fraction ([`UNIT`]), where 100% equals
+/// `percent_full.0 / percent_full.1`.
+fn unit_fraction(arg: Arg, span: Span, percent_full: (i128, i128)) -> Result<i64, Diagnostic> {
     match arg {
-        Arg::Number(number) => number.scaled(1, 1, 20).ok_or_else(|| out_of_range(span)),
+        Arg::Number(number) => number
+            .scaled(1, 1, UNIT_BITS)
+            .ok_or_else(|| out_of_range(span)),
         Arg::Percent(number) => number
-            .scaled(percent_full.0, percent_full.1 * 100, 20)
+            .scaled(percent_full.0, percent_full.1 * 100, UNIT_BITS)
             .ok_or_else(|| out_of_range(span)),
         Arg::None => Ok(0),
         Arg::Angle(..) => Err(invalid(span, "an angle is not valid here")),
@@ -380,7 +383,7 @@ fn alpha(args: &Args) -> Result<u8, Diagnostic> {
     match args.alpha {
         None => Ok(255),
         Some((arg, span)) => {
-            let unit = unit_q20(arg, span, (1, 1))?;
+            let unit = unit_fraction(arg, span, (1, 1))?;
             Ok(engine::unit_to_u8(unit))
         }
     }
@@ -394,7 +397,7 @@ fn rgb_channel(arg: Arg, span: Span) -> Result<u8, Diagnostic> {
         Arg::Angle(..) => return Err(invalid(span, "an angle is not an rgb() channel")),
     }
     .ok_or_else(|| out_of_range(span))?;
-    let rounded = ascii_program::fixed::div_round_half_even(i128::from(q16), 1 << 16);
+    let rounded = ascii_program::fixed::div_round(i128::from(q16), 1 << 16);
     Ok(rounded.clamp(0, 255) as u8)
 }
 
@@ -421,8 +424,8 @@ pub fn function(function: &Function) -> Result<Option<Rgba8>, Diagnostic> {
             // Modern syntax also accepts plain numbers as percentages (0..=100).
             hsl_to_srgb8(
                 hue(h, hs)?,
-                unit_q20(numbers_as_percent(s), ss, (1, 1))?,
-                unit_q20(numbers_as_percent(l), ls, (1, 1))?,
+                unit_fraction(numbers_as_percent(s), ss, (1, 1))?,
+                unit_fraction(numbers_as_percent(l), ls, (1, 1))?,
                 alpha(&args)?,
             )
         }
@@ -431,8 +434,8 @@ pub fn function(function: &Function) -> Result<Option<Rgba8>, Diagnostic> {
             let [(h, hs), (w, ws), (b, bs)] = [args.values[0], args.values[1], args.values[2]];
             hwb_to_srgb8(
                 hue(h, hs)?,
-                unit_q20(numbers_as_percent(w), ws, (1, 1))?,
-                unit_q20(numbers_as_percent(b), bs, (1, 1))?,
+                unit_fraction(numbers_as_percent(w), ws, (1, 1))?,
+                unit_fraction(numbers_as_percent(b), bs, (1, 1))?,
                 alpha(&args)?,
             )
         }
@@ -440,9 +443,9 @@ pub fn function(function: &Function) -> Result<Option<Rgba8>, Diagnostic> {
             let args = args(function, false)?;
             let [(l, ls), (a, as_), (b, bs)] = [args.values[0], args.values[1], args.values[2]];
             let lab = Oklab {
-                l: unit_q20(l, ls, (1, 1))?.clamp(0, UNIT),
-                a: unit_q20(a, as_, (4, 10))?,
-                b: unit_q20(b, bs, (4, 10))?,
+                l: unit_fraction(l, ls, (1, 1))?.clamp(0, UNIT),
+                a: unit_fraction(a, as_, (4, 10))?,
+                b: unit_fraction(b, bs, (4, 10))?,
             };
             engine::oklab_to_srgb8(lab, alpha(&args)?)
         }
@@ -450,8 +453,8 @@ pub fn function(function: &Function) -> Result<Option<Rgba8>, Diagnostic> {
             let args = args(function, false)?;
             let [(l, ls), (c, cs), (h, hs)] = [args.values[0], args.values[1], args.values[2]];
             let lch = Oklch {
-                l: unit_q20(l, ls, (1, 1))?.clamp(0, UNIT),
-                c: unit_q20(c, cs, (4, 10))?.max(0),
+                l: unit_fraction(l, ls, (1, 1))?.clamp(0, UNIT),
+                c: unit_fraction(c, cs, (4, 10))?.max(0),
                 h: hue(h, hs)?,
             };
             engine::oklab_to_srgb8(engine::oklch_to_oklab(lch), alpha(&args)?)
@@ -584,11 +587,8 @@ mod tests {
             "rgb(none, 0, 0)",
             "oklch(0.5 0.1 10deg / 1 2)",
         ] {
-            assert_eq!(fold(text).unwrap_err().code, Code::InvalidColor, "{text}");
+            assert_eq!(fold(text).unwrap_err().code, Code::Css018, "{text}");
         }
-        assert_eq!(
-            fold("hsl(1px 0% 0%)").unwrap_err().code,
-            Code::UnsupportedUnit
-        );
+        assert_eq!(fold("hsl(1px 0% 0%)").unwrap_err().code, Code::Css007);
     }
 }

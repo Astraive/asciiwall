@@ -408,3 +408,339 @@ fn uninstall_after_a_crash_with_a_foreign_startup_entry_leaves_that_entry() {
         Some("Other.App")
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// QA-124 EC-120: uninstall removes only what AsciiWall owns and honours each retention choice.
+// ---------------------------------------------------------------------------------------------
+
+mod owned_data {
+    use super::*;
+    use ascii_library::{InstallOptions, Library, Ownership};
+    use ascii_package::{
+        CompatibilitySummary, ImportReceipt, ImportTrust, LibraryRoot, PackageMetadata,
+        RECEIPT_FILE, ReceiptFile,
+    };
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+
+    const FOREIGN_RUN: &str = "OtherApp";
+    const FOREIGN_COMMAND: &str = "\"C:\\Other\\other.exe\" --tray";
+
+    fn sha(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// Every file under `dir` with its digest, relative to `dir`.
+    fn inventory(dir: &Path) -> BTreeMap<String, String> {
+        fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
+            let Ok(read) = fs::read_dir(dir) else { return };
+            for entry in read {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(base, &path, out);
+                } else {
+                    let name = path
+                        .strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned();
+                    out.insert(name, sha(&fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(dir, dir, &mut out);
+        out
+    }
+
+    /// Commits the tree and receipt that a package import leaves behind.
+    fn receipt(id: &str) -> ImportReceipt {
+        let manifest = format!("{{\"id\":\"{id}\"}}").into_bytes();
+        let archive = sha(id.as_bytes());
+        ImportReceipt {
+            receipt_version: 1,
+            archive_sha256: archive.clone(),
+            metadata: PackageMetadata {
+                id: id.to_owned(),
+                version: "1.0.0".to_owned(),
+                name: format!("Pack {id}"),
+                claimed_authors: vec!["someone".to_owned()],
+                source_origin: "local-file".to_owned(),
+                source_kind: "image".to_owned(),
+                archive_size: 10,
+                license: "MIT".to_owned(),
+                required_capabilities: vec![],
+                optional_capabilities: vec![],
+                compatibility: CompatibilitySummary {
+                    evaluated: true,
+                    stored: "valid".to_owned(),
+                    activation: "supported".to_owned(),
+                    reasons: vec![],
+                },
+                trust: ImportTrust::Unverified,
+                provenance_claimed: false,
+            },
+            location: format!("packages/{archive}"),
+            files: vec![ReceiptFile {
+                path: "manifest.json".to_owned(),
+                size: manifest.len() as u64,
+                sha256: sha(&manifest),
+            }],
+            resource_isolation: "confined".to_owned(),
+            decoded_bytes: 0,
+            worker_calls: 0,
+            confinement: "test".to_owned(),
+            phase_trace: vec!["commit".to_owned()],
+        }
+    }
+
+    /// Mirrors an import: the tree is committed and handed to the already-open index.
+    fn add_entry(library: &mut Library, library_dir: &Path, id: &str, install: &InstallOptions) {
+        let receipt = receipt(id);
+        let tree = library_dir.join(&receipt.location);
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("manifest.json"), format!("{{\"id\":\"{id}\"}}")).unwrap();
+        fs::write(
+            tree.join(RECEIPT_FILE),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+        library.install_receipt_with(receipt, install).unwrap();
+    }
+
+    struct Seeded {
+        original: PathBuf,
+        original_bytes: &'static [u8],
+        foreign_local: PathBuf,
+        foreign_roaming: PathBuf,
+        foreign_root_file: PathBuf,
+    }
+
+    /// Owned data (cache, settings, startup state, managed library with a referenced original and
+    /// a managed copy) next to data AsciiWall does not own (another app's folders, a user file in
+    /// the install root, a foreign startup entry).
+    fn seed(sandbox: &Sandbox, original_inside_library: bool) -> Seeded {
+        seed_user_data(sandbox);
+        let local = sandbox.dir.join("Local");
+        let library = local.join("AsciiWall").join("library");
+        fs::create_dir_all(&library).unwrap();
+        let original_dir = if original_inside_library {
+            library.join("imports")
+        } else {
+            sandbox.dir.join("Pictures")
+        };
+        fs::create_dir_all(&original_dir).unwrap();
+        let original = original_dir.join("holiday.png");
+        let original_bytes: &'static [u8] = b"the user's own picture";
+        fs::write(&original, original_bytes).unwrap();
+        let mut index = Library::open(LibraryRoot::open(&library).unwrap()).unwrap();
+        add_entry(
+            &mut index,
+            &library,
+            "qa124.referenced",
+            &InstallOptions {
+                ownership: Ownership::ReferencedOriginal,
+                original_path: Some(original.to_string_lossy().into_owned()),
+                ..InstallOptions::default()
+            },
+        );
+        add_entry(
+            &mut index,
+            &library,
+            "qa124.managed",
+            &InstallOptions::default(),
+        );
+        assert_eq!(
+            index
+                .get("qa124.referenced", "1.0.0")
+                .unwrap()
+                .original_path
+                .as_deref(),
+            Some(original.to_string_lossy().as_ref())
+        );
+        drop(index);
+
+        let foreign_local = local.join("OtherApp");
+        let foreign_roaming = sandbox.dir.join("Roaming").join("OtherApp");
+        fs::create_dir_all(&foreign_local).unwrap();
+        fs::create_dir_all(&foreign_roaming).unwrap();
+        fs::write(foreign_local.join("data.bin"), b"other app data").unwrap();
+        fs::write(foreign_roaming.join("prefs.ini"), b"other app prefs").unwrap();
+        let foreign_root_file = sandbox.root().join("my-notes.txt");
+        fs::write(&foreign_root_file, b"keep me").unwrap();
+        Hive::open(&sandbox.hive()).set(RUN_KEY, FOREIGN_RUN, FOREIGN_COMMAND);
+        Seeded {
+            original,
+            original_bytes,
+            foreign_local,
+            foreign_roaming,
+            foreign_root_file,
+        }
+    }
+
+    fn assert_foreign_untouched(sandbox: &Sandbox, seeded: &Seeded) {
+        assert_eq!(
+            fs::read(seeded.foreign_local.join("data.bin")).unwrap(),
+            b"other app data"
+        );
+        assert_eq!(
+            fs::read(seeded.foreign_roaming.join("prefs.ini")).unwrap(),
+            b"other app prefs"
+        );
+        assert_eq!(fs::read(&seeded.foreign_root_file).unwrap(), b"keep me");
+        let hive = Hive::open(&sandbox.hive());
+        assert_eq!(
+            hive.get(RUN_KEY, FOREIGN_RUN).as_deref(),
+            Some(FOREIGN_COMMAND)
+        );
+        assert_eq!(
+            hive.get(EXTENSION_KEY, "").as_deref(),
+            Some("Other.App"),
+            "previous handler restored"
+        );
+    }
+
+    fn installed_and_running(sandbox: &Sandbox, original_inside_library: bool) -> (Seeded, Child) {
+        sandbox.stage();
+        Hive::open(&sandbox.hive()).set(EXTENSION_KEY, "", "Other.App");
+        install(sandbox, &["--associate", "--autostart"]);
+        let seeded = seed(sandbox, original_inside_library);
+        (seeded, sandbox.start_owned_app())
+    }
+
+    fn uninstall(sandbox: &Sandbox, flags: &[&str]) -> serde_json::Value {
+        let root = sandbox.root();
+        let mut args = vec!["uninstall", "--stop-timeout-ms", "500"];
+        args.extend_from_slice(flags);
+        let (ok, report) = sandbox.setup(&root.join("asciiwall-setup.exe"), &args);
+        assert!(ok, "uninstall failed: {report}");
+        report
+    }
+
+    fn assert_owned_surfaces_gone(sandbox: &Sandbox, report: &serde_json::Value) {
+        let hive = Hive::open(&sandbox.hive());
+        assert_eq!(
+            hive.get(RUN_KEY, "AsciiWall"),
+            None,
+            "startup entry removed"
+        );
+        assert_eq!(hive.get(OPEN_KEY, ""), None, "association command removed");
+        assert_eq!(hive.get(UNINSTALL_KEY, "DisplayName"), None);
+        assert_eq!(report["result"]["report"]["wallpaper_modified"], false);
+        let local = sandbox.dir.join("Local").join("AsciiWall");
+        assert!(
+            !local.join("startup-guard.json").exists(),
+            "startup state removed"
+        );
+        let installed = [
+            "asciiwall-setup.exe",
+            "asciiwall-desktop.exe",
+            "asciiwall.exe",
+        ];
+        for name in installed {
+            assert!(!sandbox.root().join(name).exists(), "{name} removed");
+        }
+    }
+
+    /// Default choices keep every kind of user data; only the owned surfaces and files go.
+    #[test]
+    fn ec_120_uninstall_with_default_choices_removes_surfaces_and_keeps_all_user_data() {
+        let sandbox = Sandbox::new("ec120-keep");
+        let (seeded, mut app) = installed_and_running(&sandbox, false);
+        let local = sandbox.dir.join("Local").join("AsciiWall");
+        let library_before = inventory(&local.join("library"));
+        let cache_before = inventory(&local.join("cache"));
+        let settings_before = inventory(&sandbox.dir.join("Roaming").join("AsciiWall"));
+        assert!(!library_before.is_empty() && !cache_before.is_empty());
+
+        let report = uninstall(&sandbox, &[]);
+        assert!(app.wait().is_ok(), "the running app was stopped");
+        assert_owned_surfaces_gone(&sandbox, &report);
+        assert_eq!(
+            inventory(&local.join("library")),
+            library_before,
+            "library kept"
+        );
+        assert_eq!(inventory(&local.join("cache")), cache_before, "cache kept");
+        assert_eq!(
+            inventory(&sandbox.dir.join("Roaming").join("AsciiWall")),
+            settings_before,
+            "settings kept"
+        );
+        assert_eq!(fs::read(&seeded.original).unwrap(), seeded.original_bytes);
+        assert_foreign_untouched(&sandbox, &seeded);
+        assert_eq!(report["result"]["report"]["root_removed"], false);
+        println!(
+            "QA-124 receipt ec=EC-120 mode=defaults fixture_sha256={} result=pass \
+             outcome=owned surfaces removed in the private hive; library, cache and settings kept; \
+             foreign data, startup entry and original untouched",
+            sha(seeded.original_bytes)
+        );
+    }
+
+    /// Choosing to remove settings, library and cache removes exactly those owned folders. A
+    /// referenced original outside the library is never part of the library and is never deleted.
+    #[test]
+    fn ec_120_uninstall_removing_everything_chosen_deletes_only_owned_data() {
+        let sandbox = Sandbox::new("ec120-all");
+        let (seeded, mut app) = installed_and_running(&sandbox, false);
+        let local = sandbox.dir.join("Local").join("AsciiWall");
+
+        let report = uninstall(
+            &sandbox,
+            &["--remove-settings", "--remove-library", "--remove-cache"],
+        );
+        assert!(app.wait().is_ok(), "the running app was stopped");
+        assert_owned_surfaces_gone(&sandbox, &report);
+        assert!(!local.join("library").exists(), "managed library removed");
+        assert!(!local.join("cache").exists(), "cache removed");
+        assert!(
+            !sandbox.dir.join("Roaming").join("AsciiWall").exists(),
+            "settings removed"
+        );
+        assert_eq!(fs::read(&seeded.original).unwrap(), seeded.original_bytes);
+        assert_foreign_untouched(&sandbox, &seeded);
+        println!(
+            "QA-124 receipt ec=EC-120 mode=remove-all fixture_sha256={} result=pass \
+             outcome=settings, library and cache removed because chosen; referenced original, \
+             foreign app data and foreign startup entry untouched",
+            sha(seeded.original_bytes)
+        );
+    }
+
+    /// When the user's original lives inside the library folder, removing the library is refused
+    /// for that folder: the original survives and the report says why.
+    #[test]
+    fn ec_120_uninstall_never_deletes_an_original_that_lives_inside_the_library() {
+        let sandbox = Sandbox::new("ec120-inside");
+        let (seeded, mut app) = installed_and_running(&sandbox, true);
+        let local = sandbox.dir.join("Local").join("AsciiWall");
+
+        let report = uninstall(&sandbox, &["--remove-library", "--remove-cache"]);
+        assert!(app.wait().is_ok(), "the running app was stopped");
+        assert_owned_surfaces_gone(&sandbox, &report);
+        assert_eq!(fs::read(&seeded.original).unwrap(), seeded.original_bytes);
+        assert!(
+            local.join("library").is_dir(),
+            "library kept around the original"
+        );
+        assert!(!local.join("cache").exists(), "cache removed on request");
+        let protected = report["result"]["report"]["data_protected"]
+            .as_array()
+            .unwrap();
+        assert!(
+            !protected.is_empty(),
+            "the report names the protected data: {report}"
+        );
+        assert_foreign_untouched(&sandbox, &seeded);
+        println!(
+            "QA-124 receipt ec=EC-120 mode=original-inside-library fixture_sha256={} result=pass \
+             outcome=library kept because it contains a referenced original; cache removed; \
+             foreign data untouched",
+            sha(seeded.original_bytes)
+        );
+    }
+}

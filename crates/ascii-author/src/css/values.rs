@@ -24,7 +24,7 @@ use ascii_program::style_math::{Dimension, Scalar, apply};
 use crate::css::color;
 use crate::css::parser::{Cv, Function, span_of, trim};
 use crate::css::tokenizer::{Number, TokenKind};
-use crate::diag::{Code, Diagnostic, Span};
+use crate::diagnostics::{Code, Diagnostic, Span};
 
 /// `180 / pi` scaled by 10^18, for radians to degrees.
 const DEGREES_PER_RADIAN_E18: i128 = 57_295_779_513_082_320_877;
@@ -72,8 +72,8 @@ pub fn unit_kind(text: &str) -> Option<UnitKind> {
 }
 
 fn unknown_unit(text: &str, span: Span) -> Diagnostic {
-    Diagnostic::new(
-        Code::UnsupportedUnit,
+    Diagnostic::error(
+        Code::Css007,
         span,
         format!("unit `{text}` is not supported"),
     )
@@ -198,7 +198,7 @@ impl Expr {
 }
 
 fn invalid(span: Span, message: impl Into<String>) -> Diagnostic {
-    Diagnostic::new(Code::InvalidValue, span, message)
+    Diagnostic::error(Code::Css010, span, message)
 }
 
 // --- parsing ----------------------------------------------------------------------------------
@@ -237,15 +237,15 @@ fn parse_term(value: &Cv) -> Result<Expr, Diagnostic> {
             TokenKind::Hash { value, .. } => color::hex(value)
                 .map(|rgba| Expr::Color(rgba, span))
                 .ok_or_else(|| {
-                    Diagnostic::new(
-                        Code::InvalidColor,
+                    Diagnostic::error(
+                        Code::Css018,
                         span,
                         format!("`#{value}` is not a hex colour"),
                     )
                     .with_help("hex colours have 3, 4, 6 or 8 digits")
                 }),
-            TokenKind::Url(_) => Err(Diagnostic::new(
-                Code::UnsupportedFunction,
+            TokenKind::Url(_) => Err(Diagnostic::error(
+                Code::Css008,
                 span,
                 "url() is not supported: packages never load resources from style values",
             )),
@@ -268,7 +268,7 @@ fn parse_function(function: &Function) -> Result<Expr, Diagnostic> {
                 .map(|part| {
                     let part = trim(part);
                     if part.is_empty() {
-                        return Err(Diagnostic::new(Code::Syntax, span, "empty argument"));
+                        return Err(Diagnostic::error(Code::Css003, span, "empty argument"));
                     }
                     parse_sum(part, span_of(part, span))
                 })
@@ -279,8 +279,8 @@ fn parse_function(function: &Function) -> Result<Expr, Diagnostic> {
                 _ => (MathFn::Clamp, args.len() == 3),
             };
             if !ok {
-                return Err(Diagnostic::new(
-                    Code::Syntax,
+                return Err(Diagnostic::error(
+                    Code::Css003,
                     span,
                     format!("wrong number of arguments to {name}()"),
                 ));
@@ -301,7 +301,7 @@ fn parse_function(function: &Function) -> Result<Expr, Diagnostic> {
                 .map(|part| {
                     let part = trim(part);
                     if part.is_empty() {
-                        return Err(Diagnostic::new(Code::InvalidGradient, span, "empty gradient argument"));
+                        return Err(Diagnostic::error(Code::Css019, span, "empty gradient argument"));
                     }
                     parse_terms(part)
                 })
@@ -313,16 +313,16 @@ fn parse_function(function: &Function) -> Result<Expr, Diagnostic> {
             })
         }
         "translate" | "translatex" | "translatey" | "scale" | "rotate" | "cubic-bezier"
-        | "steps" | "linear" | "matrix" | "skew" => Err(Diagnostic::new(
-            Code::LaterStage,
+        | "steps" | "linear" | "matrix" | "skew" => Err(Diagnostic::error(
+            Code::Css021,
             span,
             format!("{name}() belongs to transforms and animations, which this compiler stage does not support yet"),
         )
         .with_help("transforms, keyframes and transitions arrive with SDK-004")),
         _ => match color::function(function)? {
             Some(rgba) => Ok(Expr::Color(rgba, span)),
-            None => Err(Diagnostic::new(
-                Code::UnsupportedFunction,
+            None => Err(Diagnostic::error(
+                Code::Css008,
                 function.name_span,
                 format!("function `{}()` is not supported", function.name),
             )
@@ -385,8 +385,8 @@ fn parse_mix(function: &Function) -> Result<Expr, Diagnostic> {
         .map(trim)
         .collect();
     if parts.len() != 3 {
-        return Err(Diagnostic::new(
-            Code::InvalidColor,
+        return Err(Diagnostic::error(
+            Code::Css018,
             span,
             "color-mix() takes a colour space and two colours",
         ));
@@ -401,8 +401,8 @@ fn parse_mix(function: &Function) -> Result<Expr, Diagnostic> {
                 Expr::Percentage(number, at) if percent.is_none() => percent = Some((number, at)),
                 other if colour.is_none() => colour = Some(other),
                 other => {
-                    return Err(Diagnostic::new(
-                        Code::InvalidColor,
+                    return Err(Diagnostic::error(
+                        Code::Css018,
                         other.span(),
                         "a color-mix() operand is a colour and an optional percentage",
                     ));
@@ -410,7 +410,7 @@ fn parse_mix(function: &Function) -> Result<Expr, Diagnostic> {
             }
         }
         let colour = colour.ok_or_else(|| {
-            Diagnostic::new(Code::InvalidColor, span_of(part, span), "missing colour")
+            Diagnostic::error(Code::Css018, span_of(part, span), "missing colour")
         })?;
         Ok((colour, percent))
     };
@@ -433,7 +433,7 @@ fn parse_sum(values: &[Cv], span: Span) -> Result<Expr, Diagnostic> {
         .filter(|value| !value.is_whitespace())
         .collect();
     if items.is_empty() {
-        return Err(Diagnostic::new(Code::Syntax, span, "empty calculation"));
+        return Err(Diagnostic::error(Code::Css003, span, "empty calculation"));
     }
     let mut position = 0;
     let mut expr = parse_product(&items, &mut position, span)?;
@@ -442,8 +442,8 @@ fn parse_sum(values: &[Cv], span: Span) -> Result<Expr, Diagnostic> {
             value if value.is_delim('+') => ExprOp::Add,
             value if value.is_delim('-') => ExprOp::Sub,
             value => {
-                return Err(Diagnostic::new(
-                    Code::Syntax,
+                return Err(Diagnostic::error(
+                    Code::Css003,
                     value.span(),
                     "expected an operator; `+` and `-` need whitespace on both sides",
                 ));
@@ -487,8 +487,8 @@ fn parse_product(items: &[&Cv], position: &mut usize, span: Span) -> Result<Expr
 
 fn parse_operand(items: &[&Cv], position: &mut usize, span: Span) -> Result<Expr, Diagnostic> {
     let Some(value) = items.get(*position) else {
-        return Err(Diagnostic::new(
-            Code::Syntax,
+        return Err(Diagnostic::error(
+            Code::Css003,
             span,
             "calculation ends with an operator",
         ));
@@ -604,8 +604,8 @@ fn resolve_var(
         let param = Ident::new(id)
             .and_then(|id| cx.params.iter().find(|param| param.id == id))
             .ok_or_else(|| {
-                Diagnostic::new(
-                    Code::UndeclaredReference,
+                Diagnostic::error(
+                    Code::Css013,
                     name_span,
                     format!("`{name}` names no author parameter"),
                 )
@@ -624,8 +624,8 @@ fn resolve_var(
         return Ok((Typed::Leaf(Leaf::Param(param.id.clone())), dimension));
     }
     let custom = CustomName::new(name).ok_or_else(|| {
-        Diagnostic::new(
-            Code::CustomProperty,
+        Diagnostic::error(
+            Code::Css014,
             name_span,
             format!("`{name}` is not a valid custom property name"),
         )
@@ -635,8 +635,8 @@ fn resolve_var(
         // Never declared anywhere: the reference is invalid, so CSS uses the fallback.
         return match fallback {
             Some(fallback) => typecheck(fallback, want, cx),
-            None => Err(Diagnostic::new(
-                Code::UndeclaredReference,
+            None => Err(Diagnostic::error(
+                Code::Css013,
                 name_span,
                 format!("custom property `{name}` is never declared"),
             )
@@ -741,8 +741,8 @@ pub fn typecheck(
                     .ok_or_else(|| invalid(*span, "time is out of range"))?;
                 leaf(Leaf::Ms(ms), Dimension::Time)
             }
-            UnitKind::Resolution(..) => Err(Diagnostic::new(
-                Code::UnsupportedUnit,
+            UnitKind::Resolution(..) => Err(Diagnostic::error(
+                Code::Css007,
                 *span,
                 "resolution units are valid in media queries only",
             )),
@@ -767,8 +767,8 @@ pub fn typecheck(
             let (a, da) = typecheck(lhs, want, cx)?;
             let (b, db) = typecheck(rhs, want, cx)?;
             let result = binary_dimension(*op, da, db).ok_or_else(|| {
-                Diagnostic::new(
-                    Code::Dimension,
+                Diagnostic::error(
+                    Code::Css011,
                     *span,
                     match op {
                         ExprOp::Mul => format!(
@@ -801,8 +801,8 @@ pub fn typecheck(
             for arg in args {
                 let (t, d) = typecheck(arg, want, cx)?;
                 if dimension.is_some_and(|found| found != d) || d == Dimension::Color {
-                    return Err(Diagnostic::new(
-                        Code::Dimension,
+                    return Err(Diagnostic::error(
+                        Code::Css011,
                         *span,
                         "min(), max() and clamp() take arguments of one numeric dimension",
                     ));
@@ -866,8 +866,8 @@ fn percent_q16(percent: Option<(Number, Span)>) -> Result<Option<(i32, Span)>, D
         .map(|(number, span)| {
             let value = number_q16(number, span)?;
             if !(0..=100 * ONE).contains(&value) {
-                return Err(Diagnostic::new(
-                    Code::InvalidColor,
+                return Err(Diagnostic::error(
+                    Code::Css018,
                     span,
                     "color-mix() percentages are between 0% and 100%",
                 ));
@@ -889,8 +889,8 @@ fn typecheck_mix(
     let operand = |expr: &Expr| -> Result<Typed, Diagnostic> {
         let (typed, dimension) = typecheck(expr, Dimension::Color, cx)?;
         if dimension != Dimension::Color {
-            return Err(Diagnostic::new(
-                Code::InvalidColor,
+            return Err(Diagnostic::error(
+                Code::Css018,
                 expr.span(),
                 "color-mix() mixes colours",
             ));
@@ -907,8 +907,8 @@ fn typecheck_mix(
     };
     let sum = pa + pb;
     if sum == 0 {
-        return Err(Diagnostic::new(
-            Code::InvalidColor,
+        return Err(Diagnostic::error(
+            Code::Css018,
             span,
             "color-mix() percentages sum to zero",
         ));
@@ -923,14 +923,13 @@ fn typecheck_mix(
     if sum < hundred {
         // CSS scales the result's alpha by the percentage sum; that needs constant operands.
         let Lowered::Const(Scalar::Color(mut rgba)) = lower(&tree, span)? else {
-            return Err(Diagnostic::new(
-                Code::InvalidColor,
+            return Err(Diagnostic::error(
+                Code::Css018,
                 span,
                 "color-mix() percentages that sum below 100% need constant colours",
             ));
         };
-        let alpha =
-            fixed::div_round_half_even(i128::from(rgba[3]) * i128::from(sum), i128::from(hundred));
+        let alpha = fixed::div_round(i128::from(rgba[3]) * i128::from(sum), i128::from(hundred));
         rgba[3] = alpha.clamp(0, 255) as u8;
         return Ok((Typed::Leaf(Leaf::Color(rgba)), Dimension::Color));
     }
@@ -1007,9 +1006,9 @@ pub fn lower(typed: &Typed, span: Span) -> Result<Lowered, Diagnostic> {
                 })
                 .collect::<Option<Vec<_>>>()
             {
-                return apply(*op, &scalars).map(Lowered::Const).ok_or_else(|| {
-                    Diagnostic::new(Code::Dimension, span, "ill-typed calculation")
-                });
+                return apply(*op, &scalars)
+                    .map(Lowered::Const)
+                    .ok_or_else(|| Diagnostic::error(Code::Css011, span, "ill-typed calculation"));
             }
             let mut tokens = Vec::new();
             for item in lowered {
@@ -1036,8 +1035,8 @@ pub fn to_term(lowered: Lowered, span: Span) -> Result<Term, Diagnostic> {
         Lowered::Leaf(leaf) => Ok(Term::Leaf(leaf)),
         Lowered::Tokens(tokens) => {
             if tokens.len() > MAX_EXPR_TOKENS {
-                return Err(Diagnostic::new(
-                    Code::LimitExceeded,
+                return Err(Diagnostic::error(
+                    Code::Css020,
                     span,
                     format!(
                         "calculation lowers to {} tokens; the limit is {MAX_EXPR_TOKENS}",
@@ -1051,8 +1050,8 @@ pub fn to_term(lowered: Lowered, span: Span) -> Result<Term, Diagnostic> {
                     ExprToken::Leaf(_) => {
                         depth += 1;
                         if depth > MAX_EXPR_STACK {
-                            return Err(Diagnostic::new(
-                                Code::LimitExceeded,
+                            return Err(Diagnostic::error(
+                                Code::Css020,
                                 span,
                                 format!(
                                     "calculation nests deeper than the evaluation stack ({MAX_EXPR_STACK})"
@@ -1247,8 +1246,8 @@ pub fn property_value(
                                 .is_some_and(|info| info.syntax == Syntax::Glyphs)
                         })
                         .ok_or_else(|| {
-                            Diagnostic::new(
-                                Code::UndeclaredReference,
+                            Diagnostic::error(
+                                Code::Css013,
                                 *name_span,
                                 format!("`{var}` is not a declared glyph custom property"),
                             )
@@ -1266,8 +1265,8 @@ pub fn property_value(
         | ValueClass::Transitions
         | ValueClass::Easing
         | ValueClass::Tracks
-        | ValueClass::Placement => Err(Diagnostic::new(
-            Code::LaterStage,
+        | ValueClass::Placement => Err(Diagnostic::error(
+            Code::Css021,
             span,
             format!("`{name}` is not supported by this compiler stage yet"),
         )
@@ -1332,8 +1331,8 @@ fn closed_keyword(text: &str) -> Keyword {
 fn constant_angle(expr: &Expr, cx: &TypeCx<'_>) -> Result<Term, Diagnostic> {
     match scalar_term(expr, Dimension::Angle, cx)? {
         term @ Term::Leaf(Leaf::Angle(_)) => Ok(term),
-        _ => Err(Diagnostic::new(
-            Code::InvalidGradient,
+        _ => Err(Diagnostic::error(
+            Code::Css019,
             expr.span(),
             "a gradient angle must be a constant",
         )
@@ -1349,8 +1348,7 @@ fn gradient(
     span: Span,
     cx: &TypeCx<'_>,
 ) -> Result<Call, Diagnostic> {
-    let bad =
-        |at: Span, message: &str| Diagnostic::new(Code::InvalidGradient, at, message.to_owned());
+    let bad = |at: Span, message: &str| Diagnostic::error(Code::Css019, at, message.to_owned());
     let mut args = Vec::new();
     let mut groups = groups.iter().peekable();
     // Lead group: anything that does not start with a colour.
@@ -1426,7 +1424,7 @@ fn gradient(
                 Term::Leaf(keyword(word, *at, &["currentcolor"])?)
             }
             other => scalar_term(other, Dimension::Color, cx).map_err(|error| {
-                if error.code == Code::InvalidValue {
+                if error.code == Code::Css010 {
                     bad(other.span(), "expected a colour stop")
                 } else {
                     error
@@ -1457,8 +1455,8 @@ fn gradient(
         return Err(bad(span, "a gradient needs 2 to 16 colour stops"));
     }
     if args.len() > ascii_program::limits::MAX_CALL_ARGS {
-        return Err(Diagnostic::new(
-            Code::LimitExceeded,
+        return Err(Diagnostic::error(
+            Code::Css020,
             span,
             "gradient has too many arguments",
         ));
@@ -1617,7 +1615,7 @@ mod tests {
         ] {
             let error = term_of(text, want).unwrap_err();
             assert!(
-                matches!(error.code, Code::Dimension | Code::InvalidValue),
+                matches!(error.code, Code::Css011 | Code::Css010),
                 "{text}: {error:?}"
             );
         }
@@ -1625,57 +1623,57 @@ mod tests {
             term_of("calc(10px * 2vw)", Dimension::Length)
                 .unwrap_err()
                 .code,
-            Code::Dimension
+            Code::Css011
         );
         assert_eq!(
             term_of("calc(1px +1px)", Dimension::Length)
                 .unwrap_err()
                 .code,
-            Code::Syntax
+            Code::Css003
         );
         assert_eq!(
             term_of("var(--nope)", Dimension::Length).unwrap_err().code,
-            Code::UndeclaredReference
+            Code::Css013
         );
         assert_eq!(
             term_of("var(--param-nope)", Dimension::Color)
                 .unwrap_err()
                 .code,
-            Code::UndeclaredReference
+            Code::Css013
         );
         assert_eq!(
             term_of("var(--Bad)", Dimension::Color).unwrap_err().code,
-            Code::CustomProperty
+            Code::Css014
         );
         assert_eq!(
             term_of("10furlongs", Dimension::Length).unwrap_err().code,
-            Code::UnsupportedUnit
+            Code::Css007
         );
         assert_eq!(
             term_of("2dppx", Dimension::Length).unwrap_err().code,
-            Code::UnsupportedUnit
+            Code::Css007
         );
         assert_eq!(
             term_of("url(a.png)", Dimension::Length).unwrap_err().code,
-            Code::UnsupportedFunction
+            Code::Css008
         );
         assert_eq!(
             term_of("env(safe-area-inset-top)", Dimension::Length)
                 .unwrap_err()
                 .code,
-            Code::UnsupportedFunction
+            Code::Css008
         );
         assert_eq!(
             term_of("attr(x)", Dimension::Length).unwrap_err().code,
-            Code::UnsupportedFunction
+            Code::Css008
         );
         assert_eq!(
             term_of("rotate(1deg)", Dimension::Angle).unwrap_err().code,
-            Code::LaterStage
+            Code::Css021
         );
         assert_eq!(
             term_of("40000px", Dimension::Length).unwrap_err().code,
-            Code::InvalidValue
+            Code::Css010
         );
         assert_eq!(
             term_of(
@@ -1684,13 +1682,13 @@ mod tests {
             )
             .unwrap_err()
             .code,
-            Code::InvalidColor
+            Code::Css018
         );
         assert_eq!(
             term_of("color-mix(in lab, red, blue)", Dimension::Color)
                 .unwrap_err()
                 .code,
-            Code::InvalidColor
+            Code::Css018
         );
         let deep = format!("{}1px{}", "calc(1px + ".repeat(20), ")".repeat(20));
         assert!(
@@ -1704,12 +1702,12 @@ mod tests {
         let wide = format!("calc({})", vec!["1vw"; 40].join(" + "));
         assert_eq!(
             term_of(&wide, Dimension::Length).unwrap_err().code,
-            Code::LimitExceeded
+            Code::Css020
         );
         let nested = format!("{}1vw{}", "calc(1vw + ".repeat(20), ")".repeat(20));
         assert_eq!(
             term_of(&nested, Dimension::Length).unwrap_err().code,
-            Code::LimitExceeded
+            Code::Css020
         );
         assert_eq!(terms("a 'b' #fff").len(), 3);
     }

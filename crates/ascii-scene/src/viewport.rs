@@ -715,7 +715,12 @@ impl Layout {
 /// CSS `object-fit` and `object-position`. [`Layout::place`] uses the safe area; style layers
 /// (SDK-003) use their own layer box.
 #[must_use]
-pub fn place_in(container: RectPx, intrinsic: (f64, f64), fit: ObjectFit, anchor: Anchor) -> RectPx {
+pub fn place_in(
+    container: RectPx,
+    intrinsic: (f64, f64),
+    fit: ObjectFit,
+    anchor: Anchor,
+) -> RectPx {
     let (iw, ih) = (
         intrinsic.0.max(f64::MIN_POSITIVE),
         intrinsic.1.max(f64::MIN_POSITIVE),
@@ -863,7 +868,7 @@ pub struct ViewportMetrics {
 const Q16_I128: i128 = 1 << 16;
 
 fn rhe(numerator: i128, denominator: i128) -> i128 {
-    ascii_program::fixed::div_round_half_even(numerator, denominator)
+    ascii_program::fixed::div_round(numerator, denominator)
 }
 
 fn sat_i32(value: i128) -> i32 {

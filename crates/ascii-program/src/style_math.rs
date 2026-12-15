@@ -66,21 +66,21 @@ pub fn clamp_css<T: Ord + Copy>(min: T, value: T, max: T) -> T {
 }
 
 fn scale_ms(ms: i32, factor: i32) -> i32 {
-    fixed::saturate(
-        fixed::div_round_half_even(i128::from(ms) * i128::from(factor), 1 << 16)
+    fixed::sat(
+        fixed::div_round(i128::from(ms) * i128::from(factor), 1 << 16)
             .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
     )
 }
 
 fn divide_ms(ms: i32, divisor: i32) -> i32 {
-    fixed::saturate(
-        fixed::div_round_half_even(i128::from(ms) << 16, i128::from(divisor))
+    fixed::sat(
+        fixed::div_round(i128::from(ms) << 16, i128::from(divisor))
             .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
     )
 }
 
 fn int_div(a: i32, b: i32) -> i32 {
-    fixed::saturate(fixed::div_round_half_even(i128::from(a), i128::from(b)) as i64)
+    fixed::sat(fixed::div_round(i128::from(a), i128::from(b)) as i64)
 }
 
 /// The dimensionless-number variants that scale a dimensioned operand.

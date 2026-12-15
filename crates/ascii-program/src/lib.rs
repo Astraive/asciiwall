@@ -10,12 +10,19 @@
 //! - [`decode_sections`] and the node decoders: canonical, bounded decoding with RFC 6901
 //!   pointers in every error,
 //! - [`validate_bindings`]: references between the sections and the scene's nodes,
-//! - [`encode`]: canonical encoding.
+//! - [`encode`]: canonical encoding,
+//! - [`verify()`]: the verifier, the only constructor of [`VerifiedProgram`] (SDK-002),
+//! - [`vm`]: the bounded, total, fixed-point interpreter of verified programs,
+//! - [`fixed`], [`intrinsics`] and [`noise`]: the deterministic math library with its pinned
+//!   [`tables`],
+//! - [`color`] and [`style_math`]: CSS colour science (`hsl()`, `hwb()`, OKLab/OKLCh,
+//!   `color-mix()`) and the style expression evaluator shared by the CSS compiler and the
+//!   engine's style evaluator (SDK-003), built on the same fixed-point library and tables,
+//! - [`preflight()`]: the scene-level work and memory budget check before allocation.
 //!
-//! There is no interpreter here. Typing, cost verification and execution are SDK-002; style
-//! evaluation is SDK-003. Packages never contain executable code (SEC-007): a program is a
-//! JSON array of enumerated mnemonics and integer operands that only selects and parameterises
-//! engine-owned operations.
+//! Packages never contain executable code (SEC-007): a program is
+//! a JSON array of enumerated mnemonics and integer operands that only selects and
+//! parameterises engine-owned operations, and the VM runs nothing but verified programs.
 
 mod bind;
 pub mod color;
@@ -23,11 +30,18 @@ mod decode;
 pub mod encode;
 mod error;
 pub mod fixed;
+pub mod intrinsics;
 pub mod ir;
 pub mod limits;
+pub mod noise;
 pub mod opcodes;
+mod preflight;
+mod scene;
 pub mod style;
 pub mod style_math;
+pub mod tables;
+mod verify;
+pub mod vm;
 
 pub use bind::{NodeBinding, NodeRef, validate_bindings};
 pub use decode::{
@@ -41,6 +55,20 @@ pub use ir::{
     SCENE_PROGRAM_FEATURE, SceneProgram, Text, Widget, WidgetKind,
 };
 pub use opcodes::IR_VERSION;
+pub use preflight::{
+    DRAWN_PARTICLE_BYTES, FIELD_CELL_BYTES, LayerPlan, PARTICLE_SLOT_OVERHEAD_BYTES,
+    PreflightError, PreflightErrorKind, ProgramCost, check as check_cost, field_memory, layer_cost,
+    particle_memory, preflight,
+};
+pub use scene::{SceneVerifyError, VerifiedLayer, VerifiedScene, verify_scene};
+pub use verify::{
+    VerifiedProgram, VerifyCode, VerifyContext, VerifyError, intrinsic_signature, out_type,
+    param_type, var_type, verify,
+};
+pub use vm::{
+    CellInput, CellOutput, DrawOutput, ExecError, ParamValue, PointerUniform, SceneClock,
+    UniformError, Uniforms, UpdateResult, Vm,
+};
 
 macro_rules! serde_via_codec {
     ($ty:ty, $decode:path, $encode:path) => {

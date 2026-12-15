@@ -16,7 +16,7 @@ use ascii_program::style::{Cmp, Keyword, Leaf, MediaFeature, Unit};
 use crate::css::parser::{Cv, span_of, trim};
 use crate::css::tokenizer::{Number, TokenKind};
 use crate::css::values::{UnitKind, unit_kind};
-use crate::diag::{Code, Diagnostic, Span};
+use crate::diagnostics::{Code, Diagnostic, Span};
 
 /// What a condition leaf queries.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -113,14 +113,14 @@ enum Mode {
 impl Mode {
     fn code(self) -> Code {
         match self {
-            Self::Media => Code::InvalidMediaQuery,
-            Self::Container => Code::InvalidContainerQuery,
+            Self::Media => Code::Css016,
+            Self::Container => Code::Css017,
         }
     }
 }
 
 fn error(mode: Mode, span: Span, message: impl Into<String>) -> Diagnostic {
-    Diagnostic::new(mode.code(), span, message)
+    Diagnostic::error(mode.code(), span, message)
 }
 
 /// Parses an `@media` prelude.
@@ -586,21 +586,21 @@ fn feature_value(
                             .ok_or_else(|| error(mode, span, "length is out of range"))?,
                         unit,
                     }),
-                    Some(UnitKind::Length(_)) => Err(Diagnostic::new(
-                        Code::UnsupportedUnit,
+                    Some(UnitKind::Length(_)) => Err(Diagnostic::error(
+                        Code::Css007,
                         span,
                         format!("`{unit_text}` is not valid in a condition"),
                     )
                     .with_help("conditions use px, vw, vh, vmin, vmax, rem, ch or lh")),
                     Some(_) => Err(error(mode, span, "expected a length")),
-                    None => Err(Diagnostic::new(
-                        Code::UnsupportedUnit,
+                    None => Err(Diagnostic::error(
+                        Code::Css007,
                         span,
                         format!("unit `{unit_text}` is not supported"),
                     )),
                 },
-                Some(TokenKind::Percentage(_)) => Err(Diagnostic::new(
-                    Code::UnsupportedUnit,
+                Some(TokenKind::Percentage(_)) => Err(Diagnostic::error(
+                    Code::Css007,
                     span,
                     "`%` is not valid in a condition",
                 )),
@@ -623,7 +623,7 @@ fn feature_value(
                     if n <= 0 || d <= 0 {
                         return Err(error(mode, span, "ratio terms must be positive"));
                     }
-                    i32::try_from(fixed::div_round_half_even(n << 16, d))
+                    i32::try_from(fixed::div_round(n << 16, d))
                         .map_err(|_| error(mode, span, "ratio is out of range"))?
                 }
                 _ => return Err(error(mode, span, "expected a ratio such as 16/9")),
@@ -806,7 +806,7 @@ mod tests {
             "(orientation < portrait)",
         ] {
             let error = media(text).unwrap_err();
-            assert_eq!(error.code, Code::InvalidMediaQuery, "{text}: {error:?}");
+            assert_eq!(error.code, Code::Css016, "{text}: {error:?}");
         }
         for text in [
             "(width: 10%)",
@@ -814,11 +814,7 @@ mod tests {
             "(width: 5cqw)",
             "(width: 3furlong)",
         ] {
-            assert_eq!(
-                media(text).unwrap_err().code,
-                Code::UnsupportedUnit,
-                "{text}"
-            );
+            assert_eq!(media(text).unwrap_err().code, Code::Css007, "{text}");
         }
     }
 
@@ -843,11 +839,7 @@ mod tests {
             "a (width > 1px), b (width > 1px)",
             "style(--x: 1)",
         ] {
-            assert_eq!(
-                parse(text).unwrap_err().code,
-                Code::InvalidContainerQuery,
-                "{text}"
-            );
+            assert_eq!(parse(text).unwrap_err().code, Code::Css017, "{text}");
         }
     }
 }

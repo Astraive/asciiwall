@@ -1,0 +1,144 @@
+SDK-006 (#624) oxc confinement evidence
+Captured 2026-12-15 on Windows 11 x64 with rustc 1.100.0 (0ef1bc386 2026-11-09), branch feat/sdk-006.
+Workspace paths are shown as <repo>.
+
+$ cargo tree --locked -p asciiwall-cli -e normal,build -i oxc_parser --depth 2
+oxc_parser v0.146.0
+└── ascii-author v0.1.0 (<repo>\crates\ascii-author)
+    └── asciiwall-cli v0.1.0 (<repo>\apps\cli)
+
+$ cargo tree --locked -p asciiwall-cli -e normal,build -i oxc_semantic --depth 2
+oxc_semantic v0.146.0
+└── ascii-author v0.1.0 (<repo>\crates\ascii-author)
+    └── asciiwall-cli v0.1.0 (<repo>\apps\cli)
+
+$ cargo tree --locked -p asciiwall-cli -e normal,build -i oxc_ast --depth 2
+oxc_ast v0.146.0
+├── ascii-author v0.1.0 (<repo>\crates\ascii-author)
+│   └── asciiwall-cli v0.1.0 (<repo>\apps\cli)
+├── oxc_ast_visit v0.146.0
+│   └── oxc_semantic v0.146.0
+├── oxc_ecmascript v0.146.0
+│   ├── oxc_parser v0.146.0
+│   └── oxc_semantic v0.146.0 (*)
+├── oxc_parser v0.146.0 (*)
+└── oxc_semantic v0.146.0 (*)
+
+$ cargo tree --locked -p asciiwall-cli -e normal,build -i oxc_allocator --depth 2
+oxc_allocator v0.146.0
+├── ascii-author v0.1.0 (<repo>\crates\ascii-author)
+│   └── asciiwall-cli v0.1.0 (<repo>\apps\cli)
+├── oxc_ast v0.146.0
+│   ├── ascii-author v0.1.0 (<repo>\crates\ascii-author) (*)
+│   ├── oxc_ast_visit v0.146.0
+│   ├── oxc_ecmascript v0.146.0
+│   ├── oxc_parser v0.146.0
+│   └── oxc_semantic v0.146.0
+├── oxc_ast_visit v0.146.0 (*)
+├── oxc_parser v0.146.0 (*)
+├── oxc_regular_expression v0.146.0
+│   └── oxc_ast v0.146.0 (*)
+├── oxc_semantic v0.146.0 (*)
+├── oxc_span v0.146.0
+│   ├── ascii-author v0.1.0 (<repo>\crates\ascii-author) (*)
+│   ├── oxc_ast v0.146.0 (*)
+│   ├── oxc_ast_visit v0.146.0 (*)
+│   ├── oxc_diagnostics v0.146.0
+│   ├── oxc_ecmascript v0.146.0 (*)
+│   ├── oxc_parser v0.146.0 (*)
+│   ├── oxc_regular_expression v0.146.0 (*)
+│   ├── oxc_semantic v0.146.0 (*)
+│   └── oxc_syntax v0.146.0
+├── oxc_str v0.146.0
+│   ├── oxc_ast v0.146.0 (*)
+│   ├── oxc_parser v0.146.0 (*)
+│   ├── oxc_regular_expression v0.146.0 (*)
+│   ├── oxc_semantic v0.146.0 (*)
+│   ├── oxc_span v0.146.0 (*)
+│   └── oxc_syntax v0.146.0 (*)
+└── oxc_syntax v0.146.0 (*)
+
+$ cargo tree --locked -p asciiwall-cli -e normal,build -i oxc_span --depth 2
+oxc_span v0.146.0
+├── ascii-author v0.1.0 (<repo>\crates\ascii-author)
+│   └── asciiwall-cli v0.1.0 (<repo>\apps\cli)
+├── oxc_ast v0.146.0
+│   ├── ascii-author v0.1.0 (<repo>\crates\ascii-author) (*)
+│   ├── oxc_ast_visit v0.146.0
+│   ├── oxc_ecmascript v0.146.0
+│   ├── oxc_parser v0.146.0
+│   └── oxc_semantic v0.146.0
+├── oxc_ast_visit v0.146.0 (*)
+├── oxc_diagnostics v0.146.0
+│   ├── ascii-author v0.1.0 (<repo>\crates\ascii-author) (*)
+│   ├── oxc_ast v0.146.0 (*)
+│   ├── oxc_parser v0.146.0 (*)
+│   ├── oxc_regular_expression v0.146.0
+│   └── oxc_semantic v0.146.0 (*)
+├── oxc_ecmascript v0.146.0 (*)
+├── oxc_parser v0.146.0 (*)
+├── oxc_regular_expression v0.146.0 (*)
+├── oxc_semantic v0.146.0 (*)
+└── oxc_syntax v0.146.0
+    ├── oxc_ast v0.146.0 (*)
+    ├── oxc_ast_visit v0.146.0 (*)
+    ├── oxc_ecmascript v0.146.0 (*)
+    ├── oxc_parser v0.146.0 (*)
+    └── oxc_semantic v0.146.0 (*)
+
+$ cargo tree --locked -p asciiwall-cli -e normal,build -i oxc_diagnostics --depth 2
+oxc_diagnostics v0.146.0
+├── ascii-author v0.1.0 (<repo>\crates\ascii-author)
+│   └── asciiwall-cli v0.1.0 (<repo>\apps\cli)
+├── oxc_ast v0.146.0
+│   ├── ascii-author v0.1.0 (<repo>\crates\ascii-author) (*)
+│   ├── oxc_ast_visit v0.146.0
+│   ├── oxc_ecmascript v0.146.0
+│   ├── oxc_parser v0.146.0
+│   └── oxc_semantic v0.146.0
+├── oxc_parser v0.146.0 (*)
+├── oxc_regular_expression v0.146.0
+│   └── oxc_ast v0.146.0 (*)
+└── oxc_semantic v0.146.0 (*)
+
+$ cargo tree --locked -p asciiwall-cli -e normal,build --prefix none --format '{p}' | grep '^oxc' | sort -u
+oxc_allocator v0.146.0
+oxc_ast v0.146.0
+oxc_ast_macros v0.146.0 (proc-macro)
+oxc_ast_visit v0.146.0
+oxc_data_structures v0.146.0
+oxc_diagnostics v0.146.0
+oxc_ecmascript v0.146.0
+oxc_estree v0.146.0
+oxc_index v5.0.1
+oxc_parser v0.146.0
+oxc_regular_expression v0.146.0
+oxc_semantic v0.146.0
+oxc_span v0.146.0
+oxc_str v0.146.0
+oxc_syntax v0.146.0
+
+$ cargo tree --locked -p asciiwall-windows -i oxc_parser
+error: package ID specification `oxc_parser` did not match any packages
+(exit 101)
+
+$ cargo tree --locked -p asciiwall-windows -e all --prefix none | grep -cE '^(oxc_|ascii-author)'
+0
+
+$ cargo tree --locked -p ascii-core -e all --prefix none | grep -cE '^(oxc_|ascii-author)'
+0
+
+$ cargo tree --locked -p ascii-program -e all --prefix none | grep -cE '^(oxc_|ascii-author)'
+0
+
+$ cargo tree --locked -p ascii-scene -e all --prefix none | grep -cE '^(oxc_|ascii-author)'
+0
+
+$ cargo tree --locked -p ascii-package -e all --prefix none | grep -cE '^(oxc_|ascii-author)'
+0
+
+$ cargo tree --locked -p ascii-runtime -e all --prefix none | grep -cE '^(oxc_|ascii-author)'
+0
+
+$ cargo tree --locked -p ascii-render -e all --prefix none | grep -cE '^(oxc_|ascii-author)'
+0

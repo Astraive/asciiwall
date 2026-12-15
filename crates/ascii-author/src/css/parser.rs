@@ -7,7 +7,7 @@
 //! brackets and declarations outside blocks are syntax errors, not recovered.
 
 use crate::css::tokenizer::{Token, TokenKind};
-use crate::diag::{Code, Diagnostic, Span};
+use crate::diagnostics::{Code, Diagnostic, Span};
 
 /// Deepest accepted nesting of `{}`, `()`, `[]` and functions.
 pub const MAX_NESTING: usize = 32;
@@ -168,8 +168,8 @@ impl Builder<'_> {
             let Some(token) = self.next().cloned() else {
                 return match close {
                     None => Ok((out, Span::default())),
-                    Some((_, open)) => Err(Diagnostic::new(
-                        Code::Syntax,
+                    Some((_, open)) => Err(Diagnostic::error(
+                        Code::Css003,
                         open,
                         "block or function is never closed",
                     )),
@@ -217,8 +217,8 @@ impl Builder<'_> {
                     }));
                 }
                 (TokenKind::RightBrace | TokenKind::RightParen | TokenKind::RightBracket, None) => {
-                    return Err(Diagnostic::new(
-                        Code::Syntax,
+                    return Err(Diagnostic::error(
+                        Code::Css003,
                         token.span,
                         "closing bracket without a matching opening bracket",
                     ));
@@ -230,8 +230,8 @@ impl Builder<'_> {
 
     fn check_depth(&self, depth: usize, span: Span) -> Result<(), Diagnostic> {
         if depth >= MAX_NESTING {
-            return Err(Diagnostic::new(
-                Code::NestingTooDeep,
+            return Err(Diagnostic::error(
+                Code::Css002,
                 span,
                 format!("nesting deeper than {MAX_NESTING} levels"),
             ));
@@ -303,8 +303,8 @@ pub fn rule_list(values: &[Cv]) -> Result<Vec<Rule>, Diagnostic> {
                 }));
             }
             Some(TokenKind::Semicolon) => {
-                return Err(Diagnostic::new(
-                    Code::Syntax,
+                return Err(Diagnostic::error(
+                    Code::Css003,
                     value.span(),
                     "unexpected `;` outside a declaration block",
                 ));
@@ -315,8 +315,8 @@ pub fn rule_list(values: &[Cv]) -> Result<Vec<Rule>, Diagnostic> {
                     && !matches!(&values[index], Cv::Block(block) if block.open == '{')
                 {
                     if values[index].kind() == Some(&TokenKind::Semicolon) {
-                        return Err(Diagnostic::new(
-                            Code::Syntax,
+                        return Err(Diagnostic::error(
+                            Code::Css003,
                             values[index].span(),
                             "declaration outside a rule block",
                         ));
@@ -326,8 +326,8 @@ pub fn rule_list(values: &[Cv]) -> Result<Vec<Rule>, Diagnostic> {
                 let prelude = trim(&values[start..index.min(values.len())]).to_vec();
                 let prelude_span = span_of(&prelude, values[start].span());
                 let Some(Cv::Block(block)) = values.get(index) else {
-                    return Err(Diagnostic::new(
-                        Code::Syntax,
+                    return Err(Diagnostic::error(
+                        Code::Css003,
                         prelude_span,
                         "rule has no `{ ... }` block",
                     ));
@@ -364,31 +364,31 @@ pub fn declarations(block: &Block) -> Result<Vec<Declaration>, Diagnostic> {
             .iter()
             .find(|value| matches!(value, Cv::Block(block) if block.open == '{'))
         {
-            return Err(Diagnostic::new(
-                Code::Syntax,
+            return Err(Diagnostic::error(
+                Code::Css003,
                 nested.span(),
                 "nested rules are not supported",
             )
             .with_help("write each rule at the top level or inside @media/@container"));
         }
         if let Some(TokenKind::AtKeyword(name)) = first.kind() {
-            return Err(Diagnostic::new(
-                Code::Syntax,
+            return Err(Diagnostic::error(
+                Code::Css003,
                 first.span(),
                 format!("@{name} is not allowed inside a declaration block"),
             ));
         }
         let Some(name) = first.ident() else {
-            return Err(Diagnostic::new(
-                Code::Syntax,
+            return Err(Diagnostic::error(
+                Code::Css003,
                 first.span(),
                 "expected a property name",
             ));
         };
         let rest = trim(&chunk[1..]);
         if rest.first().and_then(Cv::kind) != Some(&TokenKind::Colon) {
-            return Err(Diagnostic::new(
-                Code::Syntax,
+            return Err(Diagnostic::error(
+                Code::Css003,
                 span_of(chunk, first.span()),
                 "expected `:` after the property name",
             ));
@@ -404,20 +404,20 @@ pub fn declarations(block: &Block) -> Result<Vec<Declaration>, Diagnostic> {
                     .is_some_and(|word| word.eq_ignore_ascii_case("important"))
             {
                 return Err(
-                    Diagnostic::new(Code::Important, span, "!important is not supported")
+                    Diagnostic::error(Code::Css009, span, "!important is not supported")
                         .with_help("raise the selector's specificity or reorder the rules instead"),
                 );
             }
-            return Err(Diagnostic::new(
-                Code::Syntax,
+            return Err(Diagnostic::error(
+                Code::Css003,
                 span,
                 "unexpected `!` in a value",
             ));
         }
         value = trim(value);
         if value.is_empty() {
-            return Err(Diagnostic::new(
-                Code::Syntax,
+            return Err(Diagnostic::error(
+                Code::Css003,
                 span_of(chunk, first.span()),
                 "declaration has no value",
             ));
@@ -466,25 +466,25 @@ mod tests {
         let ok = format!("a{{b:{}1{}}}", "calc(".repeat(30), ")".repeat(30));
         assert!(parse(&ok).is_ok());
         let deep = format!("a{{b:{}1{}}}", "calc(".repeat(1000), ")".repeat(1000));
-        assert_eq!(parse(&deep).unwrap_err().code, Code::NestingTooDeep);
+        assert_eq!(parse(&deep).unwrap_err().code, Code::Css002);
         let braces = format!("{}{}", "@media all{".repeat(40), "}".repeat(40));
-        assert_eq!(parse(&braces).unwrap_err().code, Code::NestingTooDeep);
+        assert_eq!(parse(&braces).unwrap_err().code, Code::Css002);
     }
 
     #[test]
     fn malformed_structure_is_rejected() {
-        assert_eq!(parse("a { b: 1 ").unwrap_err().code, Code::Syntax);
-        assert_eq!(parse("a } ").unwrap_err().code, Code::Syntax);
-        assert_eq!(parse("a").unwrap_err().code, Code::Syntax);
-        assert_eq!(parse("color: red;").unwrap_err().code, Code::Syntax);
+        assert_eq!(parse("a { b: 1 ").unwrap_err().code, Code::Css003);
+        assert_eq!(parse("a } ").unwrap_err().code, Code::Css003);
+        assert_eq!(parse("a").unwrap_err().code, Code::Css003);
+        assert_eq!(parse("color: red;").unwrap_err().code, Code::Css003);
         let rules = parse("a { color: red !important } b { x { } } c { 1: 2 }").unwrap();
         let block = |index: usize| match &rules[index] {
             Rule::Style(style) => style.block.clone(),
             Rule::At(_) => panic!(),
         };
         let important = declarations(&block(0)).unwrap_err();
-        assert_eq!(important.code, Code::Important);
-        assert_eq!(declarations(&block(1)).unwrap_err().code, Code::Syntax);
-        assert_eq!(declarations(&block(2)).unwrap_err().code, Code::Syntax);
+        assert_eq!(important.code, Code::Css009);
+        assert_eq!(declarations(&block(1)).unwrap_err().code, Code::Css003);
+        assert_eq!(declarations(&block(2)).unwrap_err().code, Code::Css003);
     }
 }

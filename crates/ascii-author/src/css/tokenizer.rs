@@ -11,7 +11,7 @@
 //! source text), so later conversions to Q16.16 round once more at most and never depend on
 //! floating point.
 
-use crate::diag::{Code, Diagnostic, Span};
+use crate::diagnostics::{Code, Diagnostic, Span};
 
 /// Largest accepted stylesheet, in bytes.
 pub const MAX_SOURCE_BYTES: usize = 256 * 1024;
@@ -36,7 +36,7 @@ impl Number {
     /// The value as Q16.16, rounded half to even; `None` out of range.
     #[must_use]
     pub fn to_q16(self) -> Option<i32> {
-        let value = ascii_program::fixed::div_round_half_even(self.q48?, 1 << 32);
+        let value = ascii_program::fixed::div_round(self.q48?, 1 << 32);
         i32::try_from(value).ok()
     }
 
@@ -56,12 +56,12 @@ impl Number {
         let q48 = self.q48?;
         let product = q48.checked_mul(numerator)?;
         let value = if fraction_bits >= NUMBER_FRACTION_BITS {
-            ascii_program::fixed::div_round_half_even(
+            ascii_program::fixed::div_round(
                 product.checked_mul(1i128 << (fraction_bits - NUMBER_FRACTION_BITS))?,
                 denominator,
             )
         } else {
-            ascii_program::fixed::div_round_half_even(
+            ascii_program::fixed::div_round(
                 product,
                 denominator.checked_mul(1i128 << (NUMBER_FRACTION_BITS - fraction_bits))?,
             )
@@ -210,8 +210,8 @@ impl<'a> Cursor<'a> {
 /// comments, strings or URLs, newlines inside strings, invalid escapes and over-long numbers.
 pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
     if source.len() > MAX_SOURCE_BYTES {
-        return Err(Diagnostic::new(
-            Code::SourceTooLarge,
+        return Err(Diagnostic::error(
+            Code::Css001,
             Span::new(
                 MAX_SOURCE_BYTES as u32,
                 source.len().min(u32::MAX as usize) as u32,
@@ -236,7 +236,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
 }
 
 fn syntax(span: Span, message: &str) -> Diagnostic {
-    Diagnostic::new(Code::Syntax, span, message)
+    Diagnostic::error(Code::Css003, span, message)
 }
 
 fn next_token(cursor: &mut Cursor<'_>) -> Result<Option<Token>, Diagnostic> {
@@ -587,7 +587,7 @@ fn decimal_to_q48(negative: bool, digits: u128, exponent: i64) -> Option<i128> {
         if places > 38 {
             0
         } else {
-            ascii_program::fixed::div_round_half_even(scaled, 10i128.pow(places as u32))
+            ascii_program::fixed::div_round(scaled, 10i128.pow(places as u32))
         }
     };
     if value >= 1i128 << 108 {
@@ -699,7 +699,7 @@ mod tests {
             ("123456789012345678901", "significant digits"),
         ] {
             let error = tokenize(source).unwrap_err();
-            assert_eq!(error.code, Code::Syntax, "{source}");
+            assert_eq!(error.code, Code::Css003, "{source}");
             assert!(
                 error.message.contains(message),
                 "{source}: {}",
@@ -707,7 +707,7 @@ mod tests {
             );
         }
         let large = "a".repeat(MAX_SOURCE_BYTES + 1);
-        assert_eq!(tokenize(&large).unwrap_err().code, Code::SourceTooLarge);
+        assert_eq!(tokenize(&large).unwrap_err().code, Code::Css001);
         assert!(tokenize(&"a".repeat(MAX_SOURCE_BYTES)).is_ok());
     }
 }

@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -45,7 +45,7 @@ use crate::archive::{
     validate_portable_path,
 };
 use crate::export::{
-    BakedKind, ExportBlock, ExportPlan, ExportPurpose, PackOptions, PackageSource, Role,
+    BakedKind, ExportBlock, ExportPlan, ExportPurpose, PackOptions, PackageSource, Review, Role,
     SourceMode, plan_export,
 };
 use crate::extract::CancelToken;
@@ -290,6 +290,82 @@ pub fn pack_controlled(
 ) -> Result<PackageDigest, PackError> {
     check_cancel(control)?;
     let target = check_target(output, control)?;
+    let built = build_package(source, contents, options, &control.cancel)?;
+    check_cancel(control)?;
+    publish(&built, &target, control)
+}
+
+/// A complete, deterministic PKG-010 archive held in memory and not yet published.
+///
+/// [`build_package`] produces it from a reviewed [`PackageSource`]; a host that owns its own
+/// staging and publication (the VID-014 export transaction) writes [`Self::bytes`] to staging
+/// and then calls [`verify_package_archive`] on the staged file before publishing it.
+#[derive(Clone, Debug)]
+pub struct BuiltPackage {
+    bytes: Vec<u8>,
+    sha256: String,
+    entries: Vec<PackedEntry>,
+    package_id: String,
+    package_version: String,
+    licenses: Vec<String>,
+    excluded_settings: Vec<String>,
+    review: Review,
+}
+
+impl BuiltPackage {
+    /// The archive bytes.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// SHA-256 of [`Self::bytes`], lowercase hex.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
+    /// Sorted entries including `manifest.json`.
+    pub fn entries(&self) -> &[PackedEntry] {
+        &self.entries
+    }
+
+    /// The PKG-009 review the archive was built from (licenses, rights, editability loss).
+    pub fn review(&self) -> &Review {
+        &self.review
+    }
+
+    /// Setting keys (never values) redacted as private.
+    pub fn excluded_settings(&self) -> &[String] {
+        &self.excluded_settings
+    }
+
+    fn digest(&self, validated: bool) -> PackageDigest {
+        PackageDigest {
+            sha256: self.sha256.clone(),
+            size: self.bytes.len() as u64,
+            package_id: self.package_id.clone(),
+            package_version: self.package_version.clone(),
+            packer_version: PACKER_VERSION.to_owned(),
+            toolchain_profile: TOOLCHAIN_PROFILE.to_owned(),
+            entries: self.entries.clone(),
+            licenses: self.licenses.clone(),
+            excluded_settings: self.excluded_settings.clone(),
+            validated,
+        }
+    }
+}
+
+/// Plans (PKG-009) and builds (PKG-010) a portable archive without touching any output path.
+///
+/// # Errors
+/// [`PackErrorCode::Blocked`] with every export block, [`PackErrorCode::NotPortable`] for a
+/// local-backup plan, [`PackErrorCode::Cancelled`], or a content/budget failure.
+pub fn build_package(
+    source: &PackageSource,
+    contents: &dyn PackContents,
+    options: &PackOptions,
+    cancel: &CancelToken,
+) -> Result<BuiltPackage, PackError> {
+    check_token(cancel)?;
     let plan = plan_export(source, options).map_err(|blocks| PackError {
         code: PackErrorCode::Blocked,
         message: format!("export plan has {} blocking reason(s)", blocks.len()),
@@ -301,22 +377,71 @@ pub fn pack_controlled(
             "only a portable plan may be published as .asciiwall",
         ));
     }
-    let built = build_archive(source, &plan, contents, options, control)?;
-    check_cancel(control)?;
-    publish(&built, &target, control)
+    build_archive(source, &plan, contents, options, cancel)
 }
 
-struct Built {
-    bytes: Vec<u8>,
-    entries: Vec<PackedEntry>,
-    package_id: String,
-    package_version: String,
-    licenses: Vec<String>,
-    excluded_settings: Vec<String>,
+/// Verifies a closed archive file against the build it should hold, before publication.
+///
+/// The file is rehashed (length and SHA-256 must equal [`BuiltPackage::sha256`]), its entry
+/// inventory is read back with the archive inspector, and the same import validator a library
+/// install uses ([`preview_archive`]) runs against a private library root created inside
+/// `scratch_parent` (which should be on the destination filesystem) and removed afterwards.
+///
+/// # Errors
+/// [`PackErrorCode::VerificationFailed`] when any check rejects the file,
+/// [`PackErrorCode::Cancelled`] or an I/O failure.
+pub fn verify_package_archive(
+    file: &mut File,
+    built: &BuiltPackage,
+    scratch_parent: &Path,
+    cancel: &CancelToken,
+    options: &ImportOptions,
+) -> Result<PackageDigest, PackError> {
+    let reject = |what: &str| fail(PackErrorCode::VerificationFailed, what.to_owned());
+    check_token(cancel)?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| io_error("cannot rewind output", &e))?;
+    let (sha256, size) = hash_reader(file, cancel)?;
+    if size != built.bytes.len() as u64 || sha256 != built.sha256 {
+        return Err(reject("written archive differs from the built bytes"));
+    }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| io_error("cannot rewind output", &e))?;
+    let plan = inspect_archive(file)
+        .map_err(|e| reject(&format!("archive inspection failed: {}", e.code.as_str())))?;
+    let actual: Vec<&str> = plan.entries.iter().map(|e| e.path.as_str()).collect();
+    let expected: Vec<&str> = built.entries.iter().map(|e| e.path.as_str()).collect();
+    if actual != expected {
+        return Err(reject("archive entry inventory differs from the plan"));
+    }
+    check_token(cancel)?;
+    let mut owned = Owned {
+        file: None,
+        dir: None,
+    };
+    let dir = create_scratch_dir(scratch_parent, &built.package_id)?;
+    owned.dir = Some(dir.clone());
+    let root = LibraryRoot::open(&dir)
+        .map_err(|e| reject(&format!("verification root rejected: {}", e.code.as_str())))?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| io_error("cannot rewind output", &e))?;
+    preview_archive(file, &root, cancel, options).map_err(|e| {
+        if cancel.is_cancelled() {
+            fail(PackErrorCode::Cancelled, "pack cancelled")
+        } else {
+            reject(&format!("import validation failed: {}", e.code.as_str()))
+        }
+    })?;
+    drop(owned);
+    Ok(built.digest(true))
 }
 
 fn check_cancel(control: &PackControl) -> Result<(), PackError> {
-    if control.cancel.is_cancelled() {
+    check_token(&control.cancel)
+}
+
+fn check_token(cancel: &CancelToken) -> Result<(), PackError> {
+    if cancel.is_cancelled() {
         Err(fail(PackErrorCode::Cancelled, "pack cancelled"))
     } else {
         Ok(())
@@ -400,8 +525,8 @@ fn build_archive(
     plan: &ExportPlan,
     contents: &dyn PackContents,
     options: &PackOptions,
-    control: &PackControl,
-) -> Result<Built, PackError> {
+    cancel: &CancelToken,
+) -> Result<BuiltPackage, PackError> {
     if plan.files.len() + 1 > MAX_ARCHIVE_ENTRIES {
         return Err(fail(PackErrorCode::OverBudget, "too many archive entries"));
     }
@@ -419,7 +544,7 @@ fn build_archive(
     let mut assets = Vec::with_capacity(plan.files.len());
     let mut total: u64 = 0;
     for file in &plan.files {
-        check_cancel(control)?;
+        check_token(cancel)?;
         let data = contents.read(&file.path).map_err(|e| {
             fail(
                 PackErrorCode::ContentUnavailable,
@@ -516,13 +641,16 @@ fn build_archive(
     if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
         return Err(fail(PackErrorCode::OverBudget, "archive exceeds 1 GiB"));
     }
-    Ok(Built {
+    check_token(cancel)?;
+    Ok(BuiltPackage {
+        sha256: sha256_hex(&bytes),
         bytes,
         entries,
         package_id: manifest.id.clone(),
         package_version: manifest.version.clone(),
         licenses: plan.review.licenses.clone(),
         excluded_settings: plan.excluded_settings.clone(),
+        review: plan.review.clone(),
     })
 }
 
@@ -696,12 +824,12 @@ fn write_temp(file: &mut File, bytes: &[u8], control: &PackControl) -> Result<()
     file.sync_all().map_err(|e| io_error("sync failed", &e))
 }
 
-fn hash_file(path: &Path) -> Result<(String, u64), PackError> {
-    let mut file = File::open(path).map_err(|e| io_error("cannot reopen output", &e))?;
+fn hash_reader(file: &mut File, cancel: &CancelToken) -> Result<(String, u64), PackError> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; WRITE_CHUNK];
     let mut len = 0u64;
     loop {
+        check_token(cancel)?;
         let n = file
             .read(&mut buf)
             .map_err(|e| io_error("cannot read output", &e))?;
@@ -715,7 +843,7 @@ fn hash_file(path: &Path) -> Result<(String, u64), PackError> {
 }
 
 fn publish(
-    built: &Built,
+    built: &BuiltPackage,
     target: &Target,
     control: &PackControl,
 ) -> Result<PackageDigest, PackError> {
@@ -728,16 +856,17 @@ fn publish(
     drop(temp);
     let temp_path = owned.file.clone().unwrap_or_default();
 
-    // The archive is closed: the outer digest covers exactly the on-disk bytes.
-    let (sha256, size) = hash_file(&temp_path)?;
-    if size != built.bytes.len() as u64 || sha256 != sha256_hex(&built.bytes) {
-        return Err(fail(
-            PackErrorCode::Io,
-            "written archive differs from the built bytes",
-        ));
-    }
-    check_cancel(control)?;
-    verify(built, &temp_path, target, &mut owned, control)?;
+    // The archive is closed: the outer digest covers exactly the on-disk bytes, and the
+    // import validator accepts it before anything is published.
+    let mut closed = File::open(&temp_path).map_err(|e| io_error("cannot reopen output", &e))?;
+    let digest = verify_package_archive(
+        &mut closed,
+        built,
+        &target.parent,
+        &control.cancel,
+        &ImportOptions::default(),
+    )?;
+    drop(closed);
     check_cancel(control)?;
 
     // Re-check the target immediately before replacing it.
@@ -768,52 +897,26 @@ fn publish(
             }
         }
     }
-    Ok(PackageDigest {
-        sha256,
-        size,
-        package_id: built.package_id.clone(),
-        package_version: built.package_version.clone(),
-        packer_version: PACKER_VERSION.to_owned(),
-        toolchain_profile: TOOLCHAIN_PROFILE.to_owned(),
-        entries: built.entries.clone(),
-        licenses: built.licenses.clone(),
-        excluded_settings: built.excluded_settings.clone(),
-        validated: true,
-    })
+    Ok(digest)
 }
 
-/// Runs the same independent validator used for imports against the closed temp
-/// archive, using a private library root that this call owns and removes.
-fn verify(
-    built: &Built,
-    temp_path: &Path,
-    target: &Target,
-    owned: &mut Owned,
-    control: &PackControl,
-) -> Result<(), PackError> {
-    let reject = |what: &str| fail(PackErrorCode::VerificationFailed, what.to_owned());
-    let mut file = File::open(temp_path).map_err(|e| io_error("cannot reopen output", &e))?;
-    let plan = inspect_archive(&mut file)
-        .map_err(|e| reject(&format!("archive inspection failed: {}", e.code.as_str())))?;
-    let actual: Vec<&str> = plan.entries.iter().map(|e| e.path.as_str()).collect();
-    let expected: Vec<&str> = built.entries.iter().map(|e| e.path.as_str()).collect();
-    if actual != expected {
-        return Err(reject("archive entry inventory differs from the plan"));
-    }
-    let dir = target
-        .parent
-        .join(format!(".{}.{}.verify", target.name, unique_suffix()));
-    fs::create_dir(&dir).map_err(|e| io_error("cannot create verification root", &e))?;
-    owned.dir = Some(dir.clone());
-    let root = LibraryRoot::open(&dir)
-        .map_err(|e| reject(&format!("verification root rejected: {}", e.code.as_str())))?;
-    let mut file = File::open(temp_path).map_err(|e| io_error("cannot reopen output", &e))?;
-    preview_archive(&mut file, &root, &control.cancel, &ImportOptions::default()).map_err(|e| {
-        if control.cancel.is_cancelled() {
-            fail(PackErrorCode::Cancelled, "pack cancelled")
-        } else {
-            reject(&format!("import validation failed: {}", e.code.as_str()))
+/// Creates the private verification library root inside `parent`.
+fn create_scratch_dir(parent: &Path, hint: &str) -> Result<PathBuf, PackError> {
+    let safe: String = hint
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .take(64)
+        .collect();
+    for _ in 0..16 {
+        let dir = parent.join(format!(".{safe}.{}.verify", unique_suffix()));
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io_error("cannot create verification root", &e)),
         }
-    })?;
-    Ok(())
+    }
+    Err(fail(
+        PackErrorCode::Io,
+        "cannot find an unused verification directory name",
+    ))
 }

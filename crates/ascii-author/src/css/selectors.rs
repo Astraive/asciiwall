@@ -12,7 +12,7 @@ use ascii_program::ir::Ident;
 use crate::css::parser::{Cv, span_of};
 use crate::css::tokenizer::TokenKind;
 use crate::css::tree::{ElementKind, LayerTree};
-use crate::diag::{Code, Diagnostic, Span};
+use crate::diagnostics::{Code, Diagnostic, Span};
 
 /// Largest compound count of one complex selector.
 pub const MAX_COMPOUNDS: usize = 8;
@@ -56,7 +56,7 @@ pub enum Target {
 }
 
 fn unsupported(span: Span, message: impl Into<String>) -> Diagnostic {
-    Diagnostic::new(Code::UnsupportedSelector, span, message)
+    Diagnostic::error(Code::Css005, span, message)
 }
 
 fn name(text: &str, span: Span, what: &str) -> Result<Ident, Diagnostic> {
@@ -80,11 +80,11 @@ pub fn parse_list(prelude: &[Cv], rule_span: Span) -> Result<Vec<Selector>, Diag
     for part in prelude.split(|value| value.kind() == Some(&TokenKind::Comma)) {
         let part = crate::css::parser::trim(part);
         if part.is_empty() {
-            return Err(Diagnostic::new(Code::Syntax, rule_span, "empty selector"));
+            return Err(Diagnostic::error(Code::Css003, rule_span, "empty selector"));
         }
         if selectors.len() >= MAX_SELECTORS {
-            return Err(Diagnostic::new(
-                Code::LimitExceeded,
+            return Err(Diagnostic::error(
+                Code::Css020,
                 span_of(part, rule_span),
                 format!("more than {MAX_SELECTORS} selectors in one list"),
             ));
@@ -112,8 +112,8 @@ fn parse_complex(values: &[Cv]) -> Result<Selector, Diagnostic> {
                 combinators.push(pending.take().unwrap_or(Combinator::Descendant));
             }
             if compounds.len() >= MAX_COMPOUNDS {
-                return Err(Diagnostic::new(
-                    Code::LimitExceeded,
+                return Err(Diagnostic::error(
+                    Code::Css020,
                     at,
                     format!("more than {MAX_COMPOUNDS} compound selectors"),
                 ));
@@ -145,8 +145,8 @@ fn parse_complex(values: &[Cv]) -> Result<Selector, Diagnostic> {
                         at,
                     )?;
                     if compounds.is_empty() || pending.is_some() {
-                        return Err(Diagnostic::new(
-                            Code::Syntax,
+                        return Err(Diagnostic::error(
+                            Code::Css003,
                             at,
                             "misplaced `>` combinator",
                         ));
@@ -174,8 +174,8 @@ fn parse_complex(values: &[Cv]) -> Result<Selector, Diagnostic> {
                 }
                 TokenKind::Hash { value: text, id } => {
                     if !id {
-                        return Err(Diagnostic::new(
-                            Code::Syntax,
+                        return Err(Diagnostic::error(
+                            Code::Css003,
                             at,
                             format!("`#{text}` is not a valid id selector"),
                         ));
@@ -188,8 +188,8 @@ fn parse_complex(values: &[Cv]) -> Result<Selector, Diagnostic> {
                 }
                 TokenKind::Delim('.') => {
                     let Some(class) = values.get(index + 1).and_then(Cv::ident) else {
-                        return Err(Diagnostic::new(
-                            Code::Syntax,
+                        return Err(Diagnostic::error(
+                            Code::Css003,
                             at,
                             "expected a class name after `.`",
                         ));
@@ -229,7 +229,7 @@ fn parse_complex(values: &[Cv]) -> Result<Selector, Diagnostic> {
                         }
                         return Err(diagnostic);
                     }
-                    None => return Err(Diagnostic::new(Code::Syntax, at, "dangling `:`")),
+                    None => return Err(Diagnostic::error(Code::Css003, at, "dangling `:`")),
                 },
                 TokenKind::Ident(text) => {
                     let lower = text.to_ascii_lowercase();
@@ -245,8 +245,8 @@ fn parse_complex(values: &[Cv]) -> Result<Selector, Diagnostic> {
                         || !compound.classes.is_empty()
                         || compound.root
                     {
-                        return Err(Diagnostic::new(
-                            Code::Syntax,
+                        return Err(Diagnostic::error(
+                            Code::Css003,
                             at,
                             "a type selector must come first in its compound",
                         ));
@@ -254,8 +254,8 @@ fn parse_complex(values: &[Cv]) -> Result<Selector, Diagnostic> {
                     compound.kind = Some(kind);
                 }
                 _ => {
-                    return Err(Diagnostic::new(
-                        Code::Syntax,
+                    return Err(Diagnostic::error(
+                        Code::Css003,
                         at,
                         "unexpected token in selector",
                     ));
@@ -271,8 +271,8 @@ fn parse_complex(values: &[Cv]) -> Result<Selector, Diagnostic> {
                 ));
             }
             Cv::Block(_) => {
-                return Err(Diagnostic::new(
-                    Code::Syntax,
+                return Err(Diagnostic::error(
+                    Code::Css003,
                     at,
                     "unexpected block in selector",
                 ));
@@ -288,8 +288,8 @@ fn parse_complex(values: &[Cv]) -> Result<Selector, Diagnostic> {
         span,
     )?;
     if pending.is_some() || compounds.is_empty() {
-        return Err(Diagnostic::new(
-            Code::Syntax,
+        return Err(Diagnostic::error(
+            Code::Css003,
             span,
             "selector ends with a combinator",
         ));
@@ -467,7 +467,7 @@ mod tests {
             "&.x",
         ] {
             let error = list(text).unwrap_err();
-            assert_eq!(error.code, Code::UnsupportedSelector, "{text}: {error:?}");
+            assert_eq!(error.code, Code::Css005, "{text}: {error:?}");
         }
         assert!(
             list("#hud:hover")
@@ -478,7 +478,7 @@ mod tests {
         );
         for text in ["#a >", "> #a", "#1x", ". x", "#a, "] {
             let error = list(text).unwrap_err();
-            assert_eq!(error.code, Code::Syntax, "{text}: {error:?}");
+            assert_eq!(error.code, Code::Css003, "{text}: {error:?}");
         }
     }
 }

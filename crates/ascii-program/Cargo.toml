@@ -5,9 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 publish = false
-description = "Scene 1.4 program IR, style tables, limits and opcode tables (data only; no interpreter)"
+description = "Scene 1.4 program IR, style tables, verifier and the bounded fixed-point program VM"
 
 [dependencies]
 ascii-core = { path = "../ascii-core" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.149"
+
+[dev-dependencies]
+proptest = { version = "=1.9.0", default-features = false, features = ["std"] }

@@ -48,10 +48,10 @@ impl Gradient {
             GradientShape::Radial { circle } => {
                 let (hw, hh) = (w / 2, h / 2);
                 if circle {
-                    fixed::isqrt((hw as u128).pow(2) + (hh as u128).pow(2)) as i64
+                    ((hw as u128).pow(2) + (hh as u128).pow(2)).isqrt() as i64
                 } else {
                     // The farthest-corner ellipse keeps the box aspect: rx = hw * sqrt(2).
-                    fixed::isqrt(2 * (hw as u128).pow(2)) as i64
+                    (2 * (hw as u128).pow(2)).isqrt() as i64
                 }
             }
             GradientShape::Conic { .. } => i64::from(ONE),
@@ -72,8 +72,7 @@ impl Gradient {
                         if line <= 0 {
                             0
                         } else {
-                            fixed::div_round_half_even(i128::from(px) << 16, i128::from(line))
-                                as i64
+                            fixed::div_round(i128::from(px) << 16, i128::from(line)) as i64
                         }
                     }
                 })
@@ -110,7 +109,7 @@ impl Gradient {
             for (offset, slot) in positions[start + 1..end].iter_mut().enumerate() {
                 let step = offset as i64 + 1;
                 *slot = Some(
-                    from + fixed::div_round_half_even(
+                    from + fixed::div_round(
                         i128::from(to - from) * i128::from(step),
                         i128::from(span),
                     ) as i64,
@@ -138,8 +137,7 @@ impl Gradient {
                 if at_b <= at_a {
                     return b;
                 }
-                let weight =
-                    fixed::div_round_half_even(i128::from(t - at_a) << 16, i128::from(at_b - at_a));
+                let weight = fixed::div_round(i128::from(t - at_a) << 16, i128::from(at_b - at_a));
                 return color::mix(MixSpace::Srgb, a, b, weight as i32);
             }
         }
@@ -158,8 +156,7 @@ impl Gradient {
                 if line <= 0 {
                     return i64::from(ONE / 2);
                 }
-                fixed::div_round_half_even(projection2 << 15, i128::from(line)) as i64
-                    + i64::from(ONE / 2)
+                fixed::div_round(projection2 << 15, i128::from(line)) as i64 + i64::from(ONE / 2)
             }
             GradientShape::Radial { circle } => {
                 let (hw, hh) = (w / 2, h / 2);
@@ -167,28 +164,29 @@ impl Gradient {
                     if line <= 0 {
                         return 0;
                     }
-                    let distance2 =
-                        fixed::isqrt((dx.unsigned_abs() as u128).pow(2) + (dy.unsigned_abs() as u128).pow(2));
-                    fixed::div_round_half_even((distance2 as i128) << 15, i128::from(line)) as i64
+                    let distance2 = ((dx.unsigned_abs() as u128).pow(2)
+                        + (dy.unsigned_abs() as u128).pow(2))
+                    .isqrt();
+                    fixed::div_round((distance2 as i128) << 15, i128::from(line)) as i64
                 } else {
                     if hw <= 0 || hh <= 0 {
                         return 0;
                     }
                     // t^2 = (dx/2)^2 / (2 hw^2) + (dy/2)^2 / (2 hh^2), in Q32.
                     let term = |d: i64, half: i64| {
-                        fixed::div_round_half_even(
+                        fixed::div_round(
                             i128::from(d) * i128::from(d) << 32,
                             8 * i128::from(half) * i128::from(half),
                         )
                     };
-                    fixed::isqrt((term(dx, hw) + term(dy, hh)).max(0) as u128) as i64
+                    ((term(dx, hw) + term(dy, hh)).max(0) as u128).isqrt() as i64
                 }
             }
             GradientShape::Conic { from } => {
                 let theta = color::atan2_degrees(dx, -dy);
                 let turn = 360 * i64::from(ONE);
                 let relative = (theta - i64::from(from)).rem_euclid(turn);
-                fixed::div_round_half_even(i128::from(relative) << 16, i128::from(turn)) as i64
+                fixed::div_round(i128::from(relative) << 16, i128::from(turn)) as i64
             }
         }
     }
@@ -200,7 +198,10 @@ impl Gradient {
         let (w, h) = (i64::from(w), i64::from(h));
         let line = self.line_length(w, h);
         let stops = self.fixed_stops(line);
-        Self::color_at(&stops, self.parameter(i64::from(x), i64::from(y), w, h, line))
+        Self::color_at(
+            &stops,
+            self.parameter(i64::from(x), i64::from(y), w, h, line),
+        )
     }
 
     /// Renders the gradient at the centres of `columns` x `rows` cells of `cell_w` x `cell_h`
@@ -292,6 +293,9 @@ mod tests {
             stops: vec![(RED, None), ([0, 0, 255, 0], None)],
         };
         // Premultiplied interpolation keeps the hue while fading.
-        assert_eq!(transparent.sample(50 * ONE, 0, 100 * ONE, ONE), [255, 0, 0, 128]);
+        assert_eq!(
+            transparent.sample(50 * ONE, 0, 100 * ONE, ONE),
+            [255, 0, 0, 128]
+        );
     }
 }

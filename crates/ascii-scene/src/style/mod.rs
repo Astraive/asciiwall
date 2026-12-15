@@ -175,9 +175,14 @@ pub enum StyleError {
     DuplicateId(Ident),
     InvalidParent,
     /// A rule names a layer or widget the tree does not have.
-    UnknownTarget { rule: usize },
+    UnknownTarget {
+        rule: usize,
+    },
     /// A container condition of a rule does not name a strict ancestor layer of its target.
-    ContainerNotAncestor { rule: usize, condition: usize },
+    ContainerNotAncestor {
+        rule: usize,
+        condition: usize,
+    },
     /// Custom properties reference each other in a cycle.
     VarCycle(CustomName),
     UnknownParam(Ident),
@@ -462,7 +467,9 @@ impl ComputedStyle {
             AnchorTerm::Fraction(0) => AnchorPosition::Start,
             AnchorTerm::Fraction(ONE) => AnchorPosition::End,
             AnchorTerm::Fraction(v) if v == ONE / 2 => AnchorPosition::Center,
-            AnchorTerm::Fraction(v) => AnchorPosition::Percent(f64::from(v) * 100.0 / f64::from(ONE)),
+            AnchorTerm::Fraction(v) => {
+                AnchorPosition::Percent(f64::from(v) * 100.0 / f64::from(ONE))
+            }
             AnchorTerm::OffsetPx(px) => {
                 if free.abs() < f64::EPSILON {
                     AnchorPosition::Start
@@ -499,7 +506,10 @@ fn initial_values(metrics: ViewportMetrics) -> BTreeMap<&'static str, Computed> 
         ("width", Keyword("auto")),
         ("height", Keyword("auto")),
         ("object-fit", Keyword("contain")),
-        ("object-position", List(vec![Keyword("center"), Keyword("center")])),
+        (
+            "object-position",
+            List(vec![Keyword("center"), Keyword("center")]),
+        ),
         ("overflow", Keyword("visible")),
         ("flex-direction", Keyword("row")),
         ("flex-wrap", Keyword("nowrap")),
@@ -513,7 +523,10 @@ fn initial_values(metrics: ViewportMetrics) -> BTreeMap<&'static str, Computed> 
         ("flex-basis", Keyword("auto")),
         ("padding", List(vec![px0(), px0(), px0(), px0()])),
         ("margin", List(vec![px0(), px0(), px0(), px0()])),
-        ("font-size", Px(metrics.resolve_q16(ONE, ViewportUnit::CellHeight))),
+        (
+            "font-size",
+            Px(metrics.resolve_q16(ONE, ViewportUnit::CellHeight)),
+        ),
         ("text-align", Keyword("start")),
         ("letter-spacing", Keyword("normal")),
         ("white-space", Keyword("normal")),
@@ -567,8 +580,14 @@ enum Resolved {
 impl Cx<'_> {
     fn percent(&self, value: i32, basis: Basis) -> i32 {
         match basis {
-            Basis::Width => self.metrics.percent_of_cells_q16(value, self.containing.width, Axis::X),
-            Basis::Height => self.metrics.percent_of_cells_q16(value, self.containing.height, Axis::Y),
+            Basis::Width => {
+                self.metrics
+                    .percent_of_cells_q16(value, self.containing.width, Axis::X)
+            }
+            Basis::Height => {
+                self.metrics
+                    .percent_of_cells_q16(value, self.containing.height, Axis::Y)
+            }
             Basis::FontSize => fixed::div(fixed::mul(value, self.parent_font), 100 * ONE),
         }
     }
@@ -613,7 +632,9 @@ impl Cx<'_> {
                 },
             ),
             Unit::Percent => self.percent(value, basis),
-            Unit::Cqw | Unit::Cqh | Unit::Cqmin | Unit::Cqmax => self.container_percent(value, unit),
+            Unit::Cqw | Unit::Cqh | Unit::Cqmin | Unit::Cqmax => {
+                self.container_percent(value, unit)
+            }
         }
     }
 
@@ -630,7 +651,9 @@ impl Cx<'_> {
         Some(match leaf {
             Leaf::Num(v) => Resolved::Scalar(Scalar::Num(*v)),
             Leaf::Int(v) => Resolved::Scalar(Scalar::Int(*v)),
-            Leaf::Len { value, unit } => Resolved::Scalar(Scalar::Px(self.length(*value, *unit, basis))),
+            Leaf::Len { value, unit } => {
+                Resolved::Scalar(Scalar::Px(self.length(*value, *unit, basis)))
+            }
             Leaf::Angle(v) => Resolved::Scalar(Scalar::Deg(*v)),
             Leaf::Ms(v) => Resolved::Scalar(Scalar::Ms(*v)),
             Leaf::Color(rgba) => Resolved::Scalar(Scalar::Color(*rgba)),
@@ -694,12 +717,16 @@ impl Cx<'_> {
                         continue;
                     }
                     match &slot.value {
-                        CustomValue::Scalar(scalar) => out.push(ExprToken::Leaf(scalar_leaf(*scalar))),
+                        CustomValue::Scalar(scalar) => {
+                            out.push(ExprToken::Leaf(scalar_leaf(*scalar)))
+                        }
                         CustomValue::Deferred(inner) => out.extend(inner.iter().cloned()),
                         CustomValue::Glyphs(_) => return None,
                     }
                 }
-                ExprToken::Leaf(Leaf::Param(id)) => out.push(ExprToken::Leaf(scalar_leaf(self.param(&id)?))),
+                ExprToken::Leaf(Leaf::Param(id)) => {
+                    out.push(ExprToken::Leaf(scalar_leaf(self.param(&id)?)))
+                }
                 other => out.push(other),
             }
             if out.len() > MAX_SUBSTITUTED_TOKENS {
@@ -828,7 +855,10 @@ fn value_vars(value: &Value, out: &mut Vec<CustomName>) {
         Value::Term(term) => term_vars(term, out),
         Value::List(terms) => terms.iter().for_each(|t| term_vars(t, out)),
         Value::Call(call) => call.args.iter().for_each(|t| term_vars(t, out)),
-        Value::Calls(calls) => calls.iter().flat_map(|c| &c.args).for_each(|t| term_vars(t, out)),
+        Value::Calls(calls) => calls
+            .iter()
+            .flat_map(|c| &c.args)
+            .for_each(|t| term_vars(t, out)),
         _ => {}
     }
 }
@@ -841,16 +871,23 @@ impl StyleEngine {
     /// [`StyleError::UnknownTarget`] for a rule naming a missing element,
     /// [`StyleError::ContainerNotAncestor`] for a container query whose container is not a
     /// strict ancestor layer of the rule's target, and [`StyleError::VarCycle`].
-    pub fn new(tables: StyleTables, params: &[ParamDecl], tree: StyleTree) -> Result<Self, StyleError> {
+    pub fn new(
+        tables: StyleTables,
+        params: &[ParamDecl],
+        tree: StyleTree,
+    ) -> Result<Self, StyleError> {
         let mut by_target = vec![Vec::new(); tree.elements.len() + 1];
         for (index, rule) in tables.rules.iter().enumerate() {
             let target = match (&rule.node, &rule.widget) {
                 (None, _) => Target::Root,
                 (Some(node), None) => Target::Element(
-                    tree.find_layer(node).ok_or(StyleError::UnknownTarget { rule: index })?,
+                    tree.find_layer(node)
+                        .ok_or(StyleError::UnknownTarget { rule: index })?,
                 ),
                 (Some(node), Some(widget)) => {
-                    let overlay = tree.find_layer(node).ok_or(StyleError::UnknownTarget { rule: index })?;
+                    let overlay = tree
+                        .find_layer(node)
+                        .ok_or(StyleError::UnknownTarget { rule: index })?;
                     Target::Element(
                         tree.find_widget(overlay, widget)
                             .ok_or(StyleError::UnknownTarget { rule: index })?,
@@ -868,7 +905,10 @@ impl StyleEngine {
                             .any(|a| !tree.elements[a].widget && tree.elements[a].id == node),
                     };
                     if !ok {
-                        return Err(StyleError::ContainerNotAncestor { rule: index, condition });
+                        return Err(StyleError::ContainerNotAncestor {
+                            rule: index,
+                            condition,
+                        });
                     }
                 }
             }
@@ -896,7 +936,8 @@ impl StyleEngine {
         let mut order = Vec::with_capacity(names.len());
         let mut done = vec![false; names.len()];
         while order.len() < names.len() {
-            let ready = (0..names.len()).find(|i| !done[*i] && deps[*i].iter().all(|d| done[*d] && *d != *i));
+            let ready = (0..names.len())
+                .find(|i| !done[*i] && deps[*i].iter().all(|d| done[*d] && *d != *i));
             match ready {
                 Some(i) => {
                     done[i] = true;
@@ -962,8 +1003,11 @@ impl StyleEngine {
         let in_range = match (&decl.kind, &value) {
             (ParamKind::Number { min, max, .. }, ParamValue::Number(v))
             | (ParamKind::Int { min, max, .. }, ParamValue::Int(v)) => (*min..=*max).contains(v),
-            (ParamKind::Bool { .. }, ParamValue::Bool(_)) | (ParamKind::Color { .. }, ParamValue::Color(_)) => true,
-            (ParamKind::Choice { options, .. }, ParamValue::Choice(choice)) => options.contains(choice),
+            (ParamKind::Bool { .. }, ParamValue::Bool(_))
+            | (ParamKind::Color { .. }, ParamValue::Color(_)) => true,
+            (ParamKind::Choice { options, .. }, ParamValue::Choice(choice)) => {
+                options.contains(choice)
+            }
             _ => return Err(StyleError::ParamType(id.clone())),
         };
         if !in_range {
@@ -1038,13 +1082,26 @@ impl StyleEngine {
         let initial = initial_values(metrics);
         // :root starts from the initial values of inherited properties and custom properties.
         let mut root = ComputedStyle {
-            values: initial.iter().filter(|(k, _)| inherited(k)).map(|(k, v)| (*k, v.clone())).collect(),
+            values: initial
+                .iter()
+                .filter(|(k, _)| inherited(k))
+                .map(|(k, v)| (*k, v.clone()))
+                .collect(),
             customs: BTreeMap::new(),
             box_cells: viewport,
             rendered: true,
         };
         let base_font = metrics.resolve_q16(ONE, ViewportUnit::CellHeight);
-        self.style_element(Target::Root, &mut root, None, viewport, viewport, base_font, env, &mut memo);
+        self.style_element(
+            Target::Root,
+            &mut root,
+            None,
+            viewport,
+            viewport,
+            base_font,
+            env,
+            &mut memo,
+        );
         self.root = root;
         for element in 0..self.tree.elements.len() {
             let info = self.tree.elements[element].clone();
@@ -1053,7 +1110,9 @@ impl StyleEngine {
                 None => self.root.clone(),
             };
             let containing = match (info.widget, info.parent) {
-                (true, _) => info.overlay.map_or(viewport, |o| self.computed[o].box_cells),
+                (true, _) => info
+                    .overlay
+                    .map_or(viewport, |o| self.computed[o].box_cells),
                 (false, Some(parent)) => self.computed[parent].box_cells,
                 (false, None) => viewport,
             };
@@ -1065,7 +1124,11 @@ impl StyleEngine {
                 values: initial
                     .iter()
                     .map(|(k, v)| {
-                        let inherited_value = if inherited(k) { parent_style.values.get(k) } else { None };
+                        let inherited_value = if inherited(k) {
+                            parent_style.values.get(k)
+                        } else {
+                            None
+                        };
                         (*k, inherited_value.unwrap_or(v).clone())
                     })
                     .collect(),
@@ -1097,18 +1160,29 @@ impl StyleEngine {
         }
         self.stats.condition_evaluations += 1;
         let value = match self.tables.conditions.get(index).cloned() {
-            Some(Condition::Media { feature, cmp, value }) => media(env, feature, cmp, &value, None),
+            Some(Condition::Media {
+                feature,
+                cmp,
+                value,
+            }) => media(env, feature, cmp, &value, None),
             Some(Condition::Container {
                 container,
                 feature,
                 cmp,
                 value,
             }) => {
-                let boxed = self.tree.find_layer(&container.node).map(|n| self.computed[n].box_cells);
+                let boxed = self
+                    .tree
+                    .find_layer(&container.node)
+                    .map(|n| self.computed[n].box_cells);
                 boxed.is_some_and(|b| media(env, feature, cmp, &value, Some(b)))
             }
-            Some(Condition::All(children)) => children.iter().all(|c| self.condition(usize::from(*c), env, memo)),
-            Some(Condition::Any(children)) => children.iter().any(|c| self.condition(usize::from(*c), env, memo)),
+            Some(Condition::All(children)) => children
+                .iter()
+                .all(|c| self.condition(usize::from(*c), env, memo)),
+            Some(Condition::Any(children)) => children
+                .iter()
+                .any(|c| self.condition(usize::from(*c), env, memo)),
             Some(Condition::Not(child)) => !self.condition(usize::from(child), env, memo),
             None => false,
         };
@@ -1197,7 +1271,10 @@ impl StyleEngine {
             customs: &style.customs,
             params: &self.values,
         };
-        let mut order: Vec<&String> = winners.keys().filter(|k| !k.starts_with("--") || ascii_program::style::property_spec(k).is_some()).collect();
+        let mut order: Vec<&String> = winners
+            .keys()
+            .filter(|k| !k.starts_with("--") || ascii_program::style::property_spec(k).is_some())
+            .collect();
         order.sort_by_key(|name| match name.as_str() {
             "font-size" => 0,
             "color" => 1,
@@ -1269,7 +1346,9 @@ fn custom_value(cx: &Cx<'_>, value: &Value, syntax: Syntax) -> Option<CustomValu
     match value {
         Value::Glyphs(glyphs) => Some(CustomValue::Glyphs(glyphs.clone())),
         Value::Term(term) => {
-            if matches!(syntax, Syntax::Percentage | Syntax::LengthPercentage) && uses_percent(term, cx.customs) {
+            if matches!(syntax, Syntax::Percentage | Syntax::LengthPercentage)
+                && uses_percent(term, cx.customs)
+            {
                 let mut tokens = Vec::new();
                 cx.substitute(term, &mut tokens)?;
                 return Some(CustomValue::Deferred(tokens));
@@ -1324,7 +1403,9 @@ fn compute_property(cx: &Cx<'_>, property: &'static str, value: &Value) -> Optio
             }
             let resolved = computed_of(cx.term(term, basis)?);
             Some(match (property, resolved) {
-                ("padding" | "margin" | "gap", single) => Computed::List(expand_list(property, vec![single])),
+                ("padding" | "margin" | "gap", single) => {
+                    Computed::List(expand_list(property, vec![single]))
+                }
                 ("opacity", Computed::Num(v)) => Computed::Num(v.clamp(0, ONE)),
                 (_, other) => other,
             })
@@ -1338,7 +1419,11 @@ fn compute_property(cx: &Cx<'_>, property: &'static str, value: &Value) -> Optio
                 .enumerate()
                 .map(|(position, term)| {
                     // padding/margin/gap: `%` is of the containing width (CSS); gap's row is the height.
-                    let basis = if property == "gap" && position == 0 { Basis::Height } else { basis };
+                    let basis = if property == "gap" && position == 0 {
+                        Basis::Height
+                    } else {
+                        basis
+                    };
                     cx.term(term, basis).map(computed_of)
                 })
                 .collect::<Option<Vec<_>>>()?;
@@ -1361,8 +1446,14 @@ fn object_position(cx: &Cx<'_>, terms: &[Term]) -> Option<Computed> {
             other => computed_of(cx.term(other, basis)?),
         })
     };
-    let x = terms.first().map_or(Some(Computed::Keyword("center")), |t| item(t, Basis::Width))?;
-    let y = terms.get(1).map_or(Some(Computed::Keyword("center")), |t| item(t, Basis::Height))?;
+    let x = terms
+        .first()
+        .map_or(Some(Computed::Keyword("center")), |t| item(t, Basis::Width))?;
+    let y = terms
+        .get(1)
+        .map_or(Some(Computed::Keyword("center")), |t| {
+            item(t, Basis::Height)
+        })?;
     Some(Computed::List(vec![x, y]))
 }
 
@@ -1390,7 +1481,9 @@ fn gradient(cx: &Cx<'_>, function: StyleFn, args: &[Term]) -> Option<Computed> {
         }
         _ => {
             let circle = match args.peek() {
-                Some(Term::Leaf(Leaf::Kw(keyword))) if matches!(keyword.as_str(), "circle" | "ellipse") => {
+                Some(Term::Leaf(Leaf::Kw(keyword)))
+                    if matches!(keyword.as_str(), "circle" | "ellipse") =>
+                {
                     let circle = keyword.as_str() == "circle";
                     args.next();
                     circle
@@ -1413,9 +1506,10 @@ fn gradient(cx: &Cx<'_>, function: StyleFn, args: &[Term]) -> Option<Computed> {
                 _ => return None,
             },
             Term::Leaf(Leaf::Num(0)) => Some(StopPosition::Fraction(0)),
-            Term::Leaf(Leaf::Angle(degrees)) => Some(StopPosition::Fraction(
-                fixed::from_ratio(i64::from(*degrees), 360 * i64::from(ONE)),
-            )),
+            Term::Leaf(Leaf::Angle(degrees)) => Some(StopPosition::Fraction(fixed::from_ratio(
+                i64::from(*degrees),
+                360 * i64::from(ONE),
+            ))),
             _ => None,
         };
         match position {
@@ -1459,7 +1553,10 @@ fn layer_box(style: &ComputedStyle, metrics: ViewportMetrics, containing: CellBo
             (None, Some(b), Some(s)) => (extent - b - s, s),
             (None, None, Some(s)) => (0, s),
         };
-        (metrics.snap_position(offset, axis), metrics.snap_size(size, axis))
+        (
+            metrics.snap_position(offset, axis),
+            metrics.snap_size(size, axis),
+        )
     };
     let (x, width) = axis("left", "right", "width", containing.width, Axis::X);
     let (y, height) = axis("top", "bottom", "height", containing.height, Axis::Y);
@@ -1472,7 +1569,13 @@ fn layer_box(style: &ComputedStyle, metrics: ViewportMetrics, containing: CellBo
 }
 
 /// Evaluates one media or container feature (`container`: the container's box in cells).
-fn media(env: StyleEnv, feature: MediaFeature, cmp: Cmp, value: &Leaf, container: Option<CellBox>) -> bool {
+fn media(
+    env: StyleEnv,
+    feature: MediaFeature,
+    cmp: Cmp,
+    value: &Leaf,
+    container: Option<CellBox>,
+) -> bool {
     let m = env.metrics;
     let cmp = match cmp {
         Cmp::Lt => RangeCmp::Lt,
@@ -1490,7 +1593,9 @@ fn media(env: StyleEnv, feature: MediaFeature, cmp: Cmp, value: &Leaf, container
                 Unit::Vh => m.resolve_q16(*value, ViewportUnit::Vh),
                 Unit::Vmin => m.resolve_q16(*value, ViewportUnit::Vmin),
                 Unit::Vmax => m.resolve_q16(*value, ViewportUnit::Vmax),
-                Unit::Rem | Unit::Lh | Unit::Cells => m.resolve_q16(*value, ViewportUnit::CellHeight),
+                Unit::Rem | Unit::Lh | Unit::Cells => {
+                    m.resolve_q16(*value, ViewportUnit::CellHeight)
+                }
                 Unit::Ch => m.resolve_q16(*value, ViewportUnit::CellWidth),
                 _ => return None,
             }),
@@ -1500,10 +1605,19 @@ fn media(env: StyleEnv, feature: MediaFeature, cmp: Cmp, value: &Leaf, container
     };
     // Extents as exact rationals: (numerator px, denominator).
     let (w, h): ((i128, i128), (i128, i128)) = match container {
-        None => ((i128::from(m.width_px()), 1), (i128::from(m.height_px()), 1)),
+        None => (
+            (i128::from(m.width_px()), 1),
+            (i128::from(m.height_px()), 1),
+        ),
         Some(b) => (
-            (i128::from(b.width) * i128::from(m.width_px()), i128::from(m.columns().max(1))),
-            (i128::from(b.height) * i128::from(m.height_px()), i128::from(m.rows().max(1))),
+            (
+                i128::from(b.width) * i128::from(m.width_px()),
+                i128::from(m.columns().max(1)),
+            ),
+            (
+                i128::from(b.height) * i128::from(m.height_px()),
+                i128::from(m.rows().max(1)),
+            ),
         ),
     };
     let compare = |(num, den): (i128, i128), bound_q16: i32| -> bool {

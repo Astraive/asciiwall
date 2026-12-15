@@ -2,7 +2,13 @@
 
 ## Status
 
-**Design, partly implemented.** SDK-001 has landed the scene 1.4 compiled format and its validation ([scene schema reference](../package/scene-schema.md#scene-14-compiled-program-sections-sdk-001)). This document is the design for epic [SDK-EPIC](https://github.com/Astraive/asciiwall/issues/618). Apart from that format, nothing here describes shipped behaviour; limits are proposed values for the implementation tickets to confirm or tighten. Delivery is tracked by the ordered tickets in [Delivery plan](#delivery-plan). Windows and portable crates are in scope; macOS and Linux items are deferred by user decision.
+**Design, partly implemented.** This document is the design for epic [SDK-EPIC](https://github.com/Astraive/asciiwall/issues/618). Three parts have shipped:
+
+- SDK-001: the scene 1.4 compiled format and its validation ([scene schema reference](../package/scene-schema.md#scene-14-compiled-program-sections-sdk-001)).
+- SDK-002: the program verifier, the fixed-point VM and the `program-field` / `particle-system` generators ([Verifier and VM](#verifier-and-vm), [scene schema status](../package/scene-schema.md#scene-14-program-execution-sdk-002)).
+- SDK-006: the TypeScript front end in `crates/ascii-author` and the `asciiwall scene check` command that runs it ([Front end as implemented](#front-end-as-implemented-sdk-006)).
+
+The rest describes planned behaviour. Limits are proposed values that later tickets will confirm or tighten; the SDK-002 limits are confirmed. Delivery is tracked by the ordered tickets in [Delivery plan](#delivery-plan). Windows and portable crates are in scope; macOS and Linux items are deferred by user decision.
 
 User decisions this design implements:
 
@@ -207,6 +213,20 @@ Each rejection is a compile error with a stable code, the source span and a help
 | SDK-TY001 | Mixing `int` and `number` without an explicit `int()`/`num()` conversion | Exact integer semantics. |
 | SDK-TY002 | Numeric literal outside Q16.16 range (about +/-32768) | Fixed-point range. |
 
+### Front end as implemented (SDK-006)
+
+`ascii_author::check_module` is the TypeScript front end. Its modules are `ts/parse.rs` (the only oxc parser and semantic-builder calls), `ts/scan.rs`, `ts/subset.rs`, `ts/types.rs`, `ts/hir.rs` and `ts/lower.rs`, plus `sdk_surface.rs` and `diagnostics.rs`. SDK-003 adds its CSS modules beside them under `src/css/`. The pipeline:
+
+1. Input validation before anything is allocated. A source over 512 KiB, or one that is not UTF-8, is rejected with `SDK-TS012`. A leading byte order mark is skipped for parsing, but spans stay relative to the original bytes, so CRLF, a BOM and multi-byte text map to the right line and column.
+2. A linear-time pre-parse scan computes an upper bound of the depth oxc's recursive parser can reach (bracket levels plus operator chains, unary keywords and nested statements, following both readings of `/`). A bound above 4,096 fails with `SDK-TS012` before oxc runs. Parsing, checking and lowering then run on one worker thread with a 256 MiB reserved stack (committed on demand). A panic in that thread becomes an internal `SDK-TS012` diagnostic, never a crash. 10,000-deep parentheses therefore fail cleanly.
+3. oxc 0.146.0 parses (`SDK-TS000` for syntax errors) and `oxc_semantic` resolves scopes. The subset checker then applies the rejection table above. It builds the call graph to reject direct and mutual recursion (`SDK-TS006`), rejects non-ASCII identifiers (`SDK-TS013`), and enforces the AST depth (256), identifier (256 bytes), string literal (4,096 bytes), numeric literal (64 bytes) and function-count (256) caps with `SDK-TS012`.
+4. Type inference and lowering to the typed HIR. Author helpers are inlined, so the only calls left are SDK intrinsics and builtins, and every node keeps its source span. Loop bounds fold literals, `const`s and parameters' declared `max`, with nesting at most 3 and a trip-count product of at most 256 (`SDK-TS005`). Each program is capped at 32,768 HIR nodes after inlining. Numeric literals become Q16.16 with round-half-even, and an out-of-range literal is `SDK-TY002`.
+5. Diagnostics are sorted by position, deduplicated and capped at 64. A cancel flag is polled between stages.
+
+Beyond the rejection table, the codes are: `SDK-TS000` for parser syntax errors, `SDK-TS012` for input limits, `SDK-TS013` for syntax outside the subset or a malformed module, and `SDK-TY003` to `SDK-TY008` for type errors. Those are, in order: type mismatch, unknown name or member, argument count, unsupported annotation, a value that must be compile-time known, and a missing return on some path. Codes are never renumbered or reused.
+
+`crates/ascii-author/tests/ts_subset.rs` holds the fixture table. Each row of both subset tables has at least one accepting and one rejecting fixture, which assert the code and the exact primary-span text. It also covers the ticket's negative cases, BOM and CRLF positions, pathological inputs (10,000-deep nesting, oversized literals and identifiers, a 512 KiB + 1 source), cancellation, rendered diagnostics, and the starfield and aurora examples. `asciiwall scene check <entry.ts>` runs the front end from the CLI and prints rendered diagnostics or `--json` ([command reference](../cli/command-reference.md#scene-authoring)). Codegen to scene 1.4 is SDK-007.
+
 ### Numeric model
 
 `number` is Q16.16 fixed point stored in `i32`: range about +/-32,768 with a resolution of 1/65,536. This matches the engine's existing Q16 conventions (starfield, SCN-011's proposal). Rules:
@@ -221,7 +241,7 @@ Every operation is total, so a verified program has no runtime error path; the o
 
 ### Diagnostics and source maps
 
-Diagnostics carry a code (SDK-TS, SDK-TY, SDK-CSS, SDK-IR for verifier rejections of compiler output, SDK-BG for budgets), a message, primary and secondary spans, notes and a help line. `asciiwall build` renders them with `codespan-reporting` (already in `Cargo.lock`) and as JSON with `--json`. Budget errors name the hot span: for example, a loop whose trip product pushes a field program over its per-cell cost.
+Diagnostics carry a code (SDK-TS, SDK-TY, SDK-CSS, SDK-IR for verifier rejections of compiler output, SDK-BG for budgets), a message, primary and secondary spans, notes and a help line. `ascii-author` renders them itself, in the `error[CODE]: message` / `--> file:line:column` layout shown under [Dev loop and error reporting](#dev-loop-and-error-reporting), and as JSON with `--json`. No extra rendering dependency is needed. `asciiwall scene check` uses this today, and `asciiwall build` will too. Budget errors name the hot span: for example, a loop whose trip product pushes a field program over its per-cell cost.
 
 The compiler writes `scene.map.json` beside `scene.json`: for each program, op index to source file, line and column. The engine never reads it. `asciiwall dev` uses it to point VM-side reports (cost per program, verifier rejections of hand-edited output) back to source.
 
@@ -302,7 +322,20 @@ Each op has a fixed cost in work units (most are 1; table intrinsics 4; noise 16
 
 ## Verifier and VM
 
-Both live in the new leaf crate `ascii-program`, which depends only on `ascii-core`. `ascii-package` calls the verifier during import validation; `ascii-scene` calls it again at activation (defence in depth) and executes the result.
+**Implemented (SDK-002).** Both live in the leaf crate `ascii-program`, which depends only on `ascii-core`:
+
+- `verify` and `scene::verify_scene` are the verifier.
+- `vm` is the interpreter.
+- `preflight` holds the scene budgets.
+- `fixed`, `tables`, `noise` and `intrinsics` are the math.
+
+`ascii-package` runs `verify_scene` and the grid-independent preflight during import validation. `ascii-scene::activate_program_from_scene` runs both again with the granted capabilities and the activation grid (defence in depth), then builds the generators.
+
+The evidence is in three test files:
+
+- `crates/ascii-program/tests/verifier.rs` has one rejecting fixture per rule.
+- `crates/ascii-program/tests/vm_determinism.rs` has the property tests over random verified programs: execution never panics, fuel never exceeds the static cost, and reruns are byte-identical.
+- `crates/ascii-scene/tests/program_scenes.rs` covers goldens at 80x25 and 240x68, MON-004 aspect checks, the 4K budget, preflight rejection, cancellation, fuel and pools.
 
 ### Verification before execution
 
@@ -312,22 +345,33 @@ Both live in the new leaf crate `ascii-program`, which depends only on `ascii-co
 2. Types: register declarations and each op's operand and result types; vector arity; conversions explicit.
 3. Control: balanced `if`/`else`/`end` and `loop`/`end`; loop counts are constants; nesting and trip-product limits; `break_if`/`continue_if` only inside loops.
 4. Bindings: `ld.param` names a declared parameter of the right type; `ld.var` names a declared custom property whose computed type matches; `ld.state`/`st.state` name a declared state field; role-specific loads and outputs only (for example `recycle` only in `particle-update`).
-5. Capabilities: `ld.pointer` requires the node and package to declare the pointer capability; without it the program is rejected, not silently zeroed, so a package cannot hide a pointer dependency.
-6. Cost: exact worst-case work units per invocation (both branches of an `if` counted at their maximum, loop bodies multiplied by trip count).
+5. Capabilities: `ld.pointer` requires the pointer capability. At import, capability inference adds `pointer-position` to the node's required capabilities, so the manifest must declare it. At activation, the verifier runs with the capability the host granted and rejects a pointer-reading program without it (`pointer-capability`), rather than silently zeroing the pointer. A package therefore cannot hide a pointer dependency. With the capability granted, the uniform still reads zero and inactive until the user consents (the INT-002 `ApprovedSnapshots` filter).
+6. Outputs: on every path, a `field` program stores a cell output, a `particle-spawn` program stores a state field and a `particle-draw` program stores a position.
+7. Cost: exact worst-case work units per invocation, at most 8,192. Both branches of an `if` count at their maximum, and a loop body counts times its trip count. Each op costs its opcode-table cost, and a `call` adds its intrinsic's cost (per octave for `noise.fbm2`).
+
+The result is pre-decoded into a flat instruction array with resolved jump targets, uniform slots and state indices, so the interpreter does no lookups at run time.
 
 Then a scene-level preflight, before any allocation:
 
 ```text
-frame_work = sum(field_cost * layer_cells)
-           + sum((update_cost + draw_cost) * capacity + spawn_cost * emit_per_step_max) * max_catch_up_steps
-           + style_animation_cost
+frame_work      = sum(field_cost * layer_cells)                                  (fields render once per frame)
+                + sum(steps * (update_cost * capacity + spawn_cost * emit_per_step_max)
+                      + draw_cost * capacity)                                    (pools draw once per frame)
+activation_work = sum(field_cost * layer_cells) + sum((spawn_cost + draw_cost) * capacity)
+memory          = sum(2 * 12 B * layer_cells)                                    (double-buffered field output)
+                + sum(capacity * (4 B * state_fields + 9 B) + 2 * 16 B * capacity)  (pool, slot streams, drawn list)
+                + per-layer VM register file and uniform block
 ```
 
-`frame_work` and memory are checked against the runtime budgets for the activation grid. A scene over budget is rejected (or offered a cheaper preset or smaller grid by the existing quality step-down), never run and killed.
+Here `steps` is the runtime's catch-up limit (`max_catch_up_steps`; import uses the worst case, 8). `frame_work` and `activation_work` must each stay within 2^25 work units and `memory` within 4 MiB. Violations are reported as typed `PreflightError { kind: FrameWork | ActivationWork | Memory | Shape | Overflow, required, limit }` before anything is allocated. A scene over budget is rejected, never run and killed. The host may then offer a smaller grid or a cheaper preset through the existing quality step-down.
+
+Import cannot know the grid, so it preflights with zero field cells. That still rejects any pool that cannot fit at any grid. Activation preflights the actual grid.
+
+As defence in depth, each program generator raises its `SceneRuntime` ceilings only by the program budgets that preflight already enforced (the sealed `runtime_limits` hook). A verified layer handed to a larger grid than it was preflighted for is still refused with `BudgetExceeded` before allocation. Style animation cost is added by SDK-004.
 
 ### Budgets
 
-Proposed limits (SDK-001 enforces them in the schema and validator; SDK-002 confirms them with measurements):
+SDK-001 enforces these limits in the schema and validator. SDK-002 enforces the cost and memory rows at import and activation, and confirms them with `a_4k_grid_at_the_frame_cap_stays_within_the_work_budget`. That test runs a 341x192 grid (65,472 cells, a 3840x2160 viewport) with the reference plasma field and a full 20,000-particle pool. It stays within 2^25 work units and 4 MiB, and the work measured each frame never exceeds the verified estimate. That scene budgets 9,415,872 work units per frame. On the development machine, a release build ran both layers single-threaded in about 57 ms per frame. Work units are a deterministic admission measure, not wall-clock time; the host's frame cap and quality step-down choose grids that fit the frame time.
 
 | Limit | Value |
 | --- | --- |
@@ -345,16 +389,35 @@ Proposed limits (SDK-001 enforces them in the schema and validator; SDK-002 conf
 
 ### Execution and cancellation
 
-- Register-file interpreter over a pre-decoded op array; no allocation after activation; no recursion.
-- Fuel metering is kept even though verification bounds the cost, so a verifier bug cannot become a hang.
-- Cancellation (`ascii-runtime` cancel tokens) is polled at least every 256 cells or 128 particles. A cancelled or over-deadline frame publishes nothing; the last complete frame stays on screen.
+- Register-file interpreter over a pre-decoded op array: 256 three-lane registers, the declared ones zeroed per invocation, no allocation after activation, no recursion and no host calls.
+- Fuel is metered per op against the verified static cost even though verification already bounds it, so a verifier bug cannot become a hang. Running out of fuel is an `ExecError::Exhausted` frame drop reported as `ProgramFault`.
+- Cancellation (`ascii-core` cancellation tokens) is polled at least every 256 cells or 128 particles. Field layers render into a back buffer and swap only on completion, and particle layers do the same with their drawn list. A cancelled or over-fuel frame therefore publishes nothing, and the last complete frame stays on screen.
+- Fields render once per frame after the simulation steps (the sealed `refresh_output` hook), so catch-up steps never multiply per-frame output work.
+- Particle pools are fixed-capacity. Update runs in slot order, and dead slots respawn up to `emit_per_step_max` per step. Each slot has its own SplitMix64 stream derived from the layer seed and the slot index. The last particle drawn into a cell wins, as in the built-in starfield.
+- Field coordinates come from the MON-004 `ViewportMap`. The default placement is contain-centre, so `[-1, 1]` spans the shorter side of the safe area (`ld.cell pos`), alongside `uv`, `col`/`row` and physical pixels (`px`). Authored geometry is therefore aspect-correct on every display.
 - Uniforms (parameters, computed CSS variables, time, pointer) are read once per layer per step into a small uniform block; `ld.var` and `ld.param` read that block.
 - Field evaluation is independent per cell and may be split across worker threads; results are identical regardless of the split. Particle update is sequential in slot order.
 - Generators plug into the SCN-001 `SceneGenerator` contract (`prepare`, `step`, `render`, `is_static`, `take_output_dirty`), so preview, thumbnail, wallpaper and export share one path.
 
 ### Deterministic math
 
-Fixed point removes platform floating-point variation entirely from the VM. Pinned tables are `const` data in `ascii-program` with recorded hashes. Noise reuses the documented `noise-field` algorithm where it overlaps and the SCN-001 SplitMix64 streams with `derive_effect_seed` for hashing, so seeds behave like the rest of the engine. The style evaluator uses the same fixed-point helpers, so a colour folded at compile time equals one computed at runtime.
+Fixed point removes platform floating-point variation from the VM entirely. Values are Q16.16 in an `i32`. Every function is total and integer-only, and the formulas are part of IR version 1:
+
+| Operation | Rule |
+| --- | --- |
+| `add`, `sub`, `mul` | Saturate at `i32::MIN`/`i32::MAX`. `mul` is `(a * b) >> 16` in `i64`, rounded half to even. |
+| `div` | `(a << 16) / b` rounded half to even, saturating. `x / 0 = 0`, and `i32::MIN / -1` saturates. |
+| `mod`, `fract` | Euclidean (`0 <= r < abs(b)`). `x mod 0 = 0`. |
+| `sqrt` | `isqrt(x << 16)` rounded to nearest. `sqrt(x <= 0) = 0`. |
+| `sin`, `cos` | Radians to a 32-bit binary angle (`x * 2^32 / tau`), then a 257-entry quarter-wave Q2.30 table with linear interpolation and quadrant symmetry. |
+| `atan2` | 257-entry Q2.30 `atan` table on the octant ratio `min/max`, reflected into `(-pi, pi]`. `atan2(0, 0) = 0`. |
+| `exp` | `2^(x * log2 e)`: integer part as a shift, fraction from a 257-entry Q2.30 `exp2` table. Saturates above about 10.4 and flushes to 0 below about -11.1. |
+| `log` | `msb` plus a 257-entry Q2.30 `log2` mantissa table, times `ln 2`. `log(x <= 0) = i32::MIN`. |
+| Colour | sRGBA8 `0xRRGGBBAA`. Channels are clamped to `[0, 1]` and rounded half to even. Oklab mixing uses the pinned sRGB transfer table and Ottosson's matrices in Q2.30. |
+
+Noise reuses the documented `noise-field` algorithm for `noise.value2`. `noise.simplex2` and `noise.simplex3` use pinned skew factors and gradients, and `noise.fbm2` uses 1 to 6 octaves. Hashing uses the SCN-001 SplitMix64 streams, seeded from the layer seed that `ascii-scene` derives with `derive_effect_seed`, so seeds behave like the rest of the engine and adding a layer never perturbs another.
+
+The tables are `const` data. They are hashed with the IR version into `ascii_program::fixed::TABLES_FINGERPRINT`, which a unit test pins. The scene graph's node identity hashes that fingerprint together with the compiled `params`, `style` and `programs` sections for every program node, so neither an edited program nor a table change can reuse a cached frame. The style evaluator (SDK-003) uses the same fixed-point helpers, so a colour folded at compile time equals one computed at runtime.
 
 ## CSS on the character grid
 
@@ -462,7 +525,7 @@ Why oxc rather than a Node-based compiler using the official TypeScript compiler
 | Type checking | oxc parses and resolves scopes but does not type-check; we implement checking for the small subset. | Full TypeScript type checking. |
 | Library CI (untrusted contributor input) | Parser runs as data processing in-process with size and depth caps; fuzzable with cargo-fuzz. | Runs a large JS toolchain on contributor input. |
 
-Evidence: on 2026-12-14 a scratch crate outside the repository requested `oxc_parser`, `oxc_semantic`, `oxc_allocator`, `oxc_ast` and `oxc_span` (resolved 0.146.0). `cargo metadata` resolved 83 normal-dependency crates: licences `MIT OR Apache-2.0` and its spelling variants (35, two of them combined with `Unicode-3.0`), `MIT` (27), `Unicode-3.0` (18, ICU segmenter data), `Unlicense OR MIT`, `Apache-2.0 WITH LLVM-exception OR BSL-1.0`, and `self_cell` (`Apache-2.0 OR GPL-2.0-only`, permissive option elected). None of the 28 SEC-006 forbidden crates appear and no MPL/GPL-only licence appears. This is a resolution probe only; SDK-006 adds the exact pins, builds and records the compatibility evidence in the dependency policy.
+Evidence: on 2026-12-14 a scratch crate outside the repository requested `oxc_parser`, `oxc_semantic`, `oxc_allocator`, `oxc_ast` and `oxc_span` (resolved 0.146.0). `cargo metadata` resolved 83 normal-dependency crates: licences `MIT OR Apache-2.0` and its spelling variants (35, two of them combined with `Unicode-3.0`), `MIT` (27), `Unicode-3.0` (18, ICU segmenter data), `Unlicense OR MIT`, `Apache-2.0 WITH LLVM-exception OR BSL-1.0`, and `self_cell` (`Apache-2.0 OR GPL-2.0-only`, permissive option elected). None of the 28 SEC-006 forbidden crates appear and no MPL/GPL-only licence appears. That was a resolution probe. SDK-006 then added the exact pins: `oxc_parser`, `oxc_semantic`, `oxc_ast`, `oxc_allocator`, `oxc_span` and `oxc_diagnostics` `=0.146.0`, with default features off. Inside the workspace these resolve to 85 third-party crates under `ascii-author`, 42 of them new to the workspace. The licences are the same set, and the licence ledger gates pass. The compatibility record, `cargo tree` evidence and licence counts are in the [dependency policy](../tech-stack/dependency-selection-and-version-policy.md#sdk-006-oxc-typescript-parser-compatibility-record).
 
 Why an in-house CSS parser: `cssparser` and `lightningcss` are MPL-2.0, which `scripts/license_ledger.py` classifies as `review-required` (copyleft, needs a recorded legal review). `swc_css` is Apache-2.0 but pulls the `swc_common` stack for a small subset. The accepted subset is small and every unsupported construct must be rejected anyway, so a few thousand lines of tokenizer and parser with size and depth caps, fuzzed by SDK-012, is the lower-risk choice.
 
@@ -473,7 +536,7 @@ Trade-offs accepted:
 - New TypeScript syntax lands in oxc with a delay. Acceptable: the subset uses long-stable syntax.
 - oxc's parser recurses. Mitigation: a cheap pre-parse nesting check and a dedicated parse thread with a large stack, plus the 512 KiB source cap.
 
-No engine crate (`ascii-core`, `ascii-program`, `ascii-scene`, `ascii-package`, `ascii-runtime`, `ascii-render`) and not the desktop app depend on `ascii-author` or oxc.
+No engine crate (`ascii-core`, `ascii-program`, `ascii-scene`, `ascii-package`, `ascii-runtime`, `ascii-render`) and not the desktop app depend on `ascii-author` or oxc. Two tests enforce this. `tests/contracts/engine_boundaries.rs` keeps `ascii-author` a leaf no crate depends on. `tests/security/offline_privacy.rs` walks `Cargo.lock` and requires that only `ascii-author` depends on oxc directly and that only `asciiwall-cli` reaches either.
 
 ## SDK package and types
 
