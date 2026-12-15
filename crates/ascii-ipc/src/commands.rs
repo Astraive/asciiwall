@@ -140,7 +140,8 @@ pub enum PauseReason {
 }
 
 impl PauseReason {
-    const ALL: [Self; 3] = [Self::User, Self::SessionLocked, Self::Power];
+    /// Every reason, in reporting order.
+    pub const ALL: [Self; 3] = [Self::User, Self::SessionLocked, Self::Power];
 
     #[must_use]
     pub const fn name(self) -> &'static str {

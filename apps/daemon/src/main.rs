@@ -358,6 +358,14 @@ mod desktop {
     /// Counters file a measurement run writes into its isolated data root.
     const MEASURE_STATS_FILE: &str = "measure-stats.json";
 
+    /// Why a measurement run's displays are hidden or paused, reported so the harness can tell a
+    /// measured state from one the session imposed (a lock, for example).
+    #[derive(Default)]
+    struct MeasureReasons {
+        hidden: std::collections::BTreeSet<&'static str>,
+        pause: std::collections::BTreeSet<&'static str>,
+    }
+
     /// What `run` resolved for the wallpaper loop.
     struct DaemonLaunch<'a> {
         font_path: &'a Path,
@@ -640,7 +648,7 @@ mod desktop {
         };
         // Remove the notification-area icon while its window still exists.
         drop(shell.tray.take());
-        shell.write_stats(&window, &settings, "stopped");
+        shell.write_stats(&window, &settings, "stopped", &MeasureReasons::default());
         let mode = super::shutdown::desktop_shutdown_mode(window.is_session_ending());
         let shutdown_result = super::shutdown::run_desktop_shutdown(
             mode,
@@ -1604,7 +1612,15 @@ mod desktop {
 
     impl ShellRuntime<'_> {
         /// Re-reads the foreground window and the shell's fullscreen state after an event.
+        ///
+        /// A measurement run keeps its launch-time visibility: its cloaked surfaces are not on
+        /// the desktop, so whatever the person at the machine does (maximizing a window, a
+        /// fullscreen app, the display timing out) must not change the state being measured.
+        /// Session lock still pauses it through the controller, and the stats say so.
         fn refresh_visibility(&mut self, window: &DaemonWindow) {
+            if self.measure.is_some() {
+                return;
+            }
             self.foreground.follow_foreground();
             self.visibility.foreground = super::visibility::read_foreground();
             self.visibility.fullscreen_app = super::visibility::fullscreen_app_running();
@@ -1628,6 +1644,7 @@ mod desktop {
             window: &DaemonWindow,
             settings: &super::daemon_settings::DaemonSettings,
             state: &str,
+            reasons: &MeasureReasons,
         ) {
             if self.measure.is_none() {
                 return;
@@ -1644,6 +1661,8 @@ mod desktop {
                 "idle_trims": self.idle_trim.trims(),
                 "fps_cap": settings.fps_cap(self.on_battery(window)),
                 "state": state,
+                "hidden_reasons": reasons.hidden,
+                "pause_reasons": reasons.pause,
             });
             // Replace atomically so the harness never reads a torn file.
             let temporary = self.stats_path.with_extension("json.tmp");
@@ -2582,7 +2601,16 @@ mod desktop {
                 && last_stats.is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(1))
             {
                 let idle = !wallpaper_available || paused;
-                shell.write_stats(window, settings, if idle { "idle" } else { "animating" });
+                let reasons = MeasureReasons {
+                    hidden: hidden.iter().map(|(_, reason)| reason.name()).collect(),
+                    pause: control.pause_reasons(),
+                };
+                shell.write_stats(
+                    window,
+                    settings,
+                    if idle { "idle" } else { "animating" },
+                    &reasons,
+                );
                 last_stats = Some(now);
             }
             // Block until the next frame slot, a message, a client request, a settings change

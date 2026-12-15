@@ -272,13 +272,29 @@ impl DesktopControl {
             .collect()
     }
 
-    /// True when at least one display is assigned and every assigned display carries the user
-    /// pause reason: the Pause button shows "Resume".
     /// How many displays have an assignment.
     pub(crate) fn assignment_count(&self) -> usize {
         self.state().map_or(0, |state| state.assignments().count())
     }
 
+    /// Every pause reason on any assignment, by its wire name.
+    pub(crate) fn pause_reasons(&self) -> std::collections::BTreeSet<&'static str> {
+        let Some(state) = self.state() else {
+            return std::collections::BTreeSet::new();
+        };
+        state
+            .assignments()
+            .flat_map(|(_, assignment)| {
+                PauseReason::ALL
+                    .into_iter()
+                    .filter(move |reason| assignment.pause.contains(*reason))
+                    .map(PauseReason::name)
+            })
+            .collect()
+    }
+
+    /// True when at least one display is assigned and every assigned display carries the user
+    /// pause reason: the Pause button shows "Resume".
     pub(crate) fn user_paused(&self) -> bool {
         let Some(state) = self.state() else {
             return false;

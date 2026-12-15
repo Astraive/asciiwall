@@ -115,6 +115,24 @@ class MeasureDaemonTests(unittest.TestCase):
         self.assertIn(("E4", "evaluated_fps"), {(v.budget, v.metric) for v in verdicts})
         self.assertTrue(all(v.passed for v in verdicts))
 
+    def test_a_trial_the_session_disturbed_is_flagged(self) -> None:
+        locked = samples(60, 0.0001, 110, 150, 0, 0, 0.5)
+        locked[30].stats["pause_reasons"] = ["session_locked"]
+        trial = M.summarize("scene.wave", "animating", locked, 16)
+        self.assertEqual(trial.imposed_reasons, ["pause:session_locked"])
+        # The reason a state asks for is not a disturbance.
+        covered = samples(60, 0.0001, 110, 150, 0, 0, 0.5)
+        for sample in covered:
+            sample.stats["hidden_reasons"] = ["measure_override"]
+        self.assertEqual(M.summarize("scene.wave", "covered", covered, 16).imposed_reasons, [])
+        paused = samples(60, 0.0001, 110, 150, 0, 0, 0.5)
+        for sample in paused:
+            sample.stats["pause_reasons"] = ["user"]
+        self.assertEqual(M.summarize("scene.wave", "paused", paused, 16).imposed_reasons, [])
+        self.assertEqual(
+            M.summarize("scene.wave", "battery", paused, 16).imposed_reasons, ["pause:user"]
+        )
+
     def test_runs_are_parsed_strictly(self) -> None:
         self.assertEqual(M.parse_runs(["scene.wave:battery", "scene.noise"]), [("scene.wave", "battery"), ("scene.noise", "animating")])
         for bad in ("wave:battery", "scene.wave:asleep"):

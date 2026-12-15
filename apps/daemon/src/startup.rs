@@ -238,11 +238,13 @@ impl LaunchOptions {
         }
         if measure_surface {
             // A measurement run is isolated: its own data root, no autostart, no static
-            // wallpaper restore, no management command and no package inspection.
+            // wallpaper restore, no safe-mode prompt, no management command and no package
+            // inspection.
             if options.data_root.is_none()
                 || options.command.is_some()
                 || options.inspect_package.is_some()
                 || options.autostart
+                || options.safe_mode
                 || options.restore_static_wallpaper
             {
                 return Err(usage());
@@ -676,6 +678,132 @@ mod startup_tests {
             },
             |_| {}
         ));
+    }
+
+    #[test]
+    fn measurement_flags_require_a_cloaked_surface_and_an_isolated_data_root() {
+        let options = LaunchOptions::parse(args(&[
+            "--data-root",
+            "m",
+            "--no-tray",
+            "--measure-surface",
+            "cloaked",
+            "--measure-state",
+            "covered",
+            "--measure-scene",
+            "scene.event-horizon",
+            "--measure-seconds",
+            "65",
+        ]))
+        .unwrap();
+        assert!(options.no_tray);
+        assert_eq!(
+            options.measure,
+            Some(MeasureOptions {
+                state: MeasureState::Covered,
+                scene: Some("scene.event-horizon".into()),
+                seconds: Some(65),
+            })
+        );
+        let defaults =
+            LaunchOptions::parse(args(&["--data-root", "m", "--measure-surface", "cloaked"]))
+                .unwrap();
+        assert_eq!(
+            defaults.measure,
+            Some(MeasureOptions {
+                state: MeasureState::Animating,
+                scene: None,
+                seconds: None,
+            })
+        );
+        // A plain launch is not a measurement and may run without a tray.
+        let plain = LaunchOptions::parse(args(&["--no-tray"])).unwrap();
+        assert!(plain.no_tray && plain.measure.is_none());
+
+        for refused in [
+            // Never on the shared data root, and only the cloaked surface exists.
+            &["--measure-surface", "cloaked"][..],
+            &["--data-root", "m", "--measure-surface", "worker-w"],
+            // State, scene and duration only with a measurement surface.
+            &["--data-root", "m", "--measure-state", "paused"],
+            &["--data-root", "m", "--measure-seconds", "5"],
+            // Isolation: no autostart, restore, safe mode, inspection or startup command.
+            &[
+                "--data-root",
+                "m",
+                "--measure-surface",
+                "cloaked",
+                "--autostart",
+            ],
+            &[
+                "--data-root",
+                "m",
+                "--measure-surface",
+                "cloaked",
+                "--safe-mode",
+            ],
+            &[
+                "--data-root",
+                "m",
+                "--measure-surface",
+                "cloaked",
+                "--restore-static-wallpaper",
+            ],
+            &[
+                "--data-root",
+                "m",
+                "--measure-surface",
+                "cloaked",
+                "--inspect-package",
+                "p",
+            ],
+            &["--measure-surface", "cloaked", "--enable-autostart"],
+            // Bounded, validated values.
+            &[
+                "--data-root",
+                "m",
+                "--measure-surface",
+                "cloaked",
+                "--measure-state",
+                "asleep",
+            ],
+            &[
+                "--data-root",
+                "m",
+                "--measure-surface",
+                "cloaked",
+                "--measure-seconds",
+                "0",
+            ],
+            &[
+                "--data-root",
+                "m",
+                "--measure-surface",
+                "cloaked",
+                "--measure-seconds",
+                "86401",
+            ],
+            &[
+                "--data-root",
+                "m",
+                "--measure-surface",
+                "cloaked",
+                "--measure-scene",
+                "../x",
+            ],
+            &[
+                "--data-root",
+                "m",
+                "--measure-surface",
+                "cloaked",
+                "--measure-scene",
+                "",
+            ],
+            // Each flag once.
+            &["--no-tray", "--no-tray"],
+        ] {
+            assert!(LaunchOptions::parse(args(refused)).is_err(), "{refused:?}");
+        }
     }
 
     fn scratch(name: &str) -> PathBuf {

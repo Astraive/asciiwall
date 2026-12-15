@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import datetime as _dt
+import hashlib
 import json
 import math
 import os
@@ -211,6 +212,10 @@ class Trial:
     first_frame_ms: float | None
     fps_cap: int | None
     samples: int
+    # Hidden or pause reasons the daemon reported that the measured state did not ask for, such
+    # as a session lock while the person at the machine stepped away. Such a trial does not
+    # measure its state and is retried.
+    imposed_reasons: list[str] = field(default_factory=list)
     exit_code: int | None = None
 
     def as_json(self) -> dict[str, Any]:
@@ -228,6 +233,23 @@ def stats_rate(first: dict[str, Any], last: dict[str, Any], key: str) -> float |
     except (KeyError, TypeError, ValueError):
         return None
     return delta / elapsed if elapsed > 0 else None
+
+
+# What each measured state legitimately reports (APP-001 stats `hidden_reasons`/`pause_reasons`).
+EXPECTED_REASONS = {
+    "animating": set(),
+    "battery": set(),
+    "paused": {"pause:user"},
+    "covered": {"hidden:measure_override"},
+}
+
+
+def imposed_reasons(state: str, stats: list[dict[str, Any]]) -> list[str]:
+    seen: set[str] = set()
+    for snapshot in stats:
+        seen.update(f"hidden:{name}" for name in snapshot.get("hidden_reasons") or [])
+        seen.update(f"pause:{name}" for name in snapshot.get("pause_reasons") or [])
+    return sorted(seen - EXPECTED_REASONS.get(state, set()))
 
 
 def summarize(scene: str, state: str, samples: list[Sample], cores: int) -> Trial:
@@ -272,6 +294,7 @@ def summarize(scene: str, state: str, samples: list[Sample], cores: int) -> Tria
         first_frame_ms=float(first_frame) if first_frame is not None else None,
         fps_cap=cap,
         samples=len(samples),
+        imposed_reasons=imposed_reasons(state, stats),
     )
 
 
@@ -448,7 +471,10 @@ def power_state() -> dict[str, Any]:
 
 
 def displays() -> list[dict[str, int]]:
+    """Physical bounds of every display (the harness opts into per-monitor DPI awareness so
+    Windows does not report scaled coordinates)."""
     user32 = ctypes.windll.user32
+    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     found: list[dict[str, int]] = []
     proc = ctypes.WINFUNCTYPE(
         wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.LPARAM
@@ -463,18 +489,11 @@ def displays() -> list[dict[str, int]]:
     return found
 
 
-def gpu_names() -> list[str]:
-    """Adapter names through CIM (read-only); empty when unavailable."""
+def cim_lines(query: str) -> list[str]:
+    """Lines from a read-only CIM query; empty when unavailable."""
     try:
         output = subprocess.run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Get-CimInstance Win32_VideoController | "
-                "ForEach-Object { $_.Name + ' | driver ' + $_.DriverVersion }",
-            ],
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
             capture_output=True,
             text=True,
             timeout=30,
@@ -483,6 +502,18 @@ def gpu_names() -> list[str]:
     except (OSError, subprocess.SubprocessError):
         return []
     return [line.strip() for line in output.splitlines() if line.strip()]
+
+
+def gpu_names() -> list[str]:
+    return cim_lines(
+        "Get-CimInstance Win32_VideoController | "
+        "ForEach-Object { $_.Name + ' | driver ' + $_.DriverVersion }"
+    )
+
+
+def cpu_name() -> str:
+    names = cim_lines("(Get-CimInstance Win32_Processor).Name")
+    return names[0] if names else platform.processor() or "unknown"
 
 
 def git_revision() -> str:
@@ -501,7 +532,7 @@ def git_revision() -> str:
 def machine_facts(exe: Path) -> dict[str, Any]:
     return {
         "os": platform.platform(),
-        "cpu": platform.processor() or "unknown",
+        "cpu": cpu_name(),
         "logical_cores": os.cpu_count() or 1,
         "gpus": gpu_names(),
         "displays": displays(),
@@ -510,6 +541,7 @@ def machine_facts(exe: Path) -> dict[str, Any]:
         "python": platform.python_version(),
         "executable": exe.name,
         "executable_bytes": exe.stat().st_size,
+        "executable_sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
     }
 
 
@@ -564,6 +596,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--settle", type=float, default=5.0)
     parser.add_argument(
+        "--retries",
+        type=int,
+        default=3,
+        help="re-run a trial the session disturbed (a lock, for example) up to this many times",
+    )
+    parser.add_argument(
         "--run",
         action="append",
         help="scene.<id>:<state> (repeatable); default: the APP-001 matrix",
@@ -588,14 +626,38 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"{exe} not found; build it or pass --build")
     cores = os.cpu_count() or 1
     started = _dt.datetime.now(_dt.timezone.utc)
+    # The revision the measured binary comes from: taken before the runs, so commits made while
+    # a long run is in progress do not relabel it.
+    revision = git_revision()
     groups: list[dict[str, Any]] = []
     for scene, state in runs:
-        trials = []
+        trials: list[Trial] = []
+        discarded: list[Trial] = []
         for index in range(args.trials):
-            print(f"{scene} {state} trial {index + 1}/{args.trials}", file=sys.stderr, flush=True)
-            trials.append(run_trial(exe, scene, state, args.settle, args.seconds, cores))
+            for attempt in range(args.retries + 1):
+                print(
+                    f"{scene} {state} trial {index + 1}/{args.trials}"
+                    + (f" (retry {attempt})" if attempt else ""),
+                    file=sys.stderr,
+                    flush=True,
+                )
+                trial = run_trial(exe, scene, state, args.settle, args.seconds, cores)
+                if not trial.imposed_reasons or attempt == args.retries:
+                    break
+                print(
+                    f"  discarded: the session imposed {', '.join(trial.imposed_reasons)}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                discarded.append(trial)
+            trials.append(trial)
         summary = aggregate(trials)
         verdicts = evaluate(scene, state, summary)
+        disturbed = sorted({reason for t in trials for reason in t.imposed_reasons})
+        if disturbed:
+            verdicts.append(
+                Verdict("valid", "imposed_reasons", float(len(disturbed)), "none", False)
+            )
         groups.append(
             {
                 "scene": scene,
@@ -603,9 +665,9 @@ def main(argv: list[str] | None = None) -> int:
                 "summary": {k: {q: _round(v) for q, v in s.items()} for k, s in summary.items()},
                 "verdicts": [v.as_json() for v in verdicts],
                 "trials": [t.as_json() for t in trials],
+                "discarded_trials": [t.as_json() for t in discarded],
             }
         )
-    revision = git_revision()
     report = {
         "schema": "asciiwall.daemon-efficiency/1",
         "ticket": "APP-001",

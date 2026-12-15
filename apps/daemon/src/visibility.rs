@@ -76,6 +76,16 @@ pub(crate) enum HiddenReason {
 }
 
 impl HiddenReason {
+    /// Stable name for the measurement stats.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::DisplayOff => "display_off",
+            Self::Fullscreen => "fullscreen",
+            Self::Covered => "covered",
+            Self::Override => "measure_override",
+        }
+    }
+
     /// Short text for the tray tooltip.
     pub(crate) const fn label(self) -> &'static str {
         match self {
