@@ -26,6 +26,7 @@ mod live;
 mod matrix_rain;
 mod nodes;
 mod noise_field;
+mod overlay_layout;
 mod params;
 mod particle_garden;
 mod particle_system;
@@ -43,9 +44,10 @@ mod viewport;
 mod waves;
 
 pub use activation::{
-    ActivatedNode, ActivatedProgramNode, ActivationError, ProceduralNodeConfig,
-    ProgramActivationOptions, ProgramLayer, activate_from_scene, activate_procedural_node,
-    activate_program_from_scene,
+    ActivatedNode, ActivatedOverlayNode, ActivatedProgramNode, ActivationError,
+    ProceduralNodeConfig, ProgramActivationOptions, ProgramLayer, activate_from_scene,
+    activate_overlay_from_scene, activate_procedural_node, activate_program_from_scene,
+    scene_style_tree,
 };
 pub use calibration::{CalibrationDiagnostics, render_calibration};
 pub use host_profile::{
@@ -194,6 +196,10 @@ pub use nodes::{CharCell, CharFrame, NodeOp};
 pub use noise_field::{
     NOISE_ALGORITHM, NOISE_FIELD_DESCRIPTOR, NOISE_FIELD_NODE_ID, NOISE_FIELD_PRESETS,
     NoiseFieldConfig, NoiseFieldGenerator, NoiseFieldPresetDescriptor, TerrainControls,
+};
+pub use overlay_layout::{
+    OVERLAY_LAYOUT_DESCRIPTOR, OverlayClock, OverlayLayoutGenerator, WidgetBox, distribute,
+    draw as draw_overlay, lay_out as lay_out_overlay,
 };
 pub use params::{
     MAX_CATCH_UP_STEPS, MAX_GRID_CELLS, MAX_GRID_DIMENSION, MAX_PARTICLES,

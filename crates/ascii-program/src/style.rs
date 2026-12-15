@@ -335,7 +335,7 @@ impl StyleFn {
             .find(|function| function.key() == text)
     }
 
-    pub(crate) const fn is_transform(self) -> bool {
+    pub const fn is_transform(self) -> bool {
         matches!(self, Self::Translate | Self::Scale | Self::Rotate)
     }
 
@@ -346,7 +346,7 @@ impl StyleFn {
         )
     }
 
-    pub(crate) const fn is_easing(self) -> bool {
+    pub const fn is_easing(self) -> bool {
         matches!(self, Self::CubicBezier | Self::Steps | Self::Linear)
     }
 }
@@ -1183,6 +1183,32 @@ pub struct Transition {
     pub easing: Value,
 }
 
+/// Animated property bindings: the distinct properties of each animation's keyframes
+/// (counted once per animation that uses them), plus one per transition. At most
+/// [`crate::limits::MAX_ANIMATED_BINDINGS`] in a valid scene.
+#[must_use]
+pub fn animated_bindings(
+    keyframes: &[Keyframes],
+    animations: &[Animation],
+    transitions: usize,
+) -> usize {
+    let per_animation: usize = animations
+        .iter()
+        .filter_map(|animation| keyframes.get(usize::from(animation.keyframes)))
+        .map(|block| {
+            let mut names: Vec<&str> = block
+                .stops
+                .iter()
+                .flat_map(|stop| stop.decls.iter().map(|decl| decl.prop.as_str()))
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            names.len()
+        })
+        .sum();
+    per_animation.saturating_add(transitions)
+}
+
 /// The six style tables.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct StyleTables {
@@ -1195,6 +1221,12 @@ pub struct StyleTables {
 }
 
 impl StyleTables {
+    /// Animated property bindings (see [`animated_bindings`]).
+    #[must_use]
+    pub fn animated_bindings(&self) -> usize {
+        animated_bindings(&self.keyframes, &self.animations, self.transitions.len())
+    }
+
     /// Looks up a declared custom property.
     #[must_use]
     pub fn property(&self, name: &str) -> Option<&PropertyDecl> {

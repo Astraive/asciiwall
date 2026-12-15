@@ -19,23 +19,33 @@
 //! compile-time folding. Layer boxes then snap to cells: positions round half to even, sizes
 //! floor with a minimum of one cell for a positive size.
 
+mod easing;
 mod eval;
 mod gradient;
 mod media;
+mod timeline;
+mod transform;
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use ascii_program::color::Rgba8;
 use ascii_program::fixed::ONE;
-use ascii_program::style::{Condition, ExprToken, Leaf, PropertyName, StyleTables, Term, Value};
+use ascii_program::style::{
+    Condition, ContainerRef, Direction, ExprToken, FillMode, Iterations, Leaf, PlayState,
+    PropertyName, StyleTables, Term, Value,
+};
 use ascii_program::style_math::Scalar;
 use ascii_program::{CustomName, Ident, ParamDecl, ParamKind};
 
+pub use easing::{BEZIER_STEPS, Easing, LinearPoint, StepPosition};
 pub use gradient::{Gradient, GradientShape, StopPosition};
+pub use timeline::SceneTime;
+pub use transform::{Offset, Paint, TransformFn, blend_mode, paint};
 
 use eval::*;
 use media::*;
+use timeline::{AnimValue, Frame, Sample, Timing, interpolate, sample_track};
 
 use crate::viewport::{
     Anchor, AnchorPosition, Axis, FitPolicy, MediaPreferences, RectPx, ViewportMetrics,
@@ -162,11 +172,30 @@ impl StyleTree {
         })
     }
 
-    /// The nearest strict ancestor layer (the container of `cq*` units and unnamed
-    /// `@container` queries).
+    /// The nearest strict ancestor (the container of `cq*` units and unnamed `@container`
+    /// queries): a layer's parent layer, or a widget's parent box or overlay layer.
     #[must_use]
     pub fn container_of(&self, element: usize) -> Option<usize> {
-        self.ancestors(element).find(|a| !self.elements[*a].widget)
+        self.elements.get(element).and_then(|e| e.parent)
+    }
+
+    /// The strict ancestor of `element` that `container` names: a layer by id, or a box
+    /// widget of the overlay layer `container.node`.
+    #[must_use]
+    pub fn container_element(&self, element: usize, container: &ContainerRef) -> Option<usize> {
+        self.ancestors(element).find(|a| {
+            let candidate = &self.elements[*a];
+            match &container.widget {
+                None => !candidate.widget && candidate.id == container.node,
+                Some(widget) => {
+                    candidate.widget
+                        && candidate.id == *widget
+                        && candidate
+                            .overlay
+                            .is_some_and(|o| self.elements[o].id == container.node)
+                }
+            }
+        })
     }
 }
 
@@ -190,6 +219,12 @@ pub enum StyleError {
     UnknownParam(Ident),
     ParamType(Ident),
     ParamOutOfRange(Ident),
+    /// An easing of the animations, transitions or keyframes tables is not a constant
+    /// keyword, `cubic-bezier()`, `steps()` or `linear()` the engine can evaluate.
+    InvalidEasing,
+    /// The animations and transitions bind more than
+    /// [`ascii_program::limits::MAX_ANIMATED_BINDINGS`] properties.
+    TooManyAnimatedBindings,
 }
 
 impl fmt::Display for StyleError {
@@ -207,6 +242,10 @@ impl fmt::Display for StyleError {
             Self::UnknownParam(id) => write!(f, "unknown parameter `{id}`"),
             Self::ParamType(id) => write!(f, "wrong value type for parameter `{id}`"),
             Self::ParamOutOfRange(id) => write!(f, "value of parameter `{id}` is out of range"),
+            Self::InvalidEasing => {
+                f.write_str("an easing function is not a constant the engine can evaluate")
+            }
+            Self::TooManyAnimatedBindings => f.write_str("too many animated property bindings"),
         }
     }
 }
@@ -242,6 +281,11 @@ pub struct StyleStats {
     pub rule_applications: u64,
     /// Condition nodes evaluated.
     pub condition_evaluations: u64,
+    /// Recomputes made by [`StyleEngine::advance`] because an animation or transition was
+    /// running (none happen while the styles are static).
+    pub timeline_recomputes: u64,
+    /// Transitions started by a style change.
+    pub transitions_started: u64,
 }
 
 /// A layer box in whole cells (origin at the grid's top-left; may extend past the grid).
@@ -278,6 +322,10 @@ pub enum Computed {
     Glyphs(Vec<char>),
     List(Vec<Computed>),
     Gradient(Gradient),
+    /// A transform list (empty for `none`).
+    Transform(Vec<TransformFn>),
+    /// A flexible grid track (`fr`, Q16.16).
+    Fr(i32),
 }
 
 /// The computed value of a custom property.
@@ -362,6 +410,27 @@ impl ComputedStyle {
             Some(Computed::Num(value)) => (*value).clamp(0, ONE),
             _ => ONE,
         }
+    }
+
+    /// The transform list (empty for `none`).
+    #[must_use]
+    pub fn transform(&self) -> &[TransformFn] {
+        match self.values.get("transform") {
+            Some(Computed::Transform(functions)) => functions,
+            _ => &[],
+        }
+    }
+
+    /// `transform-origin` relative to the element's box.
+    #[must_use]
+    pub fn transform_origin(&self) -> [Offset; 2] {
+        transform::origin_of(self.values.get("transform-origin"))
+    }
+
+    /// The FX-007 composite mode of `mix-blend-mode`.
+    #[must_use]
+    pub fn blend_mode(&self) -> ascii_package::CompositeMode {
+        blend_mode(self.keyword("mix-blend-mode"))
     }
 
     /// `None` for `auto`.
@@ -498,6 +567,8 @@ fn initial_values(metrics: ViewportMetrics) -> BTreeMap<&'static str, Computed> 
         ("background-image", Keyword("none")),
         ("opacity", Num(ONE)),
         ("mix-blend-mode", Keyword("normal")),
+        ("transform", Computed::Transform(Vec::new())),
+        ("transform-origin", List(vec![Num(ONE / 2), Num(ONE / 2)])),
         ("z-index", Keyword("auto")),
         ("display", Keyword("normal")),
         ("visibility", Keyword("visible")),
@@ -523,6 +594,10 @@ fn initial_values(metrics: ViewportMetrics) -> BTreeMap<&'static str, Computed> 
         ("flex-grow", Num(0)),
         ("flex-shrink", Num(ONE)),
         ("flex-basis", Keyword("auto")),
+        ("grid-template-columns", Keyword("none")),
+        ("grid-template-rows", Keyword("none")),
+        ("grid-column", Keyword("auto")),
+        ("grid-row", Keyword("auto")),
         ("padding", List(vec![px0(), px0(), px0(), px0()])),
         ("margin", List(vec![px0(), px0(), px0(), px0()])),
         (
@@ -551,7 +626,49 @@ enum Target {
     Element(usize),
 }
 
-/// Evaluates compiled style tables over a style tree at re-layout.
+/// Why styles are recomputed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Cause {
+    /// A re-layout or parameter change: animations are re-synced and transitions may start.
+    Style,
+    /// The scene clock advanced while an animation or transition was running.
+    Time,
+}
+
+/// A running (or paused) CSS animation of one element.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Instance {
+    element: usize,
+    /// Position in the element's `animation` list.
+    position: usize,
+    keyframes: u16,
+    animation: u16,
+    /// Step at which it started (adjusted on resume).
+    origin: u64,
+    /// Elapsed steps frozen by `animation-play-state: paused`.
+    held: Option<u64>,
+}
+
+/// A running CSS transition of one property of one element.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Running {
+    element: usize,
+    property: String,
+    from: AnimValue,
+    to: AnimValue,
+    start: u64,
+    transition: u16,
+}
+
+/// Animated and transitioned values of one element, applied over the cascade.
+#[derive(Default)]
+struct Overrides {
+    customs: BTreeMap<CustomName, CustomValue>,
+    props: BTreeMap<&'static str, Computed>,
+}
+
+/// Evaluates compiled style tables over a style tree at re-layout, and their animations and
+/// transitions on the fixed-step scene clock.
 #[derive(Clone, Debug)]
 pub struct StyleEngine {
     tables: StyleTables,
@@ -568,6 +685,19 @@ pub struct StyleEngine {
     computed: Vec<ComputedStyle>,
     active: Vec<bool>,
     stats: StyleStats,
+    animation_easings: Vec<Easing>,
+    transition_easings: Vec<Easing>,
+    stop_easings: Vec<Vec<Option<Easing>>>,
+    now: SceneTime,
+    instances: Vec<Instance>,
+    transitions: Vec<Running>,
+    /// Last cascaded (pre-animation) value of every transitioned property.
+    bases: BTreeMap<(usize, String), AnimValue>,
+    /// Whether an animation or transition can still change a value.
+    running: bool,
+    output_dirty: bool,
+    /// Laid-out boxes of overlay widgets from the previous layout pass (SDK-005).
+    widget_boxes: Vec<Option<CellBox>>,
 }
 
 fn leaf_vars(leaf: &Leaf, out: &mut Vec<CustomName>) {
@@ -599,6 +729,24 @@ fn value_vars(value: &Value, out: &mut Vec<CustomName>) {
     }
 }
 
+fn list_of(winners: &BTreeMap<String, Value>, property: &str) -> Vec<u16> {
+    match winners.get(property) {
+        Some(Value::Animations(list) | Value::Transitions(list)) => list.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The cascaded (pre-animation) value of a property of `style`.
+fn base_value(style: &ComputedStyle, property: &str) -> Option<AnimValue> {
+    if ascii_program::style::property_spec(property).is_some() {
+        style.values.get(property).cloned().map(AnimValue::Prop)
+    } else {
+        CustomName::new(property)
+            .and_then(|name| style.customs.get(&name))
+            .map(|slot| AnimValue::Custom(slot.value.clone()))
+    }
+}
+
 impl StyleEngine {
     /// Binds `tables` to `tree` with the author parameters `params` at their defaults.
     ///
@@ -606,7 +754,8 @@ impl StyleEngine {
     ///
     /// [`StyleError::UnknownTarget`] for a rule naming a missing element,
     /// [`StyleError::ContainerNotAncestor`] for a container query whose container is not a
-    /// strict ancestor layer of the rule's target, and [`StyleError::VarCycle`].
+    /// strict ancestor of the rule's target, [`StyleError::VarCycle`],
+    /// [`StyleError::InvalidEasing`] and [`StyleError::TooManyAnimatedBindings`].
     pub fn new(
         tables: StyleTables,
         params: &[ParamDecl],
@@ -633,12 +782,12 @@ impl StyleEngine {
             if let Some(when) = rule.when {
                 let mut nodes = Vec::new();
                 condition_nodes(&tables.conditions, usize::from(when), &mut nodes);
-                for (condition, node) in nodes {
+                for (condition, container) in nodes {
                     let ok = match target {
                         Target::Root => false,
-                        Target::Element(element) => tree
-                            .ancestors(element)
-                            .any(|a| !tree.elements[a].widget && tree.elements[a].id == node),
+                        Target::Element(element) => {
+                            tree.container_element(element, &container).is_some()
+                        }
                     };
                     if !ok {
                         return Err(StyleError::ContainerNotAncestor {
@@ -685,6 +834,31 @@ impl StyleEngine {
                 }
             }
         }
+        if tables.animated_bindings() > ascii_program::limits::MAX_ANIMATED_BINDINGS {
+            return Err(StyleError::TooManyAnimatedBindings);
+        }
+        let easing = |value: &Value| Easing::from_value(value).ok_or(StyleError::InvalidEasing);
+        let animation_easings = tables
+            .animations
+            .iter()
+            .map(|animation| easing(&animation.easing))
+            .collect::<Result<Vec<_>, _>>()?;
+        let transition_easings = tables
+            .transitions
+            .iter()
+            .map(|transition| easing(&transition.easing))
+            .collect::<Result<Vec<_>, _>>()?;
+        let stop_easings = tables
+            .keyframes
+            .iter()
+            .map(|block| {
+                block
+                    .stops
+                    .iter()
+                    .map(|stop| stop.easing.as_ref().map(easing).transpose())
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let values = params
             .iter()
             .map(|decl| {
@@ -721,6 +895,16 @@ impl StyleEngine {
             computed: vec![empty; count],
             active: vec![false; rules],
             stats: StyleStats::default(),
+            animation_easings,
+            transition_easings,
+            stop_easings,
+            now: SceneTime::default(),
+            instances: Vec::new(),
+            transitions: Vec::new(),
+            bases: BTreeMap::new(),
+            running: false,
+            output_dirty: false,
+            widget_boxes: vec![None; count],
         })
     }
 
@@ -758,14 +942,48 @@ impl StyleEngine {
         Ok(())
     }
 
+    /// Records the laid-out boxes of overlay widgets (by element index) for container queries
+    /// and container units on widgets; the next relayout recomputes when any box changed.
+    pub fn set_widget_boxes(&mut self, boxes: &[(usize, CellBox)]) {
+        let mut next = vec![None; self.widget_boxes.len()];
+        for (element, cell_box) in boxes {
+            if let Some(slot) = next.get_mut(*element)
+                && self.tree.elements[*element].widget
+            {
+                *slot = Some(*cell_box);
+            }
+        }
+        if next != self.widget_boxes {
+            self.widget_boxes = next;
+            self.generation += 1;
+        }
+    }
+
+    /// The laid-out box of a widget from the last layout pass.
+    #[must_use]
+    pub fn widget_box(&self, element: usize) -> Option<CellBox> {
+        self.widget_boxes.get(element).copied().flatten()
+    }
+
     #[must_use]
     pub const fn tree(&self) -> &StyleTree {
         &self.tree
     }
 
     #[must_use]
+    pub const fn tables(&self) -> &StyleTables {
+        &self.tables
+    }
+
+    #[must_use]
     pub const fn stats(&self) -> StyleStats {
         self.stats
+    }
+
+    /// The current scene time.
+    #[must_use]
+    pub const fn now(&self) -> SceneTime {
+        self.now
     }
 
     /// The computed style of `:root`.
@@ -792,8 +1010,21 @@ impl StyleEngine {
         (0..self.active.len()).filter(|r| self.active[*r]).collect()
     }
 
+    /// Whether no animation or transition can change a value any more: paused, finished,
+    /// frozen by reduced motion, or absent. A static engine does no work in [`Self::advance`].
+    #[must_use]
+    pub const fn is_static(&self) -> bool {
+        !self.running
+    }
+
+    /// Reports and clears whether a relayout or an advance changed a computed style.
+    pub fn take_output_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.output_dirty)
+    }
+
     /// Re-evaluates conditions and computed styles for `env`. Returns `false`, doing no style
-    /// work, when neither `env` nor any parameter changed since the last recompute.
+    /// work, when neither `env`, any parameter nor a widget box changed since the last
+    /// recompute.
     pub fn relayout(&mut self, env: StyleEnv) -> bool {
         self.stats.relayouts += 1;
         if self.last == Some((env, self.generation)) {
@@ -801,11 +1032,27 @@ impl StyleEngine {
         }
         self.last = Some((env, self.generation));
         self.stats.recomputes += 1;
-        self.recompute(env);
+        self.recompute(env, Cause::Style);
         true
     }
 
-    fn recompute(&mut self, env: StyleEnv) {
+    /// Moves the scene clock to `time` (fixed steps; never the wall clock). While an
+    /// animation or transition is running this recomputes the styles at the new time and
+    /// returns whether a computed value changed; otherwise it does nothing and returns `false`.
+    pub fn advance(&mut self, time: SceneTime) -> bool {
+        self.now = time;
+        let Some((env, _)) = self.last else {
+            return false;
+        };
+        if !self.running {
+            return false;
+        }
+        self.stats.timeline_recomputes += 1;
+        self.recompute(env, Cause::Time)
+    }
+
+    /// Recomputes every style; returns whether a computed value changed.
+    fn recompute(&mut self, env: StyleEnv, cause: Cause) -> bool {
         let metrics = env.metrics;
         let viewport = CellBox {
             x: 0,
@@ -813,6 +1060,8 @@ impl StyleEngine {
             width: i64::from(metrics.columns()),
             height: i64::from(metrics.rows()),
         };
+        let previous = std::mem::take(&mut self.computed);
+        let previous_root = self.root.clone();
         let mut memo: Vec<Option<bool>> = vec![None; self.tables.conditions.len()];
         self.active.iter_mut().for_each(|a| *a = false);
         let initial = initial_values(metrics);
@@ -828,6 +1077,7 @@ impl StyleEngine {
             rendered: true,
         };
         let base_font = metrics.resolve_q16(ONE, ViewportUnit::CellHeight);
+        let no_overrides = BTreeMap::new();
         self.style_element(
             Target::Root,
             &mut root,
@@ -837,8 +1087,11 @@ impl StyleEngine {
             base_font,
             env,
             &mut memo,
+            &no_overrides,
         );
         self.root = root;
+        let mut running = false;
+        self.computed = Vec::with_capacity(self.tree.elements.len());
         for element in 0..self.tree.elements.len() {
             let info = self.tree.elements[element].clone();
             let parent_style = match info.parent {
@@ -846,6 +1099,9 @@ impl StyleEngine {
                 None => self.root.clone(),
             };
             let containing = match (info.widget, info.parent) {
+                (true, Some(parent)) if parent != info.overlay.unwrap_or(usize::MAX) => self
+                    .widget_box(parent)
+                    .unwrap_or(self.computed[parent].box_cells),
                 (true, _) => info
                     .overlay
                     .map_or(viewport, |o| self.computed[o].box_cells),
@@ -855,8 +1111,8 @@ impl StyleEngine {
             let container = self
                 .tree
                 .container_of(element)
-                .map_or(viewport, |c| self.computed[c].box_cells);
-            let mut style = ComputedStyle {
+                .map_or(viewport, |c| self.box_of(c));
+            let fresh = |parent_style: &ComputedStyle| ComputedStyle {
                 values: initial
                     .iter()
                     .map(|(k, v)| {
@@ -872,7 +1128,8 @@ impl StyleEngine {
                 box_cells: containing,
                 rendered: parent_style.rendered,
             };
-            self.style_element(
+            let mut style = fresh(&parent_style);
+            let winners = self.style_element(
                 Target::Element(element),
                 &mut style,
                 Some(&parent_style),
@@ -881,13 +1138,323 @@ impl StyleEngine {
                 parent_style.font_size_px(),
                 env,
                 &mut memo,
+                &no_overrides,
             );
+            let rendered = parent_style.rendered && style.keyword("display") != Some("none");
+            let cx = MotionCx {
+                env,
+                containing,
+                container,
+                parent_font: parent_style.font_size_px(),
+            };
+            let (overrides, element_running) =
+                self.motion(element, &winners, &style, rendered, cx, cause);
+            running |= element_running;
+            if !overrides.customs.is_empty() {
+                // Animated custom properties: cascade again so every var() sees them.
+                style = fresh(&parent_style);
+                self.style_element(
+                    Target::Element(element),
+                    &mut style,
+                    Some(&parent_style),
+                    containing,
+                    container,
+                    parent_style.font_size_px(),
+                    env,
+                    &mut memo,
+                    &overrides.customs,
+                );
+            }
+            for (name, value) in overrides.props {
+                style.values.insert(name, value);
+            }
             if !info.widget {
                 style.box_cells = layer_box(&style, metrics, containing);
             }
-            style.rendered = parent_style.rendered && style.keyword("display") != Some("none");
-            self.computed[element] = style;
+            style.rendered = rendered;
+            self.computed.push(style);
         }
+        self.running = running;
+        let changed = self.computed != previous || self.root != previous_root;
+        self.output_dirty |= changed;
+        changed
+    }
+
+    /// The box of an element: a layer's cell box, or a widget's laid-out box (its containing
+    /// box before the first layout).
+    fn box_of(&self, element: usize) -> CellBox {
+        self.widget_box(element)
+            .unwrap_or_else(|| self.computed[element].box_cells)
+    }
+
+    /// Syncs, samples and applies the animations and transitions of `element`.
+    fn motion(
+        &mut self,
+        element: usize,
+        winners: &BTreeMap<String, Value>,
+        style: &ComputedStyle,
+        rendered: bool,
+        cx: MotionCx,
+        cause: Cause,
+    ) -> (Overrides, bool) {
+        let reduced = cx.env.preferences.reduced_motion;
+        let now = self.now;
+        // Animations: `display: none` cancels them; a changed name list restarts the changed
+        // entries (CSS identity is the name at a list position).
+        let list = if rendered {
+            list_of(winners, "animation")
+        } else {
+            Vec::new()
+        };
+        if cause == Cause::Style || list.is_empty() {
+            self.sync_instances(element, &list);
+        }
+        let mut values: BTreeMap<String, AnimValue> = BTreeMap::new();
+        let mut running = false;
+        {
+            let eval = Cx {
+                metrics: cx.env.metrics,
+                containing: cx.containing,
+                container: cx.container,
+                parent_font: cx.parent_font,
+                font: style.font_size_px(),
+                current_color: style.color(),
+                customs: &style.customs,
+                params: &self.values,
+            };
+            for instance in self.instances.iter().filter(|i| i.element == element) {
+                let animation = &self.tables.animations[usize::from(instance.animation)];
+                let timing = Timing {
+                    duration_ms: animation.duration_ms,
+                    delay_ms: animation.delay_ms,
+                    iterations: animation.iterations,
+                    direction: animation.direction,
+                    fill: animation.fill_mode,
+                };
+                let sample = if reduced {
+                    timing.reduced()
+                } else {
+                    match instance.held {
+                        Some(held) => Sample {
+                            running: false,
+                            ..timing.sample(held, now.hz)
+                        },
+                        None => timing.sample(now.step.saturating_sub(instance.origin), now.hz),
+                    }
+                };
+                running |= sample.running;
+                let Some(progress) = sample.progress else {
+                    continue;
+                };
+                let kf = usize::from(instance.keyframes);
+                let block = &self.tables.keyframes[kf];
+                let stops: Vec<BTreeMap<String, Value>> = block
+                    .stops
+                    .iter()
+                    .map(|stop| {
+                        let mut map = BTreeMap::new();
+                        for decl in &stop.decls {
+                            if decl.prop.as_str() == "inset" {
+                                expand_inset(&decl.value, &mut map);
+                            } else {
+                                map.insert(decl.prop.as_str().to_owned(), decl.value.clone());
+                            }
+                        }
+                        map
+                    })
+                    .collect();
+                let mut properties: Vec<&String> = stops.iter().flat_map(BTreeMap::keys).collect();
+                properties.sort();
+                properties.dedup();
+                for property in properties {
+                    let Some(base) = base_value(style, property) else {
+                        continue;
+                    };
+                    let mut frames: Vec<Frame<'_>> = Vec::with_capacity(stops.len() + 2);
+                    for (index, stop) in stops.iter().enumerate() {
+                        let Some(value) = stop.get(property) else {
+                            continue;
+                        };
+                        // A value invalid at computed-value time leaves the keyframe out.
+                        let Some(value) = self.keyframe_value(&eval, property, value) else {
+                            continue;
+                        };
+                        frames.push(Frame {
+                            at: block.stops[index].at,
+                            value,
+                            easing: self.stop_easings[kf][index].as_ref(),
+                        });
+                    }
+                    if frames.first().is_none_or(|f| f.at != 0) {
+                        frames.insert(
+                            0,
+                            Frame {
+                                at: 0,
+                                value: base.clone(),
+                                easing: None,
+                            },
+                        );
+                    }
+                    if frames.last().is_none_or(|f| f.at != ONE) {
+                        frames.push(Frame {
+                            at: ONE,
+                            value: base,
+                            easing: None,
+                        });
+                    }
+                    let easing = &self.animation_easings[usize::from(instance.animation)];
+                    values.insert(property.clone(), sample_track(&frames, easing, progress));
+                }
+            }
+        }
+        // Transitions win over animations, as in the CSS cascade.
+        let transitioned = if rendered {
+            list_of(winners, "transition")
+        } else {
+            Vec::new()
+        };
+        let mut listed: Vec<String> = Vec::with_capacity(transitioned.len());
+        for index in transitioned {
+            let transition = &self.tables.transitions[usize::from(index)];
+            let property = transition.prop.as_str().to_owned();
+            let Some(base) = base_value(style, &property) else {
+                continue;
+            };
+            listed.push(property.clone());
+            let key = (element, property.clone());
+            let changed = self
+                .bases
+                .get(&key)
+                .is_some_and(|previous| *previous != base);
+            if cause == Cause::Style && changed {
+                let at = self
+                    .transitions
+                    .iter()
+                    .position(|r| r.element == element && r.property == property);
+                let current = at
+                    .map(|at| self.transition_value(&self.transitions[at]).0)
+                    .or_else(|| self.bases.get(&key).cloned());
+                if let Some(at) = at {
+                    self.transitions.remove(at);
+                }
+                let combined =
+                    i64::from(transition.duration_ms.max(0)) + i64::from(transition.delay_ms);
+                if let Some(from) = current
+                    && !reduced
+                    && combined > 0
+                    && transition.duration_ms > 0
+                {
+                    self.transitions.push(Running {
+                        element,
+                        property: property.clone(),
+                        from,
+                        to: base.clone(),
+                        start: now.step,
+                        transition: index,
+                    });
+                    self.stats.transitions_started += 1;
+                }
+            }
+            self.bases.insert(key, base);
+        }
+        self.bases
+            .retain(|(e, property), _| *e != element || listed.contains(property));
+        self.transitions
+            .retain(|r| r.element != element || (!reduced && listed.contains(&r.property)));
+        let mut finished = Vec::new();
+        for (at, running_transition) in self.transitions.iter().enumerate() {
+            if running_transition.element != element {
+                continue;
+            }
+            let (value, still) = self.transition_value(running_transition);
+            if still {
+                running = true;
+                values.insert(running_transition.property.clone(), value);
+            } else {
+                finished.push(at);
+            }
+        }
+        for at in finished.into_iter().rev() {
+            self.transitions.remove(at);
+        }
+        let mut overrides = Overrides::default();
+        for (property, value) in values {
+            match (value, ascii_program::style::property_spec(&property)) {
+                (AnimValue::Prop(computed), Some(spec)) => {
+                    overrides.props.insert(spec.name, computed);
+                }
+                (AnimValue::Custom(custom), None) => {
+                    if let Some(name) = CustomName::new(&property) {
+                        overrides.customs.insert(name, custom);
+                    }
+                }
+                _ => {}
+            }
+        }
+        (overrides, running)
+    }
+
+    /// The value of a running transition now, and whether it is still running.
+    fn transition_value(&self, running: &Running) -> (AnimValue, bool) {
+        let transition = &self.tables.transitions[usize::from(running.transition)];
+        let timing = Timing {
+            duration_ms: transition.duration_ms,
+            delay_ms: transition.delay_ms,
+            iterations: Iterations::Finite(ONE),
+            direction: Direction::Normal,
+            fill: FillMode::Both,
+        };
+        let sample = timing.sample(self.now.step.saturating_sub(running.start), self.now.hz);
+        let progress = sample.progress.unwrap_or(ONE);
+        let eased = self.transition_easings[usize::from(running.transition)].sample(progress);
+        (
+            interpolate(&running.from, &running.to, eased),
+            sample.running,
+        )
+    }
+
+    fn keyframe_value(&self, cx: &Cx<'_>, property: &str, value: &Value) -> Option<AnimValue> {
+        match ascii_program::style::property_spec(property) {
+            Some(spec) => compute_property(cx, spec.name, value).map(AnimValue::Prop),
+            None => {
+                let decl = self.tables.property(property)?;
+                custom_value(cx, value, decl.syntax).map(AnimValue::Custom)
+            }
+        }
+    }
+
+    fn sync_instances(&mut self, element: usize, list: &[u16]) {
+        let now = self.now.step;
+        let mut kept = Vec::with_capacity(list.len());
+        for (position, &animation) in list.iter().enumerate() {
+            let Some(spec) = self.tables.animations.get(usize::from(animation)) else {
+                continue;
+            };
+            let paused = spec.play_state == PlayState::Paused;
+            let existing = self.instances.iter().find(|i| {
+                i.element == element && i.position == position && i.keyframes == spec.keyframes
+            });
+            let mut instance = existing.cloned().unwrap_or(Instance {
+                element,
+                position,
+                keyframes: spec.keyframes,
+                animation,
+                origin: now,
+                held: paused.then_some(0),
+            });
+            instance.animation = animation;
+            match (paused, instance.held) {
+                (true, None) => instance.held = Some(now.saturating_sub(instance.origin)),
+                (false, Some(held)) => {
+                    instance.origin = now.saturating_sub(held);
+                    instance.held = None;
+                }
+                _ => {}
+            }
+            kept.push(instance);
+        }
+        self.instances.retain(|i| i.element != element);
+        self.instances.extend(kept);
     }
 
     fn condition(&mut self, index: usize, env: StyleEnv, memo: &mut [Option<bool>]) -> bool {
@@ -907,10 +1474,22 @@ impl StyleEngine {
                 cmp,
                 value,
             }) => {
-                let boxed = self
-                    .tree
-                    .find_layer(&container.node)
-                    .map(|n| self.computed[n].box_cells);
+                let found =
+                    self.tree.find_layer(&container.node).and_then(|layer| {
+                        match &container.widget {
+                            None => Some(layer),
+                            Some(widget) => self.tree.find_widget(layer, widget),
+                        }
+                    });
+                // Elements are evaluated in tree order, so an ancestor's box is already
+                // computed; widgets use their box from the previous layout pass.
+                let boxed = found.and_then(|n| {
+                    if self.tree.elements[n].widget {
+                        self.widget_box(n)
+                    } else {
+                        self.computed.get(n).map(|style| style.box_cells)
+                    }
+                });
                 boxed.is_some_and(|b| media(env, feature, cmp, &value, Some(b)))
             }
             Some(Condition::All(children)) => children
@@ -928,6 +1507,8 @@ impl StyleEngine {
         value
     }
 
+    /// Cascades the rules of `target` into `style`, with `custom_overrides` (animated custom
+    /// properties) winning over declared custom values. Returns the winning declarations.
     #[allow(clippy::too_many_arguments)]
     fn style_element(
         &mut self,
@@ -939,7 +1520,8 @@ impl StyleEngine {
         parent_font: i32,
         env: StyleEnv,
         memo: &mut [Option<bool>],
-    ) {
+        custom_overrides: &BTreeMap<CustomName, CustomValue>,
+    ) -> BTreeMap<String, Value> {
         let slot = match target {
             Target::Root => 0,
             Target::Element(element) => element + 1,
@@ -969,6 +1551,16 @@ impl StyleEngine {
         let mut customs: BTreeMap<CustomName, CustomSlot> = BTreeMap::new();
         for index in self.custom_order.clone() {
             let decl = &self.tables.properties[index];
+            if let Some(value) = custom_overrides.get(&decl.name) {
+                customs.insert(
+                    decl.name.clone(),
+                    CustomSlot {
+                        value: value.clone(),
+                        set: true,
+                    },
+                );
+                continue;
+            }
             let fallback_slot = || {
                 parent_customs
                     .get(&decl.name)
@@ -1021,6 +1613,9 @@ impl StyleEngine {
             let Some(spec) = ascii_program::style::property_spec(name) else {
                 continue;
             };
+            if matches!(spec.name, "animation" | "transition") {
+                continue;
+            }
             let value = &winners[name];
             let computed = compute_property(&cx, spec.name, value);
             match spec.name {
@@ -1055,5 +1650,15 @@ impl StyleEngine {
                 }
             }
         }
+        winners
     }
+}
+
+/// The per-element context the timeline evaluates keyframe values in.
+#[derive(Clone, Copy)]
+struct MotionCx {
+    env: StyleEnv,
+    containing: CellBox,
+    container: CellBox,
+    parent_font: i32,
 }

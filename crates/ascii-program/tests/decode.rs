@@ -1137,6 +1137,20 @@ fn param_and_style_limits_have_just_inside_and_just_outside_fixtures() {
         "/style/rules/0/decls/0/value/anims",
     );
 
+    // SDK-004: 64 single-property animations bind 64 properties; one transition more is over.
+    assert_eq!(MAX_ANIMATIONS, ascii_program::limits::MAX_ANIMATED_BINDINGS);
+    let mut bindings = animated(1, MAX_ANIMATIONS, 1);
+    bindings["style"]["transitions"] = json!([
+        {"prop": "opacity", "duration_ms": 1, "delay_ms": 0, "easing": {"kw": "linear"}}
+    ]);
+    bindings["style"]["rules"]
+        .as_array_mut()
+        .unwrap()
+        .push(rule(
+            json!([{"prop": "transition", "value": {"transitions": [0]}}]),
+        ));
+    rejects(&bindings, ErrorCode::LimitExceeded, "/style");
+
     let transitions = |count: usize| {
         let list: Vec<Value> = (0..count)
             .map(|_| json!({"prop": "opacity", "duration_ms": 1, "delay_ms": 0, "easing": {"kw": "linear"}}))

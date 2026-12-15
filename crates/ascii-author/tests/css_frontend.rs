@@ -10,7 +10,9 @@ use ascii_program::color::{self, MixSpace, Rgba8};
 use ascii_program::fixed::ONE;
 use ascii_program::style::{Leaf, PropertyName, StyleTables, Term, Unit, Value};
 use ascii_program::{Ident, ParamDecl, SceneProgram, decode_sections, encode};
-use ascii_scene::style::{Computed, CustomValue, ParamValue, StyleEngine, StyleEnv, StyleTree};
+use ascii_scene::style::{
+    Computed, CustomValue, ParamValue, SceneTime, StyleEngine, StyleEnv, StyleTree,
+};
 use ascii_scene::{
     ContrastPreference, MediaPreferences, SceneDimensions, SceneViewport, ViewportMetrics,
 };
@@ -178,7 +180,7 @@ fn every_accepted_feature_compiles_and_evaluates() {
     // Six conditional rules: `not print and (...)` negates the whole query, so on a screen it
     // folds to an unconditional rule (CSS Media Queries 4).
     assert_eq!(tables.rules.iter().filter(|r| r.when.is_some()).count(), 6);
-    // Later-stage tables stay empty (SDK-004).
+    // This fixture declares no motion.
     assert!(tables.keyframes.is_empty() && tables.animations.is_empty());
     assert!(tables.transitions.is_empty());
 
@@ -259,9 +261,9 @@ const REJECTIONS: &[(&str, Code, &str)] = &[
         "@supports",
     ),
     (
-        "@keyframes spin { from { opacity: 0; } }",
-        Code::Css021,
-        "@keyframes",
+        "@keyframes spin { from { display: none; } } #stars { animation: spin 1s; }",
+        Code::Css010,
+        "display: none",
     ),
     ("#stars:hover { opacity: 1; }", Code::Css005, ":hover"),
     ("[data-x] { opacity: 1; }", Code::Css005, "[data-x]"),
@@ -351,16 +353,22 @@ const REJECTIONS: &[(&str, Code, &str)] = &[
         Code::Css019,
         "linear-gradient(red)",
     ),
+    ("#stars { transform: skew(1deg); }", Code::Css010, "skew("),
     (
-        "#stars { transform: rotate(1deg); }",
-        Code::Css021,
-        "transform",
+        "#stars { transform: rotate(1e9deg); }",
+        Code::Css010,
+        "1e9deg",
     ),
-    ("#stars { animation: spin 1s; }", Code::Css021, "animation"),
+    ("#stars { animation: spin 1s; }", Code::Css010, "spin"),
     (
-        "#stars { transition: opacity 1s; }",
-        Code::Css021,
-        "transition",
+        "#stars { transition: display 1s; }",
+        Code::Css010,
+        "display",
+    ),
+    (
+        "#stars { animation-timing-function: steps(0); }",
+        Code::Css010,
+        "0",
     ),
     ("#stars { object-fit: fill; }", Code::Css010, "fill"),
     (
@@ -765,4 +773,193 @@ fn high_contrast_and_reduced_motion_preferences_flip_rules() {
     assert_eq!(engine.active_rules().len(), 2);
     assert_eq!(engine.root().color(), [255, 255, 255, 255]);
     assert_eq!(engine.computed(index("stars")).unwrap().opacity(), ONE / 2);
+}
+
+// --- motion (SDK-004) ---------------------------------------------------------------------------
+
+fn codes(source: &str) -> Vec<Code> {
+    compile_with(source, &param_decls())
+        .err()
+        .unwrap_or_default()
+        .iter()
+        .map(|d| d.code)
+        .collect()
+}
+
+#[test]
+fn animation_keyframes_compile_and_sample_through_the_engine() {
+    let source = "
+        @keyframes fade {
+            from { opacity: 0; }
+            50% { opacity: 1; animation-timing-function: steps(2, end); }
+            to { opacity: 0.5; }
+        }
+        @keyframes unused { to { opacity: 1; } }
+        #stars { animation: fade 1s linear 2 alternate forwards; }
+    ";
+    let tables = compile_ok(source);
+    assert_eq!(
+        tables.keyframes.len(),
+        1,
+        "unreferenced keyframes are dropped"
+    );
+    assert_eq!(tables.keyframes[0].stops.len(), 3);
+    assert_eq!(tables.animations.len(), 1);
+    let mut engine = engine(source);
+    let at = |engine: &mut StyleEngine, step: u64| {
+        engine.advance(SceneTime::new(step, 60));
+        engine.computed(index("stars")).unwrap().opacity()
+    };
+    assert!(engine.relayout(env(1920, 1080, 100)));
+    assert!(!engine.is_static());
+    assert_eq!(at(&mut engine, 0), 0);
+    // 250 ms: first half, linear, local progress 1/2.
+    assert_eq!(at(&mut engine, 15), ONE / 2);
+    // 750 ms: second half, steps(2, end) at local 1/2 jumps to 1/2: mix(1, 0.5, 0.5).
+    assert_eq!(at(&mut engine, 45), ONE * 3 / 4);
+    // 1250 ms: the alternate iteration runs backwards from 100%.
+    assert_eq!(at(&mut engine, 75), ONE * 3 / 4);
+    // Two iterations end reversed at 0%, held by `forwards`; the scene is static after.
+    assert_eq!(at(&mut engine, 120), 0);
+    assert!(engine.is_static());
+    assert_eq!(at(&mut engine, 600), 0);
+}
+
+#[test]
+fn animation_longhands_layer_over_the_unconditional_shorthand() {
+    let tables = compile_ok(
+        "
+        @keyframes fade { to { opacity: 0; } }
+        #stars { animation: fade 1s ease-in infinite; }
+        @media (max-width: 1000px) { #stars { animation-duration: 2s; } }
+        ",
+    );
+    let durations: Vec<i32> = tables.animations.iter().map(|a| a.duration_ms).collect();
+    assert_eq!(durations, vec![1_000, 2_000]);
+    assert!(tables.animations.iter().all(|a| a.keyframes == 0));
+    assert_eq!(
+        tables.animations[1].iterations,
+        ascii_program::style::Iterations::Infinite
+    );
+}
+
+#[test]
+fn animation_transition_all_expands_to_declared_animatable_properties() {
+    let tables =
+        compile_ok("#stars { opacity: 0.5; width: 10px; z-index: 2; transition: all 1s; }");
+    let mut names: Vec<&str> = tables.transitions.iter().map(|t| t.prop.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, vec!["opacity", "width"]);
+    let transform =
+        compile_ok("#stars { transform: rotate(10deg) scale(2); transition: transform 250ms; }");
+    assert_eq!(transform.transitions.len(), 1);
+}
+
+#[test]
+fn animation_limits_are_enforced_at_compile_time() {
+    // 20 animated custom properties bound by four animations: 80 bindings > 64.
+    let props: String = (0..20).map(|i| format!("--a{i}: 1;")).collect();
+    let wide = format!(
+        "@keyframes k {{ to {{ {props} }} }} #stars {{ animation: k 1s, k 2s, k 3s, k 4s; }}"
+    );
+    assert!(codes(&wide).contains(&Code::Css020), "binding limit");
+    let three =
+        format!("@keyframes k {{ to {{ {props} }} }} #stars {{ animation: k 1s, k 2s, k 3s; }}");
+    assert!(
+        compile_with(&three, &param_decls()).is_ok(),
+        "60 bindings are accepted"
+    );
+    // 17 keyframe stops.
+    let stops: String = (0..17)
+        .map(|i| format!("{}% {{ opacity: 0; }}", i * 5))
+        .collect();
+    assert!(
+        codes(&format!(
+            "@keyframes k {{ {stops} }} #stars {{ animation: k 1s; }}"
+        ))
+        .contains(&Code::Css020)
+    );
+    // 33 referenced keyframes blocks.
+    let blocks: String = (0..33)
+        .map(|i| format!("@keyframes k{i} {{ to {{ opacity: 0; }} }}"))
+        .collect();
+    let uses: String = (0..33)
+        .map(|i| format!("@media (min-width: {i}px) {{ #stars {{ animation: k{i} 1s; }} }}"))
+        .collect();
+    assert!(codes(&format!("{blocks}{uses}")).contains(&Code::Css020));
+    // 17 animations in one list.
+    let list = vec!["k 1s"; 17].join(", ");
+    assert!(
+        codes(&format!(
+            "@keyframes k {{ to {{ opacity: 0; }} }} #stars {{ animation: {list}; }}"
+        ))
+        .contains(&Code::Css020)
+    );
+}
+
+/// SDK-005: grid tracks (`repeat()`, `fr`, lengths), line placement and a container query on a
+/// box widget compile, survive the package format and lay out through the scene engine.
+#[test]
+fn overlay_grid_and_widget_container_queries_lay_out_through_the_engine() {
+    let source = "
+        #card {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr) 6ch;
+            grid-template-rows: 2lh;
+            column-gap: 1ch;
+            width: 50%;
+        }
+        #title { grid-column: 2 / -1; grid-row: 1; }
+        @container card (width > 60ch) { #title { grid-column: 1; } }
+    ";
+    let tables = compile_ok(source);
+    let mut engine = engine(source);
+    let params = ascii_program::decode_overlay_layout_at(
+        &json!({"widgets": [
+            {"id": "card", "type": "box"},
+            {"id": "title", "type": "text", "parent": 0, "text": "hello"}
+        ]}),
+        None,
+    )
+    .unwrap();
+    assert!(tables.rules.iter().any(|rule| rule.widget.is_some()));
+    let lay_out = |engine: &mut StyleEngine, width: u32| {
+        let env = env(width, 160, 100);
+        engine.relayout(env);
+        // The fixture's `#time` is a second root; this overlay node lays out `#card` only.
+        let styles: Vec<_> = ["card", "title"]
+            .iter()
+            .map(|id| engine.computed(index(id)).unwrap())
+            .collect();
+        let texts = vec![Vec::new(), "hello".chars().collect()];
+        let (boxes, _) = ascii_scene::lay_out_overlay(
+            &params,
+            &styles,
+            &texts,
+            engine.computed(index("hud")).unwrap().box_cells(),
+            env.metrics,
+        );
+        engine.set_widget_boxes(&[
+            (index("card"), boxes[0].border),
+            (index("title"), boxes[1].border),
+        ]);
+        boxes
+    };
+    // 800 px = 100 columns: the card is 50 wide; tracks (50 - 6 - 2) / 2 = 21 each, so the
+    // title spans lines 2 to the last: x = 22, width 21 + 1 + 6.
+    let boxes = lay_out(&mut engine, 800);
+    assert_eq!((boxes[0].border.x, boxes[0].border.width), (0, 50));
+    assert_eq!(
+        (
+            boxes[1].border.x,
+            boxes[1].border.width,
+            boxes[1].border.height
+        ),
+        (22, 28, 2)
+    );
+    // 1600 px = 200 columns: the card (100 wide) matches the container query on the next
+    // pass, and the title moves to the first track: (100 - 6 - 2) / 2 = 46.
+    lay_out(&mut engine, 1600);
+    let boxes = lay_out(&mut engine, 1600);
+    assert_eq!((boxes[1].border.x, boxes[1].border.width), (0, 46));
 }

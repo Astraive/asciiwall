@@ -482,51 +482,8 @@ impl<'a> ClockTypographyGenerator<'a> {
         let Some(unit) = self.config.format.unit_ms() else {
             return 0;
         };
-        let days = local_ms.div_euclid(MS_PER_DAY);
-        let seconds = local_ms.rem_euclid(MS_PER_DAY) / 1_000;
-        let (hour, minute, second) = (seconds / 3_600, seconds / 60 % 60, seconds % 60);
-        let (year, month, day) = civil_from_days(days);
         let mut text = String::with_capacity(CLOCK_DISPLAY_CAPACITY);
-        let pad = |text: &mut String, value: i64, width: usize| {
-            let digits = value.to_string();
-            for _ in digits.len()..width {
-                text.push('0');
-            }
-            text.push_str(&digits);
-        };
-        match self.config.format {
-            ClockFormat::StaticText => {}
-            ClockFormat::Hours24Minutes | ClockFormat::Hours24MinutesSeconds => {
-                pad(&mut text, hour, 2);
-                text.push(':');
-                pad(&mut text, minute, 2);
-                if self.config.format == ClockFormat::Hours24MinutesSeconds {
-                    text.push(':');
-                    pad(&mut text, second, 2);
-                }
-            }
-            ClockFormat::Hours12Minutes => {
-                pad(&mut text, if hour % 12 == 0 { 12 } else { hour % 12 }, 2);
-                text.push(':');
-                pad(&mut text, minute, 2);
-                text.push(' ');
-                text.push_str(self.config.locale.day_period(hour >= 12));
-            }
-            ClockFormat::IsoDate => {
-                pad(&mut text, year, 4);
-                text.push('-');
-                pad(&mut text, i64::from(month), 2);
-                text.push('-');
-                pad(&mut text, i64::from(day), 2);
-            }
-            ClockFormat::DayMonthYear => {
-                pad(&mut text, i64::from(day), 2);
-                text.push('.');
-                pad(&mut text, i64::from(month), 2);
-                text.push('.');
-                pad(&mut text, year, 4);
-            }
-        }
+        format_clock(self.config.format, self.config.locale, local_ms, &mut text);
         self.display.clear();
         for character in text.chars() {
             self.display
@@ -644,7 +601,74 @@ impl<'a> ClockTypographyGenerator<'a> {
     }
 }
 
-fn table_has(glyph_table: &GlyphTable, character: char) -> bool {
+/// Writes the display text of `format` for the local wall time `local_ms` (Unix milliseconds
+/// plus the fixed UTC offset) into `text`. Static text writes nothing. Shared by the clock
+/// widgets of `overlay-layout` (SDK-005), so both paths format identically.
+pub(crate) fn format_clock(
+    format: ClockFormat,
+    locale: ClockLocale,
+    local_ms: i64,
+    text: &mut String,
+) {
+    let days = local_ms.div_euclid(MS_PER_DAY);
+    let seconds = local_ms.rem_euclid(MS_PER_DAY) / 1_000;
+    let (hour, minute, second) = (seconds / 3_600, seconds / 60 % 60, seconds % 60);
+    let (year, month, day) = civil_from_days(days);
+    let pad = |text: &mut String, value: i64, width: usize| {
+        let digits = value.to_string();
+        for _ in digits.len()..width {
+            text.push('0');
+        }
+        text.push_str(&digits);
+    };
+    match format {
+        ClockFormat::StaticText => {}
+        ClockFormat::Hours24Minutes | ClockFormat::Hours24MinutesSeconds => {
+            pad(text, hour, 2);
+            text.push(':');
+            pad(text, minute, 2);
+            if format == ClockFormat::Hours24MinutesSeconds {
+                text.push(':');
+                pad(text, second, 2);
+            }
+        }
+        ClockFormat::Hours12Minutes => {
+            pad(text, if hour % 12 == 0 { 12 } else { hour % 12 }, 2);
+            text.push(':');
+            pad(text, minute, 2);
+            text.push(' ');
+            text.push_str(locale.day_period(hour >= 12));
+        }
+        ClockFormat::IsoDate => {
+            pad(text, year, 4);
+            text.push('-');
+            pad(text, i64::from(month), 2);
+            text.push('-');
+            pad(text, i64::from(day), 2);
+        }
+        ClockFormat::DayMonthYear => {
+            pad(text, i64::from(day), 2);
+            text.push('.');
+            pad(text, i64::from(month), 2);
+            text.push('.');
+            pad(text, year, 4);
+        }
+    }
+}
+
+/// Milliseconds per displayed unit of `format`; `None` for static text.
+pub(crate) const fn clock_unit_ms(format: ClockFormat) -> Option<i64> {
+    format.unit_ms()
+}
+
+/// Rows of a glyph block `scale` cells wide that keep it physically square on cells of
+/// `cell_w : cell_h` (exact integers): `ceil(scale * cell_w / cell_h)`, in `1..=scale`.
+pub(crate) fn glyph_rows_exact(scale: u8, cell_w: u64, cell_h: u64) -> u8 {
+    let rows = (u64::from(scale) * cell_w).div_ceil(cell_h.max(1));
+    u8::try_from(rows.clamp(1, u64::from(scale))).unwrap_or(scale)
+}
+
+pub(crate) fn table_has(glyph_table: &GlyphTable, character: char) -> bool {
     glyph_table
         .glyphs()
         .iter()

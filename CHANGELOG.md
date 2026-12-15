@@ -9,6 +9,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 **Repository status:** Early Rust implementation with Windows one-shot image CLI and separate persistent animated desktop GUI. Windows host remains experimental; native transport/device completion is absent and native/manual acceptance is **NOT RUN**. Installer/distributable release, video, catalog, profiling, and complete #23 feature acceptance remain outstanding.
 
 ### Added
+- Added CSS motion ([SDK-004](docs/engine/ts-css-authoring.md#motion-as-implemented-sdk-004)) and the overlay-layout node ([SDK-005](docs/engine/ts-css-authoring.md#overlay-layout-as-implemented-sdk-005)).
+  - `ascii-author` compiles:
+    - `@keyframes` and the `animation`/`transition` shorthands and longhands;
+    - every CSS easing (`cubic-bezier()`, `steps()`, `linear()` included);
+    - `transform` lists;
+    - grid tracks and placement;
+    - `@container` queries that name box widgets.
+  - SDK-CSS021 is retired. The 64 animated-binding limit is enforced at compile time and by the canonical decoder.
+  - `ascii_scene::style::StyleEngine` samples motion on the fixed-step `SceneTime`. It covers:
+    - fill modes and directions, transitions with retargeting, and animated custom properties;
+    - reduced motion and static detection;
+    - inverse cell-sampled transforms with FX-007 opacity and blend modes.
+  - `OverlayLayoutGenerator` and `activate_overlay_from_scene` lay out `box`/`text`/`clock` widgets with a whole-cell flex/grid subset. Clocks and text use the clock-typography safe text path, widgets are clipped to their boxes, and container queries get one bounded re-layout.
+  - Tests: `cargo test -p ascii-scene --test style_animation` and `cargo test -p ascii-scene --test overlay_layout`.
+  - Hosts do not run overlay nodes yet; macOS/Linux deferred.
 - Added the CSS front end and the engine style evaluator ([SDK-003](docs/engine/ts-css-authoring.md#css-front-end-and-style-evaluator-as-implemented-sdk-003)).
   - `ascii_author::css` is an in-house CSS Syntax Level 3 subset tokenizer and parser, with no new dependencies and no MPL `cssparser`/`lightningcss`, capped at 256 KiB and nesting depth 32.
   - It covers `:root`/id/class/type selectors with specificity, the cascade over the scene layer tree, `@property`, `var()` with fallbacks and compile-time cycle detection, and `calc()`/`min()`/`max()`/`clamp()` with dimensional analysis and constant folding.

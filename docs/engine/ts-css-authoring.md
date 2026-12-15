@@ -539,10 +539,47 @@ The CSS diagnostic codes, never renumbered or reused:
 | SDK-CSS018 | An invalid colour: a malformed colour function or hex colour, or an identifier in a colour position that is not a colour. |
 | SDK-CSS019 | An invalid gradient. |
 | SDK-CSS020 | A static limit of the style tables is exceeded. |
-| SDK-CSS021 | A feature of a later compiler stage: `@keyframes`, `animation*`, `transition*`, `transform*` (SDK-004). |
+| SDK-CSS021 | Retired by SDK-004: motion is compiled now. It used to mark `@keyframes`, `animation*`, `transition*` and `transform*`; it is never emitted and never reused. |
 | SDK-CSS022 | A property that does not apply to any element its rule matches. |
 
 `crates/ascii-author/tests/css_frontend.rs` compiles `tests/fixtures/every-feature.css`, which uses every accepted feature. It has one rejecting fixture per unsupported feature, each asserting the code and the exact primary-span text, and it covers the caps, specificity, inheritance and `var()` cycles. A colour-space table checks that folded colours equal the evaluator's runtime colours after the canonical scene 1.4 encode and decode. `crates/ascii-scene/tests/style_eval.rs` checks hand-computed cell boxes at 1366x768, 1920x1080, 3440x1440, 1080x1920 and 3840x2160, each at 100, 150 and 200% scale, plus 32:9, 500% and a one-cell grid. It also checks that crossing a breakpoint, a rotation, a DPI change or a preference change flips exactly the expected rules on the next relayout, and that 1,000 unchanged relayouts do no style work.
+
+### Motion as implemented (SDK-004)
+
+The compiler half is `crates/ascii-author/src/css/animation.rs` with the motion lists of `cascade.rs`. `@keyframes` blocks are interned only when an `animation` names them (an unknown name is `SDK-CSS010` at the name); stops are percentages or `from`/`to`, and a stop's `animation-timing-function` becomes its stop easing. `animation` and `transition` shorthands and every longhand compile to the `animations` and `transitions` tables; longhands under a condition layer over the same condition's list or, failing that, the unconditional one, and identical entries are deduplicated. `transition-property: all` expands at compile time to the animatable properties the stylesheet declares. Easing is `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `step-start`, `step-end`, `cubic-bezier()`, `steps(n, jump-*)` and `linear()` point lists. `transform` is a list of at most 8 `translate`/`translateX`/`translateY`/`scale`/`scaleX`/`scaleY`/`rotate` calls; `skew`, 3D functions and matrices are `SDK-CSS010`. The limits (32 keyframes, 16 stops, 64 animations, 64 transitions, and 64 animated bindings over all of them) are `SDK-CSS020` at compile time and the same limits are re-checked by the canonical decoder at `/style`, so a hand-written scene cannot exceed them either.
+
+The engine half is in `crates/ascii-scene/src/style/`:
+
+- `easing.rs`: every easing in Q16.16. `cubic-bezier()` bisects the curve's `x` polynomial in Q2.30 for exactly 30 steps (no tolerance, no data-dependent loop, no floating point), then evaluates `y` and rounds half to even, so every machine gets the same bits. The CSS `ease` curve matches the reference samples.
+- `timeline.rs`: `SceneTime` is the fixed simulation step and rate, never the wall clock. Sampling covers delay (negative too), finite and infinite iterations, all four directions, all four fill modes and `animation-play-state: paused`. Values interpolate per type: lengths, numbers, colours in premultiplied Oklab, and transform lists function by function when their kinds match. Keywords, glyphs, gradients and mismatched lists are discrete and flip at `t = 1/2`.
+- `transform.rs`: transforms resolve in physical pixels around `transform-origin`, and `style::paint` draws a layer or widget by inverse cell sampling. Each destination cell centre maps back through the inverse transform into the source, so rotation is isotropic on non-square cells and glyphs are never stretched. `opacity` and `mix-blend-mode` go through the FX-007 `composite_cell`.
+- `StyleEngine::advance(SceneTime)` re-evaluates only the animated properties and running transitions. A second pass resolves animated custom properties through `var()`. Transitions start when a re-layout or parameter change alters a transitioned property, and they retarget from the current value. Under `prefers-reduced-motion: reduce`, animations hold their fill end state (an infinite animation holds its first frame) and transitions complete at once. `is_static()` turns true once every animation has finished and no transition runs, and `take_output_dirty()` reports whether the last advance changed any output.
+
+Tests: `cargo test -p ascii-scene --test style_animation` checks exact samples for every fill mode and direction, the `ease` reference curve, transitions and retargeting, reduced motion, static detection, the binding limit, and goldens for a rotated and scaled layer at 640x320 and 1280x640 with equal physical proportions. It also exports a 600-step animated overlay twice and gets the same bytes, which also match live playback at step 600. `cargo test -p ascii-author animation` covers the compiler.
+
+### Overlay layout as implemented (SDK-005)
+
+`crates/ascii-scene/src/overlay_layout.rs` is the `builtin.overlay-layout` generator. `activate_overlay_from_scene(scene, node_id)` builds the scene's style tree (every node a layer, plus the widgets of each overlay node) and binds the scene's style tables to it. `ActivatedOverlayNode::generator(glyph_table, OverlayClock)` then yields a `SceneGenerator`.
+
+- Layout works in whole cells, and every distribution (`fr` tracks, `flex-grow`, `flex-shrink`, `space-*`) floors each share and hands the remaining cells to the weighted items one at a time, left to right. `display: flex` supports every direction, `wrap`/`wrap-reverse`, `justify-content`, `align-items`, `gap`, and `flex-grow`/`-shrink`/`-basis`. Shrinking is weighted by base size, and text and clock leaves in a row do not shrink below their longest unbreakable run. `display: grid` supports fixed, percentage, `auto` and `fr` tracks, `repeat()` with a constant count, gaps and line placement with negative lines. Auto tracks stretch when there is no `fr` track, and items without a placement fill free cells row by row. There are no implicit tracks: an item that finds no cell is not drawn. A box without `display` is a block (a stretching column).
+- `padding`, `margin`, `width`/`height` (percentages of the parent's box), `font-size` (text scale `round(font-size / cell height)`, 1 to 4, with glyph rows corrected for the cell aspect), `text-align`, `letter-spacing` in cells and `white-space: normal | nowrap | pre`.
+- Text goes through the clock-typography safe path. Combining marks are dropped, and any scalar the glyph table cannot draw becomes the fallback glyph (`U+FFFD`, then `?`, then a space), one cell each, in logical order with no bidi reordering. Clocks use `format_clock` with the clock-typography formats and locales, on the fixed-step clock from `OverlayClock` (a start timestamp and a fixed UTC offset). A clock at 23:59:59 therefore rolls over to the next day at exactly the same step in an export as in live playback.
+- Every widget is clipped to its own box, to each ancestor's box and to the overlay box. Transformed widgets are drawn off-screen and painted through `style::paint`.
+- `@container` queries can name an ancestor box widget, or use the nearest box. They read the box sizes of the previous layout pass. A pass whose container sizes change the matched rules is followed by exactly one more layout, so container queries cannot loop.
+- Limits: at most 64 widgets and 8 levels of nesting. The TypeScript compiler (`SDK-TS012`), the canonical decoder (`limit-exceeded` at `/widgets` or `/widgets/N/parent`) and the package validator all reject trees over them. Frame memory is estimated from the tree's real depth and kept within the overlay's runtime ceiling.
+
+Tests: `cargo test -p ascii-scene --test overlay_layout` covers:
+
+- flex and grid fixtures against hand-computed rectangles at 80x20, 160x45 and 240x67 cells;
+- a centred `HH:mm:ss` clock golden at 1920x1080 and 1080x1920;
+- an oversized caption clipped both unwrapped and wrapped;
+- `0fr` tracks, a gap wider than the box and zero-size boxes;
+- RTL and combining text;
+- the midnight rollover in an export;
+- container queries;
+- the widget limits, activation, and a 600-step animated overlay export.
+
+`cargo test -p ascii-author --test css_frontend overlay_grid` sends compiled grid and container-query CSS through the package format and the layout.
 
 ## TypeScript and CSS interaction
 
