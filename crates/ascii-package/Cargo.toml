@@ -60,6 +60,10 @@ name = "archive_packages"
 path = "../../tests/quality/archive_packages.rs"
 
 [[test]]
+name = "qa_automatable_scenarios"
+path = "../../tests/quality/qa_automatable_scenarios.rs"
+
+[[test]]
 name = "scenes_clips"
 path = "../../tests/quality/scenes_clips.rs"
 

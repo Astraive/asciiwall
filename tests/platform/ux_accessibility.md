@@ -11,8 +11,8 @@ and `docs/quality/acceptance-criteria.md` ("Evidence policy").
 | EC-116 | native-manual | NOT RUN | `tests/evidence/qa-124/ec-116.json` |
 | EC-117 | native-manual | NOT RUN | `tests/evidence/qa-124/ec-117.json` |
 | EC-118 | native-manual | NOT RUN | `tests/evidence/qa-124/ec-118.json` |
-| EC-119 | integration (automated, plan-level) | pass | `tests/evidence/qa-124/ec-119.json` |
-| EC-120 | native-manual | NOT RUN (automated support: pass) | `tests/evidence/qa-124/ec-120.json` |
+| EC-119 | integration (automated, real library delete) | pass | `tests/evidence/qa-124/ec-119.json` |
+| EC-120 | native-manual | NOT RUN (automated: pass, `ec-120-automated.json`) | `tests/evidence/qa-124/ec-120.json` |
 
 Model-level automated coverage now exists for EC-116, EC-117 and EC-118 (portable
 `ascii-ui` models, no native window). It is supporting evidence only: the rows above stay
@@ -27,17 +27,18 @@ end-to-end support (see below), which is likewise not the native receipt.
 | EC-118 | `ascii_ui::editor::EditorPanel` over `EditorModel` | `cargo test -p ascii-ui --test editor_model panel_switch -- --nocapture` | pass: the switch prompt offers Apply then switch / Discard / Keep as draft / Stay, Apply is blocked while it is open, Apply then switch targets only the draft's own output through the WPH-002 transaction, Keep as draft never applies |
 
 The native scenarios need a named claimed-support Windows host and reviewer, which this run
-does not have, and the desktop application does not host these models yet. `not-run` receipts are never a pass. EC-119 passes only at the plan level:
-`tests/quality/ux_accessibility.rs` executes the `remove_managed_library` plan against a real
-temporary tree and shows the referenced original stays byte-identical; there is no gallery
-"delete entry" action to drive yet. P0 loss/escape cannot be waived. macOS/Linux variants are
+does not have, and the desktop application does not host these models yet. `not-run` receipts are never a pass. EC-119 passes through the real library delete:
+`tests/quality/qa_automatable_scenarios.rs` runs `Library::remove_entry` on a real library and shows the
+referenced original stays byte-identical with the same mtime (the earlier plan-level test in
+`tests/quality/ux_accessibility.rs` remains as supporting coverage); the native gallery delete is a follow-up. P0 loss/escape cannot be waived. macOS/Linux variants are
 deferred by user decision.
 
-Run: `cargo test -p ascii-runtime --test ux_accessibility -- --nocapture`. The test prints
-one `QA-124 receipt` line with the fixture SHA-256. Receipt hashes: `source_hash` is the
-SHA-256 of `tests/quality/ux_accessibility.rs` (EC-119) or of this file (others);
-`binary_hash` is the test executable (EC-119) or of empty input (others); `fixture_hash` is
-the printed digest (EC-119) or of empty input (others).
+Run: `cargo test -p ascii-package --test qa_automatable_scenarios ec_119 -- --nocapture`
+(EC-119) and `cargo test -p asciiwall-windows --test setup_lifecycle owned_data -- --nocapture`
+(EC-120). The tests print `QA-124 receipt` lines with the fixture SHA-256. Receipt hashes:
+`source_hash` is the SHA-256 of the test source named in `evidence_path`, `binary_hash` is the test
+executable and `fixture_hash` is the printed digest; the native-manual records hash this file and
+empty input.
 
 ## Scenarios
 
@@ -57,7 +58,7 @@ Require a save/discard prompt and that nothing is applied to the wrong output; c
 draft on A is either saved or explicitly discarded.
 
 ### EC-119 (P0) Delete managed entry referencing original media
-Automated plan-level pass (above). Native follow-up: delete a managed gallery entry that
+Automated pass through the real `Library::remove_entry` (above). Native follow-up: delete a managed gallery entry that
 references an original outside the library and confirm the original file hash is unchanged.
 
 ### EC-120 (P0) Uninstall with active wallpaper/autostart
@@ -72,5 +73,9 @@ private registry hive, starts a process from the install root, and uninstalls: t
 process is stopped, owned startup/association/uninstall entries are removed (a replaced
 association is restored, a taken-over startup entry is left), cache is removed only because it was
 chosen, settings are kept, and the uninstaller never sets a wallpaper. A crash variant passes too.
-This is supporting evidence, not the native receipt: a named Windows host with a real active
+The unattended receipt `tests/evidence/qa-124/ec-120-automated.json` comes from
+`cargo test -p asciiwall-windows --test setup_lifecycle owned_data`, which adds a managed library with a referenced
+original, another application's data and startup entry, and a user file in the install root: default choices keep
+settings, library and cache, choosing them removes only those owned folders, an original inside the library folder
+keeps its folder, and foreign data and the referenced original are never touched. This is supporting evidence, not the native receipt: a named Windows host with a real active
 wallpaper changed externally and a reviewer is still required, so EC-120 stays NOT RUN.
