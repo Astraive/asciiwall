@@ -36,6 +36,8 @@ const MAX_PREVIEW_RASTER_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_SOURCE_DECODE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// One rendered frame: tight top-down BGRA8 rows and how long it stays on screen.
+// Read only by the Windows preview window.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct PreviewFrame {
     pub bgra: Vec<u8>,
     pub delay: Option<Duration>,
@@ -49,6 +51,8 @@ pub(crate) struct PreviewImage {
 }
 
 /// How the window was closed.
+// Read only by the Windows preview window.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Closed {
     /// The user closed the window (close button, Alt+F4 or Esc).
