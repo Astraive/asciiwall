@@ -20,7 +20,7 @@
   --gutter: calc(1rem + 2px);
   --half: 50%;
   --tint: color-mix(in oklab, var(--param-tint), white 15%);
-  --spin: calc(var(--spin) * 0 + 1rad);
+  --spin: 1rad;
   --beat: 250ms;
   --ratio: calc(var(--param-fade) / 2);
   --reach: calc(var(--share) + 1ch);

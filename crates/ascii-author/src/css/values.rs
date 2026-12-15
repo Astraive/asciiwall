@@ -1157,6 +1157,14 @@ pub fn property_value(
         if let Expr::Keyword(word, at) = term
             && (want != Dimension::Color || color::named(word).is_none())
         {
+            if want == Dimension::Color && !keywords.contains(&word.as_str()) {
+                return Err(Diagnostic::error(
+                    Code::Css018,
+                    *at,
+                    format!("`{word}` is not a colour"),
+                )
+                .with_help("use a named colour, a hex colour or a colour function"));
+            }
             return Ok(Value::Term(Term::Leaf(keyword(word, *at, keywords)?)));
         }
         if want == Dimension::Number
