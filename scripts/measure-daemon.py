@@ -212,6 +212,11 @@ class Trial:
     first_frame_ms: float | None
     fps_cap: int | None
     samples: int
+    # Frame slots the daemon skipped because a frame ran more than one period late, and the
+    # longest frame pass (slot to housekeeping) seen in the window: they attribute a shortfall
+    # against the cap to the daemon (slow frames) or to the system (late wakeups).
+    slots_skipped: int | None = None
+    slowest_frame_ms: float | None = None
     # Hidden or pause reasons the daemon reported that the measured state did not ask for, such
     # as a session lock while the person at the machine stepped away. Such a trial does not
     # measure its state and is retried.
@@ -295,6 +300,15 @@ def summarize(scene: str, state: str, samples: list[Sample], cores: int) -> Tria
         fps_cap=cap,
         samples=len(samples),
         imposed_reasons=imposed_reasons(state, stats),
+        slots_skipped=(
+            int(stats[-1]["slots_skipped"]) - int(stats[0]["slots_skipped"])
+            if len(stats) >= 2 and "slots_skipped" in stats[0] and "slots_skipped" in stats[-1]
+            else None
+        ),
+        slowest_frame_ms=max(
+            (float(snapshot["slowest_frame_ms"]) for snapshot in stats[1:] if "slowest_frame_ms" in snapshot),
+            default=None,
+        ),
     )
 
 
@@ -369,6 +383,8 @@ AGGREGATED = (
     "evaluated_fps",
     "wakeups_per_second",
     "first_frame_ms",
+    "slots_skipped",
+    "slowest_frame_ms",
 )
 
 
@@ -549,9 +565,9 @@ def markdown_table(groups: list[dict[str, Any]]) -> str:
     lines = [
         "| Scene | State | CPU % p50 / p95 | 1 core % p95 | WS avg MiB p50 | WS max MiB p95 | "
         "WS final MiB p95 | Private max MiB p95 | evaluated / presented fps p50 | wakeups/s p95 | "
-        "first frame ms p95 "
+        "first frame ms p95 | skipped slots p95 / slowest frame ms p95 "
         "| Budgets |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
 
     def cell(summary: dict[str, Any], key: str, which: str, digits: int = 1) -> str:
@@ -570,7 +586,9 @@ def markdown_table(groups: list[dict[str, Any]]) -> str:
             f"{cell(s, 'working_set_final_mib', 'p95')} | {cell(s, 'private_max_mib', 'p95')} | "
             f"{cell(s, 'evaluated_fps', 'p50', 2)} / {cell(s, 'fps', 'p50', 2)} | "
             f"{cell(s, 'wakeups_per_second', 'p95', 2)} | "
-            f"{cell(s, 'first_frame_ms', 'p95', 0)} | {status} |"
+            f"{cell(s, 'first_frame_ms', 'p95', 0)} | "
+            f"{cell(s, 'slots_skipped', 'p95', 0)} / {cell(s, 'slowest_frame_ms', 'p95', 0)} | "
+            f"{status} |"
         )
     return "\n".join(lines)
 

@@ -29,6 +29,8 @@ pub(crate) const TRIM_AFTER_HIDDEN: Duration = Duration::from_secs(30);
 pub(crate) struct FramePacer {
     period: Option<Duration>,
     next: Option<Instant>,
+    /// Slots skipped because a frame came more than one period late (measurement stats).
+    skipped: u64,
 }
 
 impl FramePacer {
@@ -37,6 +39,7 @@ impl FramePacer {
         Self {
             period: period(fps),
             next: None,
+            skipped: 0,
         }
     }
 
@@ -76,8 +79,16 @@ impl FramePacer {
             let behind = now.duration_since(next);
             let skipped = behind.as_nanos() / period.as_nanos().max(1) + 1;
             next += period * u32::try_from(skipped).unwrap_or(u32::MAX);
+            self.skipped = self
+                .skipped
+                .saturating_add(u64::try_from(skipped).unwrap_or(u64::MAX));
         }
         self.next = Some(next);
+    }
+
+    /// Slots skipped so far because frames ran late.
+    pub(crate) fn skipped(&self) -> u64 {
+        self.skipped
     }
 
     /// Time until the next slot, zero when due.

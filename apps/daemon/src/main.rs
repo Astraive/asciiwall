@@ -358,12 +358,17 @@ mod desktop {
     /// Counters file a measurement run writes into its isolated data root.
     const MEASURE_STATS_FILE: &str = "measure-stats.json";
 
-    /// Why a measurement run's displays are hidden or paused, reported so the harness can tell a
-    /// measured state from one the session imposed (a lock, for example).
+    /// Loop facts a measurement run reports besides its counters: why displays are hidden or
+    /// paused (so the harness can tell a measured state from one the session imposed, a lock for
+    /// example) and how late frames ran.
     #[derive(Default)]
     struct MeasureReasons {
         hidden: std::collections::BTreeSet<&'static str>,
         pause: std::collections::BTreeSet<&'static str>,
+        /// Frame slots skipped because a frame came more than one period late.
+        slots_skipped: u64,
+        /// The longest single loop pass that produced a frame, from its slot to housekeeping.
+        slowest_frame: Duration,
     }
 
     /// What `run` resolved for the wallpaper loop.
@@ -1663,6 +1668,9 @@ mod desktop {
                 "state": state,
                 "hidden_reasons": reasons.hidden,
                 "pause_reasons": reasons.pause,
+                "slots_skipped": reasons.slots_skipped,
+                "slowest_frame_ms": u64::try_from(reasons.slowest_frame.as_millis())
+                    .unwrap_or(u64::MAX),
             });
             // Replace atomically so the harness never reads a torn file.
             let temporary = self.stats_path.with_extension("json.tmp");
@@ -2014,6 +2022,7 @@ mod desktop {
         // fixed slot grid, and only while a display is visible.
         let mut pacer = super::pacing::FramePacer::new(settings.fps_cap(shell.on_battery(window)));
         let mut last_stats: Option<Instant> = None;
+        let mut slowest_frame = Duration::ZERO;
         let mut last_mirror: Option<Instant> = None;
         let mut mirrored = false;
         let mut mirror_dirty = true;
@@ -2586,6 +2595,9 @@ mod desktop {
             // APP-001 idle trim: once nothing has been visible (or everything was paused) for
             // 30 s, give the working set back.
             let now = Instant::now();
+            if frame_due && shell.measure.is_some() {
+                slowest_frame = slowest_frame.max(now.saturating_duration_since(frame_now));
+            }
             if shell.idle_trim.observe(wallpaper_available && paused, now) {
                 trim_working_set();
             }
@@ -2604,6 +2616,8 @@ mod desktop {
                 let reasons = MeasureReasons {
                     hidden: hidden.iter().map(|(_, reason)| reason.name()).collect(),
                     pause: control.pause_reasons(),
+                    slots_skipped: pacer.skipped(),
+                    slowest_frame: std::mem::take(&mut slowest_frame),
                 };
                 shell.write_stats(
                     window,
