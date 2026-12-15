@@ -1,5 +1,5 @@
 [package]
-name = "asciiwall-windows"
+name = "asciiwall-daemon"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,12 +7,12 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [[bin]]
-name = "asciiwall-image"
+name = "asciiwall-daemon"
 path = "src/main.rs"
 
 [[bin]]
-name = "asciiwall-desktop"
-path = "src/bin/asciiwall-desktop.rs"
+name = "asciiwall-image"
+path = "src/bin/asciiwall-image.rs"
 
 [[bin]]
 name = "asciiwall-setup"
@@ -30,7 +30,6 @@ ascii-platform = { path = "../../crates/ascii-platform" }
 ascii-render = { path = "../../crates/ascii-render" }
 ascii-runtime = { path = "../../crates/ascii-runtime" }
 ascii-scene = { path = "../../crates/ascii-scene" }
-ascii-ui = { path = "../../crates/ascii-ui" }
 pollster = "=0.4.0"
 serde_json = "=1.0.149"
 windows-sys = { version = "=0.61.2", features = [

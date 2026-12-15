@@ -1,4 +1,5 @@
 #[cfg(windows)]
+#[path = "../font_geometry.rs"]
 mod font_geometry;
 
 #[cfg(windows)]

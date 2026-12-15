@@ -1,10 +1,9 @@
-// Persisted desktop shell preferences (UIX-001).
+// Persisted daemon shell state (UIX-001, APP-001).
 //
 // One small per-user JSON record under the data root keeps what the user chose across launches:
 // the last scene package they applied and whether the offline first-run explanation was already
-// shown. What closing the controls does is the `ui.close-behavior` setting in the settings file
-// (UIX-002 Settings page), not part of this record, so it has exactly one source of truth. The
-// record is bounded, strictly validated and replaced atomically. A missing, oversized, malformed
+// shown. Close behaviour belongs to the settings app (`ui.close-behavior` in the settings file),
+// not to this record, so it has exactly one source of truth. The record is bounded, strictly validated and replaced atomically. A missing, oversized, malformed
 // or newer record is never trusted: it reads as the defaults (the safe built-in scene, first
 // run), and a later save replaces it.
 
@@ -22,28 +21,6 @@ pub(crate) const SHELL_STATE_VERSION: u64 = 1;
 pub(crate) const MAX_SHELL_STATE_BYTES: u64 = 4 * 1024;
 /// Upper bound of a persisted package identifier.
 pub(crate) const MAX_SCENE_PACKAGE_BYTES: usize = 128;
-
-/// What closing the controls window does: the effective `ui.close-behavior` setting
-/// (`background` or `quit`), mirrored into `ascii_ui::shell::CloseBehavior`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum ClosePreference {
-    /// Hide the controls; the wallpaper keeps running and the tray icon reopens them.
-    #[default]
-    KeepRunning,
-    /// Stop the wallpaper and exit.
-    Quit,
-}
-
-impl ClosePreference {
-    /// The preference for the effective `ui.close-behavior`; an unreadable settings file keeps
-    /// the safe default, which never stops the wallpaper on an accidental close.
-    pub(crate) fn from_setting(behavior: Option<ascii_config::CloseBehavior>) -> Self {
-        match behavior {
-            Some(ascii_config::CloseBehavior::Quit) => Self::Quit,
-            Some(ascii_config::CloseBehavior::Background) | None => Self::KeepRunning,
-        }
-    }
-}
 
 /// Why a record on disk was not used.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -326,22 +303,5 @@ mod shell_state_tests {
             ..ShellState::default()
         };
         assert!(!state.to_json().contains("scene"));
-    }
-
-    #[test]
-    fn the_close_preference_follows_the_setting_and_defaults_to_keep_running() {
-        use ascii_config::CloseBehavior;
-        assert_eq!(
-            ClosePreference::from_setting(Some(CloseBehavior::Quit)),
-            ClosePreference::Quit
-        );
-        assert_eq!(
-            ClosePreference::from_setting(Some(CloseBehavior::Background)),
-            ClosePreference::KeepRunning
-        );
-        assert_eq!(
-            ClosePreference::from_setting(None),
-            ClosePreference::KeepRunning
-        );
     }
 }

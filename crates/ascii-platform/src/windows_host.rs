@@ -175,6 +175,27 @@ impl WindowsHostConfig {
     }
 }
 
+/// Adapter preference of the resident wallpaper (APP-001): the integrated, display-driving GPU on
+/// hybrid laptops, so an always-on wallpaper never keeps a discrete GPU awake. A desktop with only
+/// a discrete GPU still selects it.
+pub const WALLPAPER_POWER_PREFERENCE: wgpu::PowerPreference = wgpu::PowerPreference::LowPower;
+
+/// The GPU instance of the resident wallpaper (APP-001): Direct3D 12 only, so the always-on process
+/// never loads the Vulkan or OpenGL loaders and their per-driver state. Only when no Direct3D 12
+/// adapter exists does it fall back to every backend.
+#[must_use]
+pub fn wallpaper_gpu_instance() -> wgpu::Instance {
+    let dx12 = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::DX12,
+        ..wgpu::InstanceDescriptor::default()
+    });
+    if dx12.enumerate_adapters(wgpu::Backends::DX12).is_empty() {
+        wgpu::Instance::default()
+    } else {
+        dx12
+    }
+}
+
 /// Explicit Windows-host failure; placement uncertainty fails closed before lease issuance.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WindowsHostError {
@@ -604,7 +625,7 @@ impl WindowsHost {
             native::WindowClass::register(format!("AsciiWall.WindowsHost.{instance_id:016x}"))
                 .map_err(map_native)?;
         let controller = class.create_controller().map_err(map_native)?;
-        let instance = wgpu::Instance::default();
+        let instance = wallpaper_gpu_instance();
         let bootstrap_hwnd = NonZeroIsize::new(controller.raw_handle())
             .ok_or(WindowsHostError::SurfaceCreationFailed)?;
         let bootstrap_window_handle =
@@ -621,7 +642,7 @@ impl WindowsHost {
         .map_err(|_| WindowsHostError::SurfaceCreationFailed)?;
         let adapter_result = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
+                power_preference: WALLPAPER_POWER_PREFERENCE,
                 force_fallback_adapter: false,
                 compatible_surface: Some(&bootstrap_surface),
             })
