@@ -60,8 +60,9 @@ pub use migrate::{
     inspect_versions, migrate_installed,
 };
 pub use pack::{
-    DirContents, PACKER_VERSION, PackContents, PackControl, PackError, PackErrorCode,
-    PackageDigest, PackedEntry, TOOLCHAIN_PROFILE, pack, pack_controlled,
+    BuiltPackage, DirContents, PACKER_VERSION, PackContents, PackControl, PackError, PackErrorCode,
+    PackageDigest, PackedEntry, TOOLCHAIN_PROFILE, build_package, pack, pack_controlled,
+    verify_package_archive,
 };
 pub use scene_layout::{
     LayoutAnchor, LayoutBreakpoint, LayoutMediaQuery, MAX_LAYOUT_BREAKPOINTS, MAX_LAYOUT_OVERRIDES,

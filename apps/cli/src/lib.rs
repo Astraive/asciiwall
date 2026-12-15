@@ -2,6 +2,7 @@
 
 mod arguments;
 mod bake;
+mod bake_package;
 mod batch;
 mod benchmark;
 mod cache;

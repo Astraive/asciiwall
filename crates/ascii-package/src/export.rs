@@ -63,6 +63,50 @@ pub struct PackageSource {
     pub license_texts: BTreeMap<String, String>,
 }
 
+impl PackageSource {
+    /// The packer input for re-exporting an already validated (installed) manifest.
+    ///
+    /// Every declared asset is a candidate file and a reference, so the plan's closure is the
+    /// installed inventory; redistribution is `Approved` because the caller's rights review
+    /// is the attestation. Each `LicenseRef-*` identifier maps to the first listed license
+    /// file, which the import validator then checks for the identifier's text.
+    pub fn from_installed_manifest(manifest: &Manifest) -> Self {
+        let files = manifest
+            .assets
+            .iter()
+            .map(|asset| SourceFile {
+                path: asset.path.clone(),
+                media_type: asset.media_type.clone(),
+                size: asset.size,
+                sha256: asset.sha256.clone(),
+                license: asset.license.clone(),
+                attribution: asset.attribution.clone(),
+                redistribution: Redistribution::Approved,
+                available: true,
+            })
+            .collect();
+        let mut license_texts = BTreeMap::new();
+        if let Some(first) = manifest.license_files.first() {
+            let custom = manifest
+                .assets
+                .iter()
+                .map(|asset| &asset.license)
+                .chain(std::iter::once(&manifest.license))
+                .filter(|license| license.starts_with("LicenseRef-"));
+            for license in custom {
+                license_texts.insert(license.clone(), first.clone());
+            }
+        }
+        Self {
+            manifest: manifest.clone(),
+            files,
+            scene_refs: manifest.assets.iter().map(|a| a.path.clone()).collect(),
+            baked: None,
+            license_texts,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExportPurpose {
     Portable,

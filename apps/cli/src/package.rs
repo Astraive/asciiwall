@@ -1,5 +1,10 @@
 //! Package subcommands (CLI-004): inspect, validate, pack, import and export.
 //!
+//! `pack` and `export` delegate the archive to the shared PKG-009/PKG-010 packer through the
+//! VID-014 export transaction (`ascii_render::PackageExportProducer` inside `commit::export`): staging
+//! on the destination filesystem, cancellation, a size limit, rehash and library import
+//! validation before an atomic publish, and a complete receipt.
+//!
 //! These functions are the single package service: the same validator and install store are
 //! meant to back every front end, so a UI importer and `asciiwall package` return the same
 //! results. Nothing here activates, applies, executes or fetches package content: `inspect`
@@ -8,21 +13,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use ascii_core::CancellationToken;
 use ascii_library::{InstallOptions, Library, LibraryImportError};
 use ascii_package::{
     ArchiveError, ArchiveErrorCode, ArchivePlan, AssetInventory, CompressionMethod, EntryKind,
-    ErrorKind, InspectedEntry, InventoryEntry, MANIFEST_PATH, MAX_ARCHIVE_BYTES,
-    MAX_ARCHIVE_ENTRIES, MAX_ASSET_BYTES, MAX_FONT_BYTES, MAX_MANIFEST_BYTES, MAX_PREVIEW_BYTES,
-    MAX_SCENE_BYTES, Manifest, Source, inspect_archive, sniff_forbidden_content, validate_graph,
-    validate_manifest, validate_portable_path, validate_scene, validate_scene_source_refs,
+    ErrorKind, InspectedEntry, InventoryEntry, MANIFEST_PATH, MAX_ARCHIVE_ENTRIES, MAX_ASSET_BYTES,
+    MAX_FONT_BYTES, MAX_MANIFEST_BYTES, MAX_PREVIEW_BYTES, MAX_SCENE_BYTES, Manifest, Source,
+    inspect_archive, sniff_forbidden_content, validate_graph, validate_manifest,
+    validate_portable_path, validate_scene, validate_scene_source_refs,
 };
 use ascii_package::{
-    CancelToken, ImportDisposition, ImportError, ImportErrorCode, ImportOptions, LibraryRoot,
-    RECEIPT_FILE,
+    CancelToken, DirContents, ImportDisposition, ImportError, ImportErrorCode, ImportOptions,
+    LibraryRoot, PackError, PackErrorCode, PackageSource, RECEIPT_FILE,
 };
 use ascii_runtime::storage::{StorageError, StorageRoots};
 use flate2::{Crc, read::DeflateDecoder};
@@ -30,7 +35,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::diagnostic::CliError;
-use crate::output::{PublishError, publish_file};
 
 /// Descriptor name accepted by `package pack` (computed inventory may be omitted from it).
 pub const SOURCE_DESCRIPTOR: &str = "manifest.source.json";
@@ -116,19 +120,6 @@ fn check_cancel(token: &CancellationToken) -> Result<(), CliError> {
         Err(CliError::cancelled("operation cancelled"))
     } else {
         Ok(())
-    }
-}
-
-pub(crate) fn publish_error(error: PublishError) -> CliError {
-    match error {
-        PublishError::Cancelled => CliError::cancelled("operation cancelled before publication"),
-        PublishError::DestinationExists => {
-            CliError::usage("output already exists; use --overwrite to replace it")
-        }
-        PublishError::NoClobberUnsupported => {
-            CliError::io("destination filesystem does not support atomic no-clobber publication")
-        }
-        PublishError::Io(error) => io_error("cannot write package output", &error),
     }
 }
 
@@ -567,10 +558,8 @@ fn validation_report(
 // ---------------------------------------------------------------------------------------------
 
 struct SourceFile {
-    path: PathBuf,
     size: u64,
     sha256: String,
-    crc32: u32,
 }
 
 fn walk_source(
@@ -664,7 +653,6 @@ fn hash_source(
     let mut file =
         File::open(path).map_err(|error| io_error("cannot read package source file", &error))?;
     let mut hasher = Sha256::new();
-    let mut crc = Crc::new();
     let mut size = 0u64;
     let mut captured = capture_limit.map(|_| Vec::new());
     let mut buffer = vec![0u8; CHUNK];
@@ -687,7 +675,6 @@ fn hash_source(
             ));
         }
         hasher.update(&buffer[..read]);
-        crc.update(&buffer[..read]);
         if let (Some(bytes), Some(limit)) = (captured.as_mut(), capture_limit) {
             if bytes.len() + read > limit {
                 return Err(CliError::resource("scene source exceeds its size limit"));
@@ -697,10 +684,8 @@ fn hash_source(
     }
     Ok((
         SourceFile {
-            path: path.to_owned(),
             size,
             sha256: hex(&hasher.finalize()),
-            crc32: crc.sum(),
         },
         captured,
     ))
@@ -740,7 +725,6 @@ pub struct PackOptions<'a> {
 }
 
 struct Packed {
-    manifest_bytes: Vec<u8>,
     files: BTreeMap<String, SourceFile>,
     validated: ValidatedPackage,
 }
@@ -923,198 +907,135 @@ fn prepare_pack(options: &PackOptions<'_>, token: &CancellationToken) -> Result<
         ..AssetInventory::default()
     };
     let validated = validate_parts(&manifest_bytes, inventory, scene_bytes.as_deref())?;
-    Ok(Packed {
-        manifest_bytes,
-        files,
-        validated,
+    Ok(Packed { files, validated })
+}
+
+/// Supplies planned files from a source or installed tree, refusing any file whose bytes no
+/// longer match the size and SHA-256 that were validated (a file changed while packing).
+struct VerifiedContents<'a> {
+    tree: DirContents,
+    expected: &'a BTreeMap<String, SourceFile>,
+}
+
+impl ascii_package::PackContents for VerifiedContents<'_> {
+    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        let expected = self
+            .expected
+            .get(path)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let bytes = self.tree.read(path)?;
+        if bytes.len() as u64 != expected.size || hex(&Sha256::digest(&bytes)) != expected.sha256 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "file changed after validation",
+            ));
+        }
+        Ok(bytes)
+    }
+}
+
+/// A package committed by the shared packer inside the export transaction.
+struct Published {
+    receipt: ascii_render::commit::ExportReceipt,
+    digest: ascii_package::PackageDigest,
+    isolation: &'static str,
+}
+
+/// Plans and packs `packed` with the shared PKG-009/PKG-010 packer and commits it through the
+/// VID-014 transaction: staged beside `output`, rehashed, accepted by the library import
+/// validator, then published atomically (replacing an existing file only with `overwrite`).
+fn publish_package(
+    packed: &Packed,
+    tree: &Path,
+    output: &Path,
+    overwrite: bool,
+    token: &CancellationToken,
+) -> Result<Published, CliError> {
+    check_output_target(output, overwrite)?;
+    let source = PackageSource::from_installed_manifest(&packed.validated.manifest);
+    let contents = VerifiedContents {
+        tree: DirContents::new(tree),
+        expected: &packed.files,
+    };
+    // The pre-publication import validation decodes resources with the same restricted worker
+    // an install uses when it ships beside the CLI (PKG-007).
+    let worker = ascii_package::default_resource_worker();
+    let isolation = worker.isolation().label();
+    let producer = ascii_render::PackageExportProducer::new(
+        &source,
+        &contents,
+        ascii_package::PackOptions::default(),
+        output,
+    )
+    .with_import_options(ImportOptions {
+        worker,
+        ..ImportOptions::default()
+    });
+    #[cfg(windows)]
+    let committer = crate::export::CliCommitter::new(None);
+    #[cfg(not(windows))]
+    let committer = crate::export::CliCommitter::new();
+    let receipt = crate::export::run_export(&producer, &committer, output, overwrite, token)
+        .map_err(crate::export::failure_error)?;
+    let digest = producer.package_digest().ok_or_else(|| {
+        CliError::dynamic(
+            15,
+            "cli.internal",
+            "internal",
+            "package committed without a validated package receipt",
+        )
+    })?;
+    Ok(Published {
+        receipt,
+        digest,
+        isolation,
     })
 }
 
-struct ZipEntry {
-    name: String,
-    crc32: u32,
-    size: u32,
-    offset: u32,
-}
-
-fn put16(out: &mut impl Write, value: u16) -> io::Result<()> {
-    out.write_all(&value.to_le_bytes())
-}
-
-fn put32(out: &mut impl Write, value: u32) -> io::Result<()> {
-    out.write_all(&value.to_le_bytes())
-}
-
-struct CountingWriter<W: Write> {
-    inner: W,
-    written: u64,
-}
-
-impl<W: Write> Write for CountingWriter<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let count = self.inner.write(buf)?;
-        self.written += count as u64;
-        Ok(count)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
+/// Refuses a directory target and, without `overwrite`, an existing one before any work.
+fn check_output_target(output: &Path, overwrite: bool) -> Result<(), CliError> {
+    match fs::symlink_metadata(output) {
+        Ok(metadata) if metadata.is_dir() => Err(CliError::io("output path is a directory")),
+        Ok(_) if !overwrite => Err(CliError::usage(
+            "output already exists; use --overwrite to replace it",
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error("cannot inspect output path", &error)),
     }
 }
 
-fn write_local_header(
-    out: &mut CountingWriter<impl Write>,
-    name: &str,
-    crc32: u32,
-    size: u32,
-) -> io::Result<()> {
-    put32(out, 0x0403_4b50)?;
-    put16(out, 20)?;
-    put16(out, 0)?;
-    put16(out, 0)?;
-    put16(out, 0)?;
-    put16(out, 0x21)?;
-    put32(out, crc32)?;
-    put32(out, size)?;
-    put32(out, size)?;
-    put16(out, name.len() as u16)?;
-    put16(out, 0)?;
-    out.write_all(name.as_bytes())
-}
-
-/// Writes a deterministic Store-only archive: manifest first, then files in path order.
-fn write_archive(
-    file: &mut File,
-    packed: &Packed,
-    token: &CancellationToken,
-) -> Result<(), CliError> {
-    let io_fail = |error: io::Error| io_error("cannot write package archive", &error);
-    let mut out = CountingWriter {
-        inner: BufWriter::new(file),
-        written: 0,
-    };
-    let mut entries: Vec<ZipEntry> = Vec::new();
-
-    let mut crc = Crc::new();
-    crc.update(&packed.manifest_bytes);
-    let size = u32::try_from(packed.manifest_bytes.len())
-        .map_err(|_| CliError::resource("manifest exceeds the archive size limit"))?;
-    entries.push(ZipEntry {
-        name: MANIFEST_PATH.into(),
-        crc32: crc.sum(),
-        size,
-        offset: 0,
-    });
-    write_local_header(&mut out, MANIFEST_PATH, crc.sum(), size).map_err(io_fail)?;
-    out.write_all(&packed.manifest_bytes).map_err(io_fail)?;
-
-    let mut buffer = vec![0u8; CHUNK];
-    for (relative, source) in &packed.files {
-        check_cancel(token)?;
-        let size = u32::try_from(source.size)
-            .map_err(|_| CliError::resource("file exceeds the archive size limit"))?;
-        let offset = u32::try_from(out.written)
-            .map_err(|_| CliError::resource("archive exceeds the size limit"))?;
-        write_local_header(&mut out, relative, source.crc32, size).map_err(io_fail)?;
-        let mut input = File::open(&source.path)
-            .map_err(|error| io_error("cannot read package source file", &error))?;
-        let mut crc = Crc::new();
-        let mut hasher = Sha256::new();
-        let mut copied = 0u64;
-        loop {
-            check_cancel(token)?;
-            let read = input
-                .read(&mut buffer)
-                .map_err(|error| io_error("cannot read package source file", &error))?;
-            if read == 0 {
-                break;
-            }
-            crc.update(&buffer[..read]);
-            hasher.update(&buffer[..read]);
-            copied += read as u64;
-            out.write_all(&buffer[..read]).map_err(io_fail)?;
-        }
-        if copied != source.size
-            || crc.sum() != source.crc32
-            || hex(&hasher.finalize()) != source.sha256
-        {
-            return Err(CliError::dynamic(
-                13,
-                "package.source-changed",
-                "integrity",
-                format!("{}: file changed while packing", sanitize(relative)),
-            ));
-        }
-        entries.push(ZipEntry {
-            name: relative.clone(),
-            crc32: source.crc32,
-            size,
-            offset,
-        });
-        if out.written > MAX_ARCHIVE_BYTES {
-            return Err(CliError::resource("archive exceeds the size limit"));
-        }
-    }
-
-    let central_offset = u32::try_from(out.written)
-        .map_err(|_| CliError::resource("archive exceeds the size limit"))?;
-    for entry in &entries {
-        let write = |out: &mut CountingWriter<_>| -> io::Result<()> {
-            put32(out, 0x0201_4b50)?;
-            put16(out, 20)?;
-            put16(out, 20)?;
-            put16(out, 0)?;
-            put16(out, 0)?;
-            put16(out, 0)?;
-            put16(out, 0x21)?;
-            put32(out, entry.crc32)?;
-            put32(out, entry.size)?;
-            put32(out, entry.size)?;
-            put16(out, entry.name.len() as u16)?;
-            put16(out, 0)?;
-            put16(out, 0)?;
-            put16(out, 0)?;
-            put16(out, 0)?;
-            put32(out, 0)?;
-            put32(out, entry.offset)?;
-            out.write_all(entry.name.as_bytes())
-        };
-        write(&mut out).map_err(io_fail)?;
-    }
-    let central_size = u32::try_from(out.written - u64::from(central_offset))
-        .map_err(|_| CliError::resource("archive exceeds the size limit"))?;
-    let count = u16::try_from(entries.len()).map_err(|_| CliError::resource("too many entries"))?;
-    let tail = |out: &mut CountingWriter<_>| -> io::Result<()> {
-        put32(out, 0x0605_4b50)?;
-        put16(out, 0)?;
-        put16(out, 0)?;
-        put16(out, count)?;
-        put16(out, count)?;
-        put32(out, central_size)?;
-        put32(out, central_offset)?;
-        put16(out, 0)
-    };
-    tail(&mut out).map_err(io_fail)?;
-    out.flush().map_err(io_fail)
+/// Machine-readable result shared by `package pack` and `package export`.
+fn published_json(manifest: &Manifest, published: &Published) -> Value {
+    let package: Value = serde_json::from_str(&published.digest.to_json()).unwrap_or(Value::Null);
+    json!({
+        "id": manifest.id,
+        "version": manifest.version,
+        "sha256": published.digest.sha256,
+        "assets": manifest.assets.iter().map(|a| json!({
+            "path": a.path, "size": a.size, "sha256": a.sha256,
+        })).collect::<Vec<_>>(),
+        "validated": true,
+        "resource_isolation": published.isolation,
+        "package": package,
+        "receipt": crate::export::receipt_json(&published.receipt),
+    })
 }
 
 /// Builds a package archive from an approved source directory.
 ///
 /// The descriptor may omit the computed inventory; the emitted manifest always carries the
-/// real size and SHA-256 of every file, and the result is validated before publication.
+/// real size and SHA-256 of every file. The archive is written by the shared PKG-010 packer
+/// and validated by the library importer before publication (see [`publish_package`]).
 pub fn pack(options: &PackOptions<'_>, token: &CancellationToken) -> Result<Report, CliError> {
     let packed = prepare_pack(options, token)?;
-    let mut failure: Option<CliError> = None;
-    let published = publish_file(options.output, options.overwrite, token, |file| {
-        write_archive(file, &packed, token).map_err(|error| {
-            failure = Some(error);
-            io::Error::other("package write failed")
-        })
-    });
-    if let Some(error) = failure {
-        return Err(error);
-    }
-    published.map_err(publish_error)?;
+    let published = publish_package(
+        &packed,
+        options.source,
+        options.output,
+        options.overwrite,
+        token,
+    )?;
     let manifest = &packed.validated.manifest;
     Ok(Report {
         command: "package.pack",
@@ -1124,14 +1045,7 @@ pub fn pack(options: &PackOptions<'_>, token: &CancellationToken) -> Result<Repo
             clip(&manifest.version),
             manifest.assets.len()
         ),
-        json: json!({
-            "id": manifest.id,
-            "version": manifest.version,
-            "assets": manifest.assets.iter().map(|a| json!({
-                "path": a.path, "size": a.size, "sha256": a.sha256,
-            })).collect::<Vec<_>>(),
-            "validated": true,
-        }),
+        json: published_json(manifest, &published),
     })
 }
 
@@ -1489,10 +1403,58 @@ fn review_manifest(manifest: &Manifest) -> ExportReview {
     }
 }
 
+/// Maps a PKG-009/PKG-010 failure raised inside the export transaction onto the CLI taxonomy,
+/// keeping the packer's stable `pack.*` code and every export block with its repair action.
+pub(crate) fn pack_export_error(error: &PackError) -> CliError {
+    let code = error.code.as_str();
+    let message = format!("{code}: {}", sanitize_message(&error.message));
+    let mut cli = match error.code {
+        PackErrorCode::Cancelled => {
+            return CliError::cancelled("package export was cancelled; nothing was published");
+        }
+        PackErrorCode::Blocked | PackErrorCode::NotPortable | PackErrorCode::VerificationFailed => {
+            CliError::dynamic(3, code, "validation", message)
+        }
+        PackErrorCode::ContentUnavailable => CliError::integrity(code, message),
+        PackErrorCode::OverBudget => CliError::dynamic(11, code, "resource-limit", message),
+        PackErrorCode::OverwriteRefused => {
+            CliError::usage("output already exists; use --overwrite to replace it")
+        }
+        PackErrorCode::InvalidOutput
+        | PackErrorCode::UnsafeTarget
+        | PackErrorCode::DiskFull
+        | PackErrorCode::Io => CliError::dynamic(8, code, "io", message),
+    };
+    if !error.blocks.is_empty() {
+        cli.result = Some(json!({
+            "blocks": error.blocks.iter().map(|block| json!({
+                "code": format!("{:?}", block.code),
+                "path": sanitize(&block.path),
+                "repair": format!("{:?}", block.repair),
+                "message": sanitize_message(&block.message),
+            })).collect::<Vec<_>>(),
+            "committed": false,
+        }));
+    }
+    cli
+}
+
+/// Terminal-safe, bounded message text.
+fn sanitize_message(text: &str) -> String {
+    crate::diagnostic::strip_terminal_controls(text)
+        .chars()
+        .take(400)
+        .collect()
+}
+
 /// Exports an installed package as a portable archive after rights and privacy review.
 ///
 /// The review is always run; without `confirm_review` the export stops with a permission error
 /// (exit 5) that summarizes the licenses, so nothing is written without explicit confirmation.
+/// The installed tree is re-verified against its manifest, then the archive is planned and
+/// built by the shared PKG-009/PKG-010 packer, staged beside `output`, rehashed and accepted by
+/// the library import validator before it is published (VID-014 `commit::export`). An existing
+/// `output` is replaced only with `overwrite`.
 pub fn export(
     roots: &StorageRoots,
     id: &str,
@@ -1558,16 +1520,24 @@ pub fn export(
             ),
         ));
     }
-    let mut report = pack(&options, token)?;
-    report.command = "package.export";
-    report.json["review"] = json!({
+    let published = publish_package(&packed, &tree, output, overwrite, token)?;
+    let manifest = &packed.validated.manifest;
+    let mut json = published_json(manifest, &published);
+    json["review"] = json!({
         "confirmed": true,
         "licenses": licenses,
         "rights": "passed",
         "privacy": "passed",
     });
-    report.human = format!("exported {} (review confirmed)\n", clip(id));
-    Ok(report)
+    Ok(Report {
+        command: "package.export",
+        human: format!(
+            "exported {} {} (review confirmed, validated)\n",
+            clip(&manifest.id),
+            clip(&manifest.version)
+        ),
+        json,
+    })
 }
 
 #[cfg(test)]
