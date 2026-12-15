@@ -39,7 +39,6 @@ mod windows_path;
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
-#[cfg(windows)]
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;

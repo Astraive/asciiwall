@@ -497,6 +497,8 @@ pub(crate) struct Context<'a> {
 
 /// A key the preview window forwards.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+// Read only by the Windows preview window.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum DevKey {
     NextViewport,
     PreviousViewport,
@@ -504,6 +506,8 @@ pub(crate) enum DevKey {
 }
 
 /// One rendered preview frame in BGRA8 rows.
+// Read only by the Windows preview window.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct LiveFrame {
     pub width: u32,
     pub height: u32,
@@ -548,6 +552,8 @@ impl LiveShared {
         }
     }
 
+    // Read only by the Windows preview window.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn push_key(&self, key: DevKey) {
         if let Ok(mut keys) = self.keys.lock()
             && keys.len() < 64
