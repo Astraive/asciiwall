@@ -1,8 +1,10 @@
 //! Coded compiler diagnostics with byte spans, line/column mapping and text/JSON rendering.
 //!
 //! Every rejection of the authoring front ends carries a stable [`Code`] (`SDK-TS0xx` for
-//! TypeScript subset rules, `SDK-TY0xx` for typing, `SDK-CSS0xx` for the CSS front end), a
-//! primary span, optional secondary spans,
+//! TypeScript subset rules, `SDK-TY0xx` for typing, `SDK-CSS0xx` for the CSS front end,
+//! `SDK-LK0xx` for linking TypeScript reads to CSS custom properties and parameters,
+//! `SDK-CG0xx` for code generation limits, `SDK-BG0xx` for budgets and `SDK-IR0xx` for compiler
+//! output the engine verifier would reject), a primary span, optional secondary spans,
 //! notes and a help line. Spans are byte offsets into the exact source the author wrote, so a
 //! byte order mark, CRLF line endings and non-ASCII identifiers all map back to the right line
 //! and column. The types here are free of any parser crate, so callers never see oxc.
@@ -153,10 +155,33 @@ pub enum Code {
     Css021,
     /// SDK-CSS022: a property that does not apply to the elements its rule matches.
     Css022,
+    /// SDK-LK001: a TypeScript `css.*("--x")` read of a custom property the stylesheet never
+    /// declares (in a rule, inside a condition or with `@property`).
+    Lk001,
+    /// SDK-LK002: a `css.*` read whose kind does not match the property's type (for example
+    /// `css.color` on a `<length>`).
+    Lk002,
+    /// SDK-LK003: a `--param-*` read that names no declared parameter, or one of another type.
+    Lk003,
+    /// SDK-CG001: a program needs more than 256 live registers at once.
+    Cg001,
+    /// SDK-CG002: a program or the scene exceeds an IR size limit (ops, constants, programs).
+    Cg002,
+    /// SDK-CG003: the layer declaration cannot be expressed as a scene graph (a group with fewer
+    /// than two layers, a particle state field that is not a numeric identifier, no layers).
+    Cg003,
+    /// SDK-BG001: a program's static worst-case cost per invocation exceeds the budget.
+    Bg001,
+    /// SDK-BG002: the scene's program layers exceed the per-frame work, activation or memory
+    /// budget.
+    Bg002,
+    /// SDK-IR001: the engine validator or verifier rejected the compiler's output (a compiler
+    /// bug; nothing is written).
+    Ir001,
 }
 
 impl Code {
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 53] = [
         Self::Ts000,
         Self::Ts001,
         Self::Ts002,
@@ -201,6 +226,15 @@ impl Code {
         Self::Css020,
         Self::Css021,
         Self::Css022,
+        Self::Lk001,
+        Self::Lk002,
+        Self::Lk003,
+        Self::Cg001,
+        Self::Cg002,
+        Self::Cg003,
+        Self::Bg001,
+        Self::Bg002,
+        Self::Ir001,
     ];
 
     #[must_use]
@@ -250,6 +284,15 @@ impl Code {
             Self::Css020 => "SDK-CSS020",
             Self::Css021 => "SDK-CSS021",
             Self::Css022 => "SDK-CSS022",
+            Self::Lk001 => "SDK-LK001",
+            Self::Lk002 => "SDK-LK002",
+            Self::Lk003 => "SDK-LK003",
+            Self::Cg001 => "SDK-CG001",
+            Self::Cg002 => "SDK-CG002",
+            Self::Cg003 => "SDK-CG003",
+            Self::Bg001 => "SDK-BG001",
+            Self::Bg002 => "SDK-BG002",
+            Self::Ir001 => "SDK-IR001",
         }
     }
 

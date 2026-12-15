@@ -116,6 +116,7 @@ dependencies = [
  "oxc_semantic",
  "oxc_span",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
