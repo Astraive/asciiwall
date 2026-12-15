@@ -283,6 +283,20 @@ impl DaemonWindow {
         })
     }
 
+    /// Whether the window procedure recorded work the loop has not handled yet.
+    fn has_pending_events(&self) -> bool {
+        let events = &self.state.events;
+        let playback = &self.state.playback;
+        events.show_requested
+            || events.taskbar_recreated
+            || events.tray.is_some()
+            || events.foreground_changed
+            || events.power_changed
+            || playback.scene_request.is_some()
+            || playback.recovery_requested
+            || playback.display_changed
+    }
+
     fn take_shell_events(&mut self) -> ShellEvents {
         std::mem::take(&mut self.state.events)
     }
@@ -365,6 +379,14 @@ impl DaemonWindow {
 
     fn take_click_scope_request(&mut self) -> Option<ClickScope> {
         self.state.playback.click_scope_request.take()
+    }
+
+    /// INT-002: the click reaction scope from `privacy.interaction-scope`.
+    fn set_click_scope(&mut self, scope: ClickScope) {
+        if !self.state.playback.stopped && self.state.playback.click_scope != scope {
+            self.state.playback.click_scope = scope;
+            self.state.playback.click_scope_request = Some(scope);
+        }
     }
 
     fn set_pointer_observation_enabled(&mut self, enabled: bool) {

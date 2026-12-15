@@ -648,6 +648,25 @@ impl Run<'_, '_> {
                 ),
                 result,
             ),
+            Failure::Unsupported => with_result(
+                error(
+                    9,
+                    "control.unsupported",
+                    "controller",
+                    "the controller has nothing to act on (for example, no playlist is active)"
+                        .into(),
+                ),
+                result,
+            ),
+            Failure::RateLimited => with_result(
+                error(
+                    9,
+                    "control.rate-limited",
+                    "controller",
+                    "too many requests; retry in a second".into(),
+                ),
+                result,
+            ),
         }
     }
 

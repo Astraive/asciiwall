@@ -29,8 +29,12 @@ use std::{
 };
 
 use ascii_runtime::install::engine::STARTUP_GUARD_FILE;
-use ascii_runtime::install::portable::{self, StorageLimits, StorageMode, StorageReport};
-use ascii_runtime::install::{APP_ID, RegistryAutostartStore, measure_usage};
+#[cfg(test)]
+use ascii_runtime::install::measure_usage;
+use ascii_runtime::install::portable::{self, StorageMode};
+#[cfg(test)]
+use ascii_runtime::install::portable::{StorageLimits, StorageReport};
+use ascii_runtime::install::{APP_ID, RegistryAutostartStore};
 use ascii_runtime::recovery::{
     CrashHistory, CrashHistoryStore, CrashPolicy, StartupDecision, decide_startup,
 };
@@ -57,7 +61,17 @@ const RESTORE_STATIC_WALLPAPER_FLAG: &str = "--restore-static-wallpaper";
 const DATA_ROOT_FLAG: &str = "--data-root";
 /// Inspect (and optionally import) a package; used by the `.asciiwall` association.
 const INSPECT_PACKAGE_FLAG: &str = ascii_runtime::install::surfaces::INSPECT_ARGUMENT;
-const USAGE: &str = "usage: asciiwall-desktop [--data-root <folder>] [--safe-mode] [--autostart] [--restore-static-wallpaper] [licensed-font-file.ttf]\n       asciiwall-desktop [--data-root <folder>] --inspect-package <package.asciiwall>\n       asciiwall-desktop --enable-autostart | --disable-autostart | --remove-autostart";
+/// Run without a notification-area icon (relaunch and the CLI still work).
+const NO_TRAY_FLAG: &str = "--no-tray";
+/// APP-001 measurement harness: render into the daemon's own cloaked windows.
+const MEASURE_SURFACE_FLAG: &str = "--measure-surface";
+/// Measurement state: `animating`, `paused`, `covered` or `battery`.
+const MEASURE_STATE_FLAG: &str = "--measure-state";
+/// Scene package a measurement run plays.
+const MEASURE_SCENE_FLAG: &str = "--measure-scene";
+/// A measurement run exits gracefully after this many seconds.
+const MEASURE_SECONDS_FLAG: &str = "--measure-seconds";
+const USAGE: &str = "usage: asciiwall-daemon [--data-root <folder>] [--safe-mode] [--autostart] [--restore-static-wallpaper] [--no-tray] [licensed-font-file.ttf]\n       asciiwall-daemon --data-root <folder> --measure-surface cloaked [--measure-state animating|paused|covered|battery] [--measure-scene <package>] [--measure-seconds <n>]\n       asciiwall-daemon [--data-root <folder>] --inspect-package <package.asciiwall>\n       asciiwall-daemon --enable-autostart | --disable-autostart | --remove-autostart";
 
 /// This app has one shared scene and no persisted per-monitor assignment, so the "last wallpaper"
 /// is the built-in default scene.
@@ -72,7 +86,29 @@ pub(crate) enum StartupCommand {
     Remove,
 }
 
-/// Parsed `asciiwall-desktop` arguments.
+/// What a measurement run simulates (APP-001 harness). Every state is driven through the same
+/// code paths as a real one: the user pause, the hidden-display gate and the battery policy.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum MeasureState {
+    #[default]
+    Animating,
+    /// The user pause reason is set at startup.
+    Paused,
+    /// Every display is reported covered.
+    Covered,
+    /// The power source is reported as battery.
+    Battery,
+}
+
+/// A measurement run: isolated data root, cloaked surfaces, no tray, private controller name.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct MeasureOptions {
+    pub(crate) state: MeasureState,
+    pub(crate) scene: Option<String>,
+    pub(crate) seconds: Option<u64>,
+}
+
+/// Parsed `asciiwall-daemon` arguments.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct LaunchOptions {
     pub(crate) command: Option<StartupCommand>,
@@ -85,12 +121,18 @@ pub(crate) struct LaunchOptions {
     pub(crate) data_root: Option<PathBuf>,
     /// Package to inspect instead of starting the wallpaper.
     pub(crate) inspect_package: Option<PathBuf>,
+    /// Run without a notification-area icon.
+    pub(crate) no_tray: bool,
+    /// APP-001 measurement run; requires `--data-root`.
+    pub(crate) measure: Option<MeasureOptions>,
 }
 
 impl LaunchOptions {
     pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, io::Error> {
         let usage = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
         let mut options = Self::default();
+        let mut measure_surface = false;
+        let mut measure = PartialMeasure::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let command = match arg.to_str() {
@@ -115,6 +157,51 @@ impl LaunchOptions {
                 }
                 Some(INSPECT_PACKAGE_FLAG) if options.inspect_package.is_none() => {
                     options.inspect_package = Some(PathBuf::from(args.next().ok_or_else(usage)?));
+                    None
+                }
+                Some(NO_TRAY_FLAG) if !options.no_tray => {
+                    options.no_tray = true;
+                    None
+                }
+                Some(MEASURE_SURFACE_FLAG) if !measure_surface => {
+                    if args.next().as_deref() != Some(std::ffi::OsStr::new("cloaked")) {
+                        return Err(usage());
+                    }
+                    measure_surface = true;
+                    None
+                }
+                Some(MEASURE_STATE_FLAG) if measure.state.is_none() => {
+                    measure.state = Some(match args.next().ok_or_else(usage)?.to_str() {
+                        Some("animating") => MeasureState::Animating,
+                        Some("paused") => MeasureState::Paused,
+                        Some("covered") => MeasureState::Covered,
+                        Some("battery") => MeasureState::Battery,
+                        _ => return Err(usage()),
+                    });
+                    None
+                }
+                Some(MEASURE_SCENE_FLAG) if measure.scene.is_none() => {
+                    let scene = args.next().ok_or_else(usage)?;
+                    let scene = scene
+                        .to_str()
+                        .filter(|scene| {
+                            !scene.is_empty()
+                                && scene.len() <= 128
+                                && scene.bytes().all(|b| {
+                                    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')
+                                })
+                        })
+                        .ok_or_else(usage)?;
+                    measure.scene = Some(scene.to_owned());
+                    None
+                }
+                Some(MEASURE_SECONDS_FLAG) if measure.seconds.is_none() => {
+                    let seconds = args
+                        .next()
+                        .and_then(|value| value.to_str()?.parse::<u64>().ok())
+                        .filter(|seconds| (1..=86_400).contains(seconds))
+                        .ok_or_else(usage)?;
+                    measure.seconds = Some(seconds);
                     None
                 }
                 Some(flag) if flag.starts_with("--") => return Err(usage()),
@@ -142,8 +229,37 @@ impl LaunchOptions {
         if options.inspect_package.is_some() && launch_flags {
             return Err(usage());
         }
+        let measure_flags =
+            measure.state.is_some() || measure.scene.is_some() || measure.seconds.is_some();
+        if measure_flags && !measure_surface {
+            return Err(usage());
+        }
+        if measure_surface {
+            // A measurement run is isolated: its own data root, no autostart, no static
+            // wallpaper restore, no management command and no package inspection.
+            if options.data_root.is_none()
+                || options.command.is_some()
+                || options.inspect_package.is_some()
+                || options.autostart
+                || options.restore_static_wallpaper
+            {
+                return Err(usage());
+            }
+            options.measure = Some(MeasureOptions {
+                state: measure.state.unwrap_or_default(),
+                scene: measure.scene,
+                seconds: measure.seconds,
+            });
+        }
         Ok(options)
     }
+}
+
+#[derive(Default)]
+struct PartialMeasure {
+    state: Option<MeasureState>,
+    scene: Option<String>,
+    seconds: Option<u64>,
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -177,7 +293,14 @@ pub(crate) fn autostart_entry(executable: &Path) -> Result<AutostartEntry, Box<d
 pub(crate) struct StorageLocation {
     pub(crate) mode: StorageMode,
     pub(crate) roots: StorageRoots,
-    /// Folder shown to the user.
+    /// Folder shown to the user (the settings app reports storage; the daemon has no page).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by the storage report the settings app shows"
+        )
+    )]
     pub(crate) shown_root: PathBuf,
 }
 
@@ -211,6 +334,7 @@ pub(crate) fn resolve_storage(
 }
 
 /// Measures the storage classes and the free space of the data volume for display.
+#[cfg(test)]
 pub(crate) fn storage_report(location: &StorageLocation) -> StorageReport {
     StorageReport {
         mode: location.mode,

@@ -114,7 +114,10 @@ impl Default for VisibilityInputs {
 /// The hidden reason of the display whose full rectangle is `display`, or `None` when visible.
 /// A display is covered when the foreground window is maximized on it, or when the window
 /// spans the whole monitor or work area (borderless fullscreen apps and games).
-pub(crate) fn display_hidden(inputs: &VisibilityInputs, display: ScreenRect) -> Option<HiddenReason> {
+pub(crate) fn display_hidden(
+    inputs: &VisibilityInputs,
+    display: ScreenRect,
+) -> Option<HiddenReason> {
     if inputs.force_hidden {
         return Some(HiddenReason::Override);
     }
@@ -142,7 +145,7 @@ pub(crate) fn display_hidden(inputs: &VisibilityInputs, display: ScreenRect) -> 
 }
 
 #[cfg(windows)]
-pub(crate) use native::{ForegroundWatch, read_foreground, fullscreen_app_running};
+pub(crate) use native::{ForegroundWatch, fullscreen_app_running, read_foreground};
 
 #[cfg(windows)]
 mod native {
@@ -230,11 +233,6 @@ mod native {
             };
             watch.follow_foreground();
             watch
-        }
-
-        /// Whether the foreground hook is installed (the desktop may refuse it).
-        pub(crate) fn active(&self) -> bool {
-            !self.system[0].is_null()
         }
 
         /// Re-scopes the location hook to the current foreground process, so maximize, restore
@@ -334,7 +332,12 @@ mod native {
             cloaked: cloak_read == 0 && cloaked != 0,
             is_shell: class_is(
                 hwnd,
-                &["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"],
+                &[
+                    "Progman",
+                    "WorkerW",
+                    "Shell_TrayWnd",
+                    "Shell_SecondaryTrayWnd",
+                ],
             ),
         })
     }
@@ -430,13 +433,19 @@ mod visibility_tests {
             display_on: false,
             ..VisibilityInputs::default()
         };
-        assert_eq!(display_hidden(&off, MONITOR), Some(HiddenReason::DisplayOff));
+        assert_eq!(
+            display_hidden(&off, MONITOR),
+            Some(HiddenReason::DisplayOff)
+        );
         assert_eq!(display_hidden(&off, SECOND), Some(HiddenReason::DisplayOff));
         let forced = VisibilityInputs {
             force_hidden: true,
             ..VisibilityInputs::default()
         };
-        assert_eq!(display_hidden(&forced, SECOND), Some(HiddenReason::Override));
+        assert_eq!(
+            display_hidden(&forced, SECOND),
+            Some(HiddenReason::Override)
+        );
         assert!(HiddenReason::Covered.label().contains("covered"));
     }
 }

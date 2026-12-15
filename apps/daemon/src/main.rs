@@ -31,6 +31,15 @@ mod shutdown;
 mod startup;
 
 #[cfg(windows)]
+mod pacing;
+
+#[cfg(windows)]
+mod visibility;
+
+#[cfg(windows)]
+mod daemon_settings;
+
+#[cfg(windows)]
 mod desktop {
     use std::{
         error::Error,
@@ -65,41 +74,31 @@ mod desktop {
     };
     use ascii_scene::{ApprovedSnapshots, SceneParameters, SceneResourceBudget};
     use windows_sys::Win32::{
-        Foundation::POINT,
-        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM},
         Graphics::Gdi::{
-            COLOR_WINDOW, GetMonitorInfoW, HBRUSH, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
-            MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
+            GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+            MonitorFromPoint,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::SetScrollInfo,
             HiDpi::{
                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
                 SetThreadDpiAwarenessContext,
             },
-            Input::KeyboardAndMouse::{GetFocus, SetFocus},
             WindowsAndMessaging::{
-                AdjustWindowRectEx, BN_CLICKED, BN_SETFOCUS, BS_NOTIFY, BS_PUSHBUTTON,
                 CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-                GWLP_USERDATA, GetClientRect, GetNextDlgTabItem, GetScrollInfo, GetWindowLongPtrW,
-                GetWindowRect, IDNO, IDYES, IsDialogMessageW, IsIconic, MB_ICONERROR,
-                MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW,
-                PM_REMOVE, PeekMessageW, RegisterClassExW, SB_HORZ, SB_VERT, SCROLLINFO, SIF_ALL,
-                SIF_PAGE, SIF_POS, SIF_RANGE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA,
-                SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-                SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CREATE,
-                WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_EXITSIZEMOVE,
-                WM_HSCROLL, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION,
-                WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_VSCROLL, WNDCLASSEXW, WS_CAPTION,
-                WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOPARENTNOTIFY, WS_HSCROLL, WS_MINIMIZEBOX,
-                WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+                GWLP_USERDATA, GetWindowLongPtrW, IDNO, IDYES, MB_ICONERROR, MB_ICONINFORMATION,
+                MB_ICONWARNING, MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW, PM_REMOVE, PeekMessageW,
+                RegisterClassExW, SetWindowLongPtrW, TranslateMessage, WM_CLOSE, WM_DESTROY,
+                WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_NCCREATE, WM_NCDESTROY,
+                WM_QUERYENDSESSION, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     };
 
     include!("desktop_scenes.rs");
     include!("desktop_input.rs");
+    include!("daemon_window.rs");
 
     const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
     const MAX_GLYPH_RASTER_BYTES: u64 = 32 * 1024 * 1024;
@@ -114,39 +113,7 @@ mod desktop {
     const SCENE_ROWS: u32 = 68;
     // Display metrics (size, DPI, work area) are re-read this often, or at once on a
     // display/DPI/setting message; re-layout itself is debounced per output.
-    const DISPLAY_METRICS_INTERVAL: Duration = Duration::from_millis(500);
-    const CONTROL_STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_HSCROLL | WS_VSCROLL;
-    const CONTROL_CLIENT_WIDTH: i32 = 452;
-    const CONTROL_CLIENT_HEIGHT: i32 = 452;
-    const PAUSE_CONTROL_ID: u16 = 1001;
-    const STOP_CONTROL_ID: u16 = 1002;
-    const POINTER_CONTROL_ID: u16 = 1003;
-    const PRIVACY_LABEL_ID: u16 = 1004;
-    const RETRY_CONTROL_ID: u16 = 1005;
-    const PARTICLES_CONTROL_ID: u16 = 1006;
-    const MATRIX_CONTROL_ID: u16 = 1007;
-    const STARFIELD_CONTROL_ID: u16 = 1008;
-    const WAVE_CONTROL_ID: u16 = 1009;
-    const NOISE_CONTROL_ID: u16 = 1010;
-    const EVENT_HORIZON_CONTROL_ID: u16 = 1011;
-    // UIX-002, CFG-010, QA-124: the ascii-ui pages opened from the controls window.
-    const SETTINGS_PAGE_CONTROL_ID: u16 = 1012;
-    const EDITOR_PAGE_CONTROL_ID: u16 = 1013;
-    const GALLERY_PAGE_CONTROL_ID: u16 = 1014;
-    const PAGE_CONTROLS: [(u16, super::desktop_ui::PageKind); 3] = [
-        (
-            SETTINGS_PAGE_CONTROL_ID,
-            super::desktop_ui::PageKind::Settings,
-        ),
-        (EDITOR_PAGE_CONTROL_ID, super::desktop_ui::PageKind::Editor),
-        (
-            GALLERY_PAGE_CONTROL_ID,
-            super::desktop_ui::PageKind::Gallery,
-        ),
-    ];
-    // INT-005: global click-capture scope toggle.
-    const CLICK_SCOPE_CONTROL_ID: u16 = 1015;
-    const RETRY_CONTROL_LABEL: &str = "Retry wallpaper";
+    const DISPLAY_METRICS_INTERVAL: Duration = Duration::from_secs(5);
     const DISPLAY_COVERAGE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
     // WND-004: a display that has not published its first lease keeps retrying with a capped
     // backoff. Giving up used to end the run loop and leave the system wallpaper on screen.
@@ -155,15 +122,15 @@ mod desktop {
     const HOST_REBUILD_BASE_DELAY: Duration = Duration::from_millis(500);
     const HOST_REBUILD_MAX_DELAY: Duration = Duration::from_secs(5);
 
-    /// Desktop entry point with opt-in per-user autostart and crash-loop protection (PWR-004).
+    /// Daemon entry point with opt-in per-user autostart and crash-loop protection (PWR-004).
     pub fn run() -> Result<(), Box<dyn Error>> {
         use super::startup as launch;
 
         let options = launch::LaunchOptions::parse(std::env::args_os().skip(1))?;
         // REL-003: a portable copy (marker next to the executable, or --data-root) keeps every
         // storage class under its explicit writable root and changes no system-wide setting.
-        let location =
-            launch::resolve_storage(&std::env::current_exe()?, options.data_root.as_deref())?;
+        let executable = std::env::current_exe()?;
+        let location = launch::resolve_storage(&executable, options.data_root.as_deref())?;
         // Autostart management never loads the font, scene, decoder, or host, so it works even
         // when the current wallpaper is broken.
         if let Some(command) = options.command {
@@ -175,6 +142,7 @@ mod desktop {
         if let Some(package) = &options.inspect_package {
             return super::package_open::run_inspection(package, &location.roots.library);
         }
+        let measure = options.measure;
         if options.autostart
             && !launch::wait_for_desktop_ready(
                 launch::desktop_ready_backoff(),
@@ -187,10 +155,8 @@ mod desktop {
             return Ok(());
         }
 
-        // SEC-001: one authenticated controller endpoint per user, logon session and integrity
-        // level. It also makes the desktop single-instance and lets `asciiwall` discover it.
         // UIX-001: persisted shell preferences (last scene, first run).
-        let mut desktop_shell = super::desktop_shell::DesktopShell::load(
+        let mut daemon_shell = super::desktop_shell::DaemonShell::load(
             super::shell_state::ShellStateFile::in_data_root(&location.roots.data),
         );
         // INT-007: installed library scenes that verify, are compatible with this host's engine
@@ -209,23 +175,42 @@ mod desktop {
             .into_iter()
             .map(|choice| scene_package(choice).to_owned())
             .collect();
-        let restored_scene = desktop_shell.startup_scene(options.safe_mode, |package| {
-            scene_from_package(package).is_some()
-        });
+        let restored_scene = match measure
+            .as_ref()
+            .and_then(|measure| measure.scene.as_deref())
+        {
+            Some(scene) => scene.to_owned(),
+            None => daemon_shell.startup_scene(options.safe_mode, |package| {
+                scene_from_package(package).is_some()
+            }),
+        };
         let mut initial_scene =
             scene_from_package(&restored_scene).unwrap_or(SceneChoice::Particles);
-        let mut control = match super::desktop_control::DesktopControl::start(
+        // SEC-001: one authenticated controller endpoint per user, logon session and integrity
+        // level. It also makes the daemon single-instance and lets `asciiwall` and the settings
+        // app discover it. A measurement run uses a private namespace so it never collides with
+        // (or is mistaken for) the user's running wallpaper.
+        let application = match &measure {
+            Some(_) => format!(
+                "{}-measure-{}",
+                super::desktop_control::CONTROLLER_APPLICATION,
+                std::process::id()
+            ),
+            None => super::desktop_control::CONTROLLER_APPLICATION.to_owned(),
+        };
+        let mut control = match super::desktop_control::DesktopControl::start_in(
+            &application,
             &packages,
             scene_package(initial_scene),
         ) {
             Ok(control) => control,
             Err(super::desktop_control::StartError::AlreadyRunning) => {
-                // UIX-001: a relaunch always reopens the running instance's controls, with or
-                // without a notification-area icon.
-                if !super::tray::reopen_running_controls() {
+                // A relaunch asks the running daemon to open the settings app, with or without
+                // a notification-area icon.
+                if !super::tray::reopen_running_daemon() {
                     show_info(
-                        "AsciiWall Desktop is already running for this user. Use its window, or \
-                         run `asciiwall quit`, to stop it.",
+                        "AsciiWall is already running for this user. Open AsciiWall from the \
+                         Start menu, or run `asciiwall quit` to stop the wallpaper.",
                     );
                 }
                 return Ok(());
@@ -263,13 +248,13 @@ mod desktop {
         let why = match guard.decide(request, Some(&assignment), policy) {
             LaunchDecision::SafeMode(reason) => Some(safe_mode_reason_text(reason)),
             _ if crash_decision.safe_mode.is_some() => Some(format!(
-                "AsciiWall Desktop stopped unexpectedly {} times in a short period.",
+                "AsciiWall stopped unexpectedly {} times in a short period.",
                 crashes.recent_crashes().max(1)
             )),
             _ => None,
         };
         if let Some(why) = why {
-            // Safe mode loads no wallpaper; this prompt is the controller.
+            // Safe mode loads no wallpaper; this prompt is the controller, so it needs no tray.
             match safe_mode_prompt(&why) {
                 SafeModeChoice::StartWallpaper => {
                     // Never restore the scene that may have caused the crash loop.
@@ -297,7 +282,7 @@ mod desktop {
         // Persist the in-progress attempt before loading, so a crash or forced kill during restore
         // counts as a failure on the next launch.
         save_guard(guard_file.as_ref(), &guard);
-        let font_path = options.font.unwrap_or_else(default_font_path);
+        let font_path = options.font.clone().unwrap_or_else(default_font_path);
         let mut attached = false;
         let restore = if options.restore_static_wallpaper {
             StaticWallpaperConsent::Granted
@@ -314,14 +299,23 @@ mod desktop {
             None,
         );
         control.flush_events();
-        let storage_summary = launch::storage_report(&location).summary();
-        let result = run_wallpaper(
-            &font_path,
+        let launch_facts = DaemonLaunch {
+            font_path: &font_path,
             restore,
-            &storage_summary,
-            &location.roots.config.join("settings.toml"),
+            settings_path: location.roots.config.join("settings.toml"),
+            install_directory: executable
+                .parent()
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+            autostart: options.autostart,
+            tray: !options.no_tray && measure.is_none(),
+            measure,
+            stats_path: location.roots.data.join(MEASURE_STATS_FILE),
+            library_root: location.roots.library.clone(),
+        };
+        let result = run_wallpaper(
+            &launch_facts,
             &mut control,
-            &mut desktop_shell,
+            &mut daemon_shell,
             initial_scene,
             &mut || {
                 attached = true;
@@ -345,6 +339,24 @@ mod desktop {
         control.flush_events();
         crashes.end_run();
         result
+    }
+
+    /// Counters file a measurement run writes into its isolated data root.
+    const MEASURE_STATS_FILE: &str = "measure-stats.json";
+
+    /// What `run` resolved for the wallpaper loop.
+    struct DaemonLaunch<'a> {
+        font_path: &'a Path,
+        restore: StaticWallpaperConsent,
+        settings_path: PathBuf,
+        /// The daemon's own directory: `asciiwall-app.exe` is launched from here only.
+        install_directory: PathBuf,
+        autostart: bool,
+        /// Show the notification-area icon (off with `--no-tray` and in measurement runs).
+        tray: bool,
+        measure: Option<super::startup::MeasureOptions>,
+        stats_path: PathBuf,
+        library_root: PathBuf,
     }
 
     fn save_guard(file: Option<&super::startup::GuardFile>, guard: &StartupGuard) {
@@ -385,7 +397,7 @@ mod desktop {
     }
 
     fn safe_mode_prompt(why: &str) -> SafeModeChoice {
-        let title = wide("AsciiWall Desktop - Safe mode");
+        let title = wide("AsciiWall - Safe mode");
         let message = wide(&safe_mode_message(why));
         match unsafe {
             MessageBoxW(
@@ -401,23 +413,22 @@ mod desktop {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn run_wallpaper(
-        font_path: &Path,
-        restore: StaticWallpaperConsent,
-        storage_summary: &str,
-        settings_path: &Path,
+        launch: &DaemonLaunch<'_>,
         control: &mut super::desktop_control::DesktopControl,
-        desktop_shell: &mut super::desktop_shell::DesktopShell,
+        daemon_shell: &mut super::desktop_shell::DaemonShell,
         initial_scene: SceneChoice,
         on_attached: &mut dyn FnMut(),
     ) -> Result<(), Box<dyn Error>> {
         // WND-002: capture the user's static wallpaper before any surface attaches, and only
         // when the user opted in to restoration. Without consent the setting is never read.
+        let restore = launch.restore;
         let captured_wallpaper = (restore == StaticWallpaperConsent::Granted)
             .then(capture_static_wallpaper)
             .flatten();
-        let font_bytes = read_bounded_font(font_path)?;
+        // APP-001: the one font load of this process. The bytes are dropped once the glyph table
+        // is built; every output on the adapter shares that table and the renderer's one atlas.
+        let font_bytes = read_bounded_font(launch.font_path)?;
         let frame_budget = Budget::new(
             MAX_ASCII_FRAME_BYTES,
             MAX_GLYPH_RASTER_BYTES,
@@ -466,54 +477,97 @@ mod desktop {
         let next_frame_id = 0_u64;
         // Surfaces attach hidden with a blank frame; each display then gets its own planned grid.
         let initial_frame = blank_frame(&frame_context)?;
+        // A measurement run presents into its own cloaked windows: it never attaches to the
+        // shell's WorkerW and never changes the real desktop.
+        let placement = if launch.measure.is_some() {
+            ascii_platform::SurfacePlacement::CloakedMeasurement
+        } else {
+            ascii_platform::SurfacePlacement::Wallpaper
+        };
+        let host_config = || {
+            WindowsHostConfig::new(
+                Arc::clone(&glyph_table),
+                Arc::clone(&initial_frame),
+                frame_budget,
+                Arc::clone(&cancellation),
+            )
+            .with_placement(placement)
+        };
 
-        let mut host = pollster::block_on(WindowsHost::new(WindowsHostConfig::new(
-            Arc::clone(&glyph_table),
-            Arc::clone(&initial_frame),
-            frame_budget,
-            Arc::clone(&cancellation),
-        )))?;
+        let mut host = pollster::block_on(WindowsHost::new(host_config()))?;
         // The host attached its surfaces: the restore reached steady state.
         on_attached();
-        let mut controls = ControlWindow::new(
-            storage_summary,
-            ui_context(
-                settings_path,
-                Arc::clone(&glyph_table),
-                frame_budget,
-                initial_scene,
-            ),
-            scene_display_name(initial_scene),
-        )?;
-        // UIX-001: the notification-area icon, driven by the shell model's tray menu.
-        let tray = super::tray::NotifyIcon::add(controls.hwnd(), "AsciiWall");
-        desktop_shell.set_tray_available(tray.is_some());
-        controls.pages.set_has_tray(tray.is_some());
-        desktop_shell.set_close_preference(super::shell_state::ClosePreference::from_setting(
-            controls.pages.close_behavior(),
-        ));
-        if let Some(notice) = desktop_shell.first_run_notice() {
+        let mut window = DaemonWindow::new()?;
+        control.set_waker(window.waker());
+        let settings_reader =
+            super::daemon_settings::SettingsReader::new(launch.settings_path.clone());
+        let settings_watch = launch
+            .settings_path
+            .parent()
+            .and_then(super::daemon_settings::SettingsWatch::new);
+        let mut settings = match settings_reader.reload(None) {
+            super::daemon_settings::Reload::Applied(settings) => settings,
+            _ => super::daemon_settings::DaemonSettings::default(),
+        };
+        control.settings_reloaded(settings.revision, true, None, settings.summary());
+        control.publish_scenes(scene_catalogue());
+        // UIX-001: the notification-area icon with the brand icon.
+        let tray = launch
+            .tray
+            .then(|| super::tray::NotifyIcon::add(window.hwnd(), "AsciiWall"))
+            .flatten();
+        daemon_shell.set_tray_available(tray.is_some());
+        if let Some(notice) = daemon_shell.first_run_notice() {
             // Offline first run: explain local operation once, without any prompt.
-            if !tray
-                .as_ref()
-                .is_some_and(|tray| tray.notify("AsciiWall runs on this computer", notice))
-            {
-                controls.set_notice("AsciiWall runs locally: no account, network or downloads.");
+            if let Some(tray) = tray.as_ref() {
+                tray.notify("AsciiWall runs on this computer", notice);
             }
-        } else if let Some(issue) = desktop_shell.issue().and_then(shell_record_notice) {
-            controls.set_notice(issue);
+        } else if let Some(issue) = daemon_shell.issue().and_then(shell_record_notice) {
+            window.set_notice(issue);
         } else if let Some(notice) = library_notice() {
-            controls.set_notice(&notice);
+            window.set_notice(&notice);
         }
+        let startup_commands =
+            daemon_shell.startup_commands(launch.autostart, settings.open_settings);
+        let foreground =
+            super::visibility::ForegroundWatch::install(window.hwnd(), VISIBILITY_MESSAGE);
         let mut shell = ShellRuntime {
-            desktop: desktop_shell,
+            desktop: daemon_shell,
             tray,
             initial: initial_scene,
+            install_directory: launch.install_directory.clone(),
+            pending: startup_commands,
+            foreground,
+            visibility: super::visibility::VisibilityInputs {
+                force_hidden: launch
+                    .measure
+                    .as_ref()
+                    .is_some_and(|measure| measure.state == super::startup::MeasureState::Covered),
+                ..super::visibility::VisibilityInputs::default()
+            },
+            settings_reader,
+            settings_watch,
+            settings_signalled: false,
+            measure: launch.measure.clone(),
+            stats_path: launch.stats_path.clone(),
+            library_root: launch.library_root.clone(),
+            started: Instant::now(),
+            frames_presented: 0,
+            idle_trim: super::pacing::IdleTrim::default(),
         };
+        if launch
+            .measure
+            .as_ref()
+            .is_some_and(|measure| measure.state == super::startup::MeasureState::Paused)
+        {
+            window.set_paused(true);
+            control.set_user_paused(true);
+        }
+        shell.refresh_visibility(&window);
         let mut frames = DesktopFrameState {
             context: frame_context,
             next_frame_id,
-            blank: initial_frame,
+            blank: Arc::clone(&initial_frame),
             outputs,
             leases: new_lease_set()?,
         };
@@ -526,38 +580,38 @@ mod desktop {
 
         let mut rebuild_attempts = 0_u32;
         let run_result = loop {
-            let result = animate(
+            let result = animate_loop(
                 &mut host,
-                &mut controls,
+                &mut window,
                 &mut frames,
                 &mut pointer,
                 control,
                 &mut shell,
+                &mut settings,
             );
             match result {
                 // WND-004: a lost GPU device (driver update, TDR) rebuilds the host and resumes
                 // the same scenes instead of ending the wallpaper.
-                Err(error) if is_host_device_loss(error.as_ref()) && !controls.is_stopped() => {
+                Err(error) if is_host_device_loss(error.as_ref()) && !window.is_stopped() => {
                     frames.leases.clear();
                     let rebuilt = loop {
-                        if controls.is_stopped() {
+                        if window.is_stopped() {
                             break None;
                         }
                         rebuild_attempts = rebuild_attempts.saturating_add(1);
-                        if let Ok(rebuilt) =
-                            pollster::block_on(WindowsHost::new(WindowsHostConfig::new(
-                                Arc::clone(&glyph_table),
-                                Arc::clone(&frames.blank),
-                                frame_budget,
-                                Arc::clone(&cancellation),
-                            )))
-                        {
+                        if let Ok(rebuilt) = pollster::block_on(WindowsHost::new(host_config())) {
                             break Some(rebuilt);
                         }
+                        // Wait out the backoff on the message queue, never in a sleep: a quit
+                        // or session end still arrives at once.
                         let resume_at = Instant::now() + host_rebuild_delay(rebuild_attempts);
-                        while Instant::now() < resume_at && !controls.is_stopped() {
-                            controls.pump_messages();
-                            std::thread::sleep(Duration::from_millis(16));
+                        loop {
+                            window.pump_messages();
+                            let now = Instant::now();
+                            if window.is_stopped() || now >= resume_at {
+                                break;
+                            }
+                            window.wait(None, Some(resume_at - now), &[]);
                         }
                     };
                     match rebuilt {
@@ -570,13 +624,14 @@ mod desktop {
         };
         // Remove the notification-area icon while its window still exists.
         drop(shell.tray.take());
-        let mode = super::shutdown::desktop_shutdown_mode(controls.is_session_ending());
+        shell.write_stats(&window, &settings, "stopped");
+        let mode = super::shutdown::desktop_shutdown_mode(window.is_session_ending());
         let shutdown_result = super::shutdown::run_desktop_shutdown(
             mode,
             &root_scope,
             &mut DesktopTeardownState {
                 host: &mut host,
-                controls: &mut controls,
+                window: &mut window,
                 leases: &mut frames.leases,
                 pointer: &mut pointer,
             },
@@ -594,14 +649,14 @@ mod desktop {
     /// UI-thread resources released by the COR-006 shutdown sequence.
     struct DesktopTeardownState<'a> {
         host: &'a mut WindowsHost,
-        controls: &'a mut ControlWindow,
+        window: &'a mut DaemonWindow,
         leases: &'a mut Vec<SurfaceLease>,
         pointer: &'a mut PointerRuntime,
     }
 
     impl super::shutdown::DesktopTeardown for DesktopTeardownState<'_> {
         fn stop_controls(&mut self) {
-            self.controls.request_stop();
+            self.window.request_stop();
         }
 
         fn revoke_observers(&mut self) -> Result<(), Box<dyn Error>> {
@@ -971,7 +1026,7 @@ mod desktop {
 
     fn cover_connected_displays(
         host: &mut WindowsHost,
-        controls: &mut ControlWindow,
+        controls: &mut DaemonWindow,
         leases: &mut Vec<SurfaceLease>,
         covered_topology: &mut Option<u64>,
         attach_retry: &mut NewOutputAttachRetry,
@@ -1196,6 +1251,7 @@ mod desktop {
         outputs: &DesktopOutputs<'_>,
         blank: &Arc<AsciiFrame>,
         submitted: &mut SubmittedFrames,
+        presented: &mut u64,
     ) -> Result<bool, WindowsHostError> {
         let frame_for = |lease: SurfaceLease| outputs.frame_for(lease.display()).unwrap_or(blank);
         present_leases(
@@ -1204,10 +1260,13 @@ mod desktop {
             None,
             submitted,
             |lease, _| match host.present_with_overlay(lease, Arc::clone(frame_for(lease)), None) {
-                Ok(
-                    PresentOutcome::Presented { suboptimal: false }
-                    | PresentOutcome::Skipped(SkippedReason::Unchanged),
-                ) => Ok(LeaseSubmission::Current),
+                Ok(PresentOutcome::Presented { suboptimal: false }) => {
+                    *presented = presented.saturating_add(1);
+                    Ok(LeaseSubmission::Current)
+                }
+                Ok(PresentOutcome::Skipped(SkippedReason::Unchanged)) => {
+                    Ok(LeaseSubmission::Current)
+                }
                 Ok(
                     PresentOutcome::Recoverable(RecoverableReason::SurfaceTimeout)
                     | PresentOutcome::Skipped(SkippedReason::ZeroSized),
@@ -1499,110 +1558,315 @@ mod desktop {
         io::Error::other(format!("Windows observer operation failed: {error:?}"))
     }
 
-    fn animate(
-        host: &mut WindowsHost,
-        controls: &mut ControlWindow,
-        frames: &mut DesktopFrameState<'_>,
-        pointer: &mut PointerRuntime,
-        control: &mut super::desktop_control::DesktopControl,
-        shell: &mut ShellRuntime<'_>,
-    ) -> Result<(), Box<dyn Error>> {
-        // Observer revocation and surface detach run in the shutdown sequence after this returns.
-        animate_loop(host, controls, frames, pointer, control, shell)
-    }
-
-    /// UIX-001 shell state the UI loop drives: preferences, tray icon and the initial scene.
+    /// UIX-001 shell state the loop drives: preferences, tray icon, visibility inputs, settings
+    /// watcher and the measurement counters.
     struct ShellRuntime<'a> {
-        desktop: &'a mut super::desktop_shell::DesktopShell,
+        desktop: &'a mut super::desktop_shell::DaemonShell,
         tray: Option<super::tray::NotifyIcon>,
         initial: SceneChoice,
+        install_directory: PathBuf,
+        /// Commands queued for the next iteration (startup `open-settings`).
+        pending: Vec<super::desktop_shell::DaemonCommand>,
+        foreground: super::visibility::ForegroundWatch,
+        visibility: super::visibility::VisibilityInputs,
+        settings_reader: super::daemon_settings::SettingsReader,
+        settings_watch: Option<super::daemon_settings::SettingsWatch>,
+        /// The settings directory changed since the last iteration.
+        settings_signalled: bool,
+        measure: Option<super::startup::MeasureOptions>,
+        stats_path: PathBuf,
+        library_root: PathBuf,
+        started: Instant,
+        frames_presented: u64,
+        idle_trim: super::pacing::IdleTrim,
+    }
+
+    impl ShellRuntime<'_> {
+        /// Re-reads the foreground window and the shell's fullscreen state after an event.
+        fn refresh_visibility(&mut self, window: &DaemonWindow) {
+            self.foreground.follow_foreground();
+            self.visibility.foreground = super::visibility::read_foreground();
+            self.visibility.fullscreen_app = super::visibility::fullscreen_app_running();
+            self.visibility.display_on = window.power().display_on;
+        }
+
+        /// Whether the battery policy applies: the real power source, or a measurement run that
+        /// simulates battery power.
+        fn on_battery(&self, window: &DaemonWindow) -> bool {
+            window.power().on_battery
+                || window.power().battery_saver
+                || self
+                    .measure
+                    .as_ref()
+                    .is_some_and(|measure| measure.state == super::startup::MeasureState::Battery)
+        }
+
+        /// The measurement counters, written once per housekeeping tick of a measurement run.
+        fn write_stats(
+            &self,
+            window: &DaemonWindow,
+            settings: &super::daemon_settings::DaemonSettings,
+            state: &str,
+        ) {
+            if self.measure.is_none() {
+                return;
+            }
+            let stats = serde_json::json!({
+                "pid": std::process::id(),
+                "uptime_ms": u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "frames_presented": self.frames_presented,
+                "wakeups": window.wakeups(),
+                "idle_trims": self.idle_trim.trims(),
+                "fps_cap": settings.fps_cap(self.on_battery(window)),
+                "state": state,
+            });
+            // Replace atomically so the harness never reads a torn file.
+            let temporary = self.stats_path.with_extension("json.tmp");
+            if std::fs::write(&temporary, stats.to_string()).is_ok() {
+                let _ = std::fs::rename(&temporary, &self.stats_path);
+            }
+        }
+
+        fn notify(&self, text: &str) {
+            if let Some(tray) = self.tray.as_ref() {
+                tray.notify("AsciiWall", text);
+            }
+        }
     }
 
     /// What the loop must do after the shell handled this iteration's window events.
     #[derive(Debug, Default)]
     struct ShellOutcome {
         quit: bool,
+        next: bool,
         refreshes: Vec<RefreshScope>,
     }
 
-    /// Runs the shell controller for the window events recorded since the last iteration.
+    /// Runs the shell controller for the window events recorded since the last iteration:
+    /// relaunch, tray clicks and menu, Explorer restarts, power and foreground changes.
     fn handle_shell_events(
-        controls: &mut ControlWindow,
+        window: &mut DaemonWindow,
         shell: &mut ShellRuntime<'_>,
-        status: &super::desktop_shell::HostStatus,
+        status: &super::tray::TrayStatus,
     ) -> ShellOutcome {
-        use ascii_ui::shell::{ShellCommand, TrayAction};
-        let events = controls.take_shell_events();
-        let mut commands = Vec::new();
+        use super::desktop_shell::DaemonCommand;
+        let events = window.take_shell_events();
+        let mut commands = std::mem::take(&mut shell.pending);
         if events.taskbar_recreated
             && let Some(tray) = shell.tray.as_mut()
         {
             tray.readd();
         }
+        if events.foreground_changed || events.power_changed {
+            shell.refresh_visibility(window);
+        }
         if events.show_requested {
-            commands.extend(shell.desktop.relaunched());
+            commands.push(shell.desktop.relaunched());
         }
         match events.tray {
             Some(super::tray::TrayEvent::Activate) => {
-                commands.extend(shell.desktop.tray_action(TrayAction::Open, status));
+                commands.extend(
+                    shell
+                        .desktop
+                        .tray_action(super::tray::TrayAction::Open, status),
+                );
             }
             Some(super::tray::TrayEvent::Menu { x, y }) => {
-                if let Some(items) = shell.desktop.tray_menu(status) {
-                    let entries = super::tray::menu_entries(&items);
-                    let command = super::tray::show_menu(controls.hwnd(), &entries, x, y);
-                    if let Some(action) = super::tray::action_for_command(&items, command) {
-                        commands.extend(shell.desktop.tray_action(action, status));
-                    }
+                let menu = super::tray::tray_menu(status);
+                let (entries, scenes) = super::tray::menu_entries(&menu);
+                let command = super::tray::show_menu(window.hwnd(), &entries, &scenes, x, y);
+                if let Some(action) = super::tray::action_for_command(&menu, command) {
+                    commands.extend(shell.desktop.tray_action(action, status));
                 }
             }
             Some(super::tray::TrayEvent::Ignored) | None => {}
         }
-        if events.close_requested {
-            // The Settings page may have changed `ui.close-behavior` since the last close.
-            shell
-                .desktop
-                .set_close_preference(super::shell_state::ClosePreference::from_setting(
-                    controls.pages.close_behavior(),
-                ));
-            let close = shell.desktop.close();
-            if let Some(explanation) = close.explanation.as_deref()
-                && !close.commands.contains(&ShellCommand::Quit)
-                && !shell
-                    .tray
-                    .as_ref()
-                    .is_some_and(|tray| tray.notify("AsciiWall is still running", explanation))
-            {
-                controls.set_notice("Still running in the background; start AsciiWall to reopen.");
-            }
-            commands.extend(close.commands);
-        }
         let mut outcome = ShellOutcome::default();
         for command in commands {
             match command {
-                ShellCommand::ShowControls => controls.show(),
-                ShellCommand::HideControls => controls.hide(shell.desktop.hide_mode()),
-                ShellCommand::SetUserPaused(paused) => controls.set_paused(paused),
-                ShellCommand::RefreshRepair => {
-                    outcome
-                        .refreshes
-                        .extend([RefreshScope::ReattachDesktop, RefreshScope::Redraw]);
+                DaemonCommand::OpenSettings => {
+                    let opened = super::tray::open_settings_app(
+                        &shell.install_directory,
+                        &super::tray::ProcessLauncher,
+                    );
+                    if let Some(notice) = opened.notice() {
+                        shell.notify(&notice);
+                    }
                 }
-                ShellCommand::Quit => {
-                    controls.quit();
+                DaemonCommand::SetUserPaused(paused) => window.set_paused(paused),
+                DaemonCommand::Next => outcome.next = true,
+                DaemonCommand::ApplyScene(package) => match scene_from_package(&package) {
+                    Some(choice) => window.request_scene(choice),
+                    None => window.set_notice("That scene is no longer installed."),
+                },
+                DaemonCommand::Quit => {
+                    window.request_stop();
                     outcome.quit = true;
                 }
-                // No local playlist, editor, recovery or progress task exists in this host, and
-                // the shell model never offers them here.
-                ShellCommand::NextPlaylistEntry
-                | ShellCommand::Editor(_)
-                | ShellCommand::Recover(_)
-                | ShellCommand::Progress(_) => {}
             }
         }
+        while let Some(notice) = window.take_notice() {
+            shell.notify(&notice);
+        }
         if let Some(tray) = shell.tray.as_mut() {
-            tray.set_tooltip(&super::desktop_shell::tooltip_text(status));
+            tray.set_tooltip(&super::tray::tooltip_text(status));
         }
         outcome
+    }
+
+    /// The tray's view of host truth.
+    fn tray_status(
+        live: bool,
+        user_paused: bool,
+        playlist_active: bool,
+        current: SceneChoice,
+        hidden_reason: Option<&'static str>,
+    ) -> super::tray::TrayStatus {
+        super::tray::TrayStatus {
+            live,
+            user_paused,
+            playlist_active,
+            scene: scene_display_name(current).to_owned(),
+            active_package: scene_package(current).to_owned(),
+            scenes: offered_scenes()
+                .into_iter()
+                .take(super::tray::MAX_TRAY_SCENES)
+                .map(|choice| super::tray::TrayScene {
+                    package: scene_package(choice).to_owned(),
+                    title: scene_display_name(choice).to_owned(),
+                })
+                .collect(),
+            hidden_reason,
+        }
+    }
+
+    /// Fastest rate at which presented frames are mirrored for `wallpaper.snapshot`.
+    const SNAPSHOT_MIRROR_INTERVAL: Duration = Duration::from_millis(250);
+
+    /// A presented frame as a bounded snapshot: characters from the glyph table, sRGB colours.
+    fn snapshot_of(
+        frame: &AsciiFrame,
+        table: &GlyphTable,
+        visible: bool,
+    ) -> Option<ascii_ipc::app_feed::CellSnapshot> {
+        let size = frame.size();
+        let columns = size.columns();
+        let cells = frame.cells();
+        let glyphs = table.glyphs();
+        ascii_ipc::app_feed::CellSnapshot::sample(
+            columns,
+            size.rows(),
+            frame.frame_id(),
+            visible,
+            |column, row| {
+                let index =
+                    usize::try_from(u64::from(row) * u64::from(columns) + u64::from(column))
+                        .unwrap_or(usize::MAX);
+                cells.get(index).map_or((' ', [0; 3], [0; 3]), |cell| {
+                    let glyph = usize::try_from(cell.glyph())
+                        .ok()
+                        .and_then(|glyph| glyphs.get(glyph))
+                        .map_or(' ', |glyph| glyph.character());
+                    let [fr, fg, fb, _] = cell.fg_srgba8();
+                    let [br, bg, bb, _] = cell.bg_srgba8();
+                    (glyph, [fr, fg, fb], [br, bg, bb])
+                })
+            },
+        )
+    }
+
+    /// `scenes.list`: every scene this run can apply, with the interactions it implements.
+    fn scene_catalogue() -> Vec<ascii_ipc::app_feed::SceneEntry> {
+        offered_scenes()
+            .into_iter()
+            .map(|choice| ascii_ipc::app_feed::SceneEntry {
+                package_id: scene_package(choice).to_owned(),
+                title: scene_display_name(choice).to_owned(),
+                features: scene_reactions(choice)
+                    .iter()
+                    .filter(|(_, mode)| *mode != "none")
+                    .map(|(kind, mode)| format!("{kind}:{mode}"))
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// The reactions each scene really implements (MON-004), in the portable interaction
+    /// vocabulary. They run only while pointer observation consent is on; no scene reacts to
+    /// other windows.
+    fn scene_reactions(choice: SceneChoice) -> [(&'static str, &'static str); 3] {
+        // A library scene runs the generator of its kind, so it has that generator's reactions.
+        let choice = match choice.source().kind() {
+            ascii_scene::LiveSceneKind::Matrix => SceneChoice::Matrix,
+            ascii_scene::LiveSceneKind::Starfield => SceneChoice::Starfield,
+            ascii_scene::LiveSceneKind::Waves => SceneChoice::Wave,
+            ascii_scene::LiveSceneKind::Noise => SceneChoice::Noise,
+            ascii_scene::LiveSceneKind::EventHorizon
+            | ascii_scene::LiveSceneKind::EventHorizonClassic => SceneChoice::EventHorizon,
+            ascii_scene::LiveSceneKind::Particles | ascii_scene::LiveSceneKind::Fire => {
+                SceneChoice::Particles
+            }
+        };
+        let (pointer, click) = match choice {
+            // A press pushes the particles away from the cursor.
+            SceneChoice::Particles => ("none", "burst"),
+            // The rain parts around the cursor.
+            SceneChoice::Matrix => ("repel", "none"),
+            // The vanishing point eases toward the cursor.
+            SceneChoice::Starfield => ("parallax", "none"),
+            // Clicks start ripples.
+            SceneChoice::Wave => ("none", "ripple"),
+            // The field is magnified under the cursor.
+            SceneChoice::Noise => ("reveal", "none"),
+            // The cursor is a small lensing mass that bends the disk toward it.
+            SceneChoice::EventHorizon => ("attract", "none"),
+            SceneChoice::Library(_) => ("none", "none"),
+        };
+        [("pointer", pointer), ("click", click), ("window", "none")]
+    }
+
+    /// `LibraryChanged` payload after a `rescan-library` refresh.
+    fn library_report(library_root: &Path) -> serde_json::Value {
+        let scan = super::library_scenes::scan(
+            library_root,
+            &super::library_scenes::desktop_host_profile(),
+        );
+        let offered: Vec<&str> = library_scenes()
+            .iter()
+            .map(|scene| scene.package_id.as_str())
+            .collect();
+        let applicable: Vec<&str> = scan
+            .scenes
+            .iter()
+            .map(|scene| scene.package_id.as_str())
+            .collect();
+        let after_restart: Vec<&str> = applicable
+            .iter()
+            .copied()
+            .filter(|package| !offered.contains(package))
+            .collect();
+        let not_offered: Vec<serde_json::Value> = scan
+            .skipped
+            .iter()
+            .map(|(label, reason)| serde_json::json!({ "package": label, "reason": reason.describe() }))
+            .collect();
+        serde_json::json!({
+            "offered": offered,
+            "applicable": applicable,
+            "applies_after_restart": after_restart,
+            "not_offered": not_offered,
+        })
+    }
+
+    /// APP-001 idle trim: after 30 s hidden, return every page the process can rebuild to the
+    /// OS. Scene state stays; the next frame after a resume faults its pages back in.
+    fn trim_working_set() {
+        use windows_sys::Win32::System::{
+            Memory::SetProcessWorkingSetSizeEx, Threading::GetCurrentProcess,
+        };
+        // SAFETY: the pseudo handle of the current process; (-1, -1) asks the memory manager
+        // to remove as many pages as possible from the working set and changes no limit.
+        unsafe { SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0) };
     }
 
     /// The live displays the controller publishes: the host's outputs and their coverage.
@@ -1661,11 +1925,12 @@ mod desktop {
 
     fn animate_loop(
         host: &mut WindowsHost,
-        controls: &mut ControlWindow,
+        window: &mut DaemonWindow,
         frames: &mut DesktopFrameState<'_>,
         pointer_runtime: &mut PointerRuntime,
         control: &mut super::desktop_control::DesktopControl,
         shell: &mut ShellRuntime<'_>,
+        settings: &mut super::daemon_settings::DaemonSettings,
     ) -> Result<(), Box<dyn Error>> {
         let DesktopFrameState {
             context,
@@ -1688,7 +1953,7 @@ mod desktop {
         // True once the pointer topology came from the native MON-001 capture.
         let mut topology_is_native = false;
         let mut last_pointer_topology_check = None;
-        let mut last_paused = controls.is_paused();
+        let mut last_paused = window.is_paused();
         let mut last_metrics_check: Option<Instant> = None;
         let started = Instant::now();
         let mut submitted = [None; MAX_WINDOWS_HOST_DISPLAYS];
@@ -1696,31 +1961,74 @@ mod desktop {
         let mut pending_scene: Option<PendingScene> = None;
         let mut current_choice = shell.initial;
         let mut excluded: Vec<MonitorId> = Vec::new();
-        let mut last_ui_paused = controls.is_paused();
+        let mut last_ui_paused = window.is_paused();
         let mut last_report: Option<Instant> = None;
         // Host truth the tray reads; refreshed every iteration once coverage is known.
-        let mut host_status = super::desktop_shell::HostStatus {
-            live: false,
-            user_paused: controls.is_paused(),
-            scene: scene_display_name(current_choice).to_owned(),
-            output: None,
-        };
+        let mut host_status = tray_status(false, window.is_paused(), false, current_choice, None);
+        // APP-001: frames are produced at most at the fps cap of the current power source, on a
+        // fixed slot grid, and only while a display is visible.
+        let mut pacer = super::pacing::FramePacer::new(settings.fps_cap(shell.on_battery(window)));
+        let mut last_stats: Option<Instant> = None;
+        let mut last_mirror: Option<Instant> = None;
+        let mut mirrored = false;
+        let mut mirror_dirty = true;
+        window.set_pointer_observation_enabled(settings.pointer_observation);
+        window.set_click_scope(ClickScope::from_setting(settings.clicks_everywhere));
         // The scene on screen was persisted (and a first run completed) once it went live.
         let mut live_scene_recorded = false;
-        while !controls.is_stopped() {
-            controls.pump_messages();
-            if controls.is_stopped() {
+        while !window.is_stopped() {
+            window.pump_messages();
+            if window.is_stopped() {
                 break;
             }
-            // UIX-001: close behaviour, tray menu and relaunch requests.
-            let shell_outcome = handle_shell_events(controls, shell, &host_status);
-            if shell_outcome.quit || controls.is_stopped() {
+            // APP-001: the settings directory changed. One reload per new revision; a file that
+            // does not validate keeps the last good settings and is reported to clients.
+            if std::mem::take(&mut shell.settings_signalled) {
+                if let Some(watch) = shell.settings_watch.as_ref() {
+                    watch.rearm();
+                }
+                match shell.settings_reader.reload(Some(settings.revision)) {
+                    super::daemon_settings::Reload::Unchanged => {}
+                    super::daemon_settings::Reload::Applied(applied) => {
+                        if applied.pointer_observation != settings.pointer_observation {
+                            window.set_pointer_observation_enabled(applied.pointer_observation);
+                        }
+                        if applied.clicks_everywhere != settings.clicks_everywhere {
+                            window.set_click_scope(ClickScope::from_setting(
+                                applied.clicks_everywhere,
+                            ));
+                        }
+                        *settings = applied;
+                        control.settings_reloaded(
+                            settings.revision,
+                            true,
+                            None,
+                            settings.summary(),
+                        );
+                    }
+                    super::daemon_settings::Reload::Rejected { reason } => {
+                        control.settings_reloaded(
+                            settings.revision,
+                            false,
+                            Some(&reason),
+                            settings.summary(),
+                        );
+                    }
+                }
+            }
+            // UIX-001: tray menu, relaunch requests, power and foreground notifications.
+            let shell_outcome = handle_shell_events(window, shell, &host_status);
+            if shell_outcome.quit || window.is_stopped() {
                 break;
             }
+            if shell_outcome.next && !control.request_next() {
+                window.set_notice("No playlist is active.");
+            }
+            pacer.set_fps(settings.fps_cap(shell.on_battery(window)));
             // SEC-001/QA-001: execute what authenticated CLI clients asked for.
             let mut directives = control.poll();
             if directives.quit {
-                controls.request_stop();
+                window.request_stop();
                 break;
             }
             directives.refreshes.extend(shell_outcome.refreshes);
@@ -1731,18 +2039,25 @@ mod desktop {
                         presentation_pending = true;
                     }
                     RefreshScope::RestartScene => {
-                        controls.request_scene(current_choice);
+                        window.request_scene(current_choice);
                     }
                     RefreshScope::ReattachDesktop => {
                         if host.recovery_retry_required() {
-                            controls.request_recovery();
+                            window.request_recovery();
                         }
                         covered_topology = None;
                         last_topology_check = None;
                         attach_retry.clear();
                     }
                     // Built-in scenes have no external source or library to re-read.
-                    RefreshScope::ReloadSource | RefreshScope::RescanLibrary => {}
+                    // Built-in scenes have no external source to re-read.
+                    RefreshScope::ReloadSource => {}
+                    // APP-001: report what the library holds now. Scenes offered by this run
+                    // stay fixed (their indexes back live outputs); new packages apply after a
+                    // restart of the daemon, and the notification says so.
+                    RefreshScope::RescanLibrary => {
+                        control.library_changed(library_report(&shell.library_root));
+                    }
                 }
             }
             let mut client_scene = None;
@@ -1752,14 +2067,14 @@ mod desktop {
                     None => control.scene_rejected(),
                 }
             }
-            if controls.is_paused() != last_ui_paused {
-                control.set_user_paused(controls.is_paused());
+            if window.is_paused() != last_ui_paused {
+                control.set_user_paused(window.is_paused());
             }
             let user_paused = control.user_paused();
-            if user_paused != controls.is_paused() {
-                controls.set_paused(user_paused);
+            if user_paused != window.is_paused() {
+                window.set_paused(user_paused);
             }
-            last_ui_paused = controls.is_paused();
+            last_ui_paused = window.is_paused();
             let now_excluded = control.excluded();
             if now_excluded != excluded {
                 // A client stopped or re-applied a display: re-run coverage for the new set.
@@ -1768,11 +2083,11 @@ mod desktop {
                 last_topology_check = None;
             }
             let events = host.poll();
-            if controls.take_recovery_request() {
+            if window.take_recovery_request() {
                 match host.retry_recovery() {
                     Ok(()) => {}
                     Err(WindowsHostError::SessionUnavailable | WindowsHostError::SecureDesktop) => {
-                        controls.update_status(PlaybackStatus::RetryOnInteractiveDesktop)?;
+                        window.update_status(PlaybackStatus::RetryOnInteractiveDesktop)?;
                     }
                     Err(error) => return Err(error.into()),
                 }
@@ -1797,7 +2112,7 @@ mod desktop {
             {
                 coverage = cover_connected_displays(
                     host,
-                    controls,
+                    window,
                     leases,
                     &mut covered_topology,
                     &mut attach_retry,
@@ -1805,29 +2120,47 @@ mod desktop {
                 )?;
                 last_topology_check = (coverage == Coverage::Complete).then(Instant::now);
             }
-            if controls.is_stopped() {
+            if window.is_stopped() {
                 break;
             }
             let live = live_displays(host, leases);
             control.sync_displays(&live, Instant::now());
-            controls.sync_ui_outputs(&live);
             let wallpaper_available =
                 coverage.wallpaper_available(host.capabilities().health(), !leases.is_empty());
-            controls.update_status(PlaybackStatus::for_host(
+            window.update_status(PlaybackStatus::for_host(
                 recovery_required,
-                controls.status == PlaybackStatus::RetryOnInteractiveDesktop,
+                window.status == PlaybackStatus::RetryOnInteractiveDesktop,
                 wallpaper_available,
-                controls.is_paused(),
+                window.is_paused(),
             ))?;
-            host_status = super::desktop_shell::HostStatus {
-                live: wallpaper_available,
-                user_paused: controls.is_paused(),
-                scene: scene_display_name(current_choice).to_owned(),
-                output: live
-                    .iter()
-                    .find(|display| display.covered)
-                    .map(|display| display.monitor),
+            // APP-001: which displays can be seen. Display power, a fullscreen app and the
+            // foreground window come from notifications; nothing here polls.
+            let visibility = super::visibility::VisibilityInputs {
+                display_on: shell.visibility.display_on || !settings.pause_on_display_sleep,
+                ..shell.visibility
             };
+            let hidden: Vec<(MonitorId, super::visibility::HiddenReason)> = live
+                .iter()
+                .filter_map(|display| {
+                    let rect = super::visibility::ScreenRect::new(
+                        display.left,
+                        display.top,
+                        display.left.saturating_add_unsigned(display.width),
+                        display.top.saturating_add_unsigned(display.height),
+                    );
+                    super::visibility::display_hidden(&visibility, rect)
+                        .map(|reason| (display.monitor, reason))
+                })
+                .collect();
+            let battery_paused = shell.on_battery(window)
+                && settings.on_battery == super::daemon_settings::BatteryPolicy::Pause;
+            host_status = tray_status(
+                wallpaper_available,
+                window.is_paused(),
+                control.playlist_active(),
+                current_choice,
+                hidden.first().map(|(_, reason)| reason.label()),
+            );
             if wallpaper_available && !live_scene_recorded {
                 // The first live assignment of this run: a first run is complete, and the scene
                 // on screen is what the next launch restores.
@@ -1898,13 +2231,13 @@ mod desktop {
             let gate_now = observer.as_ref().map_or(0, WindowsObserver::now_ms);
             if session_locked {
                 control.set_session_locked(true);
-                let was_enabled = controls.pointer_observation_enabled() || observer.is_some();
-                controls.set_pointer_observation_enabled(false);
-                controls.set_session_lock_notice(true, last_session_lock_state, was_enabled);
+                let was_enabled = window.pointer_observation_enabled() || observer.is_some();
+                window.set_pointer_observation_enabled(false);
+                window.set_session_lock_notice(true, last_session_lock_state, was_enabled);
                 policy.set_session_locked(true, gate_now);
             } else if last_session_lock_state == Some(ascii_platform::SessionLockState::Unlocked) {
                 control.set_session_locked(false);
-                controls.set_session_lock_notice(false, last_session_lock_state, false);
+                window.set_session_lock_notice(false, last_session_lock_state, false);
                 policy.set_session_locked(false, gate_now);
                 let barrier = observer.as_ref().map_or(0, WindowsObserver::now_ms);
                 pointer.unavailable(barrier, PointerInputSource::GlobalObserver);
@@ -1913,10 +2246,10 @@ mod desktop {
                 matches!(health, HostHealth::Healthy | HostHealth::Degraded),
                 gate_now,
             );
-            if let Some(scope) = controls.take_click_scope_request() {
+            if let Some(scope) = window.take_click_scope_request() {
                 policy.set_click_scope(scope, gate_now);
             }
-            policy.set_pointer_reactions(controls.pointer_observation_enabled(), gate_now);
+            policy.set_pointer_reactions(window.pointer_observation_enabled(), gate_now);
             // The observer runs with exactly the native grants the gate makes effective: a
             // narrower or wider consent replaces it, and nothing effective means no observer.
             let wanted = policy.observer_consent();
@@ -1940,7 +2273,7 @@ mod desktop {
                     // Pointer reactions are optional: turn them off with a notice and keep
                     // the wallpaper running.
                     Err(_) => {
-                        controls.revoke_pointer_observation(ObserverStop::AdapterFault);
+                        window.revoke_pointer_observation(ObserverStop::AdapterFault);
                         policy.set_pointer_reactions(false, gate_now);
                     }
                 }
@@ -1954,7 +2287,18 @@ mod desktop {
                 .filter(|lease| !paused_monitors.contains(&lease.display().id()))
                 .copied()
                 .collect();
-            let paused = controls.is_paused() || (!leases.is_empty() && active.is_empty());
+            let visible = active
+                .iter()
+                .filter(|lease| {
+                    !hidden
+                        .iter()
+                        .any(|(monitor, _)| *monitor == lease.display().id())
+                })
+                .count();
+            let paused = window.is_paused()
+                || battery_paused
+                || pacer.period().is_none()
+                || (!leases.is_empty() && visible == 0);
             if paused != last_paused {
                 pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
                 last_paused = paused;
@@ -1970,7 +2314,7 @@ mod desktop {
             if let Some(stop) = observer_stopped
                 && let Some(mut active) = observer.take()
             {
-                controls.revoke_pointer_observation(stop);
+                window.revoke_pointer_observation(stop);
                 pointer.set_global_enabled(false, active.now_ms());
                 policy.set_pointer_reactions(false, active.now_ms());
                 policy.observer_stopped();
@@ -1984,7 +2328,7 @@ mod desktop {
             let mut outputs_changed = false;
             if wallpaper_available
                 && (leases_changed
-                    || controls.take_display_change()
+                    || window.take_display_change()
                     || last_metrics_check
                         .is_none_or(|last: Instant| last.elapsed() >= DISPLAY_METRICS_INTERVAL))
             {
@@ -2019,7 +2363,7 @@ mod desktop {
             // re-attached; the newest request wins.
             queue_scene_request(
                 &mut pending_scene,
-                controls.take_scene_request(),
+                window.take_scene_request(),
                 client_scene,
             );
             if let Some(PendingScene {
@@ -2041,10 +2385,10 @@ mod desktop {
                         // A host rebuild re-enters this loop with the scene on screen.
                         shell.initial = choice;
                         control.scene_applied(scene_package(choice));
-                        controls.scene_selection_result(choice, true);
+                        window.scene_selection_result(choice, true);
                         // UIX-001: the next launch restores the scene the user applied.
                         if shell.desktop.scene_applied(scene_package(choice)).is_err() {
-                            controls.set_notice(
+                            window.set_notice(
                                 "Scene applied, but it could not be saved for next launch.",
                             );
                         }
@@ -2053,20 +2397,33 @@ mod desktop {
                         if from_client {
                             control.scene_rejected();
                         }
-                        controls.scene_selection_result(choice, false);
+                        window.scene_selection_result(choice, false);
                         last_update = None;
                     }
                 }
             }
 
-            let elapsed = playback_elapsed(
-                &mut last_update,
-                Instant::now(),
-                paused,
-                wallpaper_available,
-                leases_changed,
-                covered_topology != previous_topology,
-            );
+            // A frame is produced only on its slot of the fps cap; between slots the loop waits
+            // below and the scene clock keeps running from the last frame.
+            let frame_now = Instant::now();
+            let frame_due = pacer.due(frame_now) || scene_changed;
+            let elapsed = if frame_due || paused || !wallpaper_available {
+                playback_elapsed(
+                    &mut last_update,
+                    frame_now,
+                    paused,
+                    wallpaper_available,
+                    leases_changed,
+                    covered_topology != previous_topology,
+                )
+            } else {
+                None
+            };
+            if !paused && wallpaper_available && frame_due {
+                pacer.frame_done(frame_now);
+            } else if paused || !wallpaper_available {
+                pacer.reset();
+            }
             let mut base_changed = scene_changed || outputs_changed;
             if let Some(elapsed) = elapsed {
                 if elapsed > Duration::from_millis(250) {
@@ -2102,21 +2459,57 @@ mod desktop {
             }
             if wallpaper_available {
                 if base_changed || leases_changed || presentation_pending {
-                    presentation_pending =
-                        match present_frame(host, leases, outputs, blank, &mut submitted) {
-                            Ok(complete) => !complete,
-                            // WND-004: an unexpected present error re-reads the host's lease set
-                            // and retries; device loss surfaces through host health.
-                            Err(_) => {
-                                resync_leases(host, leases);
-                                submitted.fill(None);
-                                covered_topology = None;
-                                true
-                            }
-                        };
+                    presentation_pending = match present_frame(
+                        host,
+                        leases,
+                        outputs,
+                        blank,
+                        &mut submitted,
+                        &mut shell.frames_presented,
+                    ) {
+                        Ok(complete) => !complete,
+                        // WND-004: an unexpected present error re-reads the host's lease set
+                        // and retries; device loss surfaces through host health.
+                        Err(_) => {
+                            resync_leases(host, leases);
+                            submitted.fill(None);
+                            covered_topology = None;
+                            true
+                        }
+                    };
                 }
             } else {
                 presentation_pending = true;
+            }
+            // APP-001 live-frame mirror for `wallpaper.snapshot`: only while a client asked for
+            // one recently, at most four times a second, and only from frames already presented.
+            mirror_dirty |= base_changed;
+            if control.snapshot_wanted() {
+                let now = Instant::now();
+                if (mirror_dirty || !mirrored)
+                    && last_mirror.is_none_or(|last: Instant| {
+                        now.saturating_duration_since(last) >= SNAPSHOT_MIRROR_INTERVAL
+                    })
+                {
+                    for lease in leases.iter() {
+                        let monitor = lease.display().id();
+                        let visible = wallpaper_available
+                            && !paused
+                            && !hidden.iter().any(|(hidden, _)| *hidden == monitor);
+                        if let Some(snapshot) = outputs
+                            .frame_for(lease.display())
+                            .and_then(|frame| snapshot_of(frame, context.glyph_table, visible))
+                        {
+                            control.publish_snapshot(monitor, snapshot);
+                        }
+                    }
+                    mirrored = true;
+                    mirror_dirty = false;
+                    last_mirror = Some(now);
+                }
+            } else if mirrored {
+                control.release_snapshots();
+                mirrored = false;
             }
             if last_report
                 .is_none_or(|last: Instant| last.elapsed() >= DISPLAY_COVERAGE_CHECK_INTERVAL)
@@ -2126,7 +2519,7 @@ mod desktop {
                     &super::desktop_control::LiveFacts {
                         health: health_name(host.capabilities().health()),
                         scene: scene_name(current_choice),
-                        pointer_observation: controls.pointer_observation_enabled(),
+                        pointer_observation: window.pointer_observation_enabled(),
                         observer_running: observer.is_some(),
                         reaction_scope: policy.click_scope().report_name(),
                         consent: policy.consent_report(),
@@ -2134,7 +2527,64 @@ mod desktop {
                 );
                 last_report = Some(Instant::now());
             }
-            std::thread::sleep(Duration::from_millis(8));
+            // APP-001 idle trim: once nothing has been visible (or everything was paused) for
+            // 30 s, give the working set back.
+            let now = Instant::now();
+            if shell.idle_trim.observe(wallpaper_available && paused, now) {
+                trim_working_set();
+            }
+            if shell.measure.as_ref().is_some_and(|measure| {
+                measure
+                    .seconds
+                    .is_some_and(|seconds| shell.started.elapsed() >= Duration::from_secs(seconds))
+            }) {
+                window.request_stop();
+                break;
+            }
+            if shell.measure.is_some()
+                && last_stats.is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(1))
+            {
+                let idle = !wallpaper_available || paused;
+                shell.write_stats(window, settings, if idle { "idle" } else { "animating" });
+                last_stats = Some(now);
+            }
+            // Block until the next frame slot, a message, a client request, a settings change
+            // or the coalesced housekeeping tick. Nothing here sleeps or spins.
+            let mirroring = control.snapshot_wanted() && !paused;
+            let recovering = !wallpaper_available
+                || control.notifications_pending()
+                || mirroring
+                || presentation_pending
+                || pending_scene.is_some()
+                || recovery_required
+                || attach_retry.waiting_at(now)
+                || outputs.relayout_pending()
+                || coverage != Coverage::Complete;
+            let state = if recovering {
+                super::pacing::LoopState::Recovering
+            } else if paused {
+                super::pacing::LoopState::Idle
+            } else {
+                super::pacing::LoopState::Animating
+            };
+            let timeout =
+                super::pacing::wait_timeout(state, &pacer, now, shell.idle_trim.deadline());
+            let frame = (state == super::pacing::LoopState::Animating)
+                .then(|| pacer.until_next(now))
+                .flatten();
+            window.pump_messages();
+            if window.is_stopped() || window.has_pending_events() {
+                continue;
+            }
+            let handles: Vec<HANDLE> = shell
+                .settings_watch
+                .as_ref()
+                .map(super::daemon_settings::SettingsWatch::handle)
+                .into_iter()
+                .collect();
+            if let Woke::Handle(0) = window.wait(frame, timeout, &handles) {
+                shell.settings_signalled = true;
+            }
         }
         Ok(())
     }
@@ -2191,6 +2641,7 @@ mod desktop {
     }
 
     impl PlaybackState {
+        #[cfg(test)]
         fn toggle_pause(&mut self) -> bool {
             if !self.stopped {
                 self.paused = !self.paused;
@@ -2198,14 +2649,7 @@ mod desktop {
             self.paused
         }
 
-        fn toggle_click_scope(&mut self) -> ClickScope {
-            if !self.stopped {
-                self.click_scope = self.click_scope.toggled();
-                self.click_scope_request = Some(self.click_scope);
-            }
-            self.click_scope
-        }
-
+        #[cfg(test)]
         fn toggle_pointer_observation(&mut self) -> bool {
             if !self.stopped {
                 self.pointer_observation_enabled = !self.pointer_observation_enabled;
@@ -2248,7 +2692,7 @@ mod desktop {
                     observer_suspension_message(false, true)
                 }
                 Self::ObserverStopped(ObserverStop::AdapterFault) => {
-                    "Global observation stopped because the observer failed.\r\nClick Enable to consent again."
+                    "Global observation stopped because the observer failed. Turn pointer reactions back on in AsciiWall settings to consent again."
                 }
             }
         }
@@ -2296,6 +2740,7 @@ mod desktop {
             }
         }
 
+        #[cfg(test)]
         fn reset(&mut self) {
             *self = Self::Default;
         }
@@ -2343,7 +2788,9 @@ mod desktop {
             match self {
                 Self::WaitingForHost => "Waiting for Windows wallpaper surfaces.",
                 // Either display enumeration or Explorer placement can exhaust recovery.
-                Self::RecoveryRequired => "Wallpaper recovery stopped. Select Retry wallpaper.",
+                Self::RecoveryRequired => {
+                    "Wallpaper recovery stopped. Open AsciiWall and select Retry, or run `asciiwall refresh reattach-desktop`."
+                }
                 Self::RetryOnInteractiveDesktop => "Return to your unlocked desktop, then retry.",
                 Self::Playing => "Playback enabled.",
                 Self::Paused => "Playback paused.",
@@ -2354,30 +2801,19 @@ mod desktop {
         "Global pointer and mouse-button observation is optional.\r\nNo keyboard capture or screenshots.\r\nNo input injection or replay."
     }
 
-    /// INT-002: what each click scope observes, shown when the user changes it.
-    fn click_scope_notice(scope: ClickScope) -> &'static str {
-        match scope {
-            ClickScope::DesktopOnly => {
-                "Clicks react only on empty desktop. With pointer observation on, AsciiWall checks\r\nthe window under each click (no titles or contents); unknown targets never react."
-            }
-            ClickScope::Everywhere => {
-                "Clicks react everywhere, also over windows and the taskbar (global-observed).\r\nNo window check runs. Clicks still reach your apps unchanged."
-            }
-        }
-    }
-
     fn observer_suspension_message(session_locked: bool, was_enabled: bool) -> &'static str {
         match (session_locked, was_enabled) {
             (true, true) => {
-                "Global observation stopped because Windows session is locked.\r\nClick Enable after unlocking to consent again."
+                "Global observation stopped because Windows session is locked. Turn pointer reactions back on in AsciiWall settings after unlocking."
             }
             (true, false) => "Windows session is locked. Global observation remains disabled.",
             (false, _) => {
-                "Global observation stopped because Windows session is unavailable.\r\nClick Enable to consent again."
+                "Global observation stopped because Windows session is unavailable. Turn pointer reactions back on in AsciiWall settings to consent again."
             }
         }
     }
 
+    #[cfg(test)]
     fn pointer_observation_label(enabled: bool) -> &'static str {
         if enabled {
             "Disable global pointer and mouse buttons"
@@ -2454,11 +2890,6 @@ mod desktop {
             .collect()
     }
 
-    /// Display titles of the built-in scenes, in the order the controls window lists them.
-    fn scene_title(choice: SceneChoice) -> &'static str {
-        scene_display_name(choice)
-    }
-
     fn scene_name(choice: SceneChoice) -> &'static str {
         scene_package(choice)
             .strip_prefix(super::desktop_control::SCENE_PACKAGE_PREFIX)
@@ -2480,16 +2911,12 @@ mod desktop {
         }
     }
 
-    fn scene_label(choice: SceneChoice) -> String {
-        format!("Current scene: {}", scene_display_name(choice))
-    }
-
     fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
     fn show_info(message: &str) {
-        let title = wide("AsciiWall Desktop");
+        let title = wide("AsciiWall");
         let message = wide(message);
         unsafe {
             MessageBoxW(
@@ -2502,7 +2929,7 @@ mod desktop {
     }
 
     pub fn show_error(message: &str) {
-        let title = wide("AsciiWall Desktop");
+        let title = wide("AsciiWall");
         let message = wide(message);
         unsafe {
             MessageBoxW(
@@ -2521,8 +2948,8 @@ mod desktop {
             Coverage, DISPLAY_COVERAGE_CHECK_INTERVAL, HOST_REBUILD_BASE_DELAY,
             HOST_REBUILD_MAX_DELAY, LeaseSubmission, MAX_NEW_OUTPUT_ATTACH_BACKOFF_STEPS,
             NewOutputAttachRetry, ObserverNoticeState, ObserverStop, PendingScene, PlaybackState,
-            PlaybackStatus, RETRY_CONTROL_LABEL, SceneChoice, SceneParameters, SceneResourceBudget,
-            detach_all, host_rebuild_delay, is_host_device_loss, new_lease_set, observer_stop,
+            PlaybackStatus, SceneChoice, SceneParameters, SceneResourceBudget, detach_all,
+            host_rebuild_delay, is_host_device_loss, new_lease_set, observer_stop,
             observer_suspension_message, offered_scenes, playback_elapsed,
             pointer_observation_label, present_leases, privacy_label_text, queue_scene_request,
             reduce_lease_events, replace_leases_from_snapshot, scale_from_dpi, scene_switch_ready,
@@ -2617,7 +3044,11 @@ mod desktop {
             let message = notice.observer_stopped(ObserverStop::AdapterFault, &mut playback);
             assert!(!playback.pointer_observation_enabled);
             assert!(message.contains("observer failed"));
-            assert!(message.contains("Click Enable to consent again"));
+            assert!(
+                message.contains(
+                    "Turn pointer reactions back on in AsciiWall settings to consent again"
+                )
+            );
 
             assert_eq!(notice.session_locked(false), message);
             assert_eq!(notice.session_unlocked(), None);
@@ -2632,7 +3063,7 @@ mod desktop {
         fn suspended_observer_notice_is_contextual_and_requires_explicit_re_enable() {
             let locked_while_enabled = observer_suspension_message(true, true);
             assert!(locked_while_enabled.contains("observation stopped"));
-            assert!(locked_while_enabled.contains("Click Enable after unlocking"));
+            assert!(locked_while_enabled.contains("back on in AsciiWall settings after unlocking"));
 
             let locked_while_disabled = observer_suspension_message(true, false);
             assert!(locked_while_disabled.contains("remains disabled"));
@@ -2640,7 +3071,11 @@ mod desktop {
 
             let unavailable = observer_suspension_message(false, true);
             assert!(unavailable.contains("observation stopped"));
-            assert!(unavailable.contains("Click Enable to consent again"));
+            assert!(
+                unavailable.contains(
+                    "Turn pointer reactions back on in AsciiWall settings to consent again"
+                )
+            );
         }
 
         #[test]
@@ -2703,7 +3138,11 @@ mod desktop {
             let unavailable_notice = notice.observer_stopped(stop, &mut playback);
             assert!(!playback.pointer_observation_enabled);
             assert!(unavailable_notice.contains("session is unavailable"));
-            assert!(unavailable_notice.contains("Click Enable to consent again"));
+            assert!(
+                unavailable_notice.contains(
+                    "Turn pointer reactions back on in AsciiWall settings to consent again"
+                )
+            );
             assert!(
                 pointer_observation_label(playback.pointer_observation_enabled)
                     .starts_with("Enable ")
@@ -3223,10 +3662,9 @@ mod desktop {
         fn exhausted_recovery_copy_does_not_guess_which_phase_failed() {
             let status = PlaybackStatus::for_host(true, false, false, false);
             assert!(status.offers_retry());
-            assert_eq!(RETRY_CONTROL_LABEL, "Retry wallpaper");
             assert_eq!(
                 status.label(),
-                "Wallpaper recovery stopped. Select Retry wallpaper."
+                "Wallpaper recovery stopped. Open AsciiWall and select Retry, or run `asciiwall refresh reattach-desktop`."
             );
         }
 

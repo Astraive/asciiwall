@@ -168,6 +168,11 @@ impl<'a> DesktopOutputs<'a> {
         self.slots.len()
     }
 
+    /// Whether any display waits for its debounced re-layout.
+    fn relayout_pending(&self) -> bool {
+        self.slots.iter().any(|slot| slot.output.relayout_pending())
+    }
+
     fn slot_for(&self, display: ascii_core::MonitorIdentity) -> Option<&OutputSlot<'a>> {
         self.slots.iter().find(|slot| slot.display == display)
     }

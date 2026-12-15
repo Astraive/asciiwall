@@ -20,17 +20,12 @@ enum ClickScope {
 }
 
 impl ClickScope {
-    const fn toggled(self) -> Self {
-        match self {
-            Self::DesktopOnly => Self::Everywhere,
-            Self::Everywhere => Self::DesktopOnly,
-        }
-    }
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::DesktopOnly => "Clicks: desktop only",
-            Self::Everywhere => "Clicks: everywhere",
+    /// The scope `privacy.interaction-scope` selects.
+    const fn from_setting(everywhere: bool) -> Self {
+        if everywhere {
+            Self::Everywhere
+        } else {
+            Self::DesktopOnly
         }
     }
 

@@ -296,10 +296,10 @@ impl OpenOutcome {
             Self::Missing(path) => Some(format!(
                 "The AsciiWall settings app is not installed ({} is missing). The wallpaper \
                  keeps running; reinstall AsciiWall to restore it.",
-                path.file_name()
-                    .map_or_else(|| path.display().to_string(), |name| {
-                        name.to_string_lossy().into_owned()
-                    })
+                path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| { name.to_string_lossy().into_owned() }
+                )
             )),
             Self::Failed(reason) => Some(format!(
                 "The AsciiWall settings app could not start ({reason}). The wallpaper keeps \
@@ -316,7 +316,10 @@ pub(crate) fn settings_app_path(install_directory: &Path) -> PathBuf {
 
 /// Open AsciiWall: launch (or, through the app's single-instance handling, focus) the settings
 /// app installed next to the daemon.
-pub(crate) fn open_settings_app(install_directory: &Path, launcher: &dyn AppLauncher) -> OpenOutcome {
+pub(crate) fn open_settings_app(
+    install_directory: &Path,
+    launcher: &dyn AppLauncher,
+) -> OpenOutcome {
     let executable = settings_app_path(install_directory);
     if !executable.is_file() {
         return OpenOutcome::Missing(executable);
@@ -336,7 +339,10 @@ pub(crate) struct IconImage<'a> {
 
 /// Parses an `.ico` directory, bounded: at most 32 images, each inside the file.
 pub(crate) fn icon_images(ico: &[u8]) -> Vec<IconImage<'_>> {
-    let read16 = |at: usize| ico.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let read16 = |at: usize| {
+        ico.get(at..at + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+    };
     let read32 = |at: usize| {
         ico.get(at..at + 4)
             .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -369,7 +375,7 @@ pub(crate) fn icon_images(ico: &[u8]) -> Vec<IconImage<'_>> {
 }
 
 /// The image to show at `wanted` pixels: the smallest one at least that large, else the largest.
-pub(crate) fn pick_icon(images: &[IconImage<'_>], wanted: u32) -> Option<IconImage<'_>> {
+pub(crate) fn pick_icon<'a>(images: &[IconImage<'a>], wanted: u32) -> Option<IconImage<'a>> {
     images
         .iter()
         .filter(|image| image.size >= wanted)
@@ -397,12 +403,11 @@ mod native {
         Shell_NotifyIconW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreateIconFromResourceEx,
-        CreatePopupMenu, DestroyIcon, DestroyMenu, FindWindowW, GetCursorPos, GetSystemMetrics,
-        HICON, IDI_APPLICATION, LR_DEFAULTCOLOR, LoadIconW, MF_CHECKED, MF_GRAYED, MF_POPUP,
-        MF_SEPARATOR, MF_STRING, PostMessageW, RegisterWindowMessageW, SM_CXSMICON,
-        SetForegroundWindow, SetMenuDefaultItem, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-        TrackPopupMenu, WM_NULL,
+        ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu,
+        DestroyIcon, DestroyMenu, FindWindowW, GetCursorPos, GetSystemMetrics, HICON,
+        IDI_APPLICATION, LR_DEFAULTCOLOR, LoadIconW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+        MF_STRING, PostMessageW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow,
+        SetMenuDefaultItem, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
     };
 
     use super::{
@@ -590,7 +595,13 @@ mod native {
 
     /// Shows the menu at `(x, y)` (the cursor when the anchor is unusable) and returns the chosen
     /// command identifier, or zero when dismissed.
-    pub(crate) fn show_menu(hwnd: HWND, entries: &[MenuEntry], scenes: &[MenuEntry], x: i32, y: i32) -> usize {
+    pub(crate) fn show_menu(
+        hwnd: HWND,
+        entries: &[MenuEntry],
+        scenes: &[MenuEntry],
+        x: i32,
+        y: i32,
+    ) -> usize {
         let menu = unsafe { CreatePopupMenu() };
         if menu.is_null() {
             return 0;
@@ -610,7 +621,12 @@ mod native {
         for entry in entries {
             unsafe {
                 if entry.submenu_before && !submenu.is_null() {
-                    AppendMenuW(menu, MF_STRING | MF_POPUP, submenu as usize, scenes_label.as_ptr());
+                    AppendMenuW(
+                        menu,
+                        MF_STRING | MF_POPUP,
+                        submenu as usize,
+                        scenes_label.as_ptr(),
+                    );
                     submenu_attached = true;
                 }
                 if entry.separator_before {
@@ -684,14 +700,14 @@ mod tray_tests {
     #[test]
     fn the_menu_lists_open_pause_scenes_and_a_separated_quit() {
         let menu = tray_menu(&status(true, false, false));
-        assert_eq!(labels(&menu.items), ["Open AsciiWall", "Pause", "Quit AsciiWall"]);
+        assert_eq!(
+            labels(&menu.items),
+            ["Open AsciiWall", "Pause", "Quit AsciiWall"]
+        );
         assert!(menu.items.iter().all(|item| item.enabled));
         assert_eq!(labels(&menu.scenes), ["particles", "matrix", "starfield"]);
         // The active scene is checked, and only that one.
-        assert_eq!(
-            menu.scenes.iter().filter(|item| item.checked).count(),
-            1
-        );
+        assert_eq!(menu.scenes.iter().filter(|item| item.checked).count(), 1);
         assert!(menu.scenes[1].checked);
         let (entries, scenes) = menu_entries(&menu);
         assert!(entries[0].default, "Open is the default item");
@@ -727,10 +743,21 @@ mod tray_tests {
     #[test]
     fn next_is_present_only_while_a_playlist_is_active() {
         let without = tray_menu(&status(true, false, false));
-        assert!(!without.items.iter().any(|item| item.action == TrayAction::Next));
-        assert_eq!(action_for_command(&without, command_id(TrayAction::Next)), None);
+        assert!(
+            !without
+                .items
+                .iter()
+                .any(|item| item.action == TrayAction::Next)
+        );
+        assert_eq!(
+            action_for_command(&without, command_id(TrayAction::Next)),
+            None
+        );
         let with = tray_menu(&status(true, false, true));
-        assert_eq!(labels(&with.items), ["Open AsciiWall", "Pause", "Next", "Quit AsciiWall"]);
+        assert_eq!(
+            labels(&with.items),
+            ["Open AsciiWall", "Pause", "Next", "Quit AsciiWall"]
+        );
         assert_eq!(
             action_for_command(&with, command_id(TrayAction::Next)),
             Some(TrayAction::Next)
@@ -752,7 +779,10 @@ mod tray_tests {
             action_for_command(&menu, command_id(TrayAction::Scene(11))),
             Some(TrayAction::Scene(11))
         );
-        assert_eq!(action_for_command(&menu, command_id(TrayAction::Scene(12))), None);
+        assert_eq!(
+            action_for_command(&menu, command_id(TrayAction::Scene(12))),
+            None
+        );
         assert_eq!(action_for_command(&menu, 0), None);
         assert_eq!(action_for_command(&menu, 99), None);
     }
@@ -849,14 +879,25 @@ mod tray_tests {
             outcome,
             OpenOutcome::Missing(install.path().join(SETTINGS_APP_IMAGE))
         );
-        assert!(outcome.notice().unwrap().contains("asciiwall-app.exe is missing"));
+        assert!(
+            outcome
+                .notice()
+                .unwrap()
+                .contains("asciiwall-app.exe is missing")
+        );
         assert!(launcher.launched.borrow().is_empty());
 
         std::fs::write(install.path().join(SETTINGS_APP_IMAGE), b"MZ").unwrap();
-        assert_eq!(open_settings_app(install.path(), &launcher), OpenOutcome::Launched);
+        assert_eq!(
+            open_settings_app(install.path(), &launcher),
+            OpenOutcome::Launched
+        );
         // A second Open launches again; the app's single-instance handling focuses the
         // running window instead of opening another one.
-        assert_eq!(open_settings_app(install.path(), &launcher), OpenOutcome::Launched);
+        assert_eq!(
+            open_settings_app(install.path(), &launcher),
+            OpenOutcome::Launched
+        );
         let launched = launcher.launched.borrow();
         assert_eq!(launched.len(), 2);
         assert_eq!(launched[0].0, install.path().join(SETTINGS_APP_IMAGE));
@@ -876,7 +917,11 @@ mod tray_tests {
         let images = icon_images(BRAND_ICON);
         let sizes: Vec<u32> = images.iter().map(|image| image.size).collect();
         assert_eq!(sizes, [16, 24, 32, 48, 64, 128, 256]);
-        assert!(images.iter().all(|image| image.bytes.starts_with(b"\x89PNG")));
+        assert!(
+            images
+                .iter()
+                .all(|image| image.bytes.starts_with(b"\x89PNG"))
+        );
         assert_eq!(pick_icon(&images, 16).unwrap().size, 16);
         assert_eq!(pick_icon(&images, 20).unwrap().size, 24);
         assert_eq!(pick_icon(&images, 40).unwrap().size, 48);
@@ -884,6 +929,9 @@ mod tray_tests {
         assert!(icon_images(b"not an icon").is_empty());
         let mut truncated = BRAND_ICON[..64].to_vec();
         truncated.truncate(64);
-        assert!(icon_images(&truncated).is_empty(), "entries outside the file are skipped");
+        assert!(
+            icon_images(&truncated).is_empty(),
+            "entries outside the file are skipped"
+        );
     }
 }

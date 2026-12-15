@@ -352,6 +352,53 @@ impl WindowClass {
         })
     }
 
+    /// APP-001 measurement surface: a top-level, disabled, non-activating popup at the display
+    /// bounds, cloaked with `DWMWA_CLOAK` before it is shown. DXGI still presents into it and
+    /// DWM still composes it, but nothing appears on screen and no shell window is touched.
+    pub fn create_measurement_window(
+        &self,
+        screen_left: i32,
+        screen_top: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<Window, NativeError> {
+        let width = i32::try_from(width).map_err(|_| NativeError::InvalidDisplayBounds)?;
+        let height = i32::try_from(height).map_err(|_| NativeError::InvalidDisplayBounds)?;
+        let window = self.create(WindowCreateOptions {
+            extended_style: OWNED_WINDOW_EX_STYLE,
+            style: OWNED_POPUP_CREATE_STYLE,
+            bounds: WindowCreateBounds {
+                left: screen_left,
+                top: screen_top,
+                width,
+                height,
+            },
+            parent: null_mut(),
+            dpi_context: None,
+            kind: "measurement",
+        })?;
+        let cloak: BOOL = 1;
+        // SAFETY: the HWND was just created by this class on this thread; the attribute value
+        // is a BOOL of the documented size.
+        let result = unsafe {
+            windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                window.hwnd,
+                windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAK as u32,
+                (&raw const cloak).cast(),
+                size_of::<BOOL>() as u32,
+            )
+        };
+        if result < 0 {
+            return Err(NativeError::Win32 {
+                operation: "DwmSetWindowAttribute(DWMWA_CLOAK)",
+                code: result as u32,
+            });
+        }
+        // SAFETY: a live owned HWND; showing a cloaked, non-activating window takes no focus.
+        unsafe { ShowWindow(window.hwnd, SW_SHOWNOACTIVATE) };
+        Ok(window)
+    }
+
     pub fn create_surface_window(
         &self,
         target: &ShellHierarchy,
@@ -893,6 +940,21 @@ pub(super) struct ShellHierarchy {
     pub defview: HWND,
     pub workerw: HWND,
     pub layout: ShellLayout,
+}
+
+impl ShellHierarchy {
+    /// The placeholder hierarchy of a measurement surface, which has no shell parent.
+    pub(super) const fn detached() -> Self {
+        Self {
+            parent: null_mut(),
+            process_id: 0,
+            thread_id: 0,
+            dpi_context: DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE,
+            defview: null_mut(),
+            workerw: null_mut(),
+            layout: ShellLayout::Legacy,
+        }
+    }
 }
 
 pub(super) struct ShellTarget {

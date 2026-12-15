@@ -81,6 +81,7 @@ impl DaemonShell {
     }
 
     /// Whether the daemon has a notification-area icon.
+    #[cfg(test)]
     pub(crate) fn has_tray(&self) -> bool {
         self.tray
     }
@@ -122,7 +123,11 @@ impl DaemonShell {
     /// Commands at startup: `startup.open-settings` opens the settings app once after an
     /// autostart. A manual start opens nothing by itself; the user started the daemon, not the
     /// app (the app's Start-menu shortcut starts the app, which starts the daemon if needed).
-    pub(crate) fn startup_commands(&self, autostart: bool, open_settings: bool) -> Vec<DaemonCommand> {
+    pub(crate) fn startup_commands(
+        &self,
+        autostart: bool,
+        open_settings: bool,
+    ) -> Vec<DaemonCommand> {
         if autostart && open_settings {
             vec![DaemonCommand::OpenSettings]
         } else {
@@ -133,13 +138,19 @@ impl DaemonShell {
     /// The command for a tray action chosen from the menu built for `status`. An action the
     /// status does not allow (Pause while nothing is live, Next without a playlist, a scene index
     /// that is no longer offered) emits nothing.
-    pub(crate) fn tray_action(&self, action: TrayAction, status: &TrayStatus) -> Option<DaemonCommand> {
+    pub(crate) fn tray_action(
+        &self,
+        action: TrayAction,
+        status: &TrayStatus,
+    ) -> Option<DaemonCommand> {
         match action {
             TrayAction::Open => Some(DaemonCommand::OpenSettings),
             TrayAction::PauseResume => status
                 .live
                 .then_some(DaemonCommand::SetUserPaused(!status.user_paused)),
-            TrayAction::Next => (status.live && status.playlist_active).then_some(DaemonCommand::Next),
+            TrayAction::Next => {
+                (status.live && status.playlist_active).then_some(DaemonCommand::Next)
+            }
             TrayAction::Scene(index) => status
                 .scenes
                 .get(index)

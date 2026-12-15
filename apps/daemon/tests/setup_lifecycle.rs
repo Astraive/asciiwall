@@ -128,7 +128,7 @@ impl Sandbox {
         )
         .unwrap();
         fs::copy(
-            env!("CARGO_BIN_EXE_asciiwall-desktop"),
+            env!("CARGO_BIN_EXE_asciiwall-daemon"),
             payload.join("asciiwall-desktop.exe"),
         )
         .unwrap();

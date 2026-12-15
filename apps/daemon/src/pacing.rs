@@ -83,7 +83,10 @@ impl FramePacer {
     /// Time until the next slot, zero when due.
     pub(crate) fn until_next(&self, now: Instant) -> Option<Duration> {
         self.period?;
-        Some(self.next.map_or(Duration::ZERO, |next| next.saturating_duration_since(now)))
+        Some(
+            self.next
+                .map_or(Duration::ZERO, |next| next.saturating_duration_since(now)),
+        )
     }
 }
 
@@ -219,8 +222,14 @@ mod pacing_tests {
     fn idle_waits_only_for_housekeeping_or_the_trim_deadline() {
         let now = Instant::now();
         let pacer = FramePacer::new(30);
-        assert_eq!(wait_timeout(LoopState::Idle, &pacer, now, None), Some(HOUSEKEEPING));
-        assert!(HOUSEKEEPING >= Duration::from_secs(1), "E1: at most one wakeup per second");
+        assert_eq!(
+            wait_timeout(LoopState::Idle, &pacer, now, None),
+            Some(HOUSEKEEPING)
+        );
+        assert!(
+            HOUSEKEEPING >= Duration::from_secs(1),
+            "E1: at most one wakeup per second"
+        );
         let soon = now + Duration::from_millis(300);
         assert_eq!(
             wait_timeout(LoopState::Idle, &pacer, now, Some(soon)),

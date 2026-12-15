@@ -25,6 +25,7 @@ use std::sync::{Arc, MutexGuard};
 use std::time::Instant;
 
 use ascii_core::MonitorId;
+use ascii_ipc::app_feed::{CellSnapshot, SceneEntry, Topic};
 use ascii_ipc::commands::{
     CommandState, ControllerCommands, HostComponent, HostDisplay, HostReport, NoStaging,
     PauseReason, Permissions, Request,
@@ -68,6 +69,8 @@ pub(crate) struct Directives {
     pub scene: Option<String>,
     /// Accepted refresh scopes, oldest first.
     pub refreshes: Vec<RefreshScope>,
+    /// A client asked the active playlist for its next entry (APP-001 hook, APP-006 runtime).
+    pub next: bool,
 }
 
 /// Facts the UI loop collects for `wallpaper status` and `asciiwall doctor`.
@@ -105,10 +108,6 @@ pub(crate) struct DesktopControl {
 impl DesktopControl {
     /// Starts the production endpoint. `packages` are the built-in scene package IDs and
     /// `current` the package of the scene shown first.
-    pub(crate) fn start(packages: &[String], current: &str) -> Result<Self, StartError> {
-        Self::start_in(CONTROLLER_APPLICATION, packages, current)
-    }
-
     pub(crate) fn start_in(
         application: &str,
         packages: &[String],
@@ -335,12 +334,104 @@ impl DesktopControl {
         while let Some(scope) = state.take_refresh() {
             directives.refreshes.push(scope);
         }
+        directives.next = state.feed_mut().take_next();
+        // Coalesced notifications whose 250 ms window passed are published from here too, so a
+        // subscriber never waits on a client read to see them.
+        state.feed_mut().flush(Instant::now());
         directives.scene = state
             .assignments()
             .map(|(_, assignment)| assignment.package_id.as_str())
             .find(|package| *package != self.current_package)
             .map(str::to_owned);
         directives
+    }
+
+    /// The owner's wake function: the pipe thread calls it after a request the loop must act on.
+    pub(crate) fn set_waker(&self, waker: ascii_ipc::commands::Waker) {
+        self.commands.set_waker(waker);
+    }
+
+    /// APP-001: publishes the scenes the daemon can apply (`scenes.list`).
+    pub(crate) fn publish_scenes(&self, scenes: Vec<SceneEntry>) {
+        if let Some(mut state) = self.state() {
+            state.feed_mut().publish_scenes(scenes);
+        }
+    }
+
+    /// APP-001: the settings watcher applied (or rejected) a settings revision.
+    pub(crate) fn settings_reloaded(
+        &self,
+        revision: u64,
+        applied: bool,
+        reason: Option<&str>,
+        effective: serde_json::Value,
+    ) {
+        if let Some(mut state) = self.state() {
+            state.feed_mut().notify(
+                Topic::Settings,
+                serde_json::json!({
+                    "revision": revision,
+                    "applied": applied,
+                    "reason": reason,
+                    "effective": effective,
+                }),
+                Instant::now(),
+            );
+        }
+    }
+
+    /// APP-001: the installed library changed (a `rescan-library` refresh found a different set).
+    pub(crate) fn library_changed(&self, payload: serde_json::Value) {
+        if let Some(mut state) = self.state() {
+            state
+                .feed_mut()
+                .notify(Topic::Library, payload, Instant::now());
+        }
+    }
+
+    /// Whether a playlist is active; the tray offers Next only then.
+    pub(crate) fn playlist_active(&self) -> bool {
+        self.state()
+            .is_some_and(|state| state.feed().playlist_active())
+    }
+
+    /// The tray's Next: the same hook a client's `playlist.next` uses.
+    pub(crate) fn request_next(&self) -> bool {
+        self.state()
+            .is_some_and(|mut state| state.feed_mut().request_next())
+    }
+
+    /// Whether a client wants the live-frame mirror right now.
+    pub(crate) fn snapshot_wanted(&self) -> bool {
+        self.state()
+            .is_some_and(|state| state.feed().snapshot_wanted(Instant::now()))
+    }
+
+    /// Mirrors the last presented frame of `monitor` for `wallpaper.snapshot`.
+    pub(crate) fn publish_snapshot(&self, monitor: MonitorId, snapshot: CellSnapshot) {
+        let Some(display_id) = self
+            .displays
+            .iter()
+            .find(|(_, candidate)| *candidate == monitor)
+            .map(|(id, _)| id.clone())
+        else {
+            return;
+        };
+        if let Some(mut state) = self.state() {
+            state.feed_mut().publish_snapshot(&display_id, snapshot);
+        }
+    }
+
+    /// Drops mirrored frames once no client asked for one recently.
+    pub(crate) fn release_snapshots(&self) {
+        if let Some(mut state) = self.state() {
+            state.feed_mut().release_snapshots(Instant::now());
+        }
+    }
+
+    /// Whether a coalesced notification waits for its window (the loop then wakes in time).
+    pub(crate) fn notifications_pending(&self) -> bool {
+        self.state().is_some_and(|state| state.feed().has_pending())
     }
 
     /// The shared scene now shows `package` (from the UI picker or a client apply): every

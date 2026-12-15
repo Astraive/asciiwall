@@ -152,7 +152,20 @@ pub struct WindowsHostConfig {
     initial_frame: Arc<AsciiFrame>,
     budget: Budget,
     cancellation: Arc<CancellationToken>,
+    placement: SurfacePlacement,
     _not_send_or_sync: PhantomData<Rc<()>>,
+}
+
+/// Where the host places its surfaces.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SurfacePlacement {
+    /// Behind the desktop icons, inside Explorer's wallpaper hierarchy.
+    #[default]
+    Wallpaper,
+    /// APP-001 measurement harness: one cloaked top-level window per display. Frames are
+    /// rendered and presented through the same renderer and swapchains, but no shell window is
+    /// probed, re-parented or repaired, so a measurement never changes the real desktop.
+    CloakedMeasurement,
 }
 
 impl WindowsHostConfig {
@@ -170,8 +183,16 @@ impl WindowsHostConfig {
             initial_frame,
             budget,
             cancellation,
+            placement: SurfacePlacement::Wallpaper,
             _not_send_or_sync: PhantomData,
         }
+    }
+
+    /// Selects where surfaces are placed (default: the wallpaper hierarchy).
+    #[must_use]
+    pub const fn with_placement(mut self, placement: SurfacePlacement) -> Self {
+        self.placement = placement;
+        self
     }
 }
 
@@ -586,6 +607,7 @@ pub struct WindowsHost {
     recovery_schedule: RecoverySchedule,
     recovery_circuit: RecoveryCircuit,
     last_half_open_probe: Instant,
+    placement: SurfacePlacement,
     _not_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -721,6 +743,7 @@ impl WindowsHost {
             recovery_schedule: RecoverySchedule::default(),
             recovery_circuit: RecoveryCircuit::Closed,
             last_half_open_probe: now,
+            placement: config.placement,
             _not_send_or_sync: PhantomData,
         };
         host.set_health(HostHealth::Starting);
@@ -876,15 +899,17 @@ impl WindowsHost {
         self.leases
             .validate_present(lease, display_identity)
             .map_err(WindowsHostError::Lease)?;
-        let placement =
-            self.surfaces[index]
-                .as_ref()
-                .map_or(native::PresentPlacement::Lost, |active| {
-                    active
-                        .hosted
-                        .window
-                        .present_placement(&active.hosted.shell_hierarchy)
-                });
+        let placement = match self.surfaces[index].as_ref() {
+            None => native::PresentPlacement::Lost,
+            // A measurement surface has no shell parent to verify.
+            Some(_) if self.placement == SurfacePlacement::CloakedMeasurement => {
+                native::PresentPlacement::Verified
+            }
+            Some(active) => active
+                .hosted
+                .window
+                .present_placement(&active.hosted.shell_hierarchy),
+        };
         match placement {
             native::PresentPlacement::Verified => {}
             // Still a live child of the attached parent: keep drawing into it and let the next
@@ -1075,6 +1100,9 @@ impl WindowsHost {
         {
             return Err(WindowsHostError::CapacityExhausted);
         }
+        if self.placement == SurfacePlacement::CloakedMeasurement {
+            return self.attach_measurement(display_record, slot, remember);
+        }
         let report = crate::probe_host();
         let observation = report.hierarchy.observation;
         let summary = report.hierarchy.summary;
@@ -1264,6 +1292,80 @@ impl WindowsHost {
             && let Err(error) = self.remember_desired(DesiredDisplay {
                 device_name: display_record.native.device_name,
                 info: display_record.info,
+            })
+        {
+            self.retire_for_recovery(slot, SurfaceRetirementReason::AdapterShutdown);
+            return Err(error);
+        }
+        self.set_health(HostHealth::Healthy);
+        if let Err(error) = self.queue_event(HostEvent::SurfaceAttached(lease)) {
+            self.fail_device();
+            return Err(error);
+        }
+        Ok(lease)
+    }
+
+    /// APP-001: attaches a cloaked measurement surface. It runs the same surface configuration,
+    /// hidden first frame, lease and event publication as a wallpaper attach, without any shell
+    /// probe or placement step.
+    fn attach_measurement(
+        &mut self,
+        display_record: DisplayRecord,
+        slot: usize,
+        remember: bool,
+    ) -> Result<SurfaceLease, WindowsHostError> {
+        check_cancellation(&self.cancellation)?;
+        let info = display_record.info;
+        let window = self
+            .class
+            .create_measurement_window(info.left_px, info.top_px, info.width_px, info.height_px)
+            .map_err(map_native)?;
+        let nonzero_hwnd = NonZeroIsize::new(window.raw_handle())
+            .ok_or(WindowsHostError::SurfaceCreationFailed)?;
+        let raw_window_handle = RawWindowHandle::Win32(Win32WindowHandle::new(nonzero_hwnd));
+        let raw_display_handle = RawDisplayHandle::Windows(WindowsDisplayHandle::new());
+        // SAFETY: `HostedSurface` owns this HWND and drops the WGPU surface before the HWND.
+        let surface = unsafe {
+            self.instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                    raw_display_handle,
+                    raw_window_handle,
+                })
+        }
+        .map_err(|_| WindowsHostError::SurfaceCreationFailed)?;
+        let configuration = surface_configuration(&surface, &self.adapter, &info)?;
+        surface.configure(&self.device, &configuration);
+        let surface_identity = self.allocate_surface_identity()?;
+        let hosted = HostedSurface {
+            surface: Some(surface),
+            window,
+            configuration,
+            identity: surface_identity,
+            revision: 1,
+            display: info,
+            device_name: display_record.native.device_name,
+            shell_hierarchy: native::ShellHierarchy::detached(),
+            reconfigure_streak: 0,
+        };
+        self.renderer.invalidate();
+        let first = self
+            .renderer
+            .present(&self.current_frame, &render_target(&hosted, None));
+        self.check_attachment_device(&hosted.window, &first)?;
+        require_attachment_frame(first)?;
+        let lease = self
+            .leases
+            .attach(info.identity)
+            .map_err(WindowsHostError::Lease)?;
+        if let Err(error) = self.set_wallpaper_capability(CapabilityAvailability::Available) {
+            let _ = self.leases.retire(lease);
+            return Err(error);
+        }
+        self.surfaces[slot] = Some(ActiveSurface { lease, hosted });
+        if remember
+            && let Err(error) = self.remember_desired(DesiredDisplay {
+                device_name: display_record.native.device_name,
+                info,
             })
         {
             self.retire_for_recovery(slot, SurfaceRetirementReason::AdapterShutdown);
@@ -1728,7 +1830,8 @@ impl WindowsHost {
             self.invalidate_shell();
         }
         let now = Instant::now();
-        if self.surfaces.iter().any(Option::is_some)
+        if self.placement == SurfacePlacement::Wallpaper
+            && self.surfaces.iter().any(Option::is_some)
             && self.hierarchy_watch.due(self.last_hierarchy_check, now)
         {
             self.last_hierarchy_check = now;

@@ -41,6 +41,8 @@ pub(crate) struct DaemonSettings {
     pub(crate) pointer_observation: bool,
     /// `startup.open-settings`: open the settings app once after an autostart.
     pub(crate) open_settings: bool,
+    /// `privacy.interaction-scope = global-observed`: clicks react everywhere (INT-002).
+    pub(crate) clicks_everywhere: bool,
 }
 
 impl Default for DaemonSettings {
@@ -53,6 +55,7 @@ impl Default for DaemonSettings {
             pause_on_display_sleep: true,
             pointer_observation: false,
             open_settings: false,
+            clicks_everywhere: false,
         }
     }
 }
@@ -85,6 +88,11 @@ impl DaemonSettings {
             "power.pause-on-display-sleep": self.pause_on_display_sleep,
             "privacy.pointer-observation": self.pointer_observation,
             "startup.open-settings": self.open_settings,
+            "privacy.interaction-scope": if self.clicks_everywhere {
+                "global-observed"
+            } else {
+                "desktop-only"
+            },
         })
     }
 }
@@ -112,10 +120,6 @@ impl SettingsReader {
             registry: standard_registry().ok().map(Arc::new),
             path,
         }
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
     }
 
     /// Reads the current file. `current` is the revision already applied.
@@ -149,7 +153,11 @@ impl SettingsReader {
             return Reload::Unchanged;
         }
         let effective = snapshot.effective();
-        let value = |key: &str| effective.get_str(key).map(|resolved| resolved.effective().clone());
+        let value = |key: &str| {
+            effective
+                .get_str(key)
+                .map(|resolved| resolved.effective().clone())
+        };
         let integer = |key: &str, default: u32| match value(key) {
             Some(SettingValue::Integer(number)) => u32::try_from(number).unwrap_or(default),
             _ => default,
@@ -178,6 +186,10 @@ impl SettingsReader {
             ),
             pointer_observation: boolean("privacy.pointer-observation", false),
             open_settings: boolean("startup.open-settings", false),
+            clicks_everywhere: matches!(
+                value("privacy.interaction-scope"),
+                Some(SettingValue::Text(text)) if &*text == "global-observed"
+            ),
         })
     }
 }
@@ -187,7 +199,12 @@ fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("the settings file cannot be read ({})", error.kind())),
+        Err(error) => {
+            return Err(format!(
+                "the settings file cannot be read ({})",
+                error.kind()
+            ));
+        }
     };
     let mut bytes = Vec::new();
     file.take(MAX_SETTINGS_BYTES + 1)
@@ -278,7 +295,10 @@ mod settings_tests {
     fn a_missing_file_applies_the_defaults_once() {
         let dir = tempfile::tempdir().unwrap();
         let reader = SettingsReader::new(dir.path().join("settings.toml"));
-        assert_eq!(reader.reload(None), Reload::Applied(DaemonSettings::default()));
+        assert_eq!(
+            reader.reload(None),
+            Reload::Applied(DaemonSettings::default())
+        );
         assert_eq!(reader.reload(Some(0)), Reload::Unchanged);
         assert_eq!(DaemonSettings::default().fps_cap(false), 30);
         assert_eq!(DaemonSettings::default().fps_cap(true), 10);
@@ -300,7 +320,11 @@ mod settings_tests {
         assert_eq!(settings.battery_fps, 5);
         assert_eq!(settings.on_battery, BatteryPolicy::Static);
         assert_eq!(settings.fps_cap(false), 24);
-        assert_eq!(settings.fps_cap(true), 0, "static on battery presents no animation");
+        assert_eq!(
+            settings.fps_cap(true),
+            0,
+            "static on battery presents no animation"
+        );
         assert_eq!(settings.summary()["playback.fps"], 24);
         // The same revision again (a write storm of identical content) is not re-applied.
         assert_eq!(reader.reload(Some(7)), Reload::Unchanged);

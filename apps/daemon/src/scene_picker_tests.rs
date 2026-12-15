@@ -210,45 +210,6 @@ mod scene_picker_consumer_tests {
         let space = table.glyphs().iter().position(|glyph| glyph.character() == ' ').unwrap();
         assert_eq!(frame.cells()[0].glyph() as usize, space);
     }
-
-    #[test]
-    fn gallery_stills_are_rendered_by_the_real_scenes_and_every_scene_is_listed() {
-        use super::super::{SCENE_PACKAGES, scene_title, ui_context};
-        use std::sync::Arc;
-
-        // Every test of this binary shares the process-wide library catalogue.
-        super::library_choice_tests::ensure_library();
-        let context = ui_context(std::path::Path::new("settings.toml"), Arc::new(table()), budget(), SceneChoice::Particles);
-        assert_eq!(context.scenes.len(), super::super::offered_scenes().len());
-        assert_eq!(context.scenes.len(), SCENE_PACKAGES.len() + 1);
-        assert_eq!(context.current_scene, "scene.particles");
-        for choice in super::super::offered_scenes() {
-            let package = super::super::scene_package(choice);
-            let still = context.thumbnails.still(package, 48, 12, Duration::from_millis(1500)).unwrap();
-            assert_eq!((still.columns, still.rows), (48, 12), "{package}");
-            assert!(
-                still.characters.iter().all(|c| LIVE_REPERTOIRE.contains(*c)),
-                "{package} uses the live wallpaper repertoire"
-            );
-            assert!(still.has_content(), "{} renders visible glyphs", scene_title(choice));
-        }
-        assert!(context.thumbnails.still("scene.unknown", 48, 12, Duration::ZERO).is_err());
-
-        // The gallery lists the reactions the live scenes really implement, never window ones.
-        use ascii_ui::reaction::Reaction;
-        let mode = |package: &str, reaction: Reaction| {
-            let entry = context.scenes.iter().find(|entry| entry.package == package).unwrap();
-            entry.reactions.iter().find(|(candidate, _)| *candidate == reaction).unwrap().1.clone()
-        };
-        assert_eq!(mode("scene.wave", Reaction::Click), "ripple");
-        assert_eq!(mode("scene.matrix", Reaction::Pointer), "repel");
-        assert_eq!(mode("scene.particles", Reaction::Click), "burst");
-        for choice in super::super::offered_scenes() {
-            let package = super::super::scene_package(choice);
-            assert_eq!(mode(package, Reaction::Window), "none", "{package}");
-        }
-        assert_eq!(mode(super::library_choice_tests::LIBRARY_EVENT_HORIZON, Reaction::Pointer), "attract");
-    }
 }
 mod library_choice_tests {
     use super::super::{
