@@ -10,6 +10,7 @@
 // noise at every `?` for no gain.
 #![allow(clippy::result_large_err)]
 
+pub mod animation;
 pub mod cascade;
 pub mod color;
 pub mod media;

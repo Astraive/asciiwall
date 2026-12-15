@@ -11,15 +11,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ascii_program::ir::{CustomName, Ident};
 use ascii_program::limits::{
-    MAX_CONDITION_CHILDREN, MAX_CONDITIONS, MAX_CUSTOM_PROPERTIES, MAX_DECLARATIONS,
-    MAX_STYLE_RULES,
+    MAX_ANIMATED_BINDINGS, MAX_ANIMATIONS, MAX_CONDITION_CHILDREN, MAX_CONDITIONS,
+    MAX_CUSTOM_PROPERTIES, MAX_DECLARATIONS, MAX_KEYFRAME_STOPS, MAX_KEYFRAMES,
+    MAX_LIST_REFERENCES, MAX_STYLE_RULES, MAX_TRANSITIONS,
 };
 use ascii_program::style::{
-    Applies, Condition, ContainerRef, Decl, Leaf, PropertyDecl, PropertyName, PropertySpec,
-    Rule as TableRule, StyleTables, Syntax, Term, Unit, Value, property_spec,
+    Animation, Applies, Condition, ContainerRef, Decl, KeyframeStop, Keyframes, Leaf, PropertyDecl,
+    PropertyName, PropertySpec, Rule as TableRule, StyleTables, Syntax, Term, Transition, Unit,
+    Value, property_spec,
 };
 use ascii_program::style_math::Dimension;
 
+use crate::css::animation::{
+    self, AnimationLists, ResolvedAnimation, ResolvedTransition, TransitionLists, TransitionTarget,
+    is_motion,
+};
 use crate::css::media::{Cond, ContainerQuery, Scope, parse_container, parse_media};
 use crate::css::parser::{self, Rule, StyleRule, component_values, declarations, rule_list, trim};
 use crate::css::selectors::{Specificity, Target, matches, parse_list};
@@ -58,6 +64,8 @@ pub enum CompileFailure {
 enum DeclName {
     Supported(&'static PropertySpec),
     Custom,
+    /// `animation`, `transition` and their longhands (SDK-004).
+    Motion,
 }
 
 #[derive(Clone, Debug)]
@@ -67,8 +75,28 @@ struct ParsedDecl {
     text: String,
     custom: Option<CustomName>,
     terms: Vec<Expr>,
+    /// The unparsed value of motion declarations and `transform` (comma lists and transform
+    /// functions are lowered by [`crate::css::animation`]).
+    raw: Vec<parser::Cv>,
     span: Span,
     value_span: Span,
+}
+
+/// One `@keyframes` block as written: groups of offsets with their declarations.
+#[derive(Clone, Debug)]
+struct SourceKeyframes {
+    name: Ident,
+    span: Span,
+    stops: Vec<(Vec<i32>, Vec<ParsedDecl>)>,
+}
+
+/// The motion declarations of one source rule, applied in source order.
+#[derive(Clone, Debug, Default)]
+struct RuleMotion {
+    animation: AnimationLists,
+    transition: TransitionLists,
+    /// Indices of the rule's motion declarations.
+    sources: Vec<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -111,15 +139,6 @@ impl Collector {
     fn full(&self) -> bool {
         self.errors.len() >= MAX_DIAGNOSTICS
     }
-}
-
-const LATER_STAGE_PROPERTIES: &[&str] =
-    &["transform", "transform-origin", "animation", "transition"];
-
-fn later_stage_property(name: &str) -> bool {
-    LATER_STAGE_PROPERTIES.contains(&name)
-        || name.starts_with("animation-")
-        || name.starts_with("transition-")
 }
 
 fn suggestion(name: &str) -> Option<&'static str> {
@@ -172,16 +191,8 @@ fn classify(
         return Some((DeclName::Custom, raw.to_owned(), Some(custom)));
     }
     let name = raw.to_ascii_lowercase();
-    if later_stage_property(&name) {
-        out.push(
-            Diagnostic::error(
-                Code::Css021,
-                decl.name_span,
-                format!("`{name}` is not supported by this compiler stage yet"),
-            )
-            .with_help("transforms, keyframes and transitions arrive with SDK-004"),
-        );
-        return None;
+    if is_motion(&name) {
+        return Some((DeclName::Motion, name, None));
     }
     match property_spec(&name) {
         Some(spec) => Some((DeclName::Supported(spec), name, None)),
@@ -213,12 +224,27 @@ fn parse_declarations(block: &parser::Block, out: &mut Collector) -> Vec<ParsedD
         let Some((name, text, custom)) = classify(decl, out) else {
             continue;
         };
+        let unparsed = matches!(name, DeclName::Motion)
+            || matches!(name, DeclName::Supported(spec) if spec.name == "transform");
+        if unparsed {
+            parsed.push(ParsedDecl {
+                name,
+                text,
+                custom,
+                terms: Vec::new(),
+                raw: decl.value.clone(),
+                span: decl.span,
+                value_span: decl.value_span,
+            });
+            continue;
+        }
         match parse_terms(&decl.value) {
             Ok(terms) => parsed.push(ParsedDecl {
                 name,
                 text,
                 custom,
                 terms,
+                raw: Vec::new(),
                 span: decl.span,
                 value_span: decl.value_span,
             }),
@@ -253,6 +279,7 @@ const UNSUPPORTED_AT_RULES: &[(&str, &str)] = &[
 struct Walker<'a> {
     rules: Vec<SourceRule>,
     registered: BTreeMap<CustomName, (Registered, Span)>,
+    keyframes: Vec<SourceKeyframes>,
     out: &'a mut Collector,
 }
 
@@ -323,14 +350,17 @@ impl Walker<'_> {
                             }
                             self.property_rule(at);
                         }
-                        "keyframes" => self.out.push(
-                            Diagnostic::error(
-                                Code::Css021,
-                                at.name_span,
-                                "@keyframes is not supported by this compiler stage yet",
-                            )
-                            .with_help("keyframes and animations arrive with SDK-004"),
-                        ),
+                        "keyframes" => {
+                            if !top_level {
+                                self.out.push(Diagnostic::error(
+                                    Code::Css004,
+                                    at.name_span,
+                                    "@keyframes must be at the top level",
+                                ));
+                                continue;
+                            }
+                            self.keyframes_rule(at);
+                        }
                         other => {
                             let help = UNSUPPORTED_AT_RULES
                                 .iter()
@@ -379,6 +409,72 @@ impl Walker<'_> {
             media: media.clone(),
             containers: containers.to_vec(),
             span: style.prelude_span,
+        });
+    }
+
+    fn keyframes_rule(&mut self, at: &parser::AtRule) {
+        let invalid = |span: Span, message: &str| Diagnostic::error(Code::Css010, span, message);
+        let name = match trim(&at.prelude) {
+            [value] => value.ident().or_else(|| match value.kind() {
+                Some(TokenKind::String(text)) => Some(text.as_str()),
+                _ => None,
+            }),
+            _ => None,
+        };
+        let Some(name) = name else {
+            self.out
+                .push(invalid(at.span, "@keyframes names one animation"));
+            return;
+        };
+        let Some(ident) = Ident::new(name) else {
+            self.out.push(
+                invalid(
+                    at.span,
+                    "keyframes names follow the scene identifier pattern",
+                )
+                .with_help("use lowercase letters, digits and hyphens, starting with a letter"),
+            );
+            return;
+        };
+        if matches!(name, "none" | "initial" | "inherit" | "unset") {
+            self.out
+                .push(invalid(at.span, "this keyframes name is reserved"));
+            return;
+        }
+        let Some(block) = &at.block else {
+            self.out.push(invalid(at.span, "@keyframes needs a block"));
+            return;
+        };
+        let rules = match rule_list(&block.contents) {
+            Ok(rules) => rules,
+            Err(error) => {
+                self.out.push(error);
+                return;
+            }
+        };
+        let mut stops = Vec::new();
+        for rule in rules {
+            match rule {
+                Rule::Style(style) => {
+                    match animation::keyframe_offsets(&style.prelude, style.prelude_span) {
+                        Ok(offsets) => {
+                            let decls = parse_declarations(&style.block, self.out);
+                            stops.push((offsets, decls));
+                        }
+                        Err(error) => self.out.push(error),
+                    }
+                }
+                Rule::At(inner) => self.out.push(Diagnostic::error(
+                    Code::Css004,
+                    inner.name_span,
+                    "at-rules are not allowed inside @keyframes",
+                )),
+            }
+        }
+        self.keyframes.push(SourceKeyframes {
+            name: ident,
+            span: at.name_span,
+            stops,
         });
     }
 
@@ -960,19 +1056,24 @@ pub fn compile_with_cancel(
     let mut walker = Walker {
         rules: Vec::new(),
         registered: BTreeMap::new(),
+        keyframes: Vec::new(),
         out: &mut out,
     };
     walker.walk(&top, &Cond::True, &[], true);
     let rules = std::mem::take(&mut walker.rules);
     let registered = std::mem::take(&mut walker.registered);
+    let source_keyframes = std::mem::take(&mut walker.keyframes);
     if cancel() {
         return Err(CompileFailure::Cancelled);
     }
 
     // Custom properties: registered ones are typed; the rest are inferred from their values.
     let mut declared: BTreeMap<CustomName, Vec<(&ParsedDecl, &Expr)>> = BTreeMap::new();
+    let keyframe_decls = source_keyframes
+        .iter()
+        .flat_map(|block| block.stops.iter().flat_map(|(_, decls)| decls));
     for rule in &rules {
-        for decl in &rule.decls {
+        for decl in rule.decls.iter().chain(keyframe_decls.clone()) {
             if let Some(custom) = &decl.custom {
                 match decl.terms.as_slice() {
                     [term] => declared
@@ -1144,105 +1245,115 @@ pub fn compile_with_cancel(
         params: input.params,
     };
 
-    // Lower every declaration once.
+    // Lower every declaration once; motion declarations fold into per-rule lists.
     let mut lowered_rules: Vec<Vec<Lowered>> = Vec::with_capacity(rules.len());
+    let mut rule_motion: Vec<RuleMotion> = Vec::with_capacity(rules.len());
     for rule in &rules {
         let mut lowered = Vec::new();
+        let mut motion = RuleMotion::default();
         for (source, decl) in rule.decls.iter().enumerate() {
-            let uses_em = decl.terms.iter().any(|term| term.uses_unit(Unit::Em));
-            match decl.name {
-                DeclName::Supported(spec) if spec.name == "inset" => {
-                    let terms = &decl.terms;
-                    let pick: [usize; 4] = match terms.len() {
-                        1 => [0, 0, 0, 0],
-                        2 => [0, 1, 0, 1],
-                        3 => [0, 1, 2, 1],
-                        4 => [0, 1, 2, 3],
-                        _ => {
-                            out.push(Diagnostic::error(
+            if matches!(decl.name, DeclName::Motion) {
+                let applied = if decl.text.starts_with("animation") {
+                    motion
+                        .animation
+                        .apply(&decl.text, &decl.raw, decl.value_span, &cx)
+                } else {
+                    motion
+                        .transition
+                        .apply(&decl.text, &decl.raw, decl.value_span, &cx)
+                };
+                match applied {
+                    Ok(()) => motion.sources.push(source),
+                    Err(error) => out.push(error),
+                }
+                continue;
+            }
+            lower_decl(decl, source, &known, &cx, &mut lowered, &mut out);
+        }
+        lowered_rules.push(lowered);
+        rule_motion.push(motion);
+    }
+    // Lower every @keyframes block (the last block of a name wins, as in CSS).
+    let mut keyframe_blocks: BTreeMap<Ident, (Span, Vec<KeyframeStop>)> = BTreeMap::new();
+    for block in &source_keyframes {
+        let mut stops: BTreeMap<i32, KeyframeStop> = BTreeMap::new();
+        for (offsets, decls) in &block.stops {
+            let mut lowered = Vec::new();
+            let mut easing = None;
+            for (source, decl) in decls.iter().enumerate() {
+                match decl.name {
+                    DeclName::Motion if decl.text == "animation-timing-function" => {
+                        match crate::css::parser::trim(&decl.raw) {
+                            [value] => match animation::easing(value) {
+                                Ok(value) => easing = Some(value),
+                                Err(error) => out.push(error),
+                            },
+                            _ => out.push(Diagnostic::error(
                                 Code::Css010,
                                 decl.value_span,
-                                "inset takes 1 to 4 values",
-                            ));
-                            continue;
-                        }
-                    };
-                    for (side, index) in ["top", "right", "bottom", "left"].into_iter().zip(pick) {
-                        let Some(spec) = property_spec(side) else {
-                            continue;
-                        };
-                        match property_value(
-                            side,
-                            spec.class,
-                            spec.keywords,
-                            std::slice::from_ref(&terms[index]),
-                            decl.value_span,
-                            &cx,
-                        ) {
-                            Ok(value) => lowered.push(Lowered {
-                                prop: PropertyName::Supported(spec),
-                                value,
-                                span: decl.span,
-                                uses_em,
-                                source,
-                            }),
-                            Err(error) => out.push(error),
+                                "a keyframe takes one easing function",
+                            )),
                         }
                     }
+                    DeclName::Motion => out.push(Diagnostic::error(
+                        Code::Css010,
+                        decl.span,
+                        format!("`{}` is not animatable", decl.text),
+                    )),
+                    DeclName::Supported(spec) if !spec.animatable => {
+                        out.push(
+                            Diagnostic::error(
+                                Code::Css010,
+                                decl.span,
+                                format!("`{}` is not animatable", decl.text),
+                            )
+                            .with_help("keyframes animate numbers, lengths, angles, colours and transforms"),
+                        );
+                    }
+                    _ => lower_decl(decl, source, &known, &cx, &mut lowered, &mut out),
                 }
-                DeclName::Supported(spec) => match property_value(
-                    &decl.text,
-                    spec.class,
-                    spec.keywords,
-                    &decl.terms,
-                    decl.value_span,
-                    &cx,
-                ) {
-                    Ok(value) => lowered.push(Lowered {
-                        prop: PropertyName::Supported(spec),
-                        value,
-                        span: decl.span,
-                        uses_em,
-                        source,
-                    }),
-                    Err(error) => out.push(error),
-                },
-                DeclName::Custom => {
-                    let Some(custom) = &decl.custom else {
-                        continue;
-                    };
-                    let Some(info) = known.get(custom) else {
-                        continue;
-                    };
-                    if info.syntax == Syntax::Length && decl.terms.iter().any(contains_percentage) {
-                        out.push(Diagnostic::error(
-                            Code::Css010,
-                            decl.value_span,
-                            format!("`{custom}` is a <length>; percentages are not allowed"),
-                        ));
-                        continue;
-                    }
-                    match property_value(
-                        custom.as_str(),
-                        info.syntax.class(),
-                        &[],
-                        &decl.terms,
-                        decl.value_span,
-                        &cx,
-                    ) {
-                        Ok(value) => lowered.push(Lowered {
-                            prop: PropertyName::Custom(custom.clone()),
-                            value,
-                            span: decl.span,
-                            uses_em,
-                            source,
-                        }),
-                        Err(error) => out.push(error),
-                    }
+            }
+            for offset in offsets {
+                let stop = stops.entry(*offset).or_insert_with(|| KeyframeStop {
+                    at: *offset,
+                    easing: None,
+                    decls: Vec::new(),
+                });
+                for item in &lowered {
+                    stop.decls.retain(|existing| existing.prop != item.prop);
+                    stop.decls.push(Decl {
+                        prop: item.prop.clone(),
+                        value: item.value.clone(),
+                    });
+                }
+                if easing.is_some() {
+                    stop.easing.clone_from(&easing);
                 }
             }
         }
-        lowered_rules.push(lowered);
+        let stops: Vec<KeyframeStop> = stops
+            .into_values()
+            .filter(|stop| !stop.decls.is_empty())
+            .collect();
+        if stops.len() > MAX_KEYFRAME_STOPS {
+            out.push(Diagnostic::error(
+                Code::Css020,
+                block.span,
+                format!(
+                    "@keyframes {} has {} stops; the limit is {MAX_KEYFRAME_STOPS}",
+                    block.name,
+                    stops.len()
+                ),
+            ));
+        }
+        if stops.iter().any(|stop| stop.decls.len() > MAX_DECLARATIONS) {
+            out.push(Diagnostic::error(
+                Code::Css020,
+                block.span,
+                format!("a keyframe has more than {MAX_DECLARATIONS} declarations"),
+            ));
+        }
+        keyframe_blocks.insert(block.name.clone(), (block.span, stops));
     }
     if !out.errors.is_empty() {
         return Err(fail(out.errors));
@@ -1280,6 +1391,11 @@ pub fn compile_with_cancel(
         index: Vec::new(),
     };
     let mut table: Vec<(TableRule, Option<Cond>)> = Vec::new();
+    let animation_spec = property_spec("animation").expect("animation is a supported property");
+    let transition_spec = property_spec("transition").expect("transition is a supported property");
+    let mut motion_state: Vec<(Target, Option<Cond>, (AnimationLists, TransitionLists))> =
+        Vec::new();
+    let mut motion_tables = MotionTables::default();
     for (_, index, target) in &entries {
         if cancel() {
             return Err(CompileFailure::Cancelled);
@@ -1353,7 +1469,56 @@ pub fn compile_with_cancel(
         if cond == Cond::False {
             continue;
         }
+        let when = (cond != Cond::True).then_some(cond);
         let mut decls: Vec<Decl> = Vec::new();
+        let motion = &rule_motion[*index];
+        let motion_applies = applies(class, &PropertyName::Supported(animation_spec), &inherits);
+        if !motion.sources.is_empty() && motion_applies {
+            for source in &motion.sources {
+                applied[*index][*source] = true;
+            }
+            // Longhands layer over the element's lists under the same condition, else its
+            // unconditional lists.
+            let base = motion_state
+                .iter()
+                .rev()
+                .find(|(t, w, _)| t == target && *w == when)
+                .or_else(|| {
+                    motion_state
+                        .iter()
+                        .rev()
+                        .find(|(t, w, _)| t == target && w.is_none())
+                })
+                .map(|(_, _, lists)| lists.clone())
+                .unwrap_or_default();
+            let layered = (
+                motion.animation.over(&base.0),
+                motion.transition.over(&base.1),
+            );
+            motion_state.push((*target, when.clone(), layered.clone()));
+            if motion.animation.is_set()
+                && let Some(resolved) = layered.0.resolve()
+            {
+                match motion_tables.animations(&resolved, &keyframe_blocks) {
+                    Ok(list) => decls.push(Decl {
+                        prop: PropertyName::Supported(animation_spec),
+                        value: Value::Animations(list),
+                    }),
+                    Err(error) => out.push(error),
+                }
+            }
+            if motion.transition.is_set() {
+                let declared =
+                    declared_animatable(*target, &entries, &lowered_rules, class, &inherits);
+                match motion_tables.transitions(&layered.1.resolve(), &declared, &known) {
+                    Ok(list) => decls.push(Decl {
+                        prop: PropertyName::Supported(transition_spec),
+                        value: Value::Transitions(list),
+                    }),
+                    Err(error) => out.push(error),
+                }
+            }
+        }
         for item in &lowered_rules[*index] {
             if !applies(class, &item.prop, &inherits) {
                 continue;
@@ -1381,7 +1546,6 @@ pub fn compile_with_cancel(
         if decls.is_empty() {
             continue;
         }
-        let when = (cond != Cond::True).then_some(cond);
         // Merge with the previous table rule when target and condition are equal.
         if let Some((previous, previous_when)) = table.last_mut()
             && previous.node == node
@@ -1426,6 +1590,7 @@ pub fn compile_with_cancel(
             }
         }
     }
+    motion_tables.check(&mut out);
     if table.len() > MAX_STYLE_RULES {
         out.push(Diagnostic::error(
             Code::Css020,
@@ -1472,11 +1637,390 @@ pub fn compile_with_cancel(
             properties,
             conditions: interner.conditions,
             rules: final_rules,
-            keyframes: Vec::new(),
-            animations: Vec::new(),
-            transitions: Vec::new(),
+            keyframes: motion_tables.keyframes,
+            animations: motion_tables.animation_list,
+            transitions: motion_tables.transition_list,
         },
     })
+}
+
+/// Lowers one non-motion declaration (expanding `inset` to its four sides).
+fn lower_decl(
+    decl: &ParsedDecl,
+    source: usize,
+    known: &BTreeMap<CustomName, CustomType>,
+    cx: &TypeCx<'_>,
+    lowered: &mut Vec<Lowered>,
+    out: &mut Collector,
+) {
+    let uses_em = decl.terms.iter().any(|term| term.uses_unit(Unit::Em));
+    match decl.name {
+        DeclName::Motion => {}
+        DeclName::Supported(spec) if spec.name == "transform" => {
+            match animation::transform(&decl.raw, decl.value_span, cx) {
+                Ok(value) => lowered.push(Lowered {
+                    prop: PropertyName::Supported(spec),
+                    uses_em: value_uses_em(&value),
+                    value,
+                    span: decl.span,
+                    source,
+                }),
+                Err(error) => out.push(error),
+            }
+        }
+        DeclName::Supported(spec) if spec.name == "inset" => {
+            let terms = &decl.terms;
+            let pick: [usize; 4] = match terms.len() {
+                1 => [0, 0, 0, 0],
+                2 => [0, 1, 0, 1],
+                3 => [0, 1, 2, 1],
+                4 => [0, 1, 2, 3],
+                _ => {
+                    out.push(Diagnostic::error(
+                        Code::Css010,
+                        decl.value_span,
+                        "inset takes 1 to 4 values",
+                    ));
+                    return;
+                }
+            };
+            for (side, index) in ["top", "right", "bottom", "left"].into_iter().zip(pick) {
+                let Some(spec) = property_spec(side) else {
+                    continue;
+                };
+                match property_value(
+                    side,
+                    spec.class,
+                    spec.keywords,
+                    std::slice::from_ref(&terms[index]),
+                    decl.value_span,
+                    cx,
+                ) {
+                    Ok(value) => lowered.push(Lowered {
+                        prop: PropertyName::Supported(spec),
+                        value,
+                        span: decl.span,
+                        uses_em,
+                        source,
+                    }),
+                    Err(error) => out.push(error),
+                }
+            }
+        }
+        DeclName::Supported(spec) => match property_value(
+            &decl.text,
+            spec.class,
+            spec.keywords,
+            &decl.terms,
+            decl.value_span,
+            cx,
+        ) {
+            Ok(value) => lowered.push(Lowered {
+                prop: PropertyName::Supported(spec),
+                value,
+                span: decl.span,
+                uses_em,
+                source,
+            }),
+            Err(error) => out.push(error),
+        },
+        DeclName::Custom => {
+            let Some(custom) = &decl.custom else {
+                return;
+            };
+            let Some(info) = known.get(custom) else {
+                return;
+            };
+            if info.syntax == Syntax::Length && decl.terms.iter().any(contains_percentage) {
+                out.push(Diagnostic::error(
+                    Code::Css010,
+                    decl.value_span,
+                    format!("`{custom}` is a <length>; percentages are not allowed"),
+                ));
+                return;
+            }
+            match property_value(
+                custom.as_str(),
+                info.syntax.class(),
+                &[],
+                &decl.terms,
+                decl.value_span,
+                cx,
+            ) {
+                Ok(value) => lowered.push(Lowered {
+                    prop: PropertyName::Custom(custom.clone()),
+                    value,
+                    span: decl.span,
+                    uses_em,
+                    source,
+                }),
+                Err(error) => out.push(error),
+            }
+        }
+    }
+}
+
+fn value_uses_em(value: &Value) -> bool {
+    let term = |term: &Term| match term {
+        Term::Leaf(Leaf::Len { unit, .. }) => *unit == Unit::Em,
+        Term::Expr(tokens) => tokens.iter().any(|token| {
+            matches!(
+                token,
+                ascii_program::style::ExprToken::Leaf(Leaf::Len { unit: Unit::Em, .. })
+            )
+        }),
+        Term::Leaf(_) => false,
+    };
+    match value {
+        Value::Call(call) => call.args.iter().any(term),
+        Value::Calls(calls) => calls.iter().flat_map(|c| &c.args).any(term),
+        Value::Term(t) => term(t),
+        Value::List(terms) => terms.iter().any(term),
+        _ => false,
+    }
+}
+
+/// The animatable properties the element's rules declare (the expansion of
+/// `transition-property: all`), in name order.
+fn declared_animatable(
+    target: Target,
+    entries: &[(Specificity, usize, Target)],
+    lowered_rules: &[Vec<Lowered>],
+    class: TargetClass,
+    inherits: &BTreeMap<CustomName, bool>,
+) -> Vec<PropertyName> {
+    let mut names: Vec<PropertyName> = entries
+        .iter()
+        .filter(|(_, _, t)| *t == target)
+        .flat_map(|(_, index, _)| &lowered_rules[*index])
+        .filter(|item| applies(class, &item.prop, inherits))
+        .filter(|item| match &item.prop {
+            PropertyName::Supported(spec) => spec.animatable,
+            PropertyName::Custom(_) => true,
+        })
+        .map(|item| item.prop.clone())
+        .collect();
+    names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    names.dedup();
+    names
+}
+
+/// The keyframes, animations and transitions tables, interned as rules reference them.
+#[derive(Default)]
+struct MotionTables {
+    keyframes: Vec<Keyframes>,
+    animation_list: Vec<Animation>,
+    transition_list: Vec<Transition>,
+    /// The first error span of each table overflow.
+    overflow: Option<Span>,
+}
+
+impl MotionTables {
+    fn keyframes_index(
+        &mut self,
+        name: &str,
+        span: Span,
+        blocks: &BTreeMap<Ident, (Span, Vec<KeyframeStop>)>,
+    ) -> Result<Option<u16>, Diagnostic> {
+        if let Some(at) = self.keyframes.iter().position(|k| k.name.as_str() == name) {
+            return Ok(u16::try_from(at).ok());
+        }
+        let Some((ident, (_, stops))) = blocks.iter().find(|(ident, _)| ident.as_str() == name)
+        else {
+            return Err(Diagnostic::error(
+                Code::Css010,
+                span,
+                format!("no @keyframes named `{name}`"),
+            ));
+        };
+        if stops.is_empty() {
+            // An empty @keyframes animates nothing.
+            return Ok(None);
+        }
+        self.keyframes.push(Keyframes {
+            name: ident.clone(),
+            stops: stops.clone(),
+        });
+        if self.keyframes.len() > MAX_KEYFRAMES {
+            return Err(Diagnostic::error(
+                Code::Css020,
+                span,
+                format!("more than {MAX_KEYFRAMES} @keyframes blocks are referenced"),
+            ));
+        }
+        Ok(u16::try_from(self.keyframes.len() - 1).ok())
+    }
+
+    fn animations(
+        &mut self,
+        resolved: &[ResolvedAnimation],
+        blocks: &BTreeMap<Ident, (Span, Vec<KeyframeStop>)>,
+    ) -> Result<Vec<u16>, Diagnostic> {
+        let mut list = Vec::with_capacity(resolved.len());
+        for item in resolved {
+            let Some((name, span)) = &item.name else {
+                continue;
+            };
+            let Some(keyframes) = self.keyframes_index(name, *span, blocks)? else {
+                continue;
+            };
+            let animation = Animation {
+                keyframes,
+                duration_ms: item.duration_ms,
+                delay_ms: item.delay_ms,
+                iterations: item.iterations,
+                direction: item.direction,
+                fill_mode: item.fill_mode,
+                play_state: item.play_state,
+                easing: item.easing.clone(),
+            };
+            let at = match self.animation_list.iter().position(|a| *a == animation) {
+                Some(at) => at,
+                None => {
+                    self.animation_list.push(animation);
+                    if self.animation_list.len() > MAX_ANIMATIONS {
+                        self.overflow.get_or_insert(*span);
+                    }
+                    self.animation_list.len() - 1
+                }
+            };
+            list.push(u16::try_from(at).unwrap_or(u16::MAX));
+        }
+        Ok(list)
+    }
+
+    fn transitions(
+        &mut self,
+        resolved: &[ResolvedTransition],
+        declared: &[PropertyName],
+        known: &BTreeMap<CustomName, CustomType>,
+    ) -> Result<Vec<u16>, Diagnostic> {
+        let mut list = Vec::new();
+        for item in resolved {
+            let props: Vec<(PropertyName, Span)> = match &item.target {
+                TransitionTarget::None => continue,
+                TransitionTarget::All => declared
+                    .iter()
+                    .map(|prop| (prop.clone(), Span::default()))
+                    .collect(),
+                TransitionTarget::Property(name, span) => {
+                    let prop = if let Some(spec) = property_spec(name) {
+                        if !spec.animatable {
+                            return Err(Diagnostic::error(
+                                Code::Css010,
+                                *span,
+                                format!("`{name}` is not animatable"),
+                            ));
+                        }
+                        PropertyName::Supported(spec)
+                    } else if let Some(custom) =
+                        CustomName::new(name).filter(|custom| known.contains_key(custom))
+                    {
+                        PropertyName::Custom(custom)
+                    } else {
+                        return Err(Diagnostic::error(
+                            Code::Css006,
+                            *span,
+                            format!("`{name}` is not a supported or declared property"),
+                        ));
+                    };
+                    vec![(prop, *span)]
+                }
+            };
+            for (prop, span) in props {
+                // `inset` transitions its four sides.
+                let expanded: Vec<PropertyName> = match &prop {
+                    PropertyName::Supported(spec) if spec.name == "inset" => {
+                        ["top", "right", "bottom", "left"]
+                            .iter()
+                            .filter_map(|side| property_spec(side).map(PropertyName::Supported))
+                            .collect()
+                    }
+                    _ => vec![prop],
+                };
+                for prop in expanded {
+                    let transition = Transition {
+                        prop,
+                        duration_ms: item.duration_ms,
+                        delay_ms: item.delay_ms,
+                        easing: item.easing.clone(),
+                    };
+                    let at = match self.transition_list.iter().position(|t| *t == transition) {
+                        Some(at) => at,
+                        None => {
+                            self.transition_list.push(transition);
+                            if self.transition_list.len() > MAX_TRANSITIONS {
+                                self.overflow.get_or_insert(span);
+                            }
+                            self.transition_list.len() - 1
+                        }
+                    };
+                    let at = u16::try_from(at).unwrap_or(u16::MAX);
+                    // A later entry for the same property replaces an earlier one (CSS).
+                    list.retain(|i: &u16| {
+                        self.transition_list[usize::from(*i)].prop
+                            != self.transition_list[usize::from(at)].prop
+                    });
+                    list.push(at);
+                }
+            }
+        }
+        if list.len() > MAX_LIST_REFERENCES {
+            return Err(Diagnostic::error(
+                Code::Css020,
+                resolved
+                    .iter()
+                    .find_map(|item| match &item.target {
+                        TransitionTarget::Property(_, span) => Some(*span),
+                        _ => None,
+                    })
+                    .unwrap_or_default(),
+                format!("an element transitions more than {MAX_LIST_REFERENCES} properties"),
+            ));
+        }
+        Ok(list)
+    }
+
+    /// Table limits, reported once.
+    fn check(&self, out: &mut Collector) {
+        if self.animation_list.len() > MAX_ANIMATIONS {
+            out.push(Diagnostic::error(
+                Code::Css020,
+                self.overflow.unwrap_or_default(),
+                format!(
+                    "the stylesheet compiles to {} distinct animations; the limit is {MAX_ANIMATIONS}",
+                    self.animation_list.len()
+                ),
+            ));
+        }
+        if self.transition_list.len() > MAX_TRANSITIONS {
+            out.push(Diagnostic::error(
+                Code::Css020,
+                self.overflow.unwrap_or_default(),
+                format!(
+                    "the stylesheet compiles to {} distinct transitions; the limit is {MAX_TRANSITIONS}",
+                    self.transition_list.len()
+                ),
+            ));
+        }
+        let bindings = ascii_program::style::animated_bindings(
+            &self.keyframes,
+            &self.animation_list,
+            self.transition_list.len(),
+        );
+        if bindings > MAX_ANIMATED_BINDINGS {
+            out.push(
+                Diagnostic::error(
+                    Code::Css020,
+                    self.overflow.unwrap_or_default(),
+                    format!(
+                        "animations and transitions bind {bindings} animated properties; the limit is {MAX_ANIMATED_BINDINGS}"
+                    ),
+                )
+                .with_help("each animation counts the distinct properties of its keyframes, each transition one property"),
+            );
+        }
+    }
 }
 
 fn contains_percentage(expr: &Expr) -> bool {

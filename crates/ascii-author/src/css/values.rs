@@ -301,7 +301,11 @@ fn parse_function(function: &Function) -> Result<Expr, Diagnostic> {
                 .map(|part| {
                     let part = trim(part);
                     if part.is_empty() {
-                        return Err(Diagnostic::error(Code::Css019, span, "empty gradient argument"));
+                        return Err(Diagnostic::error(
+                            Code::Css019,
+                            span,
+                            "empty gradient argument",
+                        ));
                     }
                     parse_terms(part)
                 })
@@ -312,13 +316,12 @@ fn parse_function(function: &Function) -> Result<Expr, Diagnostic> {
                 span,
             })
         }
-        "translate" | "translatex" | "translatey" | "scale" | "rotate" | "cubic-bezier"
-        | "steps" | "linear" | "matrix" | "skew" => Err(Diagnostic::error(
-            Code::Css021,
+        "translate" | "translatex" | "translatey" | "scale" | "scalex" | "scaley" | "rotate"
+        | "cubic-bezier" | "steps" | "linear" => Err(Diagnostic::error(
+            Code::Css010,
             span,
-            format!("{name}() belongs to transforms and animations, which this compiler stage does not support yet"),
-        )
-        .with_help("transforms, keyframes and transitions arrive with SDK-004")),
+            format!("{name}() is only valid in `transform` or as an easing function"),
+        )),
         _ => match color::function(function)? {
             Some(rgba) => Ok(Expr::Color(rgba, span)),
             None => Err(Diagnostic::error(
@@ -1271,9 +1274,12 @@ pub fn property_value(
         ValueClass::Transform
         | ValueClass::Animations
         | ValueClass::Transitions
-        | ValueClass::Easing
-        | ValueClass::Tracks
-        | ValueClass::Placement => Err(Diagnostic::error(
+        | ValueClass::Easing => Err(Diagnostic::error(
+            Code::Css010,
+            span,
+            format!("`{name}` takes a transform, animation or easing list"),
+        )),
+        ValueClass::Tracks | ValueClass::Placement => Err(Diagnostic::error(
             Code::Css021,
             span,
             format!("`{name}` is not supported by this compiler stage yet"),
@@ -1677,7 +1683,7 @@ mod tests {
         );
         assert_eq!(
             term_of("rotate(1deg)", Dimension::Angle).unwrap_err().code,
-            Code::Css021
+            Code::Css010
         );
         assert_eq!(
             term_of("40000px", Dimension::Length).unwrap_err().code,
