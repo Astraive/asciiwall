@@ -123,8 +123,16 @@ mod desktop {
     const HOST_REBUILD_MAX_DELAY: Duration = Duration::from_secs(5);
 
     /// Daemon entry point with opt-in per-user autostart and crash-loop protection (PWR-004).
+    /// When `run` started, for the E8 first-frame measurement.
+    static PROCESS_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+    fn process_uptime() -> Duration {
+        PROCESS_START.get().map_or(Duration::ZERO, Instant::elapsed)
+    }
+
     pub fn run() -> Result<(), Box<dyn Error>> {
         use super::startup as launch;
+        PROCESS_START.get_or_init(Instant::now);
 
         let options = launch::LaunchOptions::parse(std::env::args_os().skip(1))?;
         // REL-003: a portable copy (marker next to the executable, or --data-root) keeps every
@@ -559,6 +567,7 @@ mod desktop {
             library_root: launch.library_root.clone(),
             started: Instant::now(),
             frames_presented: 0,
+            first_frame: None,
             idle_trim: super::pacing::IdleTrim::default(),
         };
         if launch
@@ -1584,6 +1593,8 @@ mod desktop {
         library_root: PathBuf,
         started: Instant,
         frames_presented: u64,
+        /// E8: time from process start to the first presented frame.
+        first_frame: Option<Duration>,
         idle_trim: super::pacing::IdleTrim,
     }
 
@@ -1621,6 +1632,9 @@ mod desktop {
                 "pid": std::process::id(),
                 "uptime_ms": u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "frames_presented": self.frames_presented,
+                "first_frame_ms": self
+                    .first_frame
+                    .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
                 "wakeups": window.wakeups(),
                 "idle_trims": self.idle_trim.trims(),
                 "fps_cap": settings.fps_cap(self.on_battery(window)),
@@ -2473,7 +2487,12 @@ mod desktop {
                         &mut submitted,
                         &mut shell.frames_presented,
                     ) {
-                        Ok(complete) => !complete,
+                        Ok(complete) => {
+                            if shell.first_frame.is_none() && shell.frames_presented > 0 {
+                                shell.first_frame = Some(process_uptime());
+                            }
+                            !complete
+                        }
                         // WND-004: an unexpected present error re-reads the host's lease set
                         // and retries; device loss surfaces through host health.
                         Err(_) => {
