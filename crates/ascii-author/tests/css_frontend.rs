@@ -252,6 +252,7 @@ const REJECTIONS: &[(&str, Code, &str)] = &[
     ("@import \"a.css\";", Code::Css004, "@import"),
     ("@font-face { font-family: x; }", Code::Css004, "@font-face"),
     ("@layer base;", Code::Css004, "@layer"),
+    ("@page { margin: 0; }", Code::Css004, "@page"),
     (
         "@supports (display: grid) { #stars { opacity: 1; } }",
         Code::Css004,
@@ -291,6 +292,11 @@ const REJECTIONS: &[(&str, Code, &str)] = &[
         "env(",
     ),
     ("#stars { width: attr(data-w); }", Code::Css008, "attr("),
+    (
+        "#stars { background-image: image(red); }",
+        Code::Css008,
+        "image(",
+    ),
     (
         "#stars { width: calc(10px * 2vw); }",
         Code::Css011,

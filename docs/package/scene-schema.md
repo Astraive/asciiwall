@@ -869,7 +869,7 @@ The `ascii-program` crate owns the IR types, the limits, the opcode and intrinsi
 
 The node kinds and the sections imply the engine feature `scene-program-v1`. `required_scene_features` and `PackageFacts::from_manifest` report it, and a manifest that does not list it in `engine.features_required` fails with `UndeclaredExtensionFeature`. A host without the feature reports `feature-unknown`. Scenes 1.0 to 1.3 reject the new kinds and sections as unknown. A particle pool counts toward the particle budget (and `scene.max-particles`) at its full `capacity`, and its `capacity x fields x 4` bytes count toward the aggregate memory budget. Layout breakpoints cannot override program node parameters; the style tables position and size those nodes instead.
 
-SDK-001 defines the format and its validation. [SDK-002](#scene-14-program-execution-sdk-002) adds typing, cost verification and the VM. Style evaluation is SDK-003, and overlay layout is SDK-005.
+SDK-001 defines the format and its validation. [SDK-002](#scene-14-program-execution-sdk-002) adds typing, cost verification and the VM. SDK-003 adds the CSS compiler that emits the `style` section and the engine's style evaluator, `ascii_scene::style::StyleEngine`. It evaluates the tables at re-layout on the MON-004 layout layer ([as implemented](../engine/ts-css-authoring.md#css-front-end-and-style-evaluator-as-implemented-sdk-003)). Overlay layout is SDK-005.
 
 ## Scene 1.4: program execution (SDK-002)
 
@@ -899,7 +899,7 @@ Evidence:
 - `crates/ascii-package/tests/scene_extensions_v3.rs`: import verification and pointer inference.
 - `crates/ascii-scene/tests/program_scenes.rs`: exact goldens at 80x25 and 240x68 in debug and release, the 4K budget, preflight rejection, cancellation and fuel.
 
-`scene-program-v1` stays out of `engine_host_profile` until the live wallpaper path activates program layers and SDK-003 evaluates the style tables. Until then, hosts report 1.4 program packages as `feature-unknown` and use the package fallback.
+`scene-program-v1` stays out of `engine_host_profile` until the live wallpaper path activates program layers and runs the SDK-003 style evaluator at each re-layout. Until then, hosts report 1.4 program packages as `feature-unknown` and use the package fallback.
 
 ## Graph semantics
 
