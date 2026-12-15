@@ -202,6 +202,18 @@ impl<'a> ParticleSystemGenerator<'a> {
         &self.runtime.uniforms
     }
 
+    /// Sets a computed custom property (the `ld.var` slot `slot`). A changed value schedules
+    /// one redraw at the next refresh (state advances only on steps); returns whether the
+    /// value changed.
+    pub fn set_var(&mut self, slot: usize, value: ascii_program::vm::Reg) -> bool {
+        if self.runtime.uniforms.var(slot) == value {
+            return false;
+        }
+        self.runtime.uniforms.set_var(slot, value);
+        self.dirty = true;
+        true
+    }
+
     fn plan(&self) -> LayerPlan<'_> {
         LayerPlan::Particles {
             spawn: &self.programs.spawn,

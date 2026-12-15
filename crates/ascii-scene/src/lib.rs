@@ -30,6 +30,7 @@ mod overlay_layout;
 mod params;
 mod particle_garden;
 mod particle_system;
+mod player;
 mod pointer;
 mod program_field;
 mod program_layer;
@@ -214,6 +215,7 @@ pub use particle_garden::{
 pub use particle_system::{
     PARTICLE_SYSTEM_DESCRIPTOR, ParticleSystemGenerator, ParticleSystemPrograms,
 };
+pub use player::{PLAYER_HZ, PlayerError, PlayerOptions, ScenePlayer};
 pub use pointer::{
     MAX_STEP_BUTTON_EVENTS, MAX_TRAIL_POINTS, PointerFeed, PointerInput, PointerReactionConfig,
     PointerReactionError, PointerReactionStats, PointerReactionStep, PointerReactions, TrailReset,

@@ -432,6 +432,20 @@ impl<G: SceneGenerator> SceneRuntime<G> {
         Ok(report.with_output_refreshed(output_refreshed))
     }
 
+    /// The generator, for engine-internal uniform updates (the scene player's style bridge).
+    pub(crate) const fn generator_mut(&mut self) -> &mut G {
+        &mut self.generator
+    }
+
+    /// Publishes output the generator marked dirty outside a step (for example a changed
+    /// computed custom property of a static field), without advancing the clock.
+    pub(crate) fn refresh(&mut self) {
+        self.generator.refresh_output(self.dimensions);
+        if self.generator.take_output_dirty() {
+            self.generator.render(self.dimensions, &mut self.frame);
+        }
+    }
+
     pub(crate) fn advance_exact_steps_with<F>(
         &mut self,
         requested_steps: u64,

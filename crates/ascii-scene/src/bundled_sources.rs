@@ -815,7 +815,11 @@ fn raster_pipeline() -> ConversionPipeline {
 
 /// Maps a renderer frame to the graph's character frame at exactly `grid`. A converter grid that
 /// differs (it never should) is rejected rather than stretched.
-fn char_frame(table: &GlyphTable, frame: &AsciiFrame, grid: GridSize) -> Result<CharFrame, Error> {
+pub(crate) fn char_frame(
+    table: &GlyphTable,
+    frame: &AsciiFrame,
+    grid: GridSize,
+) -> Result<CharFrame, Error> {
     if frame.size() != grid {
         return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
     }
