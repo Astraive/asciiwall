@@ -698,3 +698,97 @@ fn layout_overrides_cannot_retarget_program_node_parameters() {
     let parsed = validate_scene_document(&bytes(&doc)).unwrap();
     assert_eq!(parsed.layout.unwrap().fit.as_deref(), Some("contain"));
 }
+
+// SDK-002: the program verifier and the grid-independent budget preflight run at import.
+
+#[test]
+fn import_runs_the_program_verifier_with_pointers_to_the_offending_op() {
+    // A hand-edited program the decoder accepts but the verifier rejects: add.fx on an i32.
+    rejects(
+        &field_doc(json!([
+            ["ld.time", 0, "seconds"],
+            ["add.fx", 0, 0, 2],
+            ["st.out", "intensity", 0]
+        ])),
+        ErrorKind::Semantic,
+        "/programs/0/ops/1/3",
+        "type-mismatch",
+    );
+    // A field program that never stores a cell output on the else path.
+    rejects(
+        &field_doc(json!([["if", 3], ["st.out", "intensity", 0], ["end"]])),
+        ErrorKind::Semantic,
+        "/programs/0",
+        "missing-output",
+    );
+    // A loop of 256 trips around fbm2 with 6 octaves exceeds the static cost.
+    rejects(
+        &field_doc(json!([
+            ["loop", 256, 2],
+            ["vec2", 1, 0, 0],
+            ["end"],
+            ["st.out", "intensity", 0]
+        ]))
+        .pipe(|mut doc| {
+            doc["programs"][0]["regs"] = json!(["fx", "vec2", "i32", "bool"]);
+            doc["programs"][0]["ops"][1] = json!(["call", 0, "noise.fbm2", 1, 6]);
+            doc
+        }),
+        ErrorKind::Semantic,
+        "/programs/0",
+        "cost-exceeded",
+    );
+    // The reference document verifies.
+    let full: Value = serde_json::from_str(FULL).unwrap();
+    accepts(&full);
+}
+
+#[test]
+fn import_rejects_scenes_whose_particle_work_cannot_fit_any_grid() {
+    // 20,000 particles whose update costs about 300 units: 8 steps x 20,000 x 300 > 2^25.
+    let mut doc = particle_doc(20_000, json!(["x"]));
+    let heavy: Vec<Value> = std::iter::once(json!(["ld.state", 0, "x"]))
+        .chain(std::iter::repeat_n(json!(["add.fx", 0, 0, 0]), 300))
+        .chain(std::iter::once(json!(["st.state", "x", 0])))
+        .collect();
+    doc["programs"][1]["ops"] = Value::Array(heavy);
+    rejects(&doc, ErrorKind::Semantic, "/nodes", "program-budget");
+    // The same pool with a light update fits.
+    accepts(&particle_doc(20_000, json!(["x"])));
+}
+
+#[test]
+fn programs_that_read_the_pointer_infer_the_pointer_capability() {
+    let full: Value = serde_json::from_str(FULL).unwrap();
+    let scene = accepts(&full);
+    let mut manifest = manifest(&["scene-program-v1"]);
+    manifest.capabilities.required.clear();
+    manifest.capabilities.optional.clear();
+    let feeds = SceneFeeds::default();
+    let error = validate_scene_capabilities(&scene, &manifest, &feeds, &ScenePolicy::default())
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            SceneSemanticError::InvalidCapability {
+                capability: Capability::PointerPosition,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    manifest.capabilities.optional = vec![Capability::PointerPosition];
+    validate_scene_capabilities(&scene, &manifest, &feeds, &ScenePolicy::default()).unwrap();
+    // A scene whose programs never read the pointer infers nothing.
+    let quiet = accepts(&field_doc(simple_ops()));
+    manifest.capabilities.optional.clear();
+    validate_scene_capabilities(&quiet, &manifest, &feeds, &ScenePolicy::default()).unwrap();
+}
+
+trait Pipe: Sized {
+    fn pipe(self, f: impl FnOnce(Self) -> Self) -> Self {
+        f(self)
+    }
+}
+
+impl Pipe for Value {}

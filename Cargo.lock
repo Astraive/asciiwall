@@ -239,6 +239,7 @@ name = "ascii-program"
 version = "0.1.0"
 dependencies = [
  "ascii-core",
+ "proptest",
  "serde",
  "serde_json",
 ]
@@ -293,6 +294,7 @@ dependencies = [
  "ascii-convert",
  "ascii-core",
  "ascii-package",
+ "ascii-program",
  "serde_json",
 ]
 

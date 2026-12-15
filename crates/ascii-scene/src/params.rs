@@ -215,6 +215,23 @@ impl SceneParameters {
         max_catch_up_steps: u8,
         additional_work_units: u64,
     ) -> Result<ResourceEstimate, Error> {
+        self.estimate_resources_with_limits(
+            dimensions,
+            generator_scratch_bytes,
+            max_catch_up_steps,
+            additional_work_units,
+            crate::generator::sealed::RuntimeLimits::DEFAULT,
+        )
+    }
+
+    pub(crate) fn estimate_resources_with_limits(
+        self,
+        dimensions: SceneDimensions,
+        generator_scratch_bytes: u64,
+        max_catch_up_steps: u8,
+        additional_work_units: u64,
+        limits: crate::generator::sealed::RuntimeLimits,
+    ) -> Result<ResourceEstimate, Error> {
         if !(1..=MAX_CATCH_UP_STEPS).contains(&max_catch_up_steps) {
             return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
         }
@@ -239,7 +256,7 @@ impl SceneParameters {
         let total_bytes = character_bytes
             .checked_add(generator_scratch_bytes)
             .ok_or(Error::SizeOverflow)?;
-        let budget = Budget::new(MAX_RUNTIME_RESOURCE_BYTES, 0, MAX_SIMULATION_WORK_UNITS);
+        let budget = Budget::new(limits.max_bytes, 0, limits.max_work_units);
         if total_bytes > budget.max_frame_bytes() {
             return Err(Error::BudgetExceeded(BudgetKind::FrameBytes));
         }
