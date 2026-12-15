@@ -90,6 +90,9 @@ pub enum Command {
     /// Convert many images; reports one outcome per item and exits nonzero if any item failed
     /// (exit status follows the documented batch precedence).
     Batch(BatchArgs),
+    /// Check TypeScript scene sources against the deterministic authoring subset.
+    #[command(subcommand)]
+    Scene(SceneCommand),
 }
 
 impl Command {
@@ -111,8 +114,19 @@ impl Command {
             Self::Cache(_) => "cache",
             Self::Reset(_) => "reset",
             Self::Batch(_) => "batch",
+            Self::Scene(_) => "scene",
         }
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SceneCommand {
+    /// Parse one TypeScript entry module, enforce the authoring subset and report coded
+    /// diagnostics; executes nothing and writes nothing.
+    Check {
+        /// TypeScript entry module (for example src/scene.ts).
+        source: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]

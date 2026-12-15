@@ -11,6 +11,7 @@ name = "asciiwall"
 path = "src/main.rs"
 
 [dependencies]
+ascii-author = { path = "../../crates/ascii-author" }
 ascii-config = { path = "../../crates/ascii-config" }
 ascii-core = { path = "../../crates/ascii-core" }
 ascii-convert = { path = "../../crates/ascii-convert" }

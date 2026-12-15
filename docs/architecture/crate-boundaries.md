@@ -4,6 +4,7 @@
 | --- | --- | --- |
 | `ascii-core` | frame ids, packed colors, grid invariants, timestamps | I/O, native hooks, global singletons |
 | `ascii-program` | scene 1.4 program IR, style tables, static limits, opcode and intrinsic tables (data only) | interpreters of package text, JavaScript, Wasm, native code or source strings |
+| `ascii-author` | TypeScript (and later CSS) authoring front ends: oxc parsing, the subset checker, typed HIR, SDK surface registry, coded diagnostics; linked only by the CLI | runtime execution of source, engine or desktop linkage, any network or file I/O |
 | `ascii-convert` | preprocessing, glyph descriptors, matching, temporal state | FFmpeg setup, windows, user permissions |
 | `ascii-media` | demux/decode abstraction, orientation/color metadata | wallpaper placement, artwork algorithms |
 | `ascii-render` | atlas, GPU resources, render plans, offscreen export | file browsing, arbitrary scripts, policy decisions |
@@ -36,11 +37,12 @@ Each crate has unit tests for its invariants. Contract tests ensure fake and rea
 
 These rules are checked by `cargo test --test engine_boundaries` (`tests/contracts/engine_boundaries.rs`):
 
-- The internal dependency graph must match the table above. `ascii-core` has no dependencies, and no crate depends on a platform host or UI crate (`ascii-platform`, `ascii-ui`). A new crate must be added to the table and the contract before it lands.
+- The internal dependency graph must match the table above. `ascii-core` has no dependencies, and no crate depends on a platform host, UI or authoring crate (`ascii-platform`, `ascii-ui`, `ascii-author`). A new crate must be added to the table and the contract before it lands.
 - `ascii-scene` may additionally depend on `ascii-package` (scene graph validation) and `ascii-config` (registered setting scopes); neither reaches a host or UI crate.
 - `ascii-package` may additionally depend on `ascii-media` (restricted-worker resource validation and install, PKG-007) and `ascii-program` (scene 1.4 program sections, SDK-001).
 - `ascii-runtime` may additionally depend on `ascii-scene` to plan responsive per-output grids on the scene viewport layer (MON-004).
 - `ascii-library` may additionally depend on `ascii-core` for the shared release-conflict rule (`PackageRelease::conflict_with`, QA-114).
+- `ascii-author` depends only on `ascii-program` among workspace crates and is a leaf like the host and UI crates: no crate depends on it, and only `apps/cli` links it. Its exact-pinned oxc stack therefore never reaches an engine crate or the desktop app; `tests/security/offline_privacy.rs` checks the same confinement over `Cargo.lock` (SDK-006).
 - `ascii-program` depends only on `ascii-core`. It holds the scene 1.4 program data model as data: no interpreter of package text exists anywhere (SEC-007); the SDK-002 verifier and VM live in the same crate.
 - Every `ascii-core` source is scanned for filesystem, process, environment, thread and network I/O, FFI and native handles, platform `cfg` gates, and UI/GPU/codec crates; `unsafe` code is forbidden at the crate root. Media fixtures under `assets/`, `fixtures/` and `crates/` stay at or below 512 KiB, so large artwork lives outside the engine tree.
 - `python scripts/feature-subsets.py audit` checks the named feature subsets (core-only, image, video, native-host, catalog, profiling) with `cargo tree`; see [feature subsets](../development.md#named-feature-subsets).
