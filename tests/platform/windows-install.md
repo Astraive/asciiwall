@@ -12,7 +12,7 @@ One staged folder is both the portable distribution and the installer payload:
 
 ```text
 asciiwall.exe                 CLI
-asciiwall-desktop.exe         controller GUI (wallpaper hosts, package inspection)
+asciiwall-daemon.exe          always-on wallpaper daemon (tray, wallpaper hosts, package inspection)
 asciiwall-setup.exe           per-user installer and uninstaller (asInvoker manifest)
 ascii-media-video-worker.exe  restricted media worker (when built with video)
 notices/                      third-party notices and source offer
@@ -31,12 +31,12 @@ x86_64 --app-version <x.y.z> [--sign]` (tests: `python scripts/test_stage_portab
 [--quiet] [--report <file>] [--registry-hive <file>]`
 
 - Installs to `%LOCALAPPDATA%\Programs\AsciiWall` for the current user. The executable embeds
-  `requestedExecutionLevel level='asInvoker'` (`apps/asciiwall/build.rs`), so Windows never
+  `requestedExecutionLevel level='asInvoker'` (`apps/daemon/build.rs`), so Windows never
   prompts for elevation; every registry key is under `HKCU\Software` (the
   `ascii_runtime::install::registry` port cannot name any other hive).
 - Before anything is written the payload is verified (`ascii_runtime::install::payload`): schema,
   `downloads_at_first_run == false`, architecture, safe relative paths, no duplicates, required
-  `asciiwall.exe`/`asciiwall-desktop.exe`/`asciiwall-setup.exe`/`notices/`, every file's size and
+  `asciiwall.exe`/`asciiwall-daemon.exe`/`asciiwall-setup.exe`/`notices/`, every file's size and
   SHA-256, and the PE machine type of every `.exe`/`.dll`. A release build compiled with
   `ASCIIWALL_RELEASE_PUBLIC_KEY` additionally requires a valid `inventory.json.sig`; without a key
   the payload is labelled "unsigned development build" in the prompt and the record.
@@ -51,13 +51,25 @@ x86_64 --app-version <x.y.z> [--sign]` (tests: `python scripts/test_stage_portab
 - Consent: interactive installs ask separately (default **No**) for the `.asciiwall`
   association and for sign-in startup; `--quiet` grants neither unless `--associate` /
   `--autostart` is passed. Withdrawing consent on an upgrade removes the surface.
-- The association opens `asciiwall-desktop.exe --inspect-package "%1"`: the package runs every
+- The association opens `asciiwall-daemon.exe --inspect-package "%1"`: the package runs every
   import safety check in preview mode, its display-safe metadata is shown, and it is imported
   only after an explicit Yes. It is never applied or activated and no hook or executable content
-  runs (`apps/asciiwall/src/package_open.rs`). The previous `.asciiwall` handler is recorded and
+  runs (`apps/daemon/src/package_open.rs`). The previous `.asciiwall` handler is recorded and
   restored on uninstall.
-- The sign-in entry is the same `"<root>\asciiwall-desktop.exe" --autostart` value the desktop's
+- The sign-in entry is the same `"<root>\asciiwall-daemon.exe" --autostart` value the desktop's
   own `--enable-autostart` writes; both go through the same registry port.
+- Upgrade from a release whose daemon was still `asciiwall-desktop.exe` (APP-001): the install
+  record's sign-in and association values are replaced by ones naming `asciiwall-daemon.exe`, the
+  old executable goes with the retired tree, and the running old process is stopped like any owned
+  process. A sign-in entry the old desktop app registered itself is rewritten by the daemon on its
+  next start, only when it is exactly this installation's old command. Uninstall of a damaged
+  record still matches values naming either executable. Verified by
+  `upgrade_from_asciiwall_desktop_migrates_autostart_and_association_to_the_daemon`,
+  `uninstall_of_a_damaged_legacy_install_removes_values_naming_asciiwall_desktop`
+  (`cargo test -p ascii-runtime --test install_lifecycle`) and
+  `autostart_entry_naming_asciiwall_desktop_migrates_to_the_daemon_and_nothing_else_does`
+  (`--test startup_recovery`), all on the in-memory registry; the daemon's own path is covered on
+  a private registry hive by `hkcu_entry_enable_disable_remove_with_corrupt_guard_and_scene`.
 
 ## Uninstall (active or crashed app)
 
@@ -107,12 +119,12 @@ volume, and a warning when the remaining limit exceeds the free space.
 | Unstoppable process aborts without changes | `install_lifecycle::uninstall_aborts_without_changes_when_an_owned_process_survives` | pass |
 | Uninstall after crash, torn record, foreign startup entry | `install_lifecycle::uninstall_after_a_crash_with_a_damaged_record_removes_only_exact_matches`, `setup_lifecycle::uninstall_after_a_crash_with_a_foreign_startup_entry_leaves_that_entry` | pass |
 | Tampered payload refused by the real setup | `setup_lifecycle::tampered_payload_is_refused_before_anything_is_written` | pass |
-| HKCU adapter on a private hive; process port find/stop | `install_windows_tests::*` (in `asciiwall-setup` and `asciiwall-desktop` unit tests) | pass |
+| HKCU adapter on a private hive; process port find/stop | `install_windows_tests::*` (in `asciiwall-setup` and `asciiwall-daemon` unit tests) | pass |
 | Portable root, marker rules, storage report, autostart refused | `install_lifecycle::portable_mode_uses_an_explicit_writable_root_and_reports_limits`, `startup_tests::portable_copy_keeps_state_in_its_root_and_refuses_startup_changes` | pass |
 | Association opens inspection only; executable content refused | `package_open_tests::*` | pass |
 | Staging script, signing hook | `python scripts/test_stage_portable.py` | pass |
 
-Run: `cargo test -p ascii-runtime --test install_lifecycle`, `cargo test -p asciiwall-windows`,
+Run: `cargo test -p ascii-runtime --test install_lifecycle`, `cargo test -p asciiwall-daemon`,
 `python scripts/test_stage_portable.py`. A Python-staged payload of the debug build was also
 installed and uninstalled with the real `asciiwall-setup.exe` against a private hive (exit 0,
 6 files, 16 values, root removed).

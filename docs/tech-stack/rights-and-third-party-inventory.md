@@ -40,7 +40,7 @@ The engine repository (`Astraive/asciiwall`) distributes **code**. Community wal
 | Class | Present in repository | Rule |
 | --- | --- | --- |
 | Third-party fonts | **None** | None may be added until the licence (for example SIL OFL reserved names and notice retention), embedding/export constraints and source are recorded in `assets/bundled-font-manifests/`. System fonts are user-local and never redistributed. |
-| Icons and first-run images | **None** | Same rule: provenance, licence, hash and redistribution conditions first. |
+| Icons and first-run images | AsciiWall brand assets only (section 4a) | First-party artwork owned by Astraive; any third-party icon or image needs provenance, licence, hash and redistribution conditions first. |
 | Test fixtures | 3 synthetic TOML files; 1 source-generated font (see section 4) | Repository-authored only; see `tests/fixtures/README.md`. |
 
 ## 4. Fixture inventory
@@ -55,6 +55,29 @@ All fixtures are authored in this repository; no third-party media, fonts or cap
 | `crates/ascii-convert/tests/support/synthetic_font.rs` | `b77dc05dea837a4abcc03f20d6412290640d22a7885daf8a1783d7da5ab8476b` | Generates a tiny TrueType font from source constants (no third-party font data) | No |
 
 Image and video decode tests generate their inputs in code (the dev-only `mozjpeg` encoder is used to produce JPEG test data at test time and is not linked into any distributed artifact). The restricted-fixture rule (section 6) applies to any future fixture.
+
+## 4a. Brand assets (APP-001)
+
+The AsciiWall logo files are first-party artwork of Astraive, copied unchanged from the project's
+brand source folder. They are not third-party material. As with library artwork (section 2), the
+code licence of section 1 is not read as granting rights in them; using the logo outside AsciiWall
+needs the owner's permission. The ICO holds the
+16 to 256 px sizes; `apps/daemon/build.rs` compiles it into the executables' resources, and a test
+checks every size is present.
+
+| Path | SHA-256 | Use | Shipped |
+| --- | --- | --- | --- |
+| `assets/branding/asciiwall-logo-16.png` | `8eac3c9faf9939500352359e3cb2dcfc8d9607364f073eac0ea661604fe7f562` | Brand source for the settings app (APP-002) | Not yet |
+| `assets/branding/asciiwall-logo-24.png` | `fa7d577d64ac6cca0032b5c3ee5389243cd31b831e588833436d07360b5e7e4d` | Brand source for the settings app (APP-002) | Not yet |
+| `assets/branding/asciiwall-logo-32.png` | `45f5168ed59053de612c250d429456bf2e89316f87dd400712bb2a1ade0ab6e9` | Brand source for the settings app (APP-002) | Not yet |
+| `assets/branding/asciiwall-logo-48.png` | `6dc32a3b73e65c063585830f0323e68016a9f7f2007098fe35000b1d7e9abce7` | Brand source for the settings app (APP-002) | Not yet |
+| `assets/branding/asciiwall-logo-64.png` | `77bbd4c50aec01f7882a41c609138e90218c85762035e280960ca4ccf2b58054` | Brand source for the settings app (APP-002) | Not yet |
+| `assets/branding/asciiwall-logo-128.png` | `0cb072ee56fa34c518408b4a35f8708ccd859ca415c0cd567ca03e8dd107c806` | Brand source for the settings app (APP-002) | Not yet |
+| `assets/branding/asciiwall-logo-256.png` | `935ba7a5e153c8251c3379a807cfc3dabbd7ea4a4b72bf95cc321148fcc4087f` | Brand source for the settings app (APP-002) | Not yet |
+| `assets/branding/asciiwall-logo-512.png` | `4d7778cdd00b45094fa7fb87e0f98bb90e576b31b26d8af991c84135ddf857aa` | Brand source for the settings app (APP-002) | Not yet |
+| `assets/branding/asciiwall-logo-1024.png` | `0469236d1a5c96e2d95e1fa2e76582075285e7542fae2b6b1ec56d22d3d5862e` | Brand source for the settings app (APP-002) | Not yet |
+| `assets/branding/asciiwall-mark.png` | `715281cb3aff832e858c90d9638298adfbdfa062ce3bcd8133a3b8685321c235` | Brand source for the settings app (APP-002) | Not yet |
+| `assets/branding/asciiwall.ico` | `6a6cf1fb403645585ed2ffd21349b9f6e4945ace5e80ded29ac29de5f0999047` | Embedded as the icon of `asciiwall-daemon.exe` and `asciiwall-setup.exe`; tray icon | Yes (inside the executables) |
 
 ## 5. Dependency and native-library inventory
 
