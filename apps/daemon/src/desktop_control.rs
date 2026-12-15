@@ -1037,7 +1037,7 @@ mod tests {
         let application = namespace();
         let mut control =
             DesktopControl::start_in(&application, &packages(), "scene.particles").unwrap();
-        let dir = std::env::temp_dir().join(format!("asciiwall-desktop-events-{application}"));
+        let dir = std::env::temp_dir().join(format!("asciiwall-daemon-events-{application}"));
         let _ = std::fs::remove_dir_all(&dir);
         control.set_event_log_dir(&dir);
         control.record(

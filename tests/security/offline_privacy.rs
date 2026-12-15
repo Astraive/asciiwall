@@ -183,7 +183,7 @@ const SOCKET_PROBE_ALLOWLIST: [&str; 5] = [
 /// UIX-001: the one reviewed notification-area binding. `Shell_NotifyIconW` is the local Windows
 /// shell API (no network, no third-party tray helper); only this file may name it, and it is
 /// still audited for every other forbidden token.
-const TRAY_ALLOWLIST: [&str; 1] = ["apps/asciiwall/src/tray.rs"];
+const TRAY_ALLOWLIST: [&str; 1] = ["apps/daemon/src/tray.rs"];
 
 #[test]
 fn product_sources_use_no_socket_http_crash_reporting_or_tray_apis() {

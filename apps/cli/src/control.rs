@@ -110,8 +110,8 @@ mod windows {
 
     /// Controller namespace of the AsciiWall desktop application.
     pub const DESKTOP_APPLICATION: &str = "desktop";
-    /// The desktop controller executable shipped next to the CLI.
-    pub const DESKTOP_IMAGE: &str = "asciiwall-desktop.exe";
+    /// The always-on daemon executable shipped next to the CLI (APP-001).
+    pub const DESKTOP_IMAGE: &str = "asciiwall-daemon.exe";
 
     /// A locator over a process-pinned rendezvous from a trusted launcher.
     pub struct RendezvousLocator<'a>(pub &'a ControllerRendezvous);
@@ -128,7 +128,7 @@ mod windows {
     }
 
     impl DiscoveryLocator {
-        /// The desktop controller `asciiwall-desktop.exe` installed next to this CLI. Without
+        /// The desktop controller `asciiwall-daemon.exe` installed next to this CLI. Without
         /// that executable no controller can be trusted, and every command reports it absent.
         #[must_use]
         pub fn desktop() -> Self {

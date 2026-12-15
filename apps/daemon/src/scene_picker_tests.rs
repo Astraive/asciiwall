@@ -235,7 +235,7 @@ mod library_choice_tests {
         static ONCE: Once = Once::new();
         ONCE.call_once(|| {
             let dir = std::env::temp_dir()
-                .join(format!("asciiwall-desktop-library-{}", std::process::id()));
+                .join(format!("asciiwall-daemon-library-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let library = dir.join("library");

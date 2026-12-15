@@ -283,7 +283,7 @@ mod setup {
             let autostart = options.autostart
                 || ask(
                     "Start AsciiWall when you sign in to Windows?\n\nYou can turn this off later \
-                     with \"asciiwall-desktop --disable-autostart\".",
+                     with \"asciiwall-daemon --disable-autostart\".",
                 );
             (associate, autostart)
         };

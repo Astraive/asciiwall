@@ -1,4 +1,4 @@
-//! Default glyph geometry shared by the `asciiwall` image host and `asciiwall-desktop`.
+//! Default glyph geometry shared by the `asciiwall` image host and `asciiwall-daemon`.
 //!
 //! The raster size, cell height, and baseline are fixed defaults. The cell width is derived from
 //! the caller's font (`grid.cell-aspect = 0` uses the actual font advance), so real monospace
@@ -78,7 +78,7 @@ mod tests {
         ));
     }
 
-    // The repertoires used by the `asciiwall` image host and `asciiwall-desktop`.
+    // The repertoires used by the `asciiwall` image host and `asciiwall-daemon`.
     const HOST_REPERTOIRES: [&str; 2] = [" .:-=+*#%@", " .+*"];
 
     fn budget() -> Budget {

@@ -1,6 +1,6 @@
 // Desktop shutdown adapter (COR-006).
 //
-// `asciiwall-desktop` owns its native surfaces, control window, and pointer observer on the UI
+// `asciiwall-daemon` owns its native surfaces, hidden message window, and pointer observer on the UI
 // thread that created them. This adapter drives `ascii_runtime::shutdown::ShutdownSequence` with
 // that thread as the native owner: it cancels the assignment scope whose token the renderer and
 // `WindowsHost` share, revokes the pointer observer, detaches every surface on the owner thread,

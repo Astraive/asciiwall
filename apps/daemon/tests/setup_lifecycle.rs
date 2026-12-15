@@ -129,7 +129,7 @@ impl Sandbox {
         .unwrap();
         fs::copy(
             env!("CARGO_BIN_EXE_asciiwall-daemon"),
-            payload.join("asciiwall-desktop.exe"),
+            payload.join("asciiwall-daemon.exe"),
         )
         .unwrap();
         // The CLI is built by another package; a copy of the command interpreter stands in for it
@@ -218,7 +218,7 @@ fn per_user_install_writes_consented_surfaces_into_the_users_hive_only() {
     let root = sandbox.root();
     for name in [
         "asciiwall-setup.exe",
-        "asciiwall-desktop.exe",
+        "asciiwall-daemon.exe",
         "asciiwall.exe",
         "install-record.json",
     ] {
@@ -228,7 +228,7 @@ fn per_user_install_writes_consented_surfaces_into_the_users_hive_only() {
     assert!(!root.join("portable.marker").exists());
 
     let hive = Hive::open(&sandbox.hive());
-    let desktop = root.join("asciiwall-desktop.exe");
+    let desktop = root.join("asciiwall-daemon.exe");
     assert_eq!(
         hive.get(RUN_KEY, "AsciiWall"),
         Some(format!("\"{}\" --autostart", desktop.display()))
@@ -637,7 +637,7 @@ mod owned_data {
         );
         let installed = [
             "asciiwall-setup.exe",
-            "asciiwall-desktop.exe",
+            "asciiwall-daemon.exe",
             "asciiwall.exe",
         ];
         for name in installed {

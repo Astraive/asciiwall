@@ -1,6 +1,6 @@
 // `.asciiwall` association handler (REL-003).
 //
-// Opening a package from Explorer runs `asciiwall-desktop --inspect-package "<file>"`. The package
+// Opening a package from Explorer runs `asciiwall-daemon --inspect-package "<file>"`. The package
 // goes through every import safety phase in preview mode, its display-safe metadata is shown, and
 // only on an explicit "Yes" is it imported into the managed library. It is never applied to a
 // display, never activated, and no package hook or executable content is run: packages are

@@ -143,6 +143,12 @@ mod desktop {
             return super::package_open::run_inspection(package, &location.roots.library);
         }
         let measure = options.measure;
+        // APP-001: a sign-in entry this installation registered as `asciiwall-desktop.exe`
+        // now starts the renamed daemon. Only that exact command is rewritten; a measurement
+        // run never reads or writes sign-in startup.
+        if measure.is_none() {
+            launch::migrate_legacy_autostart(&executable, &location);
+        }
         if options.autostart
             && !launch::wait_for_desktop_ready(
                 launch::desktop_ready_backoff(),
@@ -3766,5 +3772,5 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("asciiwall-desktop is a Windows-only GUI application");
+    eprintln!("asciiwall-daemon is a Windows-only application");
 }

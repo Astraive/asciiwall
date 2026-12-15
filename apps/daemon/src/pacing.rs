@@ -181,18 +181,19 @@ mod pacing_tests {
         assert!(pacer.due(late));
         pacer.frame_done(late);
         assert_eq!(pacer.until_next(late), Some(start + 2 * period - late));
-        // Over one simulated second at exact wakeups, exactly 30 frames are produced.
+        // Over 90 slots (about three simulated seconds) at exact wakeups, exactly 90 frames
+        // are produced: the cap is never exceeded and timer rounding never loses a slot.
         let mut pacer = FramePacer::new(30);
         let mut frames = 0;
         let mut now = start;
-        while now < start + Duration::from_secs(1) {
+        while now < start + period * 90 {
             if pacer.due(now) {
                 pacer.frame_done(now);
                 frames += 1;
             }
             now += pacer.until_next(now).unwrap().max(Duration::from_millis(1));
         }
-        assert_eq!(frames, 30);
+        assert_eq!(frames, 90);
     }
 
     #[test]

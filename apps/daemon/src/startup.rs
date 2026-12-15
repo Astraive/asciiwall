@@ -8,7 +8,7 @@
 //   administrator rights are needed or used. Tests bind the port to a private application hive.
 // - `GuardFile` persists the crash-loop guard as a small bounded file in the data root
 //   (`%LOCALAPPDATA%\AsciiWall\startup-guard.json`, or the portable data root), replaced atomically.
-// - `LaunchOptions` parses `asciiwall-desktop` arguments. The management commands
+// - `LaunchOptions` parses `asciiwall-daemon` arguments. The management commands
 //   (`--enable-autostart`, `--disable-autostart`, `--remove-autostart`) run before any font, scene,
 //   decoder, or host is loaded, so they work even when the current wallpaper is broken. Portable
 //   copies refuse them: a portable launch never changes sign-in startup.
@@ -75,6 +75,8 @@ const USAGE: &str = "usage: asciiwall-daemon [--data-root <folder>] [--safe-mode
 
 /// This app has one shared scene and no persisted per-monitor assignment, so the "last wallpaper"
 /// is the built-in default scene.
+// The assignment identity is a persisted storage key, not an executable name: renaming it
+// would reset every crash-loop guard on upgrade, so it keeps its pre-APP-001 spelling.
 pub(crate) const DEFAULT_ASSIGNMENT: &str = "asciiwall-desktop:default-scene@1";
 
 /// Management commands that never load a scene.
@@ -462,6 +464,30 @@ pub(crate) fn run_command_for_current_user(
     )
 }
 
+/// APP-001 upgrade: rewrites this installation's sign-in entry from the pre-rename
+/// `asciiwall-desktop.exe` to this executable. Portable copies never touch sign-in startup, and
+/// a failure only leaves the old entry for the user (or the next installer run) to repair.
+pub(crate) fn migrate_legacy_autostart(executable: &Path, location: &StorageLocation) -> bool {
+    if location.mode == StorageMode::Portable {
+        return false;
+    }
+    let Some(legacy) = executable
+        .parent()
+        .map(|dir| dir.join(ascii_runtime::install::payload::LEGACY_DESKTOP_EXE))
+        .and_then(|legacy| ascii_runtime::install::surfaces::autostart_command(&legacy))
+    else {
+        return false;
+    };
+    migrate_autostart_in(current_user_run(), executable, &legacy)
+}
+
+fn migrate_autostart_in<S: AutostartStore>(store: S, executable: &Path, legacy: &str) -> bool {
+    autostart_entry(executable)
+        .ok()
+        .and_then(|entry| AutostartController::new(store, entry).ok())
+        .is_some_and(|mut controller| controller.migrate_from(legacy).unwrap_or(false))
+}
+
 /// Backoff for waiting on the shell after sign-in: about 16 s in total at most.
 pub(crate) fn desktop_ready_backoff() -> AttachBackoff {
     AttachBackoff::new(Duration::from_millis(250), Duration::from_secs(4), 7)
@@ -679,12 +705,12 @@ mod startup_tests {
         );
 
         let entry = autostart_entry(Path::new(
-            r"C:\Program Files\AsciiWall\asciiwall-desktop.exe",
+            r"C:\Program Files\AsciiWall\asciiwall-daemon.exe",
         ))
         .unwrap();
         assert_eq!(
             entry.command(),
-            "\"C:\\Program Files\\AsciiWall\\asciiwall-desktop.exe\" --autostart"
+            "\"C:\\Program Files\\AsciiWall\\asciiwall-daemon.exe\" --autostart"
         );
         let report = run_command(
             StartupCommand::Enable,
@@ -714,6 +740,28 @@ mod startup_tests {
         )
         .unwrap();
         run_command(StartupCommand::Remove, store(), entry, Some(&guard_file)).unwrap();
+
+        // APP-001: the pre-rename entry of this installation migrates to the daemon; another
+        // installation's entry does not.
+        let daemon = Path::new(r"C:\Program Files\AsciiWall\asciiwall-daemon.exe");
+        let legacy = ascii_runtime::install::surfaces::autostart_command(Path::new(
+            r"C:\Program Files\AsciiWall\asciiwall-desktop.exe",
+        ))
+        .unwrap();
+        store().write(AUTOSTART_ENTRY_NAME, &legacy).unwrap();
+        assert!(migrate_autostart_in(store(), daemon, &legacy));
+        assert_eq!(
+            store().read(AUTOSTART_ENTRY_NAME).unwrap().as_deref(),
+            Some(autostart_entry(daemon).unwrap().command())
+        );
+        let other = "\"D:\\Elsewhere\\asciiwall-desktop.exe\" --autostart";
+        store().write(AUTOSTART_ENTRY_NAME, other).unwrap();
+        assert!(!migrate_autostart_in(store(), daemon, &legacy));
+        assert_eq!(
+            store().read(AUTOSTART_ENTRY_NAME).unwrap().as_deref(),
+            Some(other)
+        );
+        store().delete(AUTOSTART_ENTRY_NAME).unwrap();
         assert_eq!(store().read(AUTOSTART_ENTRY_NAME).unwrap(), None);
         assert!(
             !directory.join("startup-guard.json").exists(),
@@ -817,7 +865,7 @@ mod startup_tests {
     fn portable_copy_keeps_state_in_its_root_and_refuses_startup_changes() {
         let directory = scratch("portable");
         fs::create_dir_all(&directory).unwrap();
-        let exe = directory.join("asciiwall-desktop.exe");
+        let exe = directory.join("asciiwall-daemon.exe");
         fs::write(directory.join("portable.marker"), b"data-root = data\n").unwrap();
         let location = resolve_storage(&exe, None).unwrap();
         assert_eq!(location.mode, StorageMode::Portable);
