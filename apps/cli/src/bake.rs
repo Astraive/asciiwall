@@ -1,5 +1,7 @@
-//! `bake`: resolves a deterministic recipe and precomputes it into a real ascii-clip or an
-//! animated GIF/APNG through the transactional export pipeline (VID-014).
+//! `bake`: resolves a deterministic recipe and precomputes it into a real ascii-clip, an
+//! animated GIF/APNG, or a portable `.asciiwall` package that carries the baked clip, through
+//! the transactional export pipeline (VID-014; packages via PKG-009/PKG-010, see
+//! [`crate::bake_package`]).
 //!
 //! The source (PNG/JPEG still, or GIF/APNG animation) is converted with the shared density
 //! engine at every frame time `start + i * den / num` seconds. `ascii-clip` keeps the glyph
@@ -101,6 +103,7 @@ impl BakeRecipe {
             "format": match self.format {
                 BakeFormat::AsciiClip => "ascii-clip",
                 BakeFormat::Video => "video",
+                BakeFormat::Package => "package",
             },
             "fps": { "numerator": self.fps.0, "denominator": self.fps.1 },
             "time_range_ms": { "start": self.start_ms, "duration": self.duration_ms },
@@ -131,6 +134,11 @@ fn warnings(format: BakeFormat) -> Vec<&'static str> {
             "Video pixels show the ASCII artwork; grid structure and glyph choices are not editable data after baking.",
         );
     }
+    if format == BakeFormat::Package {
+        notes.push(
+            "The package ships the baked ASCII clip, not the original source; conversion does not erase the original artwork's rights.",
+        );
+    }
     notes
 }
 
@@ -142,6 +150,8 @@ fn format_from_path(path: &Path) -> Option<BakeFormat> {
     let name = lower_name(path)?;
     if name.ends_with(".ascii-clip") || name.ends_with(".asciiclip") {
         Some(BakeFormat::AsciiClip)
+    } else if name.ends_with(".asciiwall") {
+        Some(BakeFormat::Package)
     } else if video_extension(path).is_some() && !name.ends_with(".png") {
         Some(BakeFormat::Video)
     } else {
@@ -250,19 +260,36 @@ pub(crate) fn resolve_recipe(request: &BakeArgs) -> Result<BakeRecipe, CliError>
     let format = request.format.or(inferred).ok_or_else(|| {
         CliError::usage("specify --format when the output extension does not identify a format")
     })?;
-    if format == BakeFormat::AsciiClip && request.encoder.is_some() {
+    let grid_format = matches!(format, BakeFormat::AsciiClip | BakeFormat::Package);
+    if grid_format && request.encoder.is_some() {
         return Err(CliError::usage(
             "--encoder is only valid with --format video",
         ));
     }
-    if format == BakeFormat::AsciiClip && request.height.is_some() {
+    if grid_format && request.height.is_some() {
         return Err(CliError::usage(
             "--height is only valid with --format video; clip rows follow the source aspect ratio",
         ));
     }
+    match (format, &request.package_descriptor) {
+        (BakeFormat::Package, None) => {
+            return Err(CliError::usage(
+                "--format package needs --package-descriptor with the package identity and license",
+            ));
+        }
+        (BakeFormat::Package, Some(path)) if path.as_os_str().is_empty() => {
+            return Err(CliError::usage("--package-descriptor must not be empty"));
+        }
+        (BakeFormat::AsciiClip | BakeFormat::Video, Some(_)) => {
+            return Err(CliError::usage(
+                "--package-descriptor is only valid with --format package",
+            ));
+        }
+        _ => {}
+    }
     let container_extension = match format {
         BakeFormat::Video => video_extension(&request.output),
-        BakeFormat::AsciiClip => None,
+        BakeFormat::AsciiClip | BakeFormat::Package => None,
     };
     let implied = container_extension.and_then(extension_encoder);
     if let (Some(requested), Some(implied)) = (request.encoder.as_deref(), implied)
@@ -278,7 +305,7 @@ pub(crate) fn resolve_recipe(request: &BakeArgs) -> Result<BakeRecipe, CliError>
             .encoder
             .clone()
             .or_else(|| implied.map(str::to_owned)),
-        BakeFormat::AsciiClip => None,
+        BakeFormat::AsciiClip | BakeFormat::Package => None,
     };
     let fps = parse_fps(&request.fps)?;
     let start_ms = parse_time_ms(&request.start)?;
@@ -657,7 +684,7 @@ pub(crate) fn run(
     let recipe_json = recipe.to_json();
     let container = match recipe.format {
         BakeFormat::Video => Some(resolve_container(&recipe, &recipe_json)?),
-        BakeFormat::AsciiClip => None,
+        BakeFormat::AsciiClip | BakeFormat::Package => None,
     };
     if recipe.event_replay == EventReplay::Recorded {
         return Err(CliError::capability_detail(
@@ -670,6 +697,12 @@ pub(crate) fn run(
     let font_path = request.font.as_deref().ok_or_else(|| {
         CliError::capability("no built-in font is available; select a local font with --font")
     })?;
+    // The package identity and license files are checked before any frame is baked.
+    let descriptor = request
+        .package_descriptor
+        .as_deref()
+        .map(|path| crate::bake_package::resolve_descriptor(path, cancellation))
+        .transpose()?;
 
     let budget = conversion_budget(Color::Mono, Matcher::Density, Format::Png);
     let resources = NormalizedRasterResources::new(budget.max_raster_bytes());
@@ -695,7 +728,7 @@ pub(crate) fn run(
     drop(source_bytes);
 
     let columns = match (recipe.format, recipe.width) {
-        (BakeFormat::AsciiClip, Some(columns)) => columns,
+        (BakeFormat::AsciiClip | BakeFormat::Package, Some(columns)) => columns,
         (BakeFormat::Video, Some(pixels)) => (pixels / glyphs.cell_width()).max(1),
         (_, None) => DEFAULT_COLUMNS,
     };
@@ -746,8 +779,31 @@ pub(crate) fn run(
     let committer = export::CliCommitter::new(None);
     #[cfg(not(windows))]
     let committer = export::CliCommitter::new();
-    let receipt = match container {
-        None => {
+    let mut packaged = None;
+    let receipt = match (container, descriptor) {
+        (None, Some(descriptor)) => {
+            let baked = crate::bake_package::publish(
+                &descriptor,
+                &request.output,
+                request.overwrite,
+                cancellation,
+                |clip_path| {
+                    let producer = ClipExportProducer::new(
+                        sequence,
+                        &glyphs,
+                        spec,
+                        Arc::clone(cancellation),
+                        CLIP_WORKING_BYTES,
+                    );
+                    export::run_export(&producer, &committer, clip_path, false, cancellation)
+                        .map_err(export::failure_error)
+                },
+            )?;
+            let receipt = baked.receipt.clone();
+            packaged = Some(baked);
+            Ok(receipt)
+        }
+        (None, None) => {
             let producer = ClipExportProducer::new(
                 sequence,
                 &glyphs,
@@ -763,7 +819,7 @@ pub(crate) fn run(
                 cancellation,
             )
         }
-        Some(container) => {
+        (Some(container), _) => {
             let producer = VideoExportProducer::new(
                 sequence,
                 &glyphs,
@@ -785,19 +841,31 @@ pub(crate) fn run(
     .map_err(export::failure_error)?;
 
     if context.json {
+        let mut result = json!({
+            "recipe": recipe_json,
+            "source_sha256": hex(&source_sha256),
+            "grid": { "columns": grid.0, "rows": grid.1 },
+            "frames": recipe.frames,
+            "receipt": export::receipt_json(&receipt),
+        });
+        if let Some(baked) = &packaged {
+            // The clip was validated and committed to private staging, then packed: its
+            // receipt names its path inside the package.
+            let mut clip = export::receipt_json(&baked.clip);
+            clip["outcome"] = json!("packaged");
+            clip["path"] = json!(crate::bake_package::CLIP_PATH);
+            result["clip_receipt"] = clip;
+            result["package"] =
+                serde_json::from_str(&baked.digest.to_json()).unwrap_or(Value::Null);
+            result["resource_isolation"] = json!(baked.isolation);
+        }
         crate::write_success_status(
             stdout,
             &json!({
                 "schema_version": 1,
                 "command": "bake",
                 "status": "ok",
-                "result": {
-                    "recipe": recipe_json,
-                    "source_sha256": hex(&source_sha256),
-                    "grid": { "columns": grid.0, "rows": grid.1 },
-                    "frames": recipe.frames,
-                    "receipt": export::receipt_json(&receipt),
-                },
+                "result": result,
             }),
         )
         .map_err(ExecutionError::SuccessStatus)?;

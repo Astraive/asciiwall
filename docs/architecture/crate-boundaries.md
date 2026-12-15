@@ -54,6 +54,6 @@ These rules are checked by `cargo test --test engine_boundaries` (`tests/contrac
 
 `ascii-ui` may depend only on `ascii-config`, `ascii-convert`, `ascii-core`, `ascii-render` and `ascii-scene`. The engine crates are there so the UIX-003 preview can reuse the shared conversion, render-plan and scene code instead of copying it. Host capability records reach the crate as `ascii_ui::capability::HostCapabilities` facts mapped by the application. The UI stays a leaf, never depends on `ascii-platform`, and its preview code cannot request OS observation.
 
-`ascii-render` may depend only on `ascii-core`, `ascii-convert` and `ascii-media`. The media crate supplies the encoder capability model and encode types the bounded video export pipeline (VID-013) drives; render never reaches the host crate.
+`ascii-render` may depend only on `ascii-core`, `ascii-convert`, `ascii-media` and `ascii-package`. The media crate supplies the encoder capability model and encode types the bounded video export pipeline (VID-013) drives. The package crate owns `.asciiwall` planning, the deterministic archive writer and import validation, which `PackageExportProducer` runs inside the export transaction (VID-014 with PKG-009/PKG-010) instead of keeping a second packer; render never reaches the host crate.
 
 Still open: platform-specific presenters (Plasma, GNOME) and the CLI/preview consumers are covered by later tickets; the contract uses a fake platform adapter and a fake engine until those exist.
