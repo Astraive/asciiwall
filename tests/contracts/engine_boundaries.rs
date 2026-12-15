@@ -64,18 +64,30 @@ fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
         "ascii-convert" => &["ascii-core"],
         // Scene 1.4 program IR, limits and opcode tables (SDK-001): a leaf over the core types.
         "ascii-program" => &["ascii-core"],
+        // The TypeScript/CSS authoring compiler (SDK-006) lowers onto the program IR. It is linked
+        // only by the CLI; no crate may depend on it (checked below).
+        "ascii-author" => &["ascii-program"],
         "ascii-media" => &["ascii-core", "ascii-convert"],
         // The Windows host presents converted frames through the shared render crate.
         "ascii-platform" => &["ascii-core", "ascii-convert", "ascii-render"],
         // Scene graphs validate package scenes and resolve registered settings (FX-001).
+        // Scene style tables are evaluated on the viewport layer (SDK-003).
         "ascii-scene" => &[
             "ascii-core",
             "ascii-convert",
             "ascii-config",
             "ascii-package",
+            "ascii-program",
         ],
         // The video export pipeline drives the encoder capability model from ascii-media (VID-013).
-        "ascii-render" => &["ascii-core", "ascii-convert", "ascii-media"],
+        // `.asciiwall` export delegates planning, packing and import validation to the package
+        // crate inside the export transaction (VID-014 with PKG-009/PKG-010).
+        "ascii-render" => &[
+            "ascii-core",
+            "ascii-convert",
+            "ascii-media",
+            "ascii-package",
+        ],
         // Live outputs plan responsive per-output grids on the scene viewport layer (MON-004).
         "ascii-runtime" => &["ascii-core", "ascii-convert", "ascii-scene"],
         "ascii-ipc" => &["ascii-core", "ascii-runtime"],
@@ -115,6 +127,26 @@ fn internal_dependency_graph_matches_crate_table() {
 }
 
 #[test]
+fn authoring_toolchain_is_linked_only_by_the_cli() {
+    // Crate-level reach is covered by `core_has_no_dependencies_and_no_host_or_ui_reach`; this
+    // checks every application except the CLI, so the CSS and TS front ends (SDK-003/SDK-006)
+    // never reach the desktop, the daemon or any other shipped app.
+    let apps = workspace_root().join("apps");
+    for entry in fs::read_dir(&apps).unwrap().flatten() {
+        let manifest = entry.path().join("Cargo.toml");
+        if entry.file_name() == "cli" || !manifest.is_file() {
+            continue;
+        }
+        let text = fs::read_to_string(&manifest).unwrap();
+        assert!(
+            !text.contains("ascii-author"),
+            "{} must not link the authoring toolchain",
+            manifest.display()
+        );
+    }
+}
+
+#[test]
 fn core_has_no_dependencies_and_no_host_or_ui_reach() {
     let manifest =
         fs::read_to_string(workspace_root().join("crates/ascii-core/Cargo.toml")).unwrap();
@@ -126,8 +158,9 @@ fn core_has_no_dependencies_and_no_host_or_ui_reach() {
             panic!("ascii-core must stay dependency-free, found: {line}");
         }
     }
-    // Host and UI crates are leaves: no other crate may depend on them.
-    for forbidden in ["ascii-platform", "ascii-ui"] {
+    // Host and UI crates are leaves: no other crate may depend on them. So is the authoring
+    // compiler, which keeps its parser stack (oxc) out of every engine crate (SDK-006).
+    for forbidden in ["ascii-platform", "ascii-ui", "ascii-author"] {
         for name in crate_names() {
             assert!(
                 !internal_dependencies(&name).contains(forbidden),

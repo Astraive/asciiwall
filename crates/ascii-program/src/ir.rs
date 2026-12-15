@@ -102,7 +102,7 @@ impl Text {
     }
 }
 
-pub(crate) fn is_display_char(c: char) -> bool {
+pub fn is_display_char(c: char) -> bool {
     !c.is_control()
         && !matches!(c,
             '\u{200e}' | '\u{200f}' | '\u{061c}'

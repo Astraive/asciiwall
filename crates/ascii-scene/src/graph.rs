@@ -328,6 +328,7 @@ pub fn compile_scene_diagnosed(
         .map(|(index, id)| (id.as_str(), index))
         .collect();
 
+    let mut program_key: Option<u64> = None;
     let mut compiled: Vec<CompiledNode> = Vec::new();
     compiled
         .try_reserve_exact(order.len())
@@ -360,6 +361,11 @@ pub fn compile_scene_diagnosed(
         let mut hash = Fnv::new();
         hash.str(node.kind_name());
         hash.str(&params_text(node));
+        if is_program_node(node) {
+            // A program node's params only name programs; its output is a function of the
+            // compiled sections and the pinned math tables, so both are part of its identity.
+            hash.u64(*program_key.get_or_insert_with(|| program_sections_key(&scene)));
+        }
         for input in inputs {
             match input {
                 Some(source) => {
@@ -388,6 +394,34 @@ pub fn compile_scene_diagnosed(
         seed: scene.seed,
         structure_key: structure.finish(),
     })
+}
+
+/// Scene 1.4 node kinds whose output is defined by the compiled program sections (SDK-002).
+fn is_program_node(node: &ascii_package::SceneNode) -> bool {
+    matches!(
+        node,
+        ascii_package::SceneNode::ProgramField { .. }
+            | ascii_package::SceneNode::ParticleSystem { .. }
+            | ascii_package::SceneNode::OverlayLayout { .. }
+    )
+}
+
+/// Identity of everything a program node's output depends on beyond its params: the declared
+/// parameters, the style tables, the programs and the IR version 1 table fingerprint, so an
+/// edited program or a table change can never reuse a cached frame. The `authoring` section is
+/// metadata and is left out.
+fn program_sections_key(scene: &Scene) -> u64 {
+    let mut hash = Fnv::new();
+    hash.u64(ascii_program::fixed::TABLES_FINGERPRINT);
+    if let Some(program) = scene.program.as_deref() {
+        hash.u32(1);
+        hash.str(&format!("{:?}", program.params));
+        hash.str(&format!("{:?}", program.style));
+        hash.str(&format!("{:?}", program.programs));
+    } else {
+        hash.u32(0);
+    }
+    hash.finish()
 }
 
 /// Compiles a draft-v1 scene document under an explicit budget.

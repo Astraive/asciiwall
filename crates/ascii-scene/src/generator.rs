@@ -35,6 +35,22 @@ pub const STARFIELD_NODE_ID: &str = "builtin.particle-field.default";
 
 pub(crate) mod sealed {
     use super::{Error, SceneDimensions};
+    use crate::params::{MAX_RUNTIME_RESOURCE_BYTES, MAX_SIMULATION_WORK_UNITS};
+
+    /// Byte and work ceilings a runtime checks its resource estimate against.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub struct RuntimeLimits {
+        pub max_bytes: u64,
+        pub max_work_units: u64,
+    }
+
+    impl RuntimeLimits {
+        /// The shared first-party ceilings.
+        pub const DEFAULT: Self = Self {
+            max_bytes: MAX_RUNTIME_RESOURCE_BYTES,
+            max_work_units: MAX_SIMULATION_WORK_UNITS,
+        };
+    }
 
     pub trait Sealed {
         /// Exact generator-specific export work, or None to use the conservative advance bound.
@@ -45,6 +61,16 @@ pub(crate) mod sealed {
         ) -> Result<Option<u64>, Error> {
             Ok(None)
         }
+
+        /// Ceilings for this generator's resource estimate. Scene program layers (SDK-002) add
+        /// the program memory and frame work budgets their preflight already enforced.
+        fn runtime_limits(&self) -> RuntimeLimits {
+            RuntimeLimits::DEFAULT
+        }
+
+        /// Called once per advance after its simulation steps (and before `take_output_dirty`
+        /// and `render`), so per-frame output work is not multiplied by catch-up steps.
+        fn refresh_output(&mut self, _dimensions: SceneDimensions) {}
     }
 }
 /// Sealed first-party execution contract driven by the bounded `SceneRuntime`.
@@ -343,11 +369,13 @@ impl<G: SceneGenerator> SceneRuntime<G> {
             &parameters,
             limits.max_catch_up_steps(),
         )?;
-        let resource_estimate = parameters.estimate_resources_with_additional_work(
+        let runtime_limits = sealed::Sealed::runtime_limits(&generator);
+        let resource_estimate = parameters.estimate_resources_with_limits(
             dimensions,
             scratch_bytes,
             limits.max_catch_up_steps(),
             additional_work_units,
+            runtime_limits,
         )?;
         let reservation = budget.reserve(resource_estimate.total_bytes())?;
 
@@ -393,9 +421,11 @@ impl<G: SceneGenerator> SceneRuntime<G> {
                     .step(context, self.dimensions, &self.parameters, snapshots);
             }
         }
-        let output_refreshed = report.simulation_steps() > 0
-            && !self.generator.is_static()
-            && self.generator.take_output_dirty();
+        let stepped = report.simulation_steps() > 0 && !self.generator.is_static();
+        if stepped {
+            self.generator.refresh_output(self.dimensions);
+        }
+        let output_refreshed = stepped && self.generator.take_output_dirty();
         if output_refreshed {
             self.generator.render(self.dimensions, &mut self.frame);
         }
@@ -429,6 +459,8 @@ impl<G: SceneGenerator> SceneRuntime<G> {
                 .step(context, self.dimensions, &self.parameters, &snapshots);
         }
         if simulation_steps > 0 {
+            self.generator.refresh_output(self.dimensions);
+            self.generator.take_output_dirty();
             self.generator.render(self.dimensions, &mut self.frame);
         }
         Ok(())
@@ -705,6 +737,49 @@ impl SceneRuntime<StarfieldGenerator<'_>> {
     ) -> Result<AsciiFrame, Error> {
         self.generator
             .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+}
+
+impl SceneRuntime<crate::ProgramFieldGenerator<'_>> {
+    /// Snapshots the last complete field frame (SDK-002) without advancing simulation.
+    ///
+    /// Cells carry the glyph-table index and the program's sRGBA8 colours.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+
+    /// The generator, for diagnostics (fault, last frame work, uniforms).
+    #[must_use]
+    pub const fn generator(&self) -> &crate::ProgramFieldGenerator<'_> {
+        &self.generator
+    }
+}
+
+impl SceneRuntime<crate::ParticleSystemGenerator<'_>> {
+    /// Snapshots the last complete particle frame (SDK-002) without advancing simulation.
+    ///
+    /// Unoccupied cells are glyph 0 with transparent colours; the last particle drawn into a
+    /// cell wins.
+    pub fn render_ascii_frame(
+        &self,
+        metadata: FrameMetadata,
+        budget: &Budget,
+        cancellation: &CancellationToken,
+    ) -> Result<AsciiFrame, Error> {
+        self.generator
+            .render_ascii_frame(self.dimensions, metadata, budget, cancellation)
+    }
+
+    /// The generator, for diagnostics (fault, live count, work, particle state).
+    #[must_use]
+    pub const fn generator(&self) -> &crate::ParticleSystemGenerator<'_> {
+        &self.generator
     }
 }
 

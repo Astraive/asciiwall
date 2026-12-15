@@ -150,6 +150,118 @@ fn lockfile_contains_no_http_tls_update_telemetry_or_crash_upload_crates() {
     }
 }
 
+/// `Cargo.lock` as (name, source-is-registry, direct dependency names). Dependency entries
+/// carry a version only when several versions of a crate are locked; the name is kept.
+fn locked_packages(lock: &str) -> Vec<(String, bool, Vec<String>)> {
+    let mut packages = Vec::new();
+    for block in lock.split("[[package]]").skip(1) {
+        let mut name = None;
+        let mut registry = false;
+        let mut dependencies = Vec::new();
+        let mut in_dependencies = false;
+        for line in block.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("name = \"") {
+                name = rest.strip_suffix('"').map(str::to_owned);
+            } else if line.starts_with("source = ") {
+                registry = true;
+            } else if line.starts_with("dependencies = [") {
+                in_dependencies = true;
+            } else if in_dependencies && line == "]" {
+                in_dependencies = false;
+            } else if in_dependencies {
+                let entry = line.trim_matches(|c| c == '"' || c == ',');
+                if let Some(dependency) = entry.split_whitespace().next() {
+                    dependencies.push(dependency.to_owned());
+                }
+            }
+        }
+        packages.push((name.expect("locked package name"), registry, dependencies));
+    }
+    packages
+}
+
+/// SDK-006: the TypeScript compiler stack (oxc) is confined to `ascii-author`, and only the CLI
+/// links `ascii-author`. No engine crate, the wallpaper daemon (`asciiwall-daemon`) or any other
+/// workspace member reaches either, so the parser never ships in the wallpaper runtime.
+/// Lockfile edges include dev and build dependencies, which makes this stricter than
+/// `cargo tree`.
+#[test]
+fn authoring_compiler_stack_is_confined_to_ascii_author_and_the_cli() {
+    let lock = fs::read_to_string(workspace_root().join("Cargo.lock")).expect("Cargo.lock");
+    let packages = locked_packages(&lock);
+    assert!(packages.len() > 20, "lockfile parse found too few packages");
+    let edges: std::collections::BTreeMap<&str, Vec<&str>> = packages
+        .iter()
+        .map(|(name, _, dependencies)| {
+            (
+                name.as_str(),
+                dependencies.iter().map(String::as_str).collect(),
+            )
+        })
+        .collect();
+    let is_oxc = |name: &str| name.starts_with("oxc_") || name == "oxc";
+    assert!(
+        edges.contains_key("oxc_parser"),
+        "ascii-author's oxc_parser is locked"
+    );
+    // Direct oxc dependents: ascii-author and oxc's own crates only.
+    for (name, registry, dependencies) in &packages {
+        if dependencies.iter().any(|dependency| is_oxc(dependency)) {
+            assert!(
+                is_oxc(name) || (!registry && name == "ascii-author"),
+                "`{name}` depends on oxc directly; only ascii-author may"
+            );
+        }
+    }
+    // Transitive reach from every workspace member.
+    let reaches = |start: &str| {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut stack = vec![start];
+        while let Some(current) = stack.pop() {
+            for &next in edges.get(current).into_iter().flatten() {
+                if seen.insert(next) {
+                    stack.push(next);
+                }
+            }
+        }
+        seen
+    };
+    let mut linkers = Vec::new();
+    for (name, registry, _) in &packages {
+        if *registry || name == "ascii-author" {
+            continue;
+        }
+        let closure = reaches(name);
+        if closure.contains("ascii-author") || closure.iter().any(|dependency| is_oxc(dependency)) {
+            linkers.push(name.as_str());
+        }
+    }
+    assert_eq!(
+        linkers,
+        ["asciiwall-cli"],
+        "only the CLI may link the authoring compiler"
+    );
+    for runtime in [
+        "asciiwall-daemon",
+        "ascii-core",
+        "ascii-program",
+        "ascii-scene",
+        "ascii-package",
+        "ascii-runtime",
+        "ascii-render",
+    ] {
+        assert!(
+            edges.contains_key(runtime),
+            "`{runtime}` is a locked workspace member"
+        );
+        assert!(
+            !reaches(runtime).iter().any(|dependency| is_oxc(dependency)),
+            "`{runtime}` reaches oxc"
+        );
+    }
+}
+
 /// Socket, HTTP and OS download APIs. Any match outside the allowlist is a hidden network path.
 const FORBIDDEN_SOURCE_TOKENS: [&str; 14] = [
     "TcpStream",

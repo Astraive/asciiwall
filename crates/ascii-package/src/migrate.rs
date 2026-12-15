@@ -43,7 +43,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::export::{PackOptions, PackageSource, Redistribution, SourceFile};
+use crate::export::{PackOptions, PackageSource};
 use crate::extract::{CancelToken, SCENE_PATH};
 use crate::install::{
     FaultAction, ImportDisposition, ImportError, ImportErrorCode, ImportOptions, ImportReceipt,
@@ -737,34 +737,9 @@ fn run(
         changes: changes.clone(),
     });
 
-    let files = manifest
-        .assets
-        .iter()
-        .map(|a| SourceFile {
-            path: a.path.clone(),
-            media_type: a.media_type.clone(),
-            size: a.size,
-            sha256: a.sha256.clone(),
-            license: a.license.clone(),
-            attribution: a.attribution.clone(),
-            redistribution: Redistribution::Approved,
-            available: true,
-        })
-        .collect();
-    let mut license_texts = BTreeMap::new();
-    if let Some(first) = manifest.license_files.first() {
-        for asset in &manifest.assets {
-            if asset.license.starts_with("LicenseRef-") {
-                license_texts.insert(asset.license.clone(), first.clone());
-            }
-        }
-    }
     let source = PackageSource {
         manifest: derived,
-        files,
-        scene_refs: manifest.assets.iter().map(|a| a.path.clone()).collect(),
-        baked: None,
-        license_texts,
+        ..PackageSource::from_installed_manifest(&manifest)
     };
 
     let work = library.path().join(MIGRATIONS_DIR).join(format!(

@@ -1,0 +1,6 @@
+# SDK-002 program scene goldens: FNV-1a of glyph+fg+bg after 0, 30 and 90 frames.
+# Regenerate with UPDATE_GOLDENS=1 only for an intended IR or table change.
+field-240x68 143bad7ec4ac1f7f 4be79dcaa9a72ab3 3563943071707020
+field-80x25 f654b5e9707d6ad2 10743075f29a9432 af5c7fc6f02ce154
+particles-240x68 04fcdfc581afc456 fa7d8b463490b893 0a6a434d578b0b22
+particles-80x25 f3b4ffa2582d2f4c 92824e05a7a07f04 c6263cef14d5c55d

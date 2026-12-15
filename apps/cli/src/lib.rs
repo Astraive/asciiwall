@@ -2,6 +2,7 @@
 
 mod arguments;
 mod bake;
+mod bake_package;
 mod batch;
 mod benchmark;
 mod cache;
@@ -25,6 +26,7 @@ mod preview;
 mod preview_window;
 mod repertoire;
 mod reset;
+mod scene;
 mod settings;
 #[cfg(windows)]
 mod windows_path;
@@ -40,8 +42,8 @@ use clap::{CommandFactory, FromArgMatches, error::ErrorKind, parser::ValueSource
 
 use arguments::{
     AnsiPalette, CacheCommand, CatalogCommand, Cli, Color, Command, ConfigCommand, DisplaysCommand,
-    FontCommand, Format, LibraryCommand, Matcher, PackageCommand, ResetCommand, TargetArgs,
-    WallpaperCommand,
+    FontCommand, Format, LibraryCommand, Matcher, PackageCommand, ResetCommand, SceneCommand,
+    TargetArgs, WallpaperCommand,
 };
 use diagnostic::{CliError, print_error, print_help};
 use settings::{ExplicitConvertFlags, SavedSettings};
@@ -151,6 +153,7 @@ fn run_with_cancellation_to(
             | Command::Wallpaper(_)
             | Command::Displays(_)
             | Command::Quit(_)
+            | Command::Scene(_)
     ) {
         return run_service(cli, cancellation, stdout);
     }
@@ -235,6 +238,9 @@ fn parse_error_command(args: &[OsString]) -> &'static str {
         }
         if argument == OsStr::new("reset") {
             return "reset";
+        }
+        if argument == OsStr::new("scene") {
+            return "scene";
         }
         if argument == OsStr::new("batch") {
             return "batch";
@@ -429,6 +435,7 @@ fn service_error_command(command: &Command) -> &'static str {
         Command::Cache(CacheCommand::Clear) => "cache.clear",
         Command::Reset(ResetCommand::Cache { .. }) => "reset.cache",
         Command::Reset(ResetCommand::Factory { .. }) => "reset.factory",
+        Command::Scene(SceneCommand::Check { .. }) => "scene.check",
     }
 }
 
@@ -514,6 +521,14 @@ fn dispatch_service(
         | Command::Benchmark(_)
         | Command::Batch(_)
         | Command::Font(_) => Err(CliError::usage("unsupported command")),
+        Command::Scene(SceneCommand::Check { source }) => {
+            if config.is_some() {
+                return Err(CliError::capability(
+                    "--config is only supported by convert; scene check does not read settings",
+                ));
+            }
+            scene::check(&source, cancellation)
+        }
         Command::Doctor(request) => doctor::run(&request, roots().ok().as_ref(), cancellation),
         Command::Config(command) => config::run(&command, &roots()?, config.as_deref()),
         Command::Cache(CacheCommand::Clear) => cache::clear(&roots()?),
@@ -727,7 +742,8 @@ fn execute(
         | Command::Refresh(_)
         | Command::Wallpaper(_)
         | Command::Displays(_)
-        | Command::Quit(_) => {
+        | Command::Quit(_)
+        | Command::Scene(_) => {
             return Err(CliError::usage("unsupported command").into());
         }
         Command::Batch(request) => {

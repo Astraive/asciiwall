@@ -339,7 +339,7 @@ impl StyleFn {
         matches!(self, Self::Translate | Self::Scale | Self::Rotate)
     }
 
-    pub(crate) const fn is_gradient(self) -> bool {
+    pub const fn is_gradient(self) -> bool {
         matches!(
             self,
             Self::LinearGradient | Self::RadialGradient | Self::ConicGradient

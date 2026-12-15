@@ -943,3 +943,344 @@ mod preview_window {
         assert!(own_preview_window().is_none());
     }
 }
+
+const PACKAGE_ID: &str = "org.example.baked-rain";
+
+/// Writes a package descriptor and its license file next to each other.
+fn package_descriptor(fixture: &Fixture, extra: serde_json::Value) -> std::path::PathBuf {
+    fs::create_dir_all(fixture.path("pkg/licenses")).unwrap();
+    fs::write(fixture.path("pkg/licenses/cc0.txt"), "CC0 1.0 Universal\n").unwrap();
+    let mut descriptor = serde_json::json!({
+        "id": PACKAGE_ID,
+        "version": "1.0.0",
+        "name": "Baked Rain",
+        "summary": "A baked ASCII clip.",
+        "authors": [{ "name": "Fixture Author" }],
+        "license": "CC0-1.0",
+        "license_files": ["licenses/cc0.txt"],
+        "tags": ["baked"]
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        descriptor[key] = value.clone();
+    }
+    let path = fixture.path("pkg/package.json");
+    fs::write(&path, serde_json::to_vec_pretty(&descriptor).unwrap()).unwrap();
+    path
+}
+
+fn directory_names(path: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn bake_package_commits_a_validated_asciiwall_that_imports_and_replays_the_clip() {
+    let fixture = Fixture::new();
+    let source = fixture.path("source.png");
+    let descriptor = package_descriptor(&fixture, serde_json::json!({}));
+    let descriptor_arg = descriptor.to_str().unwrap();
+    let recipe = [
+        "--fps",
+        "10",
+        "--duration",
+        "1s",
+        "--seed",
+        "7",
+        "--width",
+        "24",
+        "--package-descriptor",
+        descriptor_arg,
+    ];
+    // The format is inferred from the `.asciiwall` extension.
+    let first = fixture.path("baked.asciiwall");
+    let response = assert_ok(&bake(&fixture, &source, &first, &recipe));
+    let result = &response["result"];
+    assert_eq!(result["recipe"]["format"], "package");
+    assert!(
+        result["recipe"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap().contains("baked ASCII clip"))
+    );
+    let bytes = fs::read(&first).unwrap();
+    assert!(
+        bytes.starts_with(b"PK\x03\x04"),
+        "a ZIP package, not a renamed clip"
+    );
+    let receipt = &result["receipt"];
+    assert_eq!(receipt["outcome"], "committed");
+    assert_eq!(receipt["target"], "package");
+    assert_eq!(receipt["validation"]["passed"], true);
+    assert_eq!(
+        receipt["validation"]["reader"],
+        "ascii-package import validator"
+    );
+    assert_eq!(receipt["output_bytes"], bytes.len());
+    assert_eq!(receipt["replaced_existing"], false);
+    assert!(
+        receipt["backend"]
+            .as_str()
+            .unwrap()
+            .starts_with("ascii-package/")
+    );
+    // The clip went through its own transaction and reader before it was packed.
+    let clip_receipt = &result["clip_receipt"];
+    assert_eq!(clip_receipt["outcome"], "packaged");
+    assert_eq!(clip_receipt["target"], "ascii-clip");
+    assert_eq!(clip_receipt["path"], "media/bake.ascii-clip");
+    assert_eq!(clip_receipt["validation"]["reader"], "ascii-clip reader");
+    let package = &result["package"];
+    assert_eq!(package["schema"], "asciiwall.pack-receipt/1");
+    assert_eq!(package["validated"], true);
+    assert_eq!(package["licenses"], serde_json::json!(["CC0-1.0"]));
+    let entries: Vec<&str> = package["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        entries,
+        ["licenses/cc0.txt", "manifest.json", "media/bake.ascii-clip"]
+    );
+    assert!(result["resource_isolation"].is_string());
+
+    // Deterministic: the same recipe and descriptor give the same package bytes.
+    let second = fixture.path("again.asciiwall");
+    let again = assert_ok(&bake(
+        &fixture,
+        &source,
+        &second,
+        &[&recipe[..], &["--format", "package"]].concat(),
+    ));
+    assert_eq!(fs::read(&second).unwrap(), bytes);
+    assert_eq!(
+        again["result"]["receipt"]["output_digest_sha256"],
+        receipt["output_digest_sha256"]
+    );
+
+    // The shared validator and the library import accept it, and the installed clip replays.
+    let root = fixture.path("root");
+    let validated = run(args(&["--json", "package", "validate"], &[&first]));
+    assert_eq!(code(&validated), 0, "{}", json(&validated));
+    assert_eq!(json(&validated)["result"]["valid"], true);
+    let imported = run(args(
+        &["--json", "package", "import"],
+        &[&first, Path::new("--data-root"), &root],
+    ));
+    assert_eq!(code(&imported), 0, "{}", json(&imported));
+    let location = json(&imported)["result"]["location"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let installed = location
+        .split('/')
+        .fold(root.join("library"), |path, part| path.join(part));
+    let clip_bytes = fs::read(installed.join("media").join("bake.ascii-clip")).unwrap();
+    assert_eq!(clip_receipt["output_bytes"], clip_bytes.len());
+    let clip = ascii_media::parse_ascii_clip(&clip_bytes).unwrap();
+    assert_eq!(clip.frames().len(), 10);
+    assert_eq!(clip.columns(), 24);
+    assert_eq!(
+        fs::read(installed.join("licenses").join("cc0.txt")).unwrap(),
+        b"CC0 1.0 Universal\n"
+    );
+
+    // No private clip staging or package staging is left beside the outputs.
+    assert_eq!(
+        directory_names(fixture.dir.path()),
+        [
+            "again.asciiwall",
+            "baked.asciiwall",
+            "font.ttf",
+            "pkg",
+            "root",
+            "source.png"
+        ]
+    );
+}
+
+#[test]
+fn bake_package_refuses_bad_descriptors_before_touching_the_destination() {
+    let fixture = Fixture::new();
+    let source = fixture.path("source.png");
+    let destination = fixture.path("existing.asciiwall");
+    fs::write(&destination, b"original").unwrap();
+    let attempt = |descriptor: &Path| {
+        bake(
+            &fixture,
+            &source,
+            &destination,
+            &[
+                "--duration",
+                "500ms",
+                "--fps",
+                "4",
+                "--overwrite",
+                "--package-descriptor",
+                descriptor.to_str().unwrap(),
+            ],
+        )
+    };
+    let cases: [(serde_json::Value, i32, &str); 5] = [
+        (
+            serde_json::json!({ "license_files": ["../outside.txt"] }),
+            3,
+            "portable package path",
+        ),
+        (
+            serde_json::json!({ "license_files": ["licenses/missing.txt"] }),
+            3,
+            "cannot be read",
+        ),
+        (
+            serde_json::json!({ "license_files": [] }),
+            3,
+            "at least one license file",
+        ),
+        (
+            serde_json::json!({ "entrypoint": "run.exe" }),
+            3,
+            "unknown key",
+        ),
+        // The shared manifest validator rejects an invalid identity after the clip is baked,
+        // still before the destination's transaction starts.
+        (serde_json::json!({ "id": "Not An Id" }), 3, ""),
+    ];
+    for (extra, expected, message) in cases {
+        let descriptor = package_descriptor(&fixture, extra.clone());
+        let output = attempt(&descriptor);
+        assert_eq!(code(&output), expected, "{extra}: {}", json(&output));
+        let text = json(&output)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(text.contains(message), "{extra}: {text}");
+        assert_eq!(fs::read(&destination).unwrap(), b"original", "{extra}");
+    }
+    // Package-only and video-only options are refused for the other formats.
+    let descriptor = package_descriptor(&fixture, serde_json::json!({}));
+    let missing = bake(
+        &fixture,
+        &source,
+        &destination,
+        &["--duration", "1s", "--overwrite"],
+    );
+    assert_eq!(code(&missing), 2);
+    let encoder = attempt_with(
+        &fixture,
+        &source,
+        &destination,
+        &descriptor,
+        &["--encoder", "gif"],
+    );
+    assert_eq!(code(&encoder), 2);
+    let clip = bake(
+        &fixture,
+        &source,
+        &fixture.path("plain.ascii-clip"),
+        &[
+            "--duration",
+            "1s",
+            "--package-descriptor",
+            descriptor.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code(&clip), 2);
+    assert_eq!(fs::read(&destination).unwrap(), b"original");
+    assert_eq!(
+        directory_names(fixture.dir.path()),
+        ["existing.asciiwall", "font.ttf", "pkg", "source.png"],
+        "no staging is left behind"
+    );
+}
+
+fn attempt_with(
+    fixture: &Fixture,
+    source: &Path,
+    destination: &Path,
+    descriptor: &Path,
+    extra: &[&str],
+) -> Output {
+    let mut arguments = vec![
+        "--duration",
+        "1s",
+        "--overwrite",
+        "--package-descriptor",
+        descriptor.to_str().unwrap(),
+    ];
+    arguments.extend_from_slice(extra);
+    bake(fixture, source, destination, &arguments)
+}
+
+#[test]
+fn bake_package_overwrite_and_cancellation_keep_the_original_until_commit() {
+    let fixture = Fixture::new();
+    let source = fixture.path("source.png");
+    let descriptor = package_descriptor(&fixture, serde_json::json!({}));
+    let destination = fixture.path("existing.asciiwall");
+    fs::write(&destination, b"original").unwrap();
+    // Without --overwrite the existing destination is a usage error.
+    let no_overwrite = bake(
+        &fixture,
+        &source,
+        &destination,
+        &[
+            "--duration",
+            "1s",
+            "--package-descriptor",
+            descriptor.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code(&no_overwrite), 2);
+    assert_eq!(fs::read(&destination).unwrap(), b"original");
+
+    // A cancelled bake keeps the original and leaves no staging.
+    let cancellation = Arc::new(CancellationToken::new());
+    cancellation.cancel();
+    let font = fixture.path("font.ttf");
+    let arguments = [
+        "asciiwall",
+        "bake",
+        source.to_str().unwrap(),
+        "--output",
+        destination.to_str().unwrap(),
+        "--font",
+        font.to_str().unwrap(),
+        "--duration",
+        "1s",
+        "--overwrite",
+        "--package-descriptor",
+        descriptor.to_str().unwrap(),
+    ];
+    let status = asciiwall_cli::run_with_cancellation(
+        arguments.iter().map(std::ffi::OsString::from),
+        &cancellation,
+    );
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", std::process::ExitCode::from(10))
+    );
+    assert_eq!(fs::read(&destination).unwrap(), b"original");
+
+    // A successful --overwrite replaces it only with a validated package.
+    let replaced = assert_ok(&attempt_with(
+        &fixture,
+        &source,
+        &destination,
+        &descriptor,
+        &["--fps", "4", "--width", "16"],
+    ));
+    assert_eq!(replaced["result"]["receipt"]["replaced_existing"], true);
+    assert!(fs::read(&destination).unwrap().starts_with(b"PK\x03\x04"));
+    assert_eq!(
+        directory_names(fixture.dir.path()),
+        ["existing.asciiwall", "font.ttf", "pkg", "source.png"],
+        "no staging is left behind"
+    );
+}

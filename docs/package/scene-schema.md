@@ -869,7 +869,37 @@ The `ascii-program` crate owns the IR types, the limits, the opcode and intrinsi
 
 The node kinds and the sections imply the engine feature `scene-program-v1`. `required_scene_features` and `PackageFacts::from_manifest` report it, and a manifest that does not list it in `engine.features_required` fails with `UndeclaredExtensionFeature`. A host without the feature reports `feature-unknown`. Scenes 1.0 to 1.3 reject the new kinds and sections as unknown. A particle pool counts toward the particle budget (and `scene.max-particles`) at its full `capacity`, and its `capacity x fields x 4` bytes count toward the aggregate memory budget. Layout breakpoints cannot override program node parameters; the style tables position and size those nodes instead.
 
-This release defines the format and its validation only. Typing, cost verification and the VM are SDK-002, and style evaluation is SDK-003. Until they land, no host advertises `scene-program-v1`, and the scene runtime reports program nodes as unsupported generators.
+SDK-001 defines the format and its validation. [SDK-002](#scene-14-program-execution-sdk-002) adds typing, cost verification and the VM. SDK-003 adds the CSS compiler that emits the `style` section and the engine's style evaluator, `ascii_scene::style::StyleEngine`. It evaluates the tables at re-layout on the MON-004 layout layer ([as implemented](../engine/ts-css-authoring.md#css-front-end-and-style-evaluator-as-implemented-sdk-003)). Overlay layout is SDK-005.
+
+## Scene 1.4: program execution (SDK-002)
+
+**Status: implemented in the engine crates, not yet advertised by any host.** Design and formulas: [Verifier and VM](../engine/ts-css-authoring.md#verifier-and-vm).
+
+- **Import.** After the reference checks above, `validate_scene` verifies every program in the context of each node that runs it (`ascii_program::verify_scene`). Verification covers:
+  - types, structured control and constant trip counts;
+  - bindings and role-specific ops and outputs;
+  - an exact static cost of at most 8,192 work units per invocation.
+
+  It then runs the grid-independent part of the budget preflight, which rejects particle pools that cannot fit at any grid. A failure is `ErrorKind::Semantic`, with the RFC 6901 pointer of the offending op or operand and a stable code (for example `type-mismatch`, `non-constant-loop`, `trip-product`, `missing-output`, `pointer-capability`, `program-budget`).
+- **Capabilities.** A program node whose programs use `ld.pointer` infers `pointer-position`, so a manifest that does not declare it fails like any undeclared capability.
+- **Activation.** `ascii_scene::activate_program_from_scene(scene, node_id, &ProgramActivationOptions)` takes the grid, the pointer grant and the catch-up limit. It re-runs the verifier with the granted capabilities, then preflights the activation grid: frame work and activation work within 2^25 work units, program memory within 4 MiB. It returns `ActivatedProgramNode`, from which `field_generator` / `particle_generator` build `ProgramFieldGenerator` / `ParticleSystemGenerator`. Both are sealed `SceneGenerator`s run by `SceneRuntime`, the same path as the built-in generators. A preflight failure is a typed `PreflightError` returned before any allocation.
+
+  The generic `activate_from_scene` still reports program nodes as `NotProcedural`, because program activation needs the grid and the pointer grant before it allocates.
+- **Execution.** It is deterministic fixed point:
+  - Fields evaluate in MON-004 layout space.
+  - Particle pools have fixed capacity and per-slot seeded spawn streams, and the last particle drawn into a cell wins.
+  - Fuel is metered against the verified cost.
+  - Cancellation is polled at least every 256 cells or 128 particles, and a cancelled or over-fuel frame keeps the last complete frame.
+- **Cache identity.** The scene graph node key of `program-field`, `particle-system` and `overlay-layout` hashes the compiled `params`, `style` and `programs` sections and the pinned math table fingerprint, so an edited program never reuses a cached frame.
+
+Evidence:
+
+- `crates/ascii-program/tests/verifier.rs`: one rejecting fixture per verifier rule.
+- `crates/ascii-program/tests/vm_determinism.rs`: property tests showing no panic, fuel at most the static cost, and byte-identical reruns.
+- `crates/ascii-package/tests/scene_extensions_v3.rs`: import verification and pointer inference.
+- `crates/ascii-scene/tests/program_scenes.rs`: exact goldens at 80x25 and 240x68 in debug and release, the 4K budget, preflight rejection, cancellation and fuel.
+
+`scene-program-v1` stays out of `engine_host_profile` until the live wallpaper path activates program layers and runs the SDK-003 style evaluator at each re-layout. Until then, hosts report 1.4 program packages as `feature-unknown` and use the package fallback.
 
 ## Graph semantics
 

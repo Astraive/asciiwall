@@ -28,19 +28,24 @@ mod nodes;
 mod noise_field;
 mod params;
 mod particle_garden;
+mod particle_system;
 mod pointer;
+mod program_field;
+mod program_layer;
 mod reaction_nodes;
 mod resource;
 mod simulation;
 mod snapshots;
 mod solid;
 mod starfield;
+pub mod style;
 mod viewport;
 mod waves;
 
 pub use activation::{
-    ActivatedNode, ActivationError, ProceduralNodeConfig, activate_from_scene,
-    activate_procedural_node,
+    ActivatedNode, ActivatedProgramNode, ActivationError, ProceduralNodeConfig,
+    ProgramActivationOptions, ProgramLayer, activate_from_scene, activate_procedural_node,
+    activate_program_from_scene,
 };
 pub use calibration::{CalibrationDiagnostics, render_calibration};
 pub use host_profile::{
@@ -200,9 +205,16 @@ pub use particle_garden::{
     ParticleGardenConfig, ParticleGardenControls, ParticleGardenGenerator,
     ParticleGardenPresetDescriptor, ParticleView,
 };
+pub use particle_system::{
+    PARTICLE_SYSTEM_DESCRIPTOR, ParticleSystemGenerator, ParticleSystemPrograms,
+};
 pub use pointer::{
     MAX_STEP_BUTTON_EVENTS, MAX_TRAIL_POINTS, PointerFeed, PointerInput, PointerReactionConfig,
     PointerReactionError, PointerReactionStats, PointerReactionStep, PointerReactions, TrailReset,
+};
+pub use program_field::{PROGRAM_FIELD_DESCRIPTOR, ProgramFieldGenerator};
+pub use program_layer::{
+    DEFAULT_BACKGROUND, DEFAULT_FOREGROUND, PROGRAM_LAYER_LAYOUT, ProgramFault,
 };
 pub use reaction_nodes::{
     CLICK_RIPPLE_COOLDOWN_MS, CLICK_RIPPLE_MAX_ACTIVE, ClickFeed, PointerFeedSample,
@@ -223,10 +235,11 @@ pub use starfield::{
     StarfieldPresetDescriptor,
 };
 pub use viewport::{
-    Anchor, AnchorPosition, Breakpoint, Breakpoints, Fluid, Insets, Layout, Length,
-    MAX_CELL_ASPECT, MAX_SCALE_PERCENT, MAX_VIEWPORT_EXTENT, MIN_CELL_ASPECT, MIN_SCALE_PERCENT,
-    MediaQuery, ObjectFit, Orientation, ParamOverride, RectPx, SceneLayoutPolicy, SceneViewport,
-    WorldFrame,
+    Anchor, AnchorPosition, Axis, Breakpoint, Breakpoints, ContrastPreference, FitPolicy, Fluid,
+    Insets, Layout, Length, MAX_CELL_ASPECT, MAX_SCALE_PERCENT, MAX_VIEWPORT_EXTENT,
+    MIN_CELL_ASPECT, MIN_SCALE_PERCENT, MediaPreferences, MediaQuery, ObjectFit, Orientation,
+    ParamOverride, RangeCmp, RectPx, SceneLayoutPolicy, SceneViewport, ViewportMetrics,
+    ViewportUnit, WorldFrame, place_in,
 };
 pub use waves::{
     WAVE_FIELD_DESCRIPTOR, WAVE_FIELD_NODE_ID, WAVE_FIELD_PRESETS, WaveFieldConfig,

@@ -37,6 +37,9 @@ pub const MAX_STATE_FIELDS: usize = 16;
 pub const MAX_PROGRAM_MEMORY_BYTES: u64 = 4 * 1024 * 1024;
 /// Worst-case work per frame at the activation grid. Enforced by the SDK-002 preflight.
 pub const MAX_FRAME_WORK_UNITS: u64 = 1 << 25;
+/// Fixed steps one frame may catch up on, the preflight's `steps` factor. Equal to the scene
+/// runtime's `MAX_CATCH_UP_STEPS` (`ascii-scene` asserts this at compile time).
+pub const PREFLIGHT_CATCH_UP_STEPS: u8 = 8;
 /// Author parameters per scene.
 pub const MAX_PARAMS: usize = 64;
 /// Options of one `choice` parameter.

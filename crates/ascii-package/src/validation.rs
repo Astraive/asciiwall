@@ -124,6 +124,9 @@ pub fn validate_scene_document(
             })
             .collect();
         ascii_program::validate_bindings(program.as_ref(), &nodes).map_err(program_error)?;
+        if let Some(program) = &program {
+            verify_programs(program, &nodes)?;
+        }
     }
     scene.program = program.map(std::sync::Arc::new);
     // Cross-field bound the schema cannot express: the disk must span at least 4M.
@@ -171,6 +174,36 @@ fn decode_program_nodes(document: &serde_json::Value) -> Result<(), Error> {
         };
         decoded.map_err(program_error)?;
     }
+    Ok(())
+}
+
+/// SDK-002: runs the program verifier on every program in the context of each node that runs
+/// it, then the grid-independent part of the budget preflight (particle pools, and field
+/// layers at zero cells), so a scene that cannot fit at any grid is rejected at import. The
+/// pointer is allowed here: whether the package declares it is checked against the manifest by
+/// capability inference (`ld.pointer` infers `pointer-position`). Activation re-verifies with the
+/// granted capability and preflights the actual grid.
+fn verify_programs(
+    program: &ascii_program::SceneProgram,
+    nodes: &[ascii_program::NodeRef<'_>],
+) -> Result<(), Error> {
+    let verified =
+        ascii_program::verify_scene(program, nodes, true).map_err(|rejection| Error {
+            kind: ErrorKind::Semantic,
+            location: rejection.pointer(),
+            message: format!(
+                "{} ({})",
+                rejection.error.detail,
+                rejection.error.code.as_str()
+            ),
+        })?;
+    verified
+        .preflight(|_| 0, ascii_program::limits::PREFLIGHT_CATCH_UP_STEPS)
+        .map_err(|rejection| Error {
+            kind: ErrorKind::Semantic,
+            location: "/nodes".into(),
+            message: format!("{rejection} (program-budget)"),
+        })?;
     Ok(())
 }
 

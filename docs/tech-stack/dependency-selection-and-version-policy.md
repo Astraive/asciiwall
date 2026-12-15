@@ -18,7 +18,7 @@ Application crates share workspace dependencies. Use explicit feature flags and 
 
 ## Current executable dependency pins
 
-`ascii-convert` pins `fontdue = "=0.9.3"` with default features disabled and only `hashbrown` enabled; the default SIMD and parallel features are not active. It pins `sha2 = "=0.10.9"` for glyph-table identity. The workspace `Cargo.lock` records the resolved transitive graph. These pins describe the current glyph-rasterization boundary, not a complete application dependency set or a cross-platform support claim.
+`ascii-convert` pins `fontdue = "=0.9.3"` with default features disabled and only `hashbrown` enabled; the default SIMD and parallel features are not active. It pins `sha2 = "=0.10.9"` for glyph-table identity. `ascii-author` pins the oxc TypeScript parser family at `=0.146.0` (see the [SDK-006 record](#sdk-006-oxc-typescript-parser-compatibility-record)). The workspace `Cargo.lock` records the resolved transitive graph. These pins describe the current glyph-rasterization boundary, not a complete application dependency set or a cross-platform support claim.
 
 Maintain an SBOM and third-party notices for each distributed artifact. Scan Rust and native dependencies; an absence of Rust advisories does not establish FFmpeg or system-library safety. An urgent security update can override normal release cadence, but must still run package parsing and platform smoke tests.
 
@@ -62,6 +62,49 @@ Resolved crate counts (normal edges, unique): about 142 on Windows and 171 on Li
 **Not verified; do not claim.** macOS (`x86_64`/`aarch64-apple-darwin` targets are not installed here; Metal untested), Wayland/X11 runtime behavior, linking and system-library prerequisites on Linux, any adapter creation or presentation on any OS, behavior without a hardware GPU, and `egui-wgpu` callback types under a real render pass. Windows ARM64 was not built. MSRV for the family is not established beyond "builds with 1.100.0"; the workspace `rust-version` stays 1.100.
 
 **CPU rasterization is separate.** The static CPU/software rasterizer used for PNG/text export is our own deterministic code and does not depend on `wgpu`. A GPU "software adapter" (for example WARP or llvmpipe) is an environment property that this record did not probe; it must not be assumed to exist and is never the static export path.
+
+## SDK-006 oxc TypeScript parser compatibility record
+
+Status: adopted in the workspace on 2026-12-15 by SDK-006 ([#624](https://github.com/Astraive/asciiwall/issues/624)). The record follows the PRJ-002 format: versions resolved together, features, licences of the resolved graph, compile evidence and what was not verified. The design rationale (oxc instead of a Node-based compiler) is in [TypeScript and CSS scene authoring](../engine/ts-css-authoring.md#toolchain-and-dependency-choice).
+
+**Pins and features.** `crates/ascii-author/Cargo.toml` is the only manifest that names oxc. Every pin is exact `=0.146.0` with `default-features = false`, and no optional feature is enabled:
+
+| Crate | Resolved | Use |
+| --- | --- | --- |
+| `oxc_parser` | 0.146.0 | TypeScript parsing (`ts/parse.rs` only) |
+| `oxc_semantic` | 0.146.0 | scope and symbol resolution (`ts/parse.rs` only) |
+| `oxc_ast` | 0.146.0 | AST types read by the subset checker and lowering |
+| `oxc_allocator` | 0.146.0 | arena for one parse |
+| `oxc_span` | 0.146.0 | spans and source type |
+| `oxc_diagnostics` | 0.146.0 | parser error type, converted to `SDK-TS000` at the boundary |
+
+The resolved graph adds the transitive oxc crates `oxc_ast_macros`, `oxc_ast_visit`, `oxc_data_structures`, `oxc_ecmascript`, `oxc_estree`, `oxc_regular_expression`, `oxc_str` and `oxc_syntax` (all 0.146.0), plus `oxc_index` 5.0.1, each as a single copy. oxc's 0.x API churn stays inside `ascii-author/src/ts/`. An oxc upgrade is its own pull request with the lockfile diff, a rerun of the commands below and of the `ts_subset` fixture table.
+
+**Resolved graph and licences.** `cargo metadata --locked --filter-platform x86_64-pc-windows-msvc` on 2026-12-15 gives `ascii-author` 87 normal and build dependency crates: the workspace crates `ascii-program` and `ascii-core`, plus 85 third-party crates. 42 of them are reachable only through `ascii-author`, meaning they are new to the workspace: the 15 oxc crates, plus `castaway`, `compact_str`, `cow-utils`, `dragonbox_ecma`, `either`, `icu_locale_fallback`, `icu_locale_fallback_data`, `icu_segmenter`, `icu_segmenter_data`, `itertools`, `nonmax`, `num-bigint`, `owo-colors`, `phf`, `phf_generator`, `phf_macros`, `phf_shared`, `rustc-hash`, `rustversion`, `self_cell`, `seq-macro`, `siphasher`, `smawk`, `textwrap`, `unicode-id-start`, `unicode-segmentation` and `unicode-width`. Licences of the 85 third-party crates:
+
+| Licence expression | Crates |
+| --- | --- |
+| `MIT OR Apache-2.0` (and the spellings `Apache-2.0 OR MIT`, `Apache-2.0/MIT`) | 35 |
+| `MIT` (all oxc crates) | 27 |
+| `Unicode-3.0` (ICU data and segmenter) | 18 |
+| `(MIT OR Apache-2.0) AND Unicode-3.0` | 2 |
+| `Unlicense OR MIT` | 1 |
+| `Apache-2.0 WITH LLVM-exception OR BSL-1.0` (`dragonbox_ecma`) | 1 |
+| `Apache-2.0 OR GPL-2.0-only` (`self_cell`; the Apache-2.0 option is elected, recorded in the ledger) | 1 |
+
+No MPL, no GPL-only and no network crate appears. `python scripts/license_ledger.py generate` recorded every new crate in `docs/delivery/license-ledger.json` with policy `ok`, and `python scripts/license_ledger.py check` passes. The SEC-006 forbidden-crate test (`cargo test -p ascii-runtime --test offline_privacy`) passes with the new lockfile.
+
+**Confinement.** `ascii-author` is linked only by `apps/cli`. `cargo tree -p asciiwall-cli -e normal,build -i <crate>` shows `ascii-author` as the only dependent of each of the six pinned oxc crates outside oxc itself, and `asciiwall-cli` as the only dependent of `ascii-author`. `cargo tree -p asciiwall-windows -i oxc_parser` (the desktop app) fails with "did not match any packages", and `cargo tree -p asciiwall-windows -e all` lists no `oxc_*` or `ascii-author` node. The captured output is in `tests/evidence/sdk/sdk-006-cargo-tree.txt`. (captured before APP-001 renamed the desktop package to `asciiwall-daemon`; the same commands now name `asciiwall-daemon`). Two tests enforce the boundary on every run: `tests/contracts/engine_boundaries.rs` (no crate depends on `ascii-author`) and `authoring_compiler_stack_is_confined_to_ascii_author_and_the_cli` in `tests/security/offline_privacy.rs` (a `Cargo.lock` walk including dev and build edges).
+
+**Evidence (compile and test).** Compiler `rustc 1.100.0 (0ef1bc386 2026-11-09)`, the repository `rust-toolchain.toml` channel, host Windows 11 x64, `CARGO_BUILD_JOBS=4`:
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p ascii-author` | builds on `x86_64-pc-windows-msvc`; unit tests and the `ts_subset` fixture table pass |
+| `cargo test --locked -p asciiwall-cli --test scene_check` | the CLI links `ascii-author` and runs the front end end to end |
+| `cargo check --locked -p ascii-author --all-targets --target x86_64-unknown-linux-gnu` | `Finished` with exit 0 (cross `check` from Windows, no linking): the crate stays portable |
+
+**Not verified; do not claim.** macOS targets were not built. The Linux target was type-checked only, not linked or run. Windows ARM64 was not built. oxc's MSRV is not established beyond "builds with 1.100.0". Fuzzing the front end is SDK-012.
 
 ## PRJ-002 FFmpeg binding comparison
 

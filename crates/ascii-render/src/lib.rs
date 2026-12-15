@@ -12,6 +12,7 @@ mod cpu_raster;
 mod export;
 mod layout;
 mod media_targets;
+mod package_target;
 mod png_export;
 mod presenter;
 mod preview;
@@ -36,6 +37,7 @@ pub use media_targets::{
     AnimatedContainer, AsciiFrameSequence, ClipExportProducer, SequenceExportError,
     SequenceExportSpec, VideoExportProducer,
 };
+pub use package_target::PackageExportProducer;
 pub use png_export::{PNG_FIDELITY_NOTE, PngColorTarget, PngExportError, PngExportReceipt};
 pub use presenter::{
     BridgeCapabilities, BridgeEffects, BridgeError, BridgeFrame, BridgeStats, BridgeTransport,

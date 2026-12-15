@@ -90,6 +90,9 @@ pub enum Command {
     /// Convert many images; reports one outcome per item and exits nonzero if any item failed
     /// (exit status follows the documented batch precedence).
     Batch(BatchArgs),
+    /// Check TypeScript scene sources against the deterministic authoring subset.
+    #[command(subcommand)]
+    Scene(SceneCommand),
 }
 
 impl Command {
@@ -111,8 +114,19 @@ impl Command {
             Self::Cache(_) => "cache",
             Self::Reset(_) => "reset",
             Self::Batch(_) => "batch",
+            Self::Scene(_) => "scene",
         }
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SceneCommand {
+    /// Parse one TypeScript entry module, enforce the authoring subset and report coded
+    /// diagnostics; executes nothing and writes nothing.
+    Check {
+        /// TypeScript entry module (for example src/scene.ts).
+        source: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -207,6 +221,8 @@ pub enum BakeFormat {
     #[value(name = "ascii-clip")]
     AsciiClip,
     Video,
+    /// A portable `.asciiwall` package whose source is the baked ASCII clip.
+    Package,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -224,7 +240,8 @@ pub struct BakeArgs {
     /// Destination path.
     #[arg(long, value_name = "FILE")]
     pub output: PathBuf,
-    /// Output representation; inferred from the extension when omitted.
+    /// Output representation; inferred from the extension (`.ascii-clip`, `.gif`, `.apng`,
+    /// `.asciiwall`) when omitted.
     #[arg(long, value_enum)]
     pub format: Option<BakeFormat>,
     /// Rational frame rate such as 30 or 30000/1001.
@@ -258,6 +275,11 @@ pub struct BakeArgs {
     /// Event replay choice recorded with the recipe; `recorded` needs a scene event log.
     #[arg(long, value_enum, default_value = "none")]
     pub event_replay: EventReplay,
+    /// Package identity and rights for `--format package`: a JSON file with `id`, `version`,
+    /// `name`, `summary`, `authors`, `license`, `license_files` (read next to the file) and
+    /// optional `tags` and `settings`.
+    #[arg(long, value_name = "FILE")]
+    pub package_descriptor: Option<PathBuf>,
     /// Replace an existing output only after a complete successful export.
     #[arg(long)]
     pub overwrite: bool,
