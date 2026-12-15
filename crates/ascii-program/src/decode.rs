@@ -1914,6 +1914,14 @@ fn decode_style(
             easing,
         });
     }
+    if crate::style::animated_bindings(&keyframes, &animations, transitions.len())
+        > MAX_ANIMATED_BINDINGS
+    {
+        return Err(p.err(
+            E::LimitExceeded,
+            "animations and transitions bind more than 64 animated property bindings",
+        ));
+    }
     cx.check(p)?;
 
     // Rules, in cascade order.

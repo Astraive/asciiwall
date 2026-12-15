@@ -11,6 +11,7 @@ use ascii_program::style::{ExprToken, Leaf, StyleFn, Syntax, Term, Unit, Value};
 use ascii_program::style_math::{self, Scalar, Token};
 use ascii_program::{CustomName, Ident};
 
+use super::transform::{Offset, TransformFn};
 use super::{
     CellBox, Computed, ComputedStyle, CustomSlot, CustomValue, Gradient, GradientShape,
     MAX_SUBSTITUTED_TOKENS, ParamValue, StopPosition,
@@ -349,8 +350,17 @@ pub(super) fn compute_property(
 ) -> Option<Computed> {
     let basis = basis_of(property);
     match value {
+        Value::Term(Term::Leaf(Leaf::Kw(keyword)))
+            if property == "transform" && keyword.as_str() == "none" =>
+        {
+            Some(Computed::Transform(Vec::new()))
+        }
+        Value::Call(call) if call.function.is_transform() => {
+            transform(cx, std::slice::from_ref(call)).map(Computed::Transform)
+        }
+        Value::Calls(calls) => transform(cx, calls).map(Computed::Transform),
         Value::Term(term) => {
-            if property == "object-position" {
+            if matches!(property, "object-position" | "transform-origin") {
                 return object_position(cx, std::slice::from_ref(term));
             }
             let resolved = computed_of(cx.term(term, basis)?);
@@ -363,7 +373,7 @@ pub(super) fn compute_property(
             })
         }
         Value::List(terms) => {
-            if property == "object-position" {
+            if matches!(property, "object-position" | "transform-origin") {
                 return object_position(cx, terms);
             }
             let items = terms
@@ -383,9 +393,65 @@ pub(super) fn compute_property(
         }
         Value::Call(call) if call.function.is_gradient() => gradient(cx, call.function, &call.args),
         Value::Glyphs(glyphs) => Some(Computed::Glyphs(glyphs.clone())),
-        // Transforms, animations, transitions and grid tracks are evaluated by later stages.
+        // Animations and transitions are read from the cascade by the timeline; grid tracks
+        // and placements by the overlay layout.
         _ => None,
     }
+}
+
+/// A transform list with its lengths computed. A plain percentage in `translate()` stays a
+/// fraction of the element's own box; any other length resolves here.
+pub(super) fn transform(
+    cx: &Cx<'_>,
+    calls: &[ascii_program::style::Call],
+) -> Option<Vec<TransformFn>> {
+    let offset = |term: &Term, basis: Basis| -> Option<Offset> {
+        Some(match term {
+            Term::Leaf(Leaf::Len {
+                value,
+                unit: Unit::Percent,
+            }) => Offset::Fraction(fixed::div(*value, 100 * ONE)),
+            other => match cx.term(other, basis)? {
+                Resolved::Scalar(Scalar::Px(px)) => Offset::Px(px),
+                Resolved::Scalar(Scalar::Num(0)) => Offset::Px(0),
+                _ => return None,
+            },
+        })
+    };
+    let number = |term: &Term| -> Option<i32> {
+        match cx.term(term, Basis::Width)? {
+            Resolved::Scalar(Scalar::Num(value)) => Some(value),
+            Resolved::Scalar(Scalar::Int(value)) => Some(value.saturating_mul(ONE)),
+            _ => None,
+        }
+    };
+    calls
+        .iter()
+        .map(|call| {
+            let args = &call.args;
+            Some(match call.function {
+                StyleFn::Translate => TransformFn::Translate {
+                    x: offset(args.first()?, Basis::Width)?,
+                    y: args
+                        .get(1)
+                        .map_or(Some(Offset::Px(0)), |y| offset(y, Basis::Height))?,
+                },
+                StyleFn::Scale => {
+                    let x = number(args.first()?)?;
+                    TransformFn::Scale {
+                        x,
+                        y: args.get(1).map_or(Some(x), number)?,
+                    }
+                }
+                StyleFn::Rotate => match cx.term(args.first()?, Basis::Width)? {
+                    Resolved::Scalar(Scalar::Deg(degrees)) => TransformFn::Rotate(degrees),
+                    Resolved::Scalar(Scalar::Num(0)) => TransformFn::Rotate(0),
+                    _ => return None,
+                },
+                _ => return None,
+            })
+        })
+        .collect()
 }
 
 pub(super) fn object_position(cx: &Cx<'_>, terms: &[Term]) -> Option<Computed> {
