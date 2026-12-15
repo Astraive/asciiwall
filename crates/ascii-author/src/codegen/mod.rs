@@ -230,7 +230,7 @@ pub fn build_with(input: &BuildInput<'_>, limits: &TsLimits, cancel: &AtomicBool
     let tree = match layer_tree(&module.scene) {
         Ok(tree) => tree,
         Err(diagnostic) => {
-            output.diagnostics.push(script(diagnostic));
+            output.diagnostics.push(script(*diagnostic));
             return output;
         }
     };
@@ -363,7 +363,7 @@ pub fn build_with(input: &BuildInput<'_>, limits: &TsLimits, cancel: &AtomicBool
             ..report
         },
         Err(diagnostic) => {
-            output.diagnostics.push(script(diagnostic));
+            output.diagnostics.push(script(*diagnostic));
             return output;
         }
     };
@@ -729,7 +729,8 @@ fn compile_program(
     };
     let mut virtual_program = Lowerer::new(&context, hir).lower()?;
     opt::remove_dead_code(&mut virtual_program);
-    let allocation = regalloc::allocate(&virtual_program).map_err(|diagnostic| vec![diagnostic])?;
+    let allocation =
+        regalloc::allocate(&virtual_program).map_err(|diagnostic| vec![*diagnostic])?;
 
     // Rewrite to physical registers, dropping self-moves and compacting the constant pool.
     let mut used_consts: Vec<u16> = Vec::new();
@@ -912,14 +913,16 @@ fn self_check(
     graph: &Graph,
     pointer: bool,
     spans: &[Vec<Span>],
-) -> Result<BudgetReport, Diagnostic> {
+) -> Result<BudgetReport, Box<Diagnostic>> {
     let rejected = |span: Span, what: String| {
-        Diagnostic::error(
-            Code::Ir001,
-            span,
-            format!("the engine would reject the compiled scene: {what}"),
+        Box::new(
+            Diagnostic::error(
+                Code::Ir001,
+                span,
+                format!("the engine would reject the compiled scene: {what}"),
+            )
+            .with_note("this is a compiler bug; nothing was written"),
         )
-        .with_note("this is a compiler bug; nothing was written")
     };
     let document: Value = serde_json::from_str(text)
         .map_err(|error| rejected(Span::default(), format!("output is not JSON ({error})")))?;
@@ -944,14 +947,14 @@ fn self_check(
     let import = verified
         .preflight(|_| 0, PREFLIGHT_CATCH_UP_STEPS)
         .map_err(|error| {
-            Diagnostic::error(
+            Box::new(Diagnostic::error(
                 Code::Bg002,
                 Span::default(),
                 format!("the scene is over budget: {error}"),
             )
             .with_help(
                 "lower particle capacities or per-step emission, or simplify the particle programs",
-            )
+            ))
         })?;
     let reference = verified.preflight(|_| REFERENCE_CELLS, PREFLIGHT_CATCH_UP_STEPS);
     Ok(BudgetReport {

@@ -251,17 +251,22 @@ pub struct Lowerer<'a, 'h> {
     errors: Vec<Diagnostic>,
 }
 
-type Lowered<T> = Result<T, Diagnostic>;
+type Lowered<T> = Result<T, Box<Diagnostic>>;
 
-fn internal(span: Span, what: &str) -> Diagnostic {
-    Diagnostic::error(
+/// An error result (diagnostics are boxed to keep `Lowered` small).
+fn fail<T>(diagnostic: impl Into<Box<Diagnostic>>) -> Lowered<T> {
+    Err(diagnostic.into())
+}
+
+fn internal(span: Span, what: &str) -> Box<Diagnostic> {
+    Box::new(Diagnostic::error(
         Code::Ir001,
         span,
         format!("internal code generation error: {what}"),
     )
     .with_note(
         "the front end accepted a construct code generation cannot lower; this is a compiler bug",
-    )
+    ))
 }
 
 /// Register type of a scalar HIR type.
@@ -492,7 +497,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
             self.epilogue()
         });
         if let Err(diagnostic) = outcome {
-            self.errors.push(diagnostic);
+            self.errors.push(*diagnostic);
         }
         if !self.errors.is_empty() {
             self.errors.sort_by_key(|d| (d.primary.span.start, d.code));
@@ -500,7 +505,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
             return Err(self.errors);
         }
         let Some(frame) = self.frames.pop() else {
-            return Err(vec![internal(program.span, "unbalanced blocks")]);
+            return Err(vec![*internal(program.span, "unbalanced blocks")]);
         };
         Ok(VProgram {
             regs: self.regs,
@@ -551,12 +556,14 @@ impl<'a, 'h> Lowerer<'a, 'h> {
             return Ok(*slot);
         }
         if self.consts.len() >= MAX_CONSTANTS {
-            return Err(Diagnostic::error(
-                Code::Cg002,
-                span,
-                format!("the program needs more than {MAX_CONSTANTS} distinct constants"),
-            )
-            .with_help("fold repeated literals into named constants or split the layer"));
+            return fail(
+                Diagnostic::error(
+                    Code::Cg002,
+                    span,
+                    format!("the program needs more than {MAX_CONSTANTS} distinct constants"),
+                )
+                .with_help("fold repeated literals into named constants or split the layer"),
+            );
         }
         let slot = self.consts.len() as u16;
         self.consts.push(raw);
@@ -639,7 +646,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
             }),
             Inv::State(index) => {
                 let Some(name) = self.ctx.state.get(usize::from(*index)) else {
-                    return Err(internal(span, "state field out of range"));
+                    return fail(internal(span, "state field out of range"));
                 };
                 ops.push(VOp {
                     opcode: Opcode::LdState,
@@ -667,7 +674,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
             }
         }
         let Inv::Const(_, value) = &key else {
-            return Err(internal(span, "pinned invariant is not a constant"));
+            return fail(internal(span, "pinned invariant is not a constant"));
         };
         let slot = self.const_slot(value[0], span)?;
         let reg = self.reg(ty);
@@ -751,7 +758,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                     .collect::<Lowered<_>>()?,
             ),
             Ty::Null => Val::Null,
-            Ty::Nullable(_) => return Err(internal(span, "nullable value outside a return")),
+            Ty::Nullable(_) => return fail(internal(span, "nullable value outside a return")),
             scalar => Val::Reg(
                 self.temp(reg_type(scalar).ok_or_else(|| internal(span, "untyped value"))?),
             ),
@@ -762,7 +769,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
     fn assign(&mut self, dst: &Val, src: &Val, span: Span) -> Lowered<()> {
         let (dst, src) = (dst.leaf_list(), src.leaf_list());
         if dst.len() != src.len() {
-            return Err(internal(span, "assignment of a different shape"));
+            return fail(internal(span, "assignment of a different shape"));
         }
         // Sources overwritten earlier in the same assignment are read from copies (`a = {x: a.y,
         // y: a.x}`).
@@ -796,12 +803,12 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                 let mut union: Vec<OutKey> = Vec::new();
                 for stmt in &returns {
                     let StmtKind::Return(Some(value)) = &stmt.kind else {
-                        return Err(internal(stmt.span, "a value-less program return"));
+                        return fail(internal(stmt.span, "a value-less program return"));
                     };
                     let keys = out_keys(&value.ty)
                         .ok_or_else(|| internal(stmt.span, "an output that is not a record"))?;
                     if program.role == Role::Field && keys.is_empty() {
-                        return Err(Diagnostic::error(
+                        return fail(Diagnostic::error(
                             Code::Cg003,
                             value.span,
                             "this return sets no cell output",
@@ -841,7 +848,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                             }
                         }
                         StmtKind::Return(Some(_)) => self.result.has_record_return = true,
-                        _ => return Err(internal(stmt.span, "a value-less program return")),
+                        _ => return fail(internal(stmt.span, "a value-less program return")),
                     }
                 }
             }
@@ -865,7 +872,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                 }
                 let shapes = self.result.shapes.clone();
                 match shapes.len() {
-                    0 => return Err(internal(span, "a program without a return")),
+                    0 => return fail(internal(span, "a program without a return")),
                     1 => self.store_outputs(&shapes[0], span),
                     count => {
                         let shape = self
@@ -942,12 +949,12 @@ impl<'a, 'h> Lowerer<'a, 'h> {
             Role::Field | Role::ParticleDraw => {
                 let keys = out_keys(&value.ty).ok_or_else(|| internal(span, "output shape"))?;
                 let Ty::Record(record) = &value.ty else {
-                    return Err(internal(span, "output shape"));
+                    return fail(internal(span, "output shape"));
                 };
                 let names: Vec<String> = record.fields.iter().map(|(n, _)| n.clone()).collect();
                 let lowered = self.expr(value)?;
                 let Val::Agg(parts) = lowered else {
-                    return Err(internal(span, "output record"));
+                    return fail(internal(span, "output record"));
                 };
                 for (name, part) in names.iter().zip(parts) {
                     let key = OutKey::parse(name).ok_or_else(|| internal(span, "output name"))?;
@@ -959,7 +966,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                         .map(|(_, reg)| *reg)
                         .ok_or_else(|| internal(span, "output register"))?;
                     let Val::Reg(src) = part else {
-                        return Err(internal(span, "output value"));
+                        return fail(internal(span, "output value"));
                     };
                     self.mov(reg, src, span);
                 }
@@ -985,12 +992,12 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                     return Ok(());
                 }
                 let Ty::Record(record) = &value.ty else {
-                    return Err(internal(span, "state record"));
+                    return fail(internal(span, "state record"));
                 };
                 let names: Vec<String> = record.fields.iter().map(|(n, _)| n.clone()).collect();
                 let lowered = self.expr(value)?;
                 let Val::Agg(parts) = lowered else {
-                    return Err(internal(span, "state record"));
+                    return fail(internal(span, "state record"));
                 };
                 for (name, part) in names.iter().zip(parts) {
                     let index = self
@@ -1000,7 +1007,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                         .position(|field| field.as_str() == name)
                         .ok_or_else(|| internal(span, "state field"))?;
                     let Val::Reg(src) = part else {
-                        return Err(internal(span, "state value"));
+                        return fail(internal(span, "state value"));
                     };
                     let dst = self.result.state[index];
                     self.mov(dst, src, span);
@@ -1241,11 +1248,11 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                 Val::Reg(vector) if depth + 1 == place.path.len() => {
                     // One component of a vector: rebuild it.
                     let Val::Reg(component) = lowered else {
-                        return Err(internal(span, "vector component value"));
+                        return fail(internal(span, "vector component value"));
                     };
                     return self.set_component(vector, *index, component, span);
                 }
-                _ => return Err(internal(span, "place path through a scalar")),
+                _ => return fail(internal(span, "place path through a scalar")),
             }
         }
         self.assign(&target, &lowered, span)
@@ -1256,7 +1263,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
         let lanes = match ty {
             RegType::Vec2 => 2,
             RegType::Vec3 => 3,
-            _ => return Err(internal(span, "component of a scalar")),
+            _ => return fail(internal(span, "component of a scalar")),
         };
         let mut parts = Vec::with_capacity(lanes);
         for lane in 0..lanes {
@@ -1341,7 +1348,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
         span: Span,
     ) -> Lowered<()> {
         let Ok(trip16) = u16::try_from(trip) else {
-            return Err(internal(span, "trip count out of range"));
+            return fail(internal(span, "trip count out of range"));
         };
         if trip16 == 0 {
             return Ok(());
@@ -1380,7 +1387,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                         };
                         self.op(opcode, RegType::Bool, &[x, bound], span)
                     }
-                    _ => return Err(internal(span, "loop bound type")),
+                    _ => return fail(internal(span, "loop bound type")),
                 };
                 self.emit(Opcode::BreakIf, vec![VOperand::Reg(out)], span);
             }
@@ -1493,7 +1500,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
     fn scalar(&mut self, expr: &'h Expr) -> Lowered<VReg> {
         match self.expr(expr)? {
             Val::Reg(reg) => Ok(reg),
-            _ => Err(internal(expr.span, "expected a scalar value")),
+            _ => fail(internal(expr.span, "expected a scalar value")),
         }
     }
 
@@ -1503,7 +1510,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
             return Ok(Val::Reg(self.constant(value, span)?));
         }
         match &expr.kind {
-            ExprKind::Const(_) => Err(internal(span, "unfoldable constant")),
+            ExprKind::Const(_) => fail(internal(span, "unfoldable constant")),
             ExprKind::Local(local) => self
                 .locals
                 .get(local)
@@ -1546,7 +1553,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                     Ok(CssBinding::Var(name)) => Inv::Var(name),
                     Err(diagnostic) => {
                         // Keep lowering so every unresolved read is reported at once.
-                        self.errors.push(diagnostic);
+                        self.errors.push(*diagnostic);
                         return Ok(Val::Reg(self.temp(ty)));
                     }
                 };
@@ -1599,7 +1606,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                             .ok_or_else(|| internal(span, "vector component"))?;
                         Ok(Val::Reg(self.op(opcode, RegType::Fx, &[vector], span)))
                     }
-                    Val::Null => Err(internal(span, "field of null")),
+                    Val::Null => fail(internal(span, "field of null")),
                 }
             }
             ExprKind::Index(base, index) => self.index(base, index, expr),
@@ -1703,17 +1710,17 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                     .map(|(x, y)| self.select(c, x, y, span))
                     .collect::<Lowered<_>>()?,
             )),
-            _ => Err(internal(span, "select of different shapes")),
+            _ => fail(internal(span, "select of different shapes")),
         }
     }
 
     fn index(&mut self, base: &'h Expr, index: &'h Expr, expr: &Expr) -> Lowered<Val> {
         let span = expr.span;
         let Val::Agg(parts) = self.expr(base)? else {
-            return Err(internal(span, "index into a non-tuple"));
+            return fail(internal(span, "index into a non-tuple"));
         };
         if parts.is_empty() {
-            return Err(internal(span, "index into an empty tuple"));
+            return fail(internal(span, "index into an empty tuple"));
         }
         if let Some(value) = self.fold(index) {
             let at = value.reg[0].clamp(0, parts.len() as i32 - 1) as usize;
@@ -1774,7 +1781,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
         outcome?;
         match frame.map(|frame| frame.sink) {
             Some(Sink::Inline(Some(result))) => Ok(result),
-            _ => Err(internal(span, "a helper whose value is used never returns")),
+            _ => fail(internal(span, "a helper whose value is used never returns")),
         }
     }
 
@@ -1840,7 +1847,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                         } else {
                             let srcs = srcs(self)?;
                             let [lo, hi] = srcs[..] else {
-                                return Err(internal(span, "rng.range arguments"));
+                                return fail(internal(span, "rng.range arguments"));
                             };
                             (lo, hi)
                         };
@@ -1858,7 +1865,7 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                         dst
                     }
                     Builtin::Range | Builtin::ColorHex | Builtin::CssRead(_) => {
-                        return Err(internal(span, "compile-time builtin at run time"));
+                        return fail(internal(span, "compile-time builtin at run time"));
                     }
                 }))
             }

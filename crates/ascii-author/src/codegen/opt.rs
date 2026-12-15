@@ -23,8 +23,7 @@ fn is_pure(op: &VOp) -> bool {
         | OpClass::Vector => true,
         OpClass::Intrinsic => !op
             .operands
-            .iter()
-            .any(|operand| *operand == VOperand::Intrinsic(Intrinsic::RandRange)),
+            .contains(&VOperand::Intrinsic(Intrinsic::RandRange)),
         OpClass::Output | OpClass::Control => false,
     }
 }

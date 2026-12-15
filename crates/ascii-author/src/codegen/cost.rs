@@ -100,28 +100,27 @@ pub fn static_cost(program: &Program) -> u64 {
 /// of the loops around it, with that weighted work. `spans` is parallel to `program.ops`.
 #[must_use]
 pub fn hot_spot(program: &Program, spans: &[Span]) -> Option<(Span, u64)> {
-    let mut trips: Vec<u64> = Vec::new();
-    let mut blocks: Vec<bool> = Vec::new();
+    // The trip count of each open block (`None` for an `if`).
+    let mut blocks: Vec<Option<u64>> = Vec::new();
     let mut by_span: BTreeMap<Span, u64> = BTreeMap::new();
     for (op, span) in program.ops.iter().zip(spans) {
-        let weight = trips.iter().product::<u64>().max(1);
+        let weight = blocks
+            .iter()
+            .flatten()
+            .fold(1_u64, |product, trip| product.saturating_mul(*trip));
         let unit = u64::from(op_cost(op)).saturating_mul(weight);
         if unit > 0 {
             let entry = by_span.entry(*span).or_default();
             *entry = entry.saturating_add(unit);
         }
         match op.opcode {
-            Opcode::If => blocks.push(false),
-            Opcode::Loop => {
-                blocks.push(true);
-                if let Some(Operand::Trip(trip)) = op.operands.first() {
-                    trips.push(u64::from(*trip));
-                }
-            }
+            Opcode::If => blocks.push(None),
+            Opcode::Loop => blocks.push(match op.operands.first() {
+                Some(Operand::Trip(trip)) => Some(u64::from(*trip)),
+                _ => Some(0),
+            }),
             Opcode::End => {
-                if blocks.pop() == Some(true) {
-                    trips.pop();
-                }
+                blocks.pop();
             }
             _ => {}
         }

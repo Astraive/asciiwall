@@ -99,7 +99,7 @@ impl Linker<'_> {
         name: &CustomName,
         kind: CssKind,
         span: Span,
-    ) -> Result<CssBinding, Diagnostic> {
+    ) -> Result<CssBinding, Box<Diagnostic>> {
         let read = format!("css.{}(\"{name}\")", kind.key());
         if let Some(id) = name.as_str().strip_prefix("--param-") {
             let Some(param) = self.params.iter().find(|param| param.id.as_str() == id) else {
@@ -119,27 +119,29 @@ impl Linker<'_> {
                 } else {
                     diagnostic.with_help(format!("declared parameters are {}", known.join(", ")))
                 };
-                return Err(diagnostic);
+                return Err(Box::new(diagnostic));
             };
             if !param_accepts(kind, &param.kind) {
-                return Err(Diagnostic::error(
-                    Code::Lk003,
-                    span,
-                    format!(
-                        "`{read}` reads a `{}` parameter as `{}`",
-                        param.kind.key(),
-                        kind.key()
-                    ),
-                )
-                .with_label("type mismatch")
-                .with_help(match param.kind {
-                    ParamKind::Number { .. } => "read it with `css.number`, or as `p.<name>`",
-                    ParamKind::Int { .. } => "read it with `css.int`, or as `p.<name>`",
-                    ParamKind::Color { .. } => "read it with `css.color`, or as `p.<name>`",
-                    ParamKind::Bool { .. } | ParamKind::Choice { .. } => {
-                        "read boolean and choice parameters as `p.<name>`"
-                    }
-                }));
+                return Err(Box::new(
+                    Diagnostic::error(
+                        Code::Lk003,
+                        span,
+                        format!(
+                            "`{read}` reads a `{}` parameter as `{}`",
+                            param.kind.key(),
+                            kind.key()
+                        ),
+                    )
+                    .with_label("type mismatch")
+                    .with_help(match param.kind {
+                        ParamKind::Number { .. } => "read it with `css.number`, or as `p.<name>`",
+                        ParamKind::Int { .. } => "read it with `css.int`, or as `p.<name>`",
+                        ParamKind::Color { .. } => "read it with `css.color`, or as `p.<name>`",
+                        ParamKind::Bool { .. } | ParamKind::Choice { .. } => {
+                            "read boolean and choice parameters as `p.<name>`"
+                        }
+                    }),
+                ));
             }
             return Ok(CssBinding::Param(param.id.clone()));
         }
@@ -161,7 +163,7 @@ impl Linker<'_> {
                 diagnostic = diagnostic
                     .with_note("the scene has no stylesheet, or it declares no custom properties");
             }
-            return Err(diagnostic);
+            return Err(Box::new(diagnostic));
         };
         if !accepts(kind, property.syntax) {
             let mut diagnostic = Diagnostic::error(
@@ -181,7 +183,7 @@ impl Linker<'_> {
                     syntax_name(property.syntax)
                 )),
             };
-            return Err(diagnostic);
+            return Err(Box::new(diagnostic));
         }
         Ok(CssBinding::Var(name.clone()))
     }
@@ -229,7 +231,7 @@ pub fn widget_ids(layer: &HirLayer) -> Vec<Ident> {
 /// # Errors
 /// A tree the CSS front end cannot represent (duplicate ids, too many elements), as an
 /// [`Code::Cg003`] diagnostic at the offending layer.
-pub fn layer_tree(scene: &HirScene) -> Result<LayerTree, Diagnostic> {
+pub fn layer_tree(scene: &HirScene) -> Result<LayerTree, Box<Diagnostic>> {
     let mut tree = LayerTree::new();
     for layer in &scene.layers {
         add_layer(&mut tree, layer, None)?;
@@ -241,7 +243,7 @@ fn add_layer(
     tree: &mut LayerTree,
     layer: &HirLayer,
     parent: Option<usize>,
-) -> Result<(), Diagnostic> {
+) -> Result<(), Box<Diagnostic>> {
     let kind = match layer.kind {
         HirLayerKind::Field { .. } => ElementKind::Field,
         HirLayerKind::Particles(_) => ElementKind::Particles,
@@ -250,11 +252,11 @@ fn add_layer(
         HirLayerKind::Group { .. } => ElementKind::Group,
     };
     let fail = |error: crate::css::TreeError| {
-        Diagnostic::error(
+        Box::new(Diagnostic::error(
             Code::Cg003,
             layer.span,
             format!("layer `{}` cannot be styled: {error:?}", layer.id),
-        )
+        ))
     };
     let classes: Vec<&str> = layer.classes.iter().map(Ident::as_str).collect();
     let index = tree

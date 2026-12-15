@@ -41,7 +41,7 @@ struct Interval {
 ///
 /// # Errors
 /// [`Code::Cg001`] when more than 256 registers are live at once.
-pub fn allocate(program: &VProgram) -> Result<Allocation, Diagnostic> {
+pub fn allocate(program: &VProgram) -> Result<Allocation, Box<Diagnostic>> {
     let count = program.regs.len();
     let mut intervals: Vec<Option<Interval>> = vec![None; count];
     let mut loops: Vec<(usize, usize)> = Vec::new();
@@ -147,13 +147,13 @@ pub fn allocate(program: &VProgram) -> Result<Allocation, Diagnostic> {
                         .get(interval.seen)
                         .map(|op| op.span)
                         .unwrap_or_default();
-                    return Err(Diagnostic::error(
+                    return Err(Box::new(Diagnostic::error(
                         Code::Cg001,
                         span,
                         format!("the program needs more than {MAX_REGISTERS} registers at once"),
                     )
                     .with_label("register pressure peaks here")
-                    .with_help("fewer values live at the same time: split long expressions, reuse `let` variables or move work into another layer"));
+                    .with_help("fewer values live at the same time: split long expressions, reuse `let` variables or move work into another layer")));
                 }
                 allocation.regs.push(ty);
                 (allocation.regs.len() - 1) as u16
