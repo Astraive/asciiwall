@@ -20,9 +20,10 @@ use ascii_core::CancellationToken;
 use ascii_library::{InstallOptions, Library, LibraryImportError};
 use ascii_package::{
     ArchiveError, ArchiveErrorCode, ArchivePlan, AssetInventory, CompressionMethod, EntryKind,
-    ErrorKind, InspectedEntry, InventoryEntry, MANIFEST_PATH, MAX_ARCHIVE_ENTRIES, MAX_ASSET_BYTES, MAX_FONT_BYTES, MAX_MANIFEST_BYTES, MAX_PREVIEW_BYTES,
-    MAX_SCENE_BYTES, Manifest, Source, inspect_archive, sniff_forbidden_content, validate_graph,
-    validate_manifest, validate_portable_path, validate_scene, validate_scene_source_refs,
+    ErrorKind, InspectedEntry, InventoryEntry, MANIFEST_PATH, MAX_ARCHIVE_ENTRIES, MAX_ASSET_BYTES,
+    MAX_FONT_BYTES, MAX_MANIFEST_BYTES, MAX_PREVIEW_BYTES, MAX_SCENE_BYTES, Manifest, Source,
+    inspect_archive, sniff_forbidden_content, validate_graph, validate_manifest,
+    validate_portable_path, validate_scene, validate_scene_source_refs,
 };
 use ascii_package::{
     CancelToken, DirContents, ImportDisposition, ImportError, ImportErrorCode, ImportOptions,
@@ -906,10 +907,7 @@ fn prepare_pack(options: &PackOptions<'_>, token: &CancellationToken) -> Result<
         ..AssetInventory::default()
     };
     let validated = validate_parts(&manifest_bytes, inventory, scene_bytes.as_deref())?;
-    Ok(Packed {
-        files,
-        validated,
-    })
+    Ok(Packed { files, validated })
 }
 
 /// Supplies planned files from a source or installed tree, refusing any file whose bytes no
@@ -926,8 +924,7 @@ impl ascii_package::PackContents for VerifiedContents<'_> {
             .get(path)
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         let bytes = self.tree.read(path)?;
-        if bytes.len() as u64 != expected.size || hex(&Sha256::digest(&bytes)) != expected.sha256
-        {
+        if bytes.len() as u64 != expected.size || hex(&Sha256::digest(&bytes)) != expected.sha256 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "file changed after validation",

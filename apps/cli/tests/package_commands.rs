@@ -438,10 +438,23 @@ fn pack_and_export_commit_through_the_export_transaction_with_receipts() {
     assert_eq!(receipt["output_digest_sha256"], sha(&bytes));
     assert_eq!(receipt["output_bytes"], bytes.len());
     assert_eq!(receipt["validation"]["passed"], true);
-    assert_eq!(receipt["validation"]["reader"], "ascii-package import validator");
+    assert_eq!(
+        receipt["validation"]["reader"],
+        "ascii-package import validator"
+    );
     assert_eq!(receipt["replaced_existing"], false);
-    assert!(receipt["backend"].as_str().unwrap().starts_with("ascii-package/"));
-    assert!(receipt["commit_guarantee"].as_str().unwrap().contains("rename"));
+    assert!(
+        receipt["backend"]
+            .as_str()
+            .unwrap()
+            .starts_with("ascii-package/")
+    );
+    assert!(
+        receipt["commit_guarantee"]
+            .as_str()
+            .unwrap()
+            .contains("rename")
+    );
     assert!(
         receipt["limitations"]
             .as_array()
@@ -459,7 +472,10 @@ fn pack_and_export_commit_through_the_export_transaction_with_receipts() {
         .iter()
         .map(|entry| entry["path"].as_str().unwrap())
         .collect();
-    assert_eq!(entries, ["licenses/example.txt", "manifest.json", "scene.json"]);
+    assert_eq!(
+        entries,
+        ["licenses/example.txt", "manifest.json", "scene.json"]
+    );
 
     env.import(&archive);
     let exported = env.path("exported.asciiwall");
