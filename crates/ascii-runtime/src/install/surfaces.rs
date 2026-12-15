@@ -219,7 +219,7 @@ mod tests {
 
     #[test]
     fn surfaces_stay_in_the_per_user_tree_and_quote_paths() {
-        let exe = Path::new(r"C:\Users\a b\AppData\Local\Programs\AsciiWall\asciiwall-desktop.exe");
+        let exe = Path::new(r"C:\Users\a b\AppData\Local\Programs\AsciiWall\asciiwall-daemon.exe");
         let association = association_values(exe).unwrap();
         let autostart = autostart_values(exe).unwrap();
         let entry = uninstall_entry_values(&UninstallEntryFacts {

@@ -2,8 +2,8 @@
   "schema_version": 1,
   "ticket": "REL-002",
   "source": {
-    "git_revision": "887ba783673222771ffdf67ba2616654554cd419",
-    "cargo_lock_sha256": "53e8621ee92b9dff3935b6ecd17a96ffdb41b950327860e1228550a7a24bdd53",
+    "git_revision": "b0c9066486917ec2e721b4bc544d07f7ffb60add",
+    "cargo_lock_sha256": "5e7f4429d35190bd21e6ff009825e6ea766530aef5ec06fd29a99d3eb22045d7",
     "target": "x86_64-pc-windows-msvc",
     "features": "all-features",
     "note": "git_revision is informational; `check` compares Cargo.lock hash and content, not the revision"
@@ -366,7 +366,7 @@
       "enabled_features": []
     },
     {
-      "name": "asciiwall-windows",
+      "name": "asciiwall-daemon",
       "version": "0.1.0",
       "scope": "workspace",
       "source": "workspace",
@@ -4318,6 +4318,7 @@
         "Win32_Foundation",
         "Win32_Globalization",
         "Win32_Graphics",
+        "Win32_Graphics_Dwm",
         "Win32_Graphics_Gdi",
         "Win32_NetworkManagement",
         "Win32_NetworkManagement_WindowsFirewall",
@@ -4340,6 +4341,7 @@
         "Win32_System_LibraryLoader",
         "Win32_System_Memory",
         "Win32_System_Pipes",
+        "Win32_System_Power",
         "Win32_System_Registry",
         "Win32_System_RemoteDesktop",
         "Win32_System_StationsAndDesktops",
@@ -5039,7 +5041,7 @@
     },
     {
       "path": "Cargo.lock",
-      "sha256": "53e8621ee92b9dff3935b6ecd17a96ffdb41b950327860e1228550a7a24bdd53"
+      "sha256": "5e7f4429d35190bd21e6ff009825e6ea766530aef5ec06fd29a99d3eb22045d7"
     },
     {
       "path": "rust-toolchain.toml",

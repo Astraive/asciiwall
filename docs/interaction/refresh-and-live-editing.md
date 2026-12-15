@@ -54,7 +54,7 @@ Contract-run tuple: Windows 11 Home x64 10.0.26300.10248, `rustc 1.100.0 (0ef1bc
 
 These record a portable unit run only. They are not native GPU or shell evidence.
 
-Known limitations: the desktop host (`asciiwall-desktop`) is not yet wired to `RefreshController`, and no native GPU-loss or Explorer-restart evidence was recorded for this change. The tests use instrumented fakes, not a named OS/GPU/driver tuple. macOS and Linux hosts are deferred by user decision.
+Known limitations: the desktop host (`asciiwall-daemon`) is not yet wired to `RefreshController`, and no native GPU-loss or Explorer-restart evidence was recorded for this change. The tests use instrumented fakes, not a named OS/GPU/driver tuple. macOS and Linux hosts are deferred by user decision.
 
 ## WPH-004 implementation status
 

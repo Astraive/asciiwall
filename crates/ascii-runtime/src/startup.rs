@@ -595,6 +595,24 @@ impl<S: AutostartStore> AutostartController<S> {
         self.disable()
     }
 
+    /// APP-001 upgrade of a self-registered entry: when the entry still runs exactly
+    /// `legacy_command` (this installation's command under the executable's pre-rename name), it
+    /// is rewritten to this entry's command and verified. Any other command, such as another
+    /// installation's or a user's own edit, is left untouched. Returns whether it migrated.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's error, or [`AutostartError::VerificationFailed`].
+    pub fn migrate_from(&mut self, legacy_command: &str) -> Result<bool, AutostartError> {
+        match self.store.read(self.entry.name())? {
+            Some(command) if command == legacy_command && command != self.entry.command() => {
+                self.enable()?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// Reads the registration state.
     ///
     /// # Errors

@@ -95,8 +95,8 @@ pub use validate_resources::{
     WorkerFailure, WorkerReply, WorkerRequest, validate_resources, validate_staged_resources,
 };
 pub use validation::{
-    Error, ErrorKind, MAX_JSON_DEPTH, MAX_MANIFEST_BYTES, MAX_SCENE_BYTES, validate_manifest,
-    validate_scene, validate_scene_document,
+    Error, ErrorKind, MAX_JSON_DEPTH, MAX_MANIFEST_BYTES, MAX_SCENE_BYTES, MAX_SCENE_MINOR_VERSION,
+    validate_manifest, validate_scene, validate_scene_document,
 };
 pub use worker_process::{
     ProcessResourceWorker, ProcessWorkerConfig, RESOURCE_WORKER_EXE, RunError, RunOutput,
