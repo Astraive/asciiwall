@@ -2,7 +2,7 @@
 
 ## Status
 
-**Design, partly implemented.** This document is the design for epic [SDK-EPIC](https://github.com/Astraive/asciiwall/issues/618). Four parts have shipped:
+**Design, partly implemented.** This document is the design for epic [SDK-EPIC](https://github.com/Astraive/asciiwall/issues/618). These parts have shipped:
 
 - SDK-001: the scene 1.4 compiled format and its validation ([scene schema reference](../package/scene-schema.md#scene-14-compiled-program-sections-sdk-001)).
 - SDK-002: the program verifier, the fixed-point VM and the `program-field` / `particle-system` generators ([Verifier and VM](#verifier-and-vm), [scene schema status](../package/scene-schema.md#scene-14-program-execution-sdk-002)).
@@ -10,6 +10,7 @@
 - SDK-003: the CSS front end in `crates/ascii-author/src/css` and the engine's style evaluator in `ascii-scene::style` on the MON-004 layout layer ([CSS front end and style evaluator as implemented](#css-front-end-and-style-evaluator-as-implemented-sdk-003)).
 - SDK-007: code generation from the HIR and compiled CSS to verified, canonical scene 1.4 documents and source maps ([Code generation as implemented](#code-generation-as-implemented-sdk-007)).
 - SDK-008: the generated `@asciiwall/sdk` type package in `sdk/asciiwall-sdk` with its drift check ([SDK package and types](#sdk-package-and-types)).
+- SDK-009: `asciiwall init`, `build`, `dev` and `scene test`, and the whole-scene player `ascii_scene::ScenePlayer` they render with ([Dev loop as implemented](#dev-loop-as-implemented-sdk-009)).
 
 The rest describes planned behaviour. Limits are proposed values that later tickets will confirm or tighten; the SDK-002 limits are confirmed. Delivery is tracked by the ordered tickets in [Delivery plan](#delivery-plan). Windows and portable crates are in scope; macOS and Linux items are deferred by user decision.
 
@@ -273,7 +274,7 @@ Every operation is total, so a verified program has no runtime error path; the o
 
 ### Diagnostics and source maps
 
-Diagnostics carry a code (SDK-TS, SDK-TY, SDK-CSS, SDK-LK for TypeScript/CSS linking, SDK-CG for code generation limits and graph structure, SDK-IR for verifier rejections of compiler output, SDK-BG for budgets), a message, primary and secondary spans, notes and a help line. `ascii-author` renders them itself, in the `error[CODE]: message` / `--> file:line:column` layout shown under [Dev loop and error reporting](#dev-loop-and-error-reporting), and as JSON with `--json`. No extra rendering dependency is needed. `asciiwall scene check` uses this today, and `asciiwall build` will too. Budget errors name the hot span: for example, a loop whose trip product pushes a field program over its per-cell cost.
+Diagnostics carry a code (SDK-TS, SDK-TY, SDK-CSS, SDK-LK for TypeScript/CSS linking, SDK-CG for code generation limits and graph structure, SDK-IR for verifier rejections of compiler output, SDK-BG for budgets), a message, primary and secondary spans, notes and a help line. `ascii-author` renders them itself, in the `error[CODE]: message` / `--> file:line:column` layout shown under [Dev loop and error reporting](#dev-loop-and-error-reporting), and as JSON with `--json`. No extra rendering dependency is needed. `asciiwall scene check`, `asciiwall build` and `asciiwall dev` use this. Budget errors name the hot span: for example, a loop whose trip product pushes a field program over its per-cell cost.
 
 The compiler writes `scene.map.json` beside `scene.json`: for each program, op index to source line, column and byte range. The engine never reads it. `asciiwall dev` uses it to point VM-side reports (cost per program, verifier rejections of hand-edited output) back to source.
 
@@ -662,7 +663,7 @@ No engine crate (`ascii-core`, `ascii-program`, `ascii-scene`, `ascii-package`, 
 - `tsconfig.base.json`: `strict`, `noEmit`, `lib: []` (so DOM and Node globals do not type-check, matching SDK-TS002) and a `paths` entry for `@asciiwall/sdk`.
 - `README.md`: getting started.
 
-The CLI embeds these files: `asciiwall scene sdk-types --out <dir>` writes them and `--check` compares a directory with them (exit 3 on drift), and `asciiwall init` (SDK-009) will write them into new projects, so no package registry is needed. Publishing to npm for discoverability is an open question; it would not change the build, which never reads `node_modules`.
+The CLI embeds these files: `asciiwall scene sdk-types --out <dir>` writes them and `--check` compares a directory with them (exit 3 on drift), and `asciiwall init` (SDK-009) writes them into new projects under `sdk/`, so no package registry is needed. Publishing to npm for discoverability is an open question; it would not change the build, which never reads `node_modules`.
 
 As implemented (SDK-008), `ascii_author::sdk_types::files()` renders the package from `sdk_surface.rs`. All SDK type names (`int`, `vec2`, `vec3`, `Color`, `Glyph`, `Cell`, `Time`, `FieldCtx`, `StepCtx`, `DrawCtx`, `Pointer`, `Rng`, `Params<P>`, `CellOut`, `DrawOut`) are declared globally, as the build resolves them without an import, and are re-exported. `index.d.ts` also declares the few core interfaces TypeScript needs under `lib: []` (`Array`, `Boolean`, `Function`, `Number`, `Object`, `String` and so on). They declare no values. `Color`, `Glyph`, `vec2` and `vec3` are branded object types, so a colour cannot be passed as a number or a vector. `int` is `number` with an optional brand: TypeScript cannot type integer literals, so editors accept plain numbers where `int` is expected and the build enforces the split (`SDK-TY001`). Generic functions are emitted as one overload per instantiation. `css.*` take a `` `--${string}` `` name, and `param.choice` infers its option union. Every function's comment states its domain, saturation, and cost in work units (per octave for `noise.fbm2`), and pointer members state their capability.
 
@@ -704,6 +705,17 @@ error[SDK-TS005]: loop bound is not a compile-time constant
    |
    = help: declare a maximum (`param.int({ max: 64 })`) and loop to `range(64)` with `if (i >= p.count) break`
 ```
+
+### Dev loop as implemented (SDK-009)
+
+The four commands are implemented in `apps/cli` as specified above; the [command reference](../cli/command-reference.md#implemented-init-build-dev-and-scene-test-behavior-sdk-009) gives flags, output and exit codes. Differences from the design and current limits:
+
+- `asciiwall dev` uses its own live window (`apps/cli/src/dev_window.rs`) built like the `preview` window: an ordinary top-level window with no parent or owner, painted with `StretchDIBits`. It needs no socket and no process, and it never contacts the daemon.
+- Watching uses `ascii_runtime::source_watch::SourceWatcher` directly. The entry module and the stylesheet are its selected files, and a polling loop turns stamp changes into watcher hints. The dev-loop unit tests in `apps/cli/src/dev.rs` script good, broken and fixed edits, atomic-rename saves, deletes, oversized files and edit storms against a temporary project.
+- Rendering uses `ascii_scene::ScenePlayer`, which activates every program, overlay and built-in node of a scene 1.4 document, steps them on the 60 Hz scene clock, evaluates the scene stylesheet against the viewport each step and writes computed custom properties the programs read (`css.number`, `css.color`, angles and times) into their `ld.var` slots, then executes the composite graph. `scene test` renders with the same player, so goldens show what `dev` shows.
+- Hot reload keeps `--param` overrides by id but restarts the scene clock at tick 0, and particle pools start empty after a reload. Carrying the clock and pool state across reloads is a follow-up.
+- CSS `opacity` and `mix-blend-mode` on layers are compiled and validated but not yet applied by the composite graph (code generation emits static `over` composites), and custom properties with length values are not yet bridged into programs. Both match the engine's current scope.
+- `asciiwall package pack <project>` is still planned.
 
 ## Determinism and golden testing
 
