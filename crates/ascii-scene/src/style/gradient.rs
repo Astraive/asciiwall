@@ -175,7 +175,7 @@ impl Gradient {
                     // t^2 = (dx/2)^2 / (2 hw^2) + (dy/2)^2 / (2 hh^2), in Q32.
                     let term = |d: i64, half: i64| {
                         fixed::div_round(
-                            i128::from(d) * i128::from(d) << 32,
+                            (i128::from(d) * i128::from(d)) << 32,
                             8 * i128::from(half) * i128::from(half),
                         )
                     };

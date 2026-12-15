@@ -5,6 +5,11 @@
 //! which assembles [`ascii_program::style::StyleTables`]. Every rejection carries an
 //! `SDK-CSSnnn` code and a source span (see [`crate::diagnostics::Code`]).
 
+// Every fallible step returns the one [`crate::Diagnostic`] that stops it, up a short call chain
+// on the cold path of a compile-once tool; boxing it would add an allocation per rejection and
+// noise at every `?` for no gain.
+#![allow(clippy::result_large_err)]
+
 pub mod cascade;
 pub mod color;
 pub mod media;
