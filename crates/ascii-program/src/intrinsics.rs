@@ -94,14 +94,14 @@ fn cube_q24(value: i64) -> i64 {
     round_shift128(v * v * v, 48).clamp(-(1 << 40), 1 << 40) as i64
 }
 
-fn to_oklab(color: [u8; 4]) -> [i64; 3] {
+pub(crate) fn to_oklab(color: [u8; 4]) -> [i64; 3] {
     let linear = [0, 1, 2].map(|channel| i64::from(SRGB_TO_LINEAR_Q24[color[channel] as usize]));
     let lms = apply(&OKLAB_M1_Q30, linear).map(cbrt_q24);
     apply(&OKLAB_M2_Q30, lms)
 }
 
 /// Nearest 8-bit sRGB code of a Q8.24 linear value (exact inverse of the decode table).
-fn encode_linear(value: i64) -> u8 {
+pub(crate) fn encode_linear(value: i64) -> u8 {
     if value <= 0 {
         return 0;
     }
@@ -121,7 +121,7 @@ fn encode_linear(value: i64) -> u8 {
     }
 }
 
-fn from_oklab(lab: [i64; 3]) -> [u8; 3] {
+pub(crate) fn from_oklab(lab: [i64; 3]) -> [u8; 3] {
     let lms = apply(&OKLAB_M2_INV_Q30, lab).map(cube_q24);
     apply(&OKLAB_M1_INV_Q30, lms).map(encode_linear)
 }

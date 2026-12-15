@@ -71,11 +71,13 @@ fn allowed(crate_name: &str) -> Option<&'static [&'static str]> {
         // The Windows host presents converted frames through the shared render crate.
         "ascii-platform" => &["ascii-core", "ascii-convert", "ascii-render"],
         // Scene graphs validate package scenes and resolve registered settings (FX-001).
+        // Scene style tables are evaluated on the viewport layer (SDK-003).
         "ascii-scene" => &[
             "ascii-core",
             "ascii-convert",
             "ascii-config",
             "ascii-package",
+            "ascii-program",
         ],
         // The video export pipeline drives the encoder capability model from ascii-media (VID-013).
         // `.asciiwall` export delegates planning, packing and import validation to the package
@@ -121,6 +123,26 @@ fn internal_dependency_graph_matches_crate_table() {
                 "{name} must not depend on {dep}; allowed: {allowed:?}"
             );
         }
+    }
+}
+
+#[test]
+fn authoring_toolchain_is_linked_only_by_the_cli() {
+    // Crate-level reach is covered by `core_has_no_dependencies_and_no_host_or_ui_reach`; this
+    // checks every application except the CLI, so the CSS and TS front ends (SDK-003/SDK-006)
+    // never reach the desktop, the daemon or any other shipped app.
+    let apps = workspace_root().join("apps");
+    for entry in fs::read_dir(&apps).unwrap().flatten() {
+        let manifest = entry.path().join("Cargo.toml");
+        if entry.file_name() == "cli" || !manifest.is_file() {
+            continue;
+        }
+        let text = fs::read_to_string(&manifest).unwrap();
+        assert!(
+            !text.contains("ascii-author"),
+            "{} must not link the authoring toolchain",
+            manifest.display()
+        );
     }
 }
 

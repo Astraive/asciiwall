@@ -1,7 +1,8 @@
 //! Coded compiler diagnostics with byte spans, line/column mapping and text/JSON rendering.
 //!
 //! Every rejection of the authoring front ends carries a stable [`Code`] (`SDK-TS0xx` for
-//! TypeScript subset rules, `SDK-TY0xx` for typing), a primary span, optional secondary spans,
+//! TypeScript subset rules, `SDK-TY0xx` for typing, `SDK-CSS0xx` for the CSS front end), a
+//! primary span, optional secondary spans,
 //! notes and a help line. Spans are byte offsets into the exact source the author wrote, so a
 //! byte order mark, CRLF line endings and non-ASCII identifiers all map back to the right line
 //! and column. The types here are free of any parser crate, so callers never see oxc.
@@ -38,6 +39,23 @@ impl Span {
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.end <= self.start
+    }
+
+    /// The smallest span covering both.
+    #[must_use]
+    pub fn to(self, other: Self) -> Self {
+        Self {
+            start: self.start.min(other.start),
+            end: self.end.max(other.end),
+        }
+    }
+
+    /// The text of the span in `source` (empty when out of range or not on a char boundary).
+    #[must_use]
+    pub fn text(self, source: &str) -> &str {
+        source
+            .get(self.start as usize..self.end as usize)
+            .unwrap_or("")
     }
 }
 
@@ -89,10 +107,55 @@ pub enum Code {
     Ty007,
     /// A function whose result is used does not return a value on every path.
     Ty008,
+    /// SDK-CSS001: the stylesheet exceeds 256 KiB.
+    Css001,
+    /// SDK-CSS002: blocks, functions or parentheses nest deeper than 32.
+    Css002,
+    /// SDK-CSS003: malformed CSS syntax.
+    Css003,
+    /// SDK-CSS004: an at-rule outside the subset (`@import`, `@font-face`, `@layer`, ...).
+    Css004,
+    /// SDK-CSS005: a selector outside the subset (`:hover`, attributes, `*`, siblings, ...).
+    Css005,
+    /// SDK-CSS006: a property outside the subset.
+    Css006,
+    /// SDK-CSS007: a unit outside the subset, or one that is invalid where it is used.
+    Css007,
+    /// SDK-CSS008: a function outside the subset (`url()`, `env()`, `attr()`, ...).
+    Css008,
+    /// SDK-CSS009: `!important`.
+    Css009,
+    /// SDK-CSS010: a value that does not fit the property.
+    Css010,
+    /// SDK-CSS011: a dimension error in `calc()`/`min()`/`max()`/`clamp()`.
+    Css011,
+    /// SDK-CSS012: a `var()` reference cycle.
+    Css012,
+    /// SDK-CSS013: a reference to an undeclared custom property or parameter.
+    Css013,
+    /// SDK-CSS014: a custom property whose name or type is invalid or inconsistent.
+    Css014,
+    /// SDK-CSS015: an invalid `@property` rule.
+    Css015,
+    /// SDK-CSS016: an invalid `@media` query.
+    Css016,
+    /// SDK-CSS017: an invalid `@container` query.
+    Css017,
+    /// SDK-CSS018: an invalid colour.
+    Css018,
+    /// SDK-CSS019: an invalid gradient.
+    Css019,
+    /// SDK-CSS020: a static limit of the style tables is exceeded.
+    Css020,
+    /// SDK-CSS021: a feature of a later compiler stage (animations, transitions, transforms,
+    /// grid tracks; SDK-004/SDK-005).
+    Css021,
+    /// SDK-CSS022: a property that does not apply to the elements its rule matches.
+    Css022,
 }
 
 impl Code {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 44] = [
         Self::Ts000,
         Self::Ts001,
         Self::Ts002,
@@ -115,6 +178,28 @@ impl Code {
         Self::Ty006,
         Self::Ty007,
         Self::Ty008,
+        Self::Css001,
+        Self::Css002,
+        Self::Css003,
+        Self::Css004,
+        Self::Css005,
+        Self::Css006,
+        Self::Css007,
+        Self::Css008,
+        Self::Css009,
+        Self::Css010,
+        Self::Css011,
+        Self::Css012,
+        Self::Css013,
+        Self::Css014,
+        Self::Css015,
+        Self::Css016,
+        Self::Css017,
+        Self::Css018,
+        Self::Css019,
+        Self::Css020,
+        Self::Css021,
+        Self::Css022,
     ];
 
     #[must_use]
@@ -142,6 +227,28 @@ impl Code {
             Self::Ty006 => "SDK-TY006",
             Self::Ty007 => "SDK-TY007",
             Self::Ty008 => "SDK-TY008",
+            Self::Css001 => "SDK-CSS001",
+            Self::Css002 => "SDK-CSS002",
+            Self::Css003 => "SDK-CSS003",
+            Self::Css004 => "SDK-CSS004",
+            Self::Css005 => "SDK-CSS005",
+            Self::Css006 => "SDK-CSS006",
+            Self::Css007 => "SDK-CSS007",
+            Self::Css008 => "SDK-CSS008",
+            Self::Css009 => "SDK-CSS009",
+            Self::Css010 => "SDK-CSS010",
+            Self::Css011 => "SDK-CSS011",
+            Self::Css012 => "SDK-CSS012",
+            Self::Css013 => "SDK-CSS013",
+            Self::Css014 => "SDK-CSS014",
+            Self::Css015 => "SDK-CSS015",
+            Self::Css016 => "SDK-CSS016",
+            Self::Css017 => "SDK-CSS017",
+            Self::Css018 => "SDK-CSS018",
+            Self::Css019 => "SDK-CSS019",
+            Self::Css020 => "SDK-CSS020",
+            Self::Css021 => "SDK-CSS021",
+            Self::Css022 => "SDK-CSS022",
         }
     }
 

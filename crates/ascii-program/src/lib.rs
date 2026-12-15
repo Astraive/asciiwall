@@ -15,13 +15,17 @@
 //! - [`vm`]: the bounded, total, fixed-point interpreter of verified programs,
 //! - [`fixed`], [`intrinsics`] and [`noise`]: the deterministic math library with its pinned
 //!   [`tables`],
+//! - [`color`] and [`style_math`]: CSS colour science (`hsl()`, `hwb()`, OKLab/OKLCh,
+//!   `color-mix()`) and the style expression evaluator shared by the CSS compiler and the
+//!   engine's style evaluator (SDK-003), built on the same fixed-point library and tables,
 //! - [`preflight()`]: the scene-level work and memory budget check before allocation.
 //!
-//! Style evaluation is SDK-003. Packages never contain executable code (SEC-007): a program is
+//! Packages never contain executable code (SEC-007): a program is
 //! a JSON array of enumerated mnemonics and integer operands that only selects and
 //! parameterises engine-owned operations, and the VM runs nothing but verified programs.
 
 mod bind;
+pub mod color;
 mod decode;
 pub mod encode;
 mod error;
@@ -34,6 +38,7 @@ pub mod opcodes;
 mod preflight;
 mod scene;
 pub mod style;
+pub mod style_math;
 pub mod tables;
 mod verify;
 pub mod vm;

@@ -2,11 +2,12 @@
 
 ## Status
 
-**Design, partly implemented.** This document is the design for epic [SDK-EPIC](https://github.com/Astraive/asciiwall/issues/618). Three parts have shipped:
+**Design, partly implemented.** This document is the design for epic [SDK-EPIC](https://github.com/Astraive/asciiwall/issues/618). Four parts have shipped:
 
 - SDK-001: the scene 1.4 compiled format and its validation ([scene schema reference](../package/scene-schema.md#scene-14-compiled-program-sections-sdk-001)).
 - SDK-002: the program verifier, the fixed-point VM and the `program-field` / `particle-system` generators ([Verifier and VM](#verifier-and-vm), [scene schema status](../package/scene-schema.md#scene-14-program-execution-sdk-002)).
 - SDK-006: the TypeScript front end in `crates/ascii-author` and the `asciiwall scene check` command that runs it ([Front end as implemented](#front-end-as-implemented-sdk-006)).
+- SDK-003: the CSS front end in `crates/ascii-author/src/css` and the engine's style evaluator in `ascii-scene::style` on the MON-004 layout layer ([CSS front end and style evaluator as implemented](#css-front-end-and-style-evaluator-as-implemented-sdk-003)).
 
 The rest describes planned behaviour. Limits are proposed values that later tickets will confirm or tighten; the SDK-002 limits are confirmed. Delivery is tracked by the ordered tickets in [Delivery plan](#delivery-plan). Windows and portable crates are in scope; macOS and Linux items are deferred by user decision.
 
@@ -449,7 +450,7 @@ Snapping: positions round half to even to whole cells; sizes floor to whole cell
 
 Fit: `object-fit: contain` and `object-fit: cover` select the MON-004 `Contain` and `Cover` policies for a layer's world; `object-fit: contain` together with `overflow: visible` selects the subject-centred fill (`FillSubjectCentred`). `object-fit: fill` is rejected because the engine never stretches. `object-position` sets the anchor.
 
-If MON-004 lands without a breakpoint evaluator or clamp helper, SDK-003 adds them to `ascii-scene::viewport` itself rather than creating a parallel module.
+MON-004 shipped without a fixed-point breakpoint evaluator, so SDK-003 added one to `ascii-scene::viewport` itself (`ViewportMetrics`, below) rather than creating a parallel layout module.
 
 ### Values, colours and gradients
 
@@ -496,6 +497,52 @@ Inside `overlay-layout` nodes only: `display: flex` (direction, wrap, `justify-c
 | `--glyph-ramp`, `--glyph-set`, `--glyph-source`, `--intensity-gamma` (SDK-registered) | layers | Intensity-to-glyph mapping; repertoire (`ascii`, `blocks`, `braille`) from the measured glyph table. |
 
 Any other property, at-rule (`@import`, `@font-face`, `@layer`, `@supports`, `@page`), function (`url()`, `env()`, `attr()`, `image()`) or selector is a compile error (SDK-CSS codes) with a suggestion when one exists.
+
+### CSS front end and style evaluator as implemented (SDK-003)
+
+The compiler half is `ascii_author::css::compile(source, &StyleInput { tree, params })`. It returns `StyleTables` (scene 1.4) or up to 64 diagnostics, and `compile_with_cancel` polls a cancel flag between rules. Everything is written in-house in `crates/ascii-author/src/css/`, so no MPL-licensed `cssparser` or `lightningcss` is involved and no dependency was added:
+
+1. `tokenizer.rs`: the CSS Syntax Level 3 tokenizer for the accepted subset. It checks the size before allocating: a stylesheet over 256 KiB is `SDK-CSS001`, and the span starts at the first byte past the limit. Numbers parse to 48 fractional bits, far finer than Q16.16, with no floating point, and each folded constant is rounded half to even once at the end.
+2. `parser.rs`: rules, at-rules and declarations, with a nesting cap of 32 for blocks, functions and parentheses together (`SDK-CSS002`). A 1,000-deep `calc()` fails fast with one diagnostic.
+3. `selectors.rs`: `:root`, `#id`, `.class`, type selectors for the layer and widget kinds, compound selectors and descendant/child combinators, matched against the scene's `LayerTree`, with standard specificity.
+4. `values.rs` and `color.rs`: typed values with dimensional analysis, `calc()`/`min()`/`max()`/`clamp()` folding, every colour function and the three gradients. Constant colours fold with `ascii_program::color`, the code the engine uses.
+5. `media.rs`: `@media` and `@container` condition trees with range syntax, `and`/`or`/`not` and media types. For example, `not print and (...)` is always true on a screen, so it folds to an unconditional rule.
+6. `cascade.rs`: `@property` registration, custom property typing, `var()` cycle detection over the whole dependency graph (`--a -> --b -> --a` in the message), and table assembly. Each source rule becomes one table rule per matched element, in specificity and then source order.
+
+The engine half is `ascii_scene::style::StyleEngine`. `style/mod.rs` holds the engine and its public types, `style/eval.rs` value and property evaluation and the cell-snapped layer box, `style/media.rs` feature evaluation, and `style/gradient.rs` gradient sampling. `StyleEngine::new` binds the tables to a `StyleTree`. It rejects unknown targets, containers that are not ancestors of the rule's target, and custom property cycles with typed errors. `relayout(StyleEnv)` is the only evaluation entry point. It returns `false` and does no work when neither the environment (metrics and media preferences) nor a parameter changed since the last recompute. Calling it every frame is therefore free, and the counters in `StyleStats` prove that.
+
+`ascii-scene::viewport::ViewportMetrics` is the fixed-point view of a grid on its output. Lengths resolve to Q16.16 physical pixels with round-half-even, and media comparisons (`width`, `height`, `aspect-ratio`, `resolution`, `orientation`) compare exact integers. Sizes floor at the top of their Q16.16 rounding interval. A Q16.16 length stands for every exact length within half a unit of its last place, so `10lh` at a 1080/67 px pitch stays 10 cells instead of losing one to rounding. In `@media`/`@container` width and height features, the IR's `cells` unit follows the feature's axis, as it does in lengths.
+
+Colours share one numeric model with the VM. `ascii_program::color` computes `hsl()`, `hwb()`, OKLab/OKLCh and `color-mix()` at Q8.24. It uses the pinned sRGB transfer table and Ottosson's matrices from `ascii_program::tables`, and the same Oklab conversions as the VM's `color.mixOklab`. Hue angles use the pinned sine and arctangent tables of `ascii_program::fixed` through exact binary angles. All of them are covered by `TABLES_FINGERPRINT`, so a colour folded at compile time equals the same colour mixed at relayout, bit for bit. `color-mix()` premultiplies by alpha, takes the shorter OKLCh hue arc, and gives a powerless (achromatic) hue the other colour's hue.
+
+The CSS diagnostic codes, never renumbered or reused:
+
+| Code | Meaning |
+| --- | --- |
+| SDK-CSS001 | The stylesheet exceeds 256 KiB. |
+| SDK-CSS002 | Blocks, functions or parentheses nest deeper than 32. |
+| SDK-CSS003 | Malformed CSS syntax. |
+| SDK-CSS004 | An at-rule outside the subset (`@import`, `@font-face`, `@layer`, `@supports`, `@page`, ...). |
+| SDK-CSS005 | A selector outside the subset (pseudo-classes other than `:root`, attributes, `*`, sibling combinators). |
+| SDK-CSS006 | A property outside the subset, with a suggestion when one exists. |
+| SDK-CSS007 | A unit outside the subset, or one that is invalid where it is used. |
+| SDK-CSS008 | A function outside the subset (`url()`, `env()`, `attr()`, `image()`, ...). |
+| SDK-CSS009 | `!important`. |
+| SDK-CSS010 | A value that does not fit the property, including `object-fit: fill`. |
+| SDK-CSS011 | A dimension error in `calc()`/`min()`/`max()`/`clamp()` (`10px * 2vw`, `10px + 2`, `10px / 2px`). |
+| SDK-CSS012 | A `var()` reference cycle. |
+| SDK-CSS013 | A reference to an undeclared custom property or author parameter. |
+| SDK-CSS014 | A custom property whose name or type is invalid or inconsistent. |
+| SDK-CSS015 | An invalid `@property` rule. |
+| SDK-CSS016 | An invalid `@media` query or unknown media feature. |
+| SDK-CSS017 | An invalid `@container` query, or a container that is not an ancestor layer of every matched element. |
+| SDK-CSS018 | An invalid colour: a malformed colour function or hex colour, or an identifier in a colour position that is not a colour. |
+| SDK-CSS019 | An invalid gradient. |
+| SDK-CSS020 | A static limit of the style tables is exceeded. |
+| SDK-CSS021 | A feature of a later compiler stage: `@keyframes`, `animation*`, `transition*`, `transform*` (SDK-004). |
+| SDK-CSS022 | A property that does not apply to any element its rule matches. |
+
+`crates/ascii-author/tests/css_frontend.rs` compiles `tests/fixtures/every-feature.css`, which uses every accepted feature. It has one rejecting fixture per unsupported feature, each asserting the code and the exact primary-span text, and it covers the caps, specificity, inheritance and `var()` cycles. A colour-space table checks that folded colours equal the evaluator's runtime colours after the canonical scene 1.4 encode and decode. `crates/ascii-scene/tests/style_eval.rs` checks hand-computed cell boxes at 1366x768, 1920x1080, 3440x1440, 1080x1920 and 3840x2160, each at 100, 150 and 200% scale, plus 32:9, 500% and a one-cell grid. It also checks that crossing a breakpoint, a rotation, a DPI change or a preference change flips exactly the expected rules on the next relayout, and that 1,000 unchanged relayouts do no style work.
 
 ## TypeScript and CSS interaction
 

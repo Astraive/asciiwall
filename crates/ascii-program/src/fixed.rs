@@ -292,6 +292,29 @@ pub const fn to_int(value: i32) -> i32 {
     round_shift(value as i64, 16) as i32
 }
 
+/// `numerator / denominator` rounded towards negative infinity; 0 when the denominator is 0.
+#[inline]
+#[must_use]
+pub const fn div_floor(numerator: i128, denominator: i128) -> i128 {
+    if denominator == 0 {
+        return 0;
+    }
+    let (numerator, denominator) = if denominator < 0 {
+        (numerator.saturating_neg(), denominator.saturating_neg())
+    } else {
+        (numerator, denominator)
+    };
+    numerator.div_euclid(denominator)
+}
+
+/// The Q16.16 value of `numerator / denominator`, rounded half to even and saturated; 0 when
+/// the denominator is 0. Used to fold CSS ratios and percentages (SDK-003).
+#[inline]
+#[must_use]
+pub const fn from_ratio(numerator: i64, denominator: i64) -> i32 {
+    sat128(div_round((numerator as i128) << 16, denominator as i128))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Exact integer arithmetic (`i32` registers).
 
@@ -447,21 +470,35 @@ pub(crate) const fn sin_cos_q30(x: i32) -> (i64, i64) {
 /// `atan2(y, x)` in radians in `(-pi, pi]`; `atan2(0, 0) = 0`.
 #[must_use]
 pub const fn atan2(y: i32, x: i32) -> i32 {
+    round_shift(atan2_q30(y as i64, x as i64), 14) as i32
+}
+
+/// `atan2(y, x)` of any two `i64` coordinates at the same scale, in radians in `(-pi, pi]` as
+/// Q2.30; `atan2_q30(0, 0) = 0`. [`atan2`] rounds this to Q16.16; the style evaluator uses the
+/// wider form for OKLCh hues and gradient angles (SDK-003).
+#[must_use]
+pub const fn atan2_q30(y: i64, x: i64) -> i64 {
     if x == 0 && y == 0 {
         return 0;
     }
-    let ax = (x as i64).abs();
-    let ay = (y as i64).abs();
+    let ax = x.unsigned_abs() as i128;
+    let ay = y.unsigned_abs() as i128;
     let octant = if ay <= ax {
-        let ratio = div_round((ay as i128) << 30, ax as i128) as u32;
+        let ratio = div_round(ay << 30, ax) as u32;
         interp_q30(&ATAN_Q30, ratio)
     } else {
-        let ratio = div_round((ax as i128) << 30, ay as i128) as u32;
+        let ratio = div_round(ax << 30, ay) as u32;
         HALF_PI_Q30 - interp_q30(&ATAN_Q30, ratio)
     };
     let half_plane = if x < 0 { PI_Q30 - octant } else { octant };
-    let angle = if y < 0 { -half_plane } else { half_plane };
-    round_shift(angle, 14) as i32
+    if y < 0 { -half_plane } else { half_plane }
+}
+
+/// `(sin, cos)` of a binary angle (one turn is `2^32`) in Q2.30. Degrees and turns convert to a
+/// binary angle exactly, so the style evaluator uses this rather than radians (SDK-003).
+#[must_use]
+pub const fn sin_cos_turn_q30(angle: u32) -> (i64, i64) {
+    (sin_bam(angle), sin_bam(angle.wrapping_add(1 << 30)))
 }
 
 /// `2^t` for `t` in Q18.46, as Q16.16, saturating at [`MAX`] and flushing to 0.

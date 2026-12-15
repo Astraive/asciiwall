@@ -6,9 +6,14 @@
 //! is never executed or packaged (SEC-007).
 //!
 //! - [`ts`]: the TypeScript front end (SDK-006),
+//! - [`css`]: the CSS front end (SDK-003): an in-house CSS Syntax Level 3 subset tokenizer and
+//!   parser, selectors matched against the scene's layer tree, the cascade, typed values with
+//!   dimensional analysis, colours and gradients, `@media`/`@container` condition trees and
+//!   `@property`, lowered to [`ascii_program::style::StyleTables`],
 //! - [`sdk_surface`]: the `@asciiwall/sdk` registry shared with the generated declarations,
 //! - [`diagnostics`]: coded diagnostics with spans and text/JSON rendering.
 
+pub mod css;
 pub mod diagnostics;
 pub mod sdk_surface;
 pub mod ts;

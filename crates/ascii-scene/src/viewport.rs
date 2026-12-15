@@ -160,7 +160,9 @@ impl Orientation {
         }
     }
 
-    fn matches(self, wanted: Self) -> bool {
+    /// Whether this orientation satisfies a query for `wanted` (a square viewport matches both).
+    #[must_use]
+    pub fn matches(self, wanted: Self) -> bool {
         self == wanted || self == Self::Square
     }
 }
@@ -672,31 +674,7 @@ impl Layout {
     /// Places a subject box of intrinsic size `(width, height)` pixels inside the safe area.
     #[must_use]
     pub fn place(&self, intrinsic: (f64, f64), fit: ObjectFit, anchor: Anchor) -> RectPx {
-        let container = self.safe;
-        let (iw, ih) = (
-            intrinsic.0.max(f64::MIN_POSITIVE),
-            intrinsic.1.max(f64::MIN_POSITIVE),
-        );
-        let contain = (container.width / iw).min(container.height / ih);
-        let (width, height) = match fit {
-            ObjectFit::Contain => (iw * contain, ih * contain),
-            ObjectFit::Cover => {
-                let cover = (container.width / iw).max(container.height / ih);
-                (iw * cover, ih * cover)
-            }
-            ObjectFit::Fill => (container.width, container.height),
-            ObjectFit::None => (iw, ih),
-            ObjectFit::ScaleDown => {
-                let scale = contain.min(1.0);
-                (iw * scale, ih * scale)
-            }
-        };
-        RectPx {
-            x: container.x + (container.width - width) * anchor.x.fraction(),
-            y: container.y + (container.height - height) * anchor.y.fraction(),
-            width,
-            height,
-        }
+        place_in(self.safe, intrinsic, fit, anchor)
     }
 
     /// Places a square subject with `fit` and `anchor` and returns its isotropic world frame.
@@ -730,6 +708,311 @@ impl Layout {
             (f64::from(point.x_q16()) + 0.5) / Q16 * self.width_px,
             (f64::from(point.y_q16()) + 0.5) / Q16 * self.height_px,
         )
+    }
+}
+
+/// Places a subject box of intrinsic size `(width, height)` pixels inside `container`, like
+/// CSS `object-fit` and `object-position`. [`Layout::place`] uses the safe area; style layers
+/// (SDK-003) use their own layer box.
+#[must_use]
+pub fn place_in(
+    container: RectPx,
+    intrinsic: (f64, f64),
+    fit: ObjectFit,
+    anchor: Anchor,
+) -> RectPx {
+    let (iw, ih) = (
+        intrinsic.0.max(f64::MIN_POSITIVE),
+        intrinsic.1.max(f64::MIN_POSITIVE),
+    );
+    let contain = (container.width / iw).min(container.height / ih);
+    let (width, height) = match fit {
+        ObjectFit::Contain => (iw * contain, ih * contain),
+        ObjectFit::Cover => {
+            let cover = (container.width / iw).max(container.height / ih);
+            (iw * cover, ih * cover)
+        }
+        ObjectFit::Fill => (container.width, container.height),
+        ObjectFit::None => (iw, ih),
+        ObjectFit::ScaleDown => {
+            let scale = contain.min(1.0);
+            (iw * scale, ih * scale)
+        }
+    };
+    RectPx {
+        x: container.x + (container.width - width) * anchor.x.fraction(),
+        y: container.y + (container.height - height) * anchor.y.fraction(),
+        width,
+        height,
+    }
+}
+
+/// A style layer's fit policy: CSS `object-fit` with `overflow` (SDK-003).
+///
+/// `object-fit: contain` with `overflow: visible` is the subject-centred fill: the world frame
+/// is the contained subject's frame but the layer draws over its whole box. `fill` does not
+/// exist: the engine never stretches a world.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum FitPolicy {
+    /// Contained subject, clipped to the subject box (`contain` + `overflow: hidden`).
+    Contain,
+    /// Covering subject (`cover`).
+    Cover,
+    /// Intrinsic size, unscaled (`none`).
+    None,
+    /// `none` or `contain`, whichever is smaller (`scale-down`).
+    ScaleDown,
+    /// Contained subject frame drawn over the whole layer box (`contain` + `overflow: visible`).
+    #[default]
+    FillSubjectCentred,
+}
+
+impl FitPolicy {
+    /// The MON-004 placement used for the subject frame.
+    #[must_use]
+    pub const fn object_fit(self) -> ObjectFit {
+        match self {
+            Self::Contain | Self::FillSubjectCentred => ObjectFit::Contain,
+            Self::Cover => ObjectFit::Cover,
+            Self::None => ObjectFit::None,
+            Self::ScaleDown => ObjectFit::ScaleDown,
+        }
+    }
+
+    /// Whether drawing clips to the placed subject box.
+    #[must_use]
+    pub const fn clips_to_subject(self) -> bool {
+        !matches!(self, Self::FillSubjectCentred | Self::Cover)
+    }
+}
+
+/// An axis of the grid.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Axis {
+    X,
+    Y,
+}
+
+/// A viewport-relative length unit resolved by [`ViewportMetrics::resolve_q16`].
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ViewportUnit {
+    /// Physical pixels.
+    Px,
+    /// DPI-independent pixels (`px * scale`).
+    Dp,
+    Vw,
+    Vh,
+    Vmin,
+    Vmax,
+    /// One cell width (`ch`).
+    CellWidth,
+    /// One cell height (`rem`, `lh`).
+    CellHeight,
+}
+
+/// A media range comparison.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum RangeCmp {
+    Lt,
+    Le,
+    Eq,
+    Ge,
+    Gt,
+}
+
+impl RangeCmp {
+    /// Whether `ordering` (actual compared with the bound) satisfies the comparison.
+    #[must_use]
+    pub fn holds(self, ordering: std::cmp::Ordering) -> bool {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        match self {
+            Self::Lt => ordering == Less,
+            Self::Le => ordering != Greater,
+            Self::Eq => ordering == Equal,
+            Self::Ge => ordering != Less,
+            Self::Gt => ordering == Greater,
+        }
+    }
+}
+
+/// The user's contrast preference (`prefers-contrast`).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum ContrastPreference {
+    #[default]
+    NoPreference,
+    More,
+    Less,
+}
+
+/// User preferences visible to media queries. A change is a re-layout, like a resize.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct MediaPreferences {
+    /// `prefers-reduced-motion: reduce` (motion policy or `scene.background-motion`).
+    pub reduced_motion: bool,
+    pub contrast: ContrastPreference,
+}
+
+/// Exact integer facts of one grid on one output: the fixed-point view of [`Layout`] used by
+/// style evaluation (SDK-003), so breakpoints and cell snapping are bit-exact on every
+/// machine. Lengths resolve to Q16.16 physical pixels with round-half-even; conversions to
+/// cells are exact rationals of the grid pitch.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ViewportMetrics {
+    columns: u32,
+    rows: u32,
+    width_px: u32,
+    height_px: u32,
+    scale_percent: u16,
+}
+
+const Q16_I128: i128 = 1 << 16;
+
+fn rhe(numerator: i128, denominator: i128) -> i128 {
+    ascii_program::fixed::div_round(numerator, denominator)
+}
+
+fn sat_i32(value: i128) -> i32 {
+    value.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
+}
+
+impl ViewportMetrics {
+    /// The metrics of `dimensions`: its host viewport, or (like [`Layout::new`]) the grid at
+    /// `fallback_cell_px` per cell and 100% scale when no viewport is attached.
+    #[must_use]
+    pub fn new(dimensions: SceneDimensions, fallback_cell_px: (u32, u32)) -> Self {
+        let (columns, rows) = (dimensions.columns(), dimensions.rows());
+        match dimensions.viewport() {
+            Some(viewport) => Self {
+                columns,
+                rows,
+                width_px: viewport.width_px(),
+                height_px: viewport.height_px(),
+                scale_percent: viewport.scale_percent(),
+            },
+            None => Self {
+                columns,
+                rows,
+                width_px: columns.saturating_mul(fallback_cell_px.0.max(1)),
+                height_px: rows.saturating_mul(fallback_cell_px.1.max(1)),
+                scale_percent: 100,
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn columns(self) -> u32 {
+        self.columns
+    }
+
+    #[must_use]
+    pub const fn rows(self) -> u32 {
+        self.rows
+    }
+
+    #[must_use]
+    pub const fn width_px(self) -> u32 {
+        self.width_px
+    }
+
+    #[must_use]
+    pub const fn height_px(self) -> u32 {
+        self.height_px
+    }
+
+    #[must_use]
+    pub const fn scale_percent(self) -> u16 {
+        self.scale_percent
+    }
+
+    #[must_use]
+    pub const fn orientation(self) -> Orientation {
+        Orientation::of(self.width_px, self.height_px)
+    }
+
+    const fn extent(self, axis: Axis) -> (i128, i128) {
+        match axis {
+            Axis::X => (self.width_px as i128, self.columns as i128),
+            Axis::Y => (self.height_px as i128, self.rows as i128),
+        }
+    }
+
+    /// Resolves `value` (Q16.16) of `unit` to physical pixels (Q16.16), round half to even,
+    /// saturating at the Q16.16 range.
+    #[must_use]
+    pub fn resolve_q16(self, value: i32, unit: ViewportUnit) -> i32 {
+        let value = i128::from(value);
+        let (w, h) = (i128::from(self.width_px), i128::from(self.height_px));
+        sat_i32(match unit {
+            ViewportUnit::Px => value,
+            ViewportUnit::Dp => rhe(value * i128::from(self.scale_percent), 100),
+            ViewportUnit::Vw => rhe(value * w, 100),
+            ViewportUnit::Vh => rhe(value * h, 100),
+            ViewportUnit::Vmin => rhe(value * w.min(h), 100),
+            ViewportUnit::Vmax => rhe(value * w.max(h), 100),
+            ViewportUnit::CellWidth => rhe(value * w, i128::from(self.columns.max(1))),
+            ViewportUnit::CellHeight => rhe(value * h, i128::from(self.rows.max(1))),
+        })
+    }
+
+    /// `percent` (Q16.16) of `cells` along `axis`, in Q16.16 physical pixels (half even).
+    #[must_use]
+    pub fn percent_of_cells_q16(self, percent: i32, cells: i64, axis: Axis) -> i32 {
+        let (px, count) = self.extent(axis);
+        sat_i32(rhe(
+            i128::from(percent) * i128::from(cells) * px,
+            100 * count.max(1),
+        ))
+    }
+
+    /// `cells` along `axis` in Q16.16 physical pixels (half even).
+    #[must_use]
+    pub fn cells_to_px_q16(self, cells: i64, axis: Axis) -> i32 {
+        let (px, count) = self.extent(axis);
+        sat_i32(rhe(i128::from(cells) * px * Q16_I128, count.max(1)))
+    }
+
+    /// A position in Q16.16 physical pixels snapped to whole cells, round half to even.
+    #[must_use]
+    pub fn snap_position(self, px_q16: i64, axis: Axis) -> i64 {
+        let (px, count) = self.extent(axis);
+        rhe(i128::from(px_q16) * count, px.max(1) * Q16_I128) as i64
+    }
+
+    /// A size in Q16.16 physical pixels floored to whole cells, at least one cell when the size
+    /// is positive and zero otherwise.
+    ///
+    /// A Q16.16 length stands for every exact length within half a unit in its last place, so
+    /// the floor is taken at the top of that interval: a length that rounded to just below a
+    /// whole number of cells (`10lh` when the pitch is 1080/67 px, or `40vw` that is exactly 68
+    /// cells of 1366/170 px) keeps that whole number instead of losing a cell.
+    #[must_use]
+    pub fn snap_size(self, px_q16: i64, axis: Axis) -> i64 {
+        if px_q16 <= 0 {
+            return 0;
+        }
+        let (px, count) = self.extent(axis);
+        let upper = (2 * i128::from(px_q16) + 1) * count;
+        (ascii_program::fixed::div_floor(upper, 2 * px.max(1) * Q16_I128) as i64).max(1)
+    }
+
+    /// Compares the viewport extent along `axis` with `bound_q16` physical pixels.
+    #[must_use]
+    pub fn compare_extent(self, axis: Axis, cmp: RangeCmp, bound_q16: i32) -> bool {
+        let (px, _) = self.extent(axis);
+        cmp.holds((px * Q16_I128).cmp(&i128::from(bound_q16)))
+    }
+
+    /// Compares the viewport aspect (width / height) with a Q16.16 ratio, exactly.
+    #[must_use]
+    pub fn compare_aspect(self, cmp: RangeCmp, ratio_q16: i32) -> bool {
+        let (w, h) = (i128::from(self.width_px), i128::from(self.height_px));
+        cmp.holds((w * Q16_I128).cmp(&(i128::from(ratio_q16) * h)))
+    }
+
+    /// Compares the DPI scale (dots per CSS pixel) with a Q16.16 resolution, exactly.
+    #[must_use]
+    pub fn compare_resolution(self, cmp: RangeCmp, dppx_q16: i32) -> bool {
+        cmp.holds((i128::from(self.scale_percent) * Q16_I128).cmp(&(i128::from(dppx_q16) * 100)))
     }
 }
 
