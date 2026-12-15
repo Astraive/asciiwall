@@ -36,3 +36,7 @@ path = "tests/css_frontend.rs"
 [[test]]
 name = "codegen"
 path = "tests/codegen.rs"
+
+[[test]]
+name = "sdk_types_drift"
+path = "tests/sdk_types_drift.rs"

@@ -23,6 +23,7 @@ pub mod css;
 pub mod diagnostics;
 pub mod link;
 pub mod sdk_surface;
+pub mod sdk_types;
 pub mod ts;
 
 pub use codegen::{Build, BuildDiagnostic, BuildInput, BuildOutput, SourceKind, build, build_with};
