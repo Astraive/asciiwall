@@ -1584,7 +1584,9 @@ fn media(
         Cmp::Ge => RangeCmp::Ge,
         Cmp::Gt => RangeCmp::Gt,
     };
-    let bound_px = |leaf: &Leaf| -> Option<i32> {
+    // `cells` follow the feature's axis, like lengths do; `rem`/`lh` are always a cell height
+    // and `ch` a cell width.
+    let bound_px = |leaf: &Leaf, axis: Axis| -> Option<i32> {
         match leaf {
             Leaf::Len { value, unit } => Some(match unit {
                 Unit::Px => *value,
@@ -1593,9 +1595,9 @@ fn media(
                 Unit::Vh => m.resolve_q16(*value, ViewportUnit::Vh),
                 Unit::Vmin => m.resolve_q16(*value, ViewportUnit::Vmin),
                 Unit::Vmax => m.resolve_q16(*value, ViewportUnit::Vmax),
-                Unit::Rem | Unit::Lh | Unit::Cells => {
-                    m.resolve_q16(*value, ViewportUnit::CellHeight)
-                }
+                Unit::Rem | Unit::Lh => m.resolve_q16(*value, ViewportUnit::CellHeight),
+                Unit::Cells if axis == Axis::X => m.resolve_q16(*value, ViewportUnit::CellWidth),
+                Unit::Cells => m.resolve_q16(*value, ViewportUnit::CellHeight),
                 Unit::Ch => m.resolve_q16(*value, ViewportUnit::CellWidth),
                 _ => return None,
             }),
@@ -1624,8 +1626,8 @@ fn media(
         cmp.holds((num << 16).cmp(&(i128::from(bound_q16) * den)))
     };
     match feature {
-        MediaFeature::Width => bound_px(value).is_some_and(|b| compare(w, b)),
-        MediaFeature::Height => bound_px(value).is_some_and(|b| compare(h, b)),
+        MediaFeature::Width => bound_px(value, Axis::X).is_some_and(|b| compare(w, b)),
+        MediaFeature::Height => bound_px(value, Axis::Y).is_some_and(|b| compare(h, b)),
         MediaFeature::AspectRatio => match value {
             // w/h vs ratio: w_num * h_den * 2^16 vs ratio * h_num * w_den.
             Leaf::Num(ratio) => {

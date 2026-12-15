@@ -980,14 +980,19 @@ impl ViewportMetrics {
 
     /// A size in Q16.16 physical pixels floored to whole cells, at least one cell when the size
     /// is positive and zero otherwise.
+    ///
+    /// A Q16.16 length stands for every exact length within half a unit in its last place, so
+    /// the floor is taken at the top of that interval: a length that rounded to just below a
+    /// whole number of cells (`10lh` when the pitch is 1080/67 px, or `40vw` that is exactly 68
+    /// cells of 1366/170 px) keeps that whole number instead of losing a cell.
     #[must_use]
     pub fn snap_size(self, px_q16: i64, axis: Axis) -> i64 {
         if px_q16 <= 0 {
             return 0;
         }
         let (px, count) = self.extent(axis);
-        (ascii_program::fixed::div_floor(i128::from(px_q16) * count, px.max(1) * Q16_I128) as i64)
-            .max(1)
+        let upper = (2 * i128::from(px_q16) + 1) * count;
+        (ascii_program::fixed::div_floor(upper, 2 * px.max(1) * Q16_I128) as i64).max(1)
     }
 
     /// Compares the viewport extent along `axis` with `bound_q16` physical pixels.
