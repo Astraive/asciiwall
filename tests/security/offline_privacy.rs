@@ -329,6 +329,69 @@ fn product_sources_use_no_socket_http_crash_reporting_or_tray_apis() {
     assert!(violations.is_empty(), "network APIs found: {violations:#?}");
 }
 
+/// SDK-009: the TS+CSS authoring path (compiler, `init`, `build`, `dev`, `scene test`, the
+/// whole-scene player and the dev preview window) may not start a process: no package manager,
+/// no `tsc`, no browser, no shell. Process APIs and `std::process` itself are refused there.
+const AUTHORING_SOURCES: [&str; 7] = [
+    "crates/ascii-author/src",
+    "crates/ascii-scene/src/player.rs",
+    "apps/cli/src/author.rs",
+    "apps/cli/src/author_template.rs",
+    "apps/cli/src/dev.rs",
+    "apps/cli/src/dev_window.rs",
+    "apps/cli/src/scene_test.rs",
+];
+
+const PROCESS_TOKENS: [&str; 7] = [
+    "std::process",
+    "Command::new",
+    "CreateProcess",
+    "ShellExecute",
+    "WinExec",
+    "posix_spawn",
+    "execvp",
+];
+
+#[test]
+fn authoring_commands_spawn_no_process_and_open_no_socket() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    for source in AUTHORING_SOURCES {
+        let path = root.join(source);
+        if path.is_dir() {
+            rust_sources(&path, &mut files);
+        } else {
+            assert!(
+                path.is_file(),
+                "{source} is missing; update AUTHORING_SOURCES"
+            );
+            files.push(path);
+        }
+    }
+    assert!(
+        files.len() > AUTHORING_SOURCES.len(),
+        "authoring scan found too few files"
+    );
+    let mut violations = Vec::new();
+    for file in files {
+        let relative = file
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = fs::read_to_string(&file).unwrap();
+        for token in PROCESS_TOKENS.iter().chain(FORBIDDEN_SOURCE_TOKENS.iter()) {
+            if text.contains(token) {
+                violations.push(format!("{relative}: {token}"));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "authoring code reaches a process or socket API: {violations:#?}"
+    );
+}
+
 #[test]
 fn the_reviewed_tray_binding_is_local_shell_only() {
     let tray = fs::read_to_string(workspace_root().join(TRAY_ALLOWLIST[0])).expect("tray source");
