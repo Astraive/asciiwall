@@ -1,0 +1,29 @@
+@property --warp { syntax: "<number>"; inherits: true; initial-value: 1; }
+
+:root {
+  --star: var(--param-color);
+  --warp: 1;
+}
+
+#stars {
+  object-fit: cover;
+  color: var(--star);
+  animation: breathe 16s ease-in-out infinite alternate;
+}
+
+@keyframes breathe {
+  from { --warp: 0.85; }
+  to   { --warp: 1.25; }
+}
+
+@media (orientation: portrait) {
+  #stars { --warp: 0.8; animation: none; }
+}
+
+@media (min-width: 2560px) and (min-resolution: 1.5dppx) {
+  :root { --star: color-mix(in oklab, var(--param-color), white 15%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #stars { --warp: 0; animation: none; }
+}

@@ -436,6 +436,7 @@ fn service_error_command(command: &Command) -> &'static str {
         Command::Reset(ResetCommand::Cache { .. }) => "reset.cache",
         Command::Reset(ResetCommand::Factory { .. }) => "reset.factory",
         Command::Scene(SceneCommand::Check { .. }) => "scene.check",
+        Command::Scene(SceneCommand::SdkTypes { .. }) => "scene.sdk-types",
     }
 }
 
@@ -528,6 +529,14 @@ fn dispatch_service(
                 ));
             }
             scene::check(&source, cancellation)
+        }
+        Command::Scene(SceneCommand::SdkTypes { out, check }) => {
+            if config.is_some() {
+                return Err(CliError::capability(
+                    "--config is only supported by convert; scene sdk-types does not read settings",
+                ));
+            }
+            scene::sdk_types(&out, check)
         }
         Command::Doctor(request) => doctor::run(&request, roots().ok().as_ref(), cancellation),
         Command::Config(command) => config::run(&command, &roots()?, config.as_deref()),

@@ -1,0 +1,120 @@
+{
+  "authoring": {
+    "compiler": "ascii-author",
+    "compiler_version": "0.1.0",
+    "input_sha256": "b554c6e0b79d643687b9251cca264216c234b7cd4e5ec6e34e0551b37d010a97",
+    "ir_version": 1
+  },
+  "controls": [],
+  "edges": [],
+  "nodes": [
+    {
+      "id": "pulse",
+      "kind": "program-field",
+      "params": {
+        "program": "pulse"
+      }
+    }
+  ],
+  "output": "pulse",
+  "params": [
+    {
+      "default": 65536,
+      "id": "speed",
+      "label": "Speed",
+      "max": 262144,
+      "min": 0,
+      "step": 16384,
+      "type": "number"
+    },
+    {
+      "default": "#ffb547ff",
+      "id": "tint",
+      "label": "Tint",
+      "type": "color"
+    }
+  ],
+  "programs": [
+    {
+      "consts": [393216, 262144, 411775, 32768],
+      "id": "pulse",
+      "ir_version": 1,
+      "ops": [
+        ["ld.cell", 2, "pos"],
+        ["length.v2", 3, 2],
+        ["ld.const", 4, 0],
+        ["mul.fx", 5, 3, 4],
+        ["ld.const", 3, 1],
+        ["ld.cycle", 4, 3],
+        ["ld.const", 3, 2],
+        ["mul.fx", 6, 4, 3],
+        ["ld.param", 3, "speed"],
+        ["mul.fx", 4, 6, 3],
+        ["sub.fx", 3, 5, 4],
+        ["call", 4, "sin", 3],
+        ["ld.const", 3, 3],
+        ["mul.fx", 5, 4, 3],
+        ["add.fx", 4, 5, 3],
+        ["ld.var", 3, "--gain"],
+        ["mul.fx", 5, 4, 3],
+        ["ld.param", 7, "tint"],
+        ["mov", 0, 5],
+        ["mov", 1, 7],
+        ["st.out", "intensity", 0],
+        ["st.out", "fg", 1]
+      ],
+      "regs": ["fx", "color", "vec2", "fx", "fx", "fx", "fx", "color"],
+      "role": "field"
+    }
+  ],
+  "scene_version": "1.4",
+  "seed": 0,
+  "style": {
+    "animations": [],
+    "conditions": [
+      {
+        "cmp": "eq",
+        "feature": "prefers-reduced-motion",
+        "value": {
+          "kw": "reduce"
+        }
+      }
+    ],
+    "keyframes": [],
+    "properties": [
+      {
+        "inherits": true,
+        "initial": {
+          "num": 0
+        },
+        "name": "--gain",
+        "syntax": "number"
+      }
+    ],
+    "rules": [
+      {
+        "decls": [
+          {
+            "prop": "--gain",
+            "value": {
+              "num": 65536
+            }
+          }
+        ]
+      },
+      {
+        "decls": [
+          {
+            "prop": "--gain",
+            "value": {
+              "num": 32768
+            }
+          }
+        ],
+        "node": "pulse",
+        "when": 0
+      }
+    ],
+    "transitions": []
+  }
+}

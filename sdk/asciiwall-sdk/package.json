@@ -1,0 +1,10 @@
+{
+  "name": "@asciiwall/sdk",
+  "version": "0.1.0",
+  "description": "Type declarations for authoring asciiwall scenes in TypeScript. No runtime code.",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "types": "index.d.ts",
+  "files": ["index.d.ts", "tsconfig.base.json", "README.md"],
+  "sideEffects": false
+}

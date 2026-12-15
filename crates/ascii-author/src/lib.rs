@@ -10,13 +10,22 @@
 //!   parser, selectors matched against the scene's layer tree, the cascade, typed values with
 //!   dimensional analysis, colours and gradients, `@media`/`@container` condition trees and
 //!   `@property`, lowered to [`ascii_program::style::StyleTables`],
+//! - [`link`]: TypeScript `css.*` reads linked to the stylesheet's custom properties and the
+//!   scene parameters, and the layer tree the stylesheet is matched against (SDK-007),
+//! - [`codegen`]: lowering, optimisation, register allocation and canonical emission of the
+//!   verified scene 1.4 document and its source map (SDK-007),
 //! - [`sdk_surface`]: the `@asciiwall/sdk` registry shared with the generated declarations,
+//! - [`sdk_types`]: the generated `@asciiwall/sdk` type package (SDK-008),
 //! - [`diagnostics`]: coded diagnostics with spans and text/JSON rendering.
 
+pub mod codegen;
 pub mod css;
 pub mod diagnostics;
+pub mod link;
 pub mod sdk_surface;
+pub mod sdk_types;
 pub mod ts;
 
+pub use codegen::{Build, BuildDiagnostic, BuildInput, BuildOutput, SourceKind, build, build_with};
 pub use diagnostics::{Code, Diagnostic, Label, Severity, SourceFile, Span};
 pub use ts::{TsLimits, TsOutput, check_module, check_module_with, source_too_large};

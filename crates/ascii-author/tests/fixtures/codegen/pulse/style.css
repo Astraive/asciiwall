@@ -1,0 +1,5 @@
+:root { --gain: 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  #pulse { --gain: 0.5; }
+}

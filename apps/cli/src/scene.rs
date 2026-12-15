@@ -6,6 +6,10 @@
 //! the source and nothing is written: the command only reports coded diagnostics (SDK-TS0xx,
 //! SDK-TY0xx) with their spans, or a summary of the checked scene. Code generation and
 //! `asciiwall build` belong to later tickets (SDK-007, SDK-009).
+//!
+//! `asciiwall scene sdk-types` writes the `@asciiwall/sdk` type package that this build of the
+//! compiler generates from its surface registry (SDK-008), so a project can get editor types
+//! offline; `--check` compares a directory with it instead.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -328,6 +332,67 @@ fn scene_summary(module: &HirModule) -> Value {
                 })
             })
             .collect::<Vec<_>>(),
+    })
+}
+
+/// Writes the generated `@asciiwall/sdk` package into `out`, or with `check` compares `out`
+/// with it.
+pub fn sdk_types(out: &Path, check: bool) -> Result<Report, CliError> {
+    let files = ascii_author::sdk_types::files().map_err(|error| {
+        CliError::dynamic(
+            15,
+            "scene.sdk-types-internal",
+            "internal",
+            format!("cannot render the SDK types: {error}"),
+        )
+    })?;
+    let shown = display_name(out);
+    if let Ok(metadata) = fs::symlink_metadata(out)
+        && !metadata.is_dir()
+    {
+        return Err(CliError::validation(
+            "--out must be a directory (or a path to create)",
+        ));
+    }
+    let names: Vec<&str> = files.iter().map(|file| file.name).collect();
+    if check {
+        let mut stale = Vec::new();
+        for file in &files {
+            match fs::read(out.join(file.name)) {
+                Ok(bytes) if bytes == file.contents.as_bytes() => {}
+                Ok(_) => stale.push(format!("{} differs", file.name)),
+                Err(_) => stale.push(format!("{} is missing", file.name)),
+            }
+        }
+        if !stale.is_empty() {
+            let mut error = CliError::dynamic(
+                3,
+                "scene.sdk-types-stale",
+                "validation",
+                format!(
+                    "{shown} is out of date with this compiler: {}; rewrite it with `asciiwall scene sdk-types --out {shown}`",
+                    stale.join(", ")
+                ),
+            );
+            error.result = Some(json!({ "out": shown, "stale": stale }));
+            return Err(error);
+        }
+        return Ok(Report {
+            command: "scene.sdk-types",
+            human: format!("{shown} matches the SDK types of this compiler\n"),
+            json: json!({ "out": shown, "files": names, "written": false, "version": ascii_author::sdk_types::PACKAGE_VERSION }),
+        });
+    }
+    fs::create_dir_all(out)
+        .map_err(|error| io_error("cannot create the output directory", &error))?;
+    for file in &files {
+        fs::write(out.join(file.name), file.contents.as_bytes())
+            .map_err(|error| io_error("cannot write the SDK types", &error))?;
+    }
+    Ok(Report {
+        command: "scene.sdk-types",
+        human: format!("wrote {} SDK files to {shown}\n", files.len()),
+        json: json!({ "out": shown, "files": names, "written": true, "version": ascii_author::sdk_types::PACKAGE_VERSION }),
     })
 }
 
