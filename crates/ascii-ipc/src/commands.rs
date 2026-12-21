@@ -1592,7 +1592,10 @@ mod tests {
 
         let subscribe = Operation::EventsSubscribe;
         assert_eq!(
-            Request::parse(subscribe, &json!({"topics":["status","settings"],"since":7})),
+            Request::parse(
+                subscribe,
+                &json!({"topics":["status","settings"],"since":7})
+            ),
             Ok(Request::Subscribe {
                 topics: vec![Topic::Status, Topic::Settings],
                 since: 7,
@@ -1671,11 +1674,13 @@ mod tests {
         assert_eq!(result["frame"], "not_presented");
 
         // The scene list is the published catalogue, paged.
-        state.feed_mut().publish_scenes(vec![crate::app_feed::SceneEntry {
-            package_id: "scene.particles".into(),
-            title: "Particles".into(),
-            features: vec!["pointer:repel".into()],
-        }]);
+        state
+            .feed_mut()
+            .publish_scenes(vec![crate::app_feed::SceneEntry {
+                package_id: "scene.particles".into(),
+                title: "Particles".into(),
+                features: vec!["pointer:repel".into()],
+            }]);
         let Outcome::Succeeded { result, .. } = state.read(&Request::ScenesList { offset: 0 })
         else {
             panic!("scene list failed");
@@ -1714,10 +1719,7 @@ mod tests {
         let notification = &result["notifications"][0];
         assert_eq!(notification["topic"], "assignment");
         assert_eq!(notification["payload"]["revision"], json!(state.revision()));
-        assert_eq!(
-            notification["payload"]["assignments"][0]["package_id"],
-            "p"
-        );
+        assert_eq!(notification["payload"]["assignments"][0]["package_id"], "p");
         // Reading again from the returned cursor yields nothing new.
         let cursor = result["cursor"].as_u64().unwrap();
         let Outcome::Succeeded { result, .. } = state.read_subscription(
