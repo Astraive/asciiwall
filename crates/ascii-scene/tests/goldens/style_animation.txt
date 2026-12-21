@@ -1,0 +1,79 @@
+# SDK-004 transform goldens: field/overlay boxes painted by inverse cell sampling.
+# Regenerate with UPDATE_GOLDENS=1 only for an intended sampling change.
+== rotate-90 1280x640
+
+
+
+
+
+
+
+
+
+                                                                           eeqqccooaa
+                                                                           ggsseeqqcc
+                                                                           iiuuggssee
+                                                                           kkwwiiuugg
+                                                                           mmyykkwwii
+                                                                           ooaammyykk
+                                                                           qqccooaamm
+                                                                           sseeqqccoo
+                                                                           uuggsseeqq
+                                                                           wwiiuuggss
+                                                                           yykkwwiiuu
+                                                                           aammyykkww
+                                                                           ccooaammyy
+                                                                           eeqqccooaa
+                                                                           ggsseeqqcc
+                                                                           iiuuggssee
+                                                                           kkwwiiuugg
+                                                                           mmyykkwwii
+                                                                           ooaammyykk
+                                                                           qqccooaamm
+== rotate-90 640x320
+
+
+
+
+                                      vvbb
+                                      xxdd
+                                      zzff
+                                      bbhh
+                                      ddjj
+                                      ffll
+                                      hhnn
+                                      jjpp
+                                      llrr
+                                      nntt
+== scale-0.5 1280x640
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                      bdfhjlnprtvxzbdfhjln
+                                                                      dfhjlnprtvxzbdfhjlnp
+                                                                      fhjlnprtvxzbdfhjlnpr
+== scale-0.5 640x320
+
+
+
+
+
+
+
+
+                                   bdfhjlnprt

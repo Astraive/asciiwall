@@ -1150,3 +1150,40 @@ impl ParseIdent for &str {
         ascii_program::ir::Ident::new(self).unwrap()
     }
 }
+
+/// SDK-005: over-limit overlay widget trees are rejected at compile time (65 widgets, 9 levels,
+/// 64 levels), and the limits themselves are accepted.
+#[test]
+fn overlay_widget_trees_over_the_limits_are_rejected() {
+    let overlay = |tree: &str| {
+        format!(
+            "{IMPORTS}{PARAMS}export default defineScene({{ id: \"t\", params, layers: [overlay(\"hud\", (o) => {tree})] }});\n"
+        )
+    };
+    let flat = |count: usize| {
+        let texts = vec!["o.text(\"x\")"; count].join(", ");
+        format!("o.box({{}}, [{texts}])")
+    };
+    let nested = |depth: usize| {
+        let mut tree = String::from("o.text(\"x\")");
+        for _ in 1..depth {
+            tree = format!("o.box({{}}, [{tree}])");
+        }
+        tree
+    };
+    accept(&overlay(&flat(63)));
+    accept(&overlay(&nested(8)));
+    for source in [
+        overlay(&flat(64)),
+        overlay(&nested(9)),
+        overlay(&nested(64)),
+    ] {
+        let out = check(&source);
+        assert!(out.module.is_none());
+        assert!(
+            out.diagnostics.iter().any(|d| d.code == Code::Ts012),
+            "{}",
+            render(&source, &out.diagnostics)
+        );
+    }
+}

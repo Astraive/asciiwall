@@ -62,6 +62,9 @@ pub const MAX_KEYFRAME_STOPS: usize = 16;
 pub const MAX_ANIMATIONS: usize = 64;
 /// Resolved transitions per scene.
 pub const MAX_TRANSITIONS: usize = 64;
+/// Animated property bindings per scene: each distinct property of each resolved animation's
+/// keyframes, plus one per resolved transition (SDK-004).
+pub const MAX_ANIMATED_BINDINGS: usize = 64;
 /// Animations or transitions listed by one declaration.
 pub const MAX_LIST_REFERENCES: usize = 16;
 /// Tokens of one bounded expression (`calc()`, `min()`, `max()`, `clamp()`, `color-mix()`).

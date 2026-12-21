@@ -2,12 +2,15 @@
 
 ## Status
 
-**Design, partly implemented.** This document is the design for epic [SDK-EPIC](https://github.com/Astraive/asciiwall/issues/618). Four parts have shipped:
+**Design, partly implemented.** This document is the design for epic [SDK-EPIC](https://github.com/Astraive/asciiwall/issues/618). These parts have shipped:
 
 - SDK-001: the scene 1.4 compiled format and its validation ([scene schema reference](../package/scene-schema.md#scene-14-compiled-program-sections-sdk-001)).
 - SDK-002: the program verifier, the fixed-point VM and the `program-field` / `particle-system` generators ([Verifier and VM](#verifier-and-vm), [scene schema status](../package/scene-schema.md#scene-14-program-execution-sdk-002)).
 - SDK-006: the TypeScript front end in `crates/ascii-author` and the `asciiwall scene check` command that runs it ([Front end as implemented](#front-end-as-implemented-sdk-006)).
 - SDK-003: the CSS front end in `crates/ascii-author/src/css` and the engine's style evaluator in `ascii-scene::style` on the MON-004 layout layer ([CSS front end and style evaluator as implemented](#css-front-end-and-style-evaluator-as-implemented-sdk-003)).
+- SDK-007: code generation from the HIR and compiled CSS to verified, canonical scene 1.4 documents and source maps ([Code generation as implemented](#code-generation-as-implemented-sdk-007)).
+- SDK-008: the generated `@asciiwall/sdk` type package in `sdk/asciiwall-sdk` with its drift check ([SDK package and types](#sdk-package-and-types)).
+- SDK-009: `asciiwall init`, `build`, `dev` and `scene test`, and the whole-scene player `ascii_scene::ScenePlayer` they render with ([Dev loop as implemented](#dev-loop-as-implemented-sdk-009)).
 
 The rest describes planned behaviour. Limits are proposed values that later tickets will confirm or tighten; the SDK-002 limits are confirmed. Delivery is tracked by the ordered tickets in [Delivery plan](#delivery-plan). Windows and portable crates are in scope; macOS and Linux items are deferred by user decision.
 
@@ -226,7 +229,36 @@ Each rejection is a compile error with a stable code, the source span and a help
 
 Beyond the rejection table, the codes are: `SDK-TS000` for parser syntax errors, `SDK-TS012` for input limits, `SDK-TS013` for syntax outside the subset or a malformed module, and `SDK-TY003` to `SDK-TY008` for type errors. Those are, in order: type mismatch, unknown name or member, argument count, unsupported annotation, a value that must be compile-time known, and a missing return on some path. Codes are never renumbered or reused.
 
-`crates/ascii-author/tests/ts_subset.rs` holds the fixture table. Each row of both subset tables has at least one accepting and one rejecting fixture, which assert the code and the exact primary-span text. It also covers the ticket's negative cases, BOM and CRLF positions, pathological inputs (10,000-deep nesting, oversized literals and identifiers, a 512 KiB + 1 source), cancellation, rendered diagnostics, and the starfield and aurora examples. `asciiwall scene check <entry.ts>` runs the front end from the CLI and prints rendered diagnostics or `--json` ([command reference](../cli/command-reference.md#scene-authoring)). Codegen to scene 1.4 is SDK-007.
+`crates/ascii-author/tests/ts_subset.rs` holds the fixture table. Each row of both subset tables has at least one accepting and one rejecting fixture, which assert the code and the exact primary-span text. It also covers the ticket's negative cases, BOM and CRLF positions, pathological inputs (10,000-deep nesting, oversized literals and identifiers, a 512 KiB + 1 source), cancellation, rendered diagnostics, and the starfield and aurora examples. `asciiwall scene check <entry.ts>` runs the front end from the CLI and prints rendered diagnostics or `--json` ([command reference](../cli/command-reference.md#scene-authoring)). Code generation to scene 1.4 is described under [Code generation as implemented](#code-generation-as-implemented-sdk-007).
+
+### Code generation as implemented (SDK-007)
+
+`ascii_author::build` (in `crates/ascii-author/src/codegen/` and `src/link.rs`) turns a checked module and its stylesheet into one canonical `scene.json` and a `scene.map.json` source map. The CLI command that writes them is SDK-009; the library API takes the script and stylesheet bytes plus their project-relative names and returns the two texts, a budget report, the features and capabilities the package must declare, and the presets for the manifest.
+
+1. The front end checks and lowers the script (SDK-006). Structure the graph cannot express is `SDK-CG003`: an empty scene, a `group` with fewer than two layers (a composite takes exactly two inputs), or particle state fields that are not `number` or not valid state names.
+2. The layer tree (layers in order, groups as parents, overlay widgets under their overlay with their author ids or generated `<kind>-<n>` ids) is matched by the stylesheet, which compiles to style tables with every parameter exposed as `--param-<name>`.
+3. Each program is lowered from the HIR to IR v1:
+   - `css.number/int/length/angle/color("--x")` link to the declared custom properties ([`link.rs`](#typescript-and-css-interaction)). An undeclared property is `SDK-LK001` and a type mismatch (for example `css.color` on a `<length>`) is `SDK-LK002`. Both point at the TypeScript call. `--param-x` reads become `ld.param`; an unknown or non-numeric parameter is `SDK-LK003`. A `var(--param-x)` in CSS that names no parameter is the stylesheet's `SDK-CSS013`. A property declared only inside an `@media` block links to its registered or initial value outside that condition.
+   - Author helpers are already inlined. Early returns write the program's outputs to result registers and set a flag; the rest of the block runs under that flag (`break_if` inside loops), and one epilogue stores the outputs. A shape register selects the store set when return paths set different outputs. This keeps the verifier's "outputs on every path" rule.
+   - Loop bounds become a static trip (the bound's declared maximum) with a `ge`/`break_if` on the live bound, and loop-invariant loads are hoisted before the outermost loop.
+   - Constants fold with the VM's own arithmetic (`ascii_program::vm::fold_op` and `fold_intrinsic`), so a folded value is bit-identical to the runtime one.
+   - Dead pure ops and empty blocks are removed (`rand.range` is kept: it advances the slot stream), then linear-scan allocation assigns typed registers with live ranges extended across loops. More than 256 registers is `SDK-CG001`. More than 4,096 ops in a program, 16,384 in the scene, 32 programs or 128 nodes is `SDK-CG002`.
+4. The static cost is computed exactly as the verifier computes it: both branches at their maximum, loop bodies times their trips, intrinsics per call or per octave. A program over 8,192 work units fails with `SDK-BG001` at its hottest source span, weighted by the trips of the loops around it, with the loops as secondary labels.
+5. Layers become nodes in order. `field` is one `program-field` node, `particles` one `particle-system` node with `<id>-spawn/update/draw` programs, `overlay` an `overlay-layout` node and `builtin` the registry node with its parameters. Layers join bottom to top through `composite` nodes (`mode: over`, `opacity: 1`, slot 0 below and slot 1 above). A group's last composite takes the group's id; other composites are `composite-<n>`. CSS `opacity` and `mix-blend-mode` are applied by the engine when it paints each layer, not by these composites. Parameters go to `params`. Presets are returned for the package manifest, since scene 1.4 has no place for them.
+6. The document is written canonically: object keys sorted by byte, two-space indentation, scalar arrays on one line (so each op is one line), LF line endings and one trailing newline. The `authoring` block records the compiler id and version, IR version and the SHA-256 of the length-prefixed inputs, for provenance only. The written bytes are then decoded with the engine's decoder and checked with binding validation, the verifier and the import budget preflight, exactly as package validation will. A rejection there is `SDK-IR001` (a compiler bug) and nothing is returned. `SDK-BG002` reports a scene whose particle layers exceed the import budget. The budget report also gives the per-frame cost at a 240 x 68 reference grid.
+
+`scene.map.json` (`format: "asciiwall-scene-map"`) lists, for each program, every op's `[line, column, start, end]` in the script. `scene.json` never names it, and packages never contain it.
+
+`crates/ascii-author/tests/codegen.rs` compiles a corpus of six scenes under `tests/fixtures/codegen/` and checks each one:
+
+- `ascii_package::validate_scene_document` and the verifier accept the output;
+- rebuilds are byte-identical, scene and source map alike;
+- the budget report equals `VerifiedProgram::static_cost` for every program;
+- three small scenes (`pulse`, `sparks`, `hud`) are pinned as golden `scene.json` files. Regenerate them with `ASCIIWALL_REGENERATE_GOLDEN=1` and review the diff.
+
+It also covers the linking fixtures, register pressure at and over the limit, helper inlining over the op limit, a parameter loop bound, unused parameters (kept as settings), a property declared only in `@media`, and an over-budget loop reported at its hot span.
+
+Known gap: the engine's style tree (SDK-005) makes every node a top-level layer. Selectors match the authoring tree, so `#main .glow` targets the `glow` layer, but an inherited or custom property set on a group does not reach its layers at runtime. Set such properties on the layers, or on `:root`.
 
 ### Numeric model
 
@@ -242,9 +274,9 @@ Every operation is total, so a verified program has no runtime error path; the o
 
 ### Diagnostics and source maps
 
-Diagnostics carry a code (SDK-TS, SDK-TY, SDK-CSS, SDK-IR for verifier rejections of compiler output, SDK-BG for budgets), a message, primary and secondary spans, notes and a help line. `ascii-author` renders them itself, in the `error[CODE]: message` / `--> file:line:column` layout shown under [Dev loop and error reporting](#dev-loop-and-error-reporting), and as JSON with `--json`. No extra rendering dependency is needed. `asciiwall scene check` uses this today, and `asciiwall build` will too. Budget errors name the hot span: for example, a loop whose trip product pushes a field program over its per-cell cost.
+Diagnostics carry a code (SDK-TS, SDK-TY, SDK-CSS, SDK-LK for TypeScript/CSS linking, SDK-CG for code generation limits and graph structure, SDK-IR for verifier rejections of compiler output, SDK-BG for budgets), a message, primary and secondary spans, notes and a help line. `ascii-author` renders them itself, in the `error[CODE]: message` / `--> file:line:column` layout shown under [Dev loop and error reporting](#dev-loop-and-error-reporting), and as JSON with `--json`. No extra rendering dependency is needed. `asciiwall scene check`, `asciiwall build` and `asciiwall dev` use this. Budget errors name the hot span: for example, a loop whose trip product pushes a field program over its per-cell cost.
 
-The compiler writes `scene.map.json` beside `scene.json`: for each program, op index to source file, line and column. The engine never reads it. `asciiwall dev` uses it to point VM-side reports (cost per program, verifier rejections of hand-edited output) back to source.
+The compiler writes `scene.map.json` beside `scene.json`: for each program, op index to source line, column and byte range. The engine never reads it. `asciiwall dev` uses it to point VM-side reports (cost per program, verifier rejections of hand-edited output) back to source.
 
 ## Compiled IR and scene 1.4
 
@@ -539,10 +571,47 @@ The CSS diagnostic codes, never renumbered or reused:
 | SDK-CSS018 | An invalid colour: a malformed colour function or hex colour, or an identifier in a colour position that is not a colour. |
 | SDK-CSS019 | An invalid gradient. |
 | SDK-CSS020 | A static limit of the style tables is exceeded. |
-| SDK-CSS021 | A feature of a later compiler stage: `@keyframes`, `animation*`, `transition*`, `transform*` (SDK-004). |
+| SDK-CSS021 | Retired by SDK-004: motion is compiled now. It used to mark `@keyframes`, `animation*`, `transition*` and `transform*`; it is never emitted and never reused. |
 | SDK-CSS022 | A property that does not apply to any element its rule matches. |
 
 `crates/ascii-author/tests/css_frontend.rs` compiles `tests/fixtures/every-feature.css`, which uses every accepted feature. It has one rejecting fixture per unsupported feature, each asserting the code and the exact primary-span text, and it covers the caps, specificity, inheritance and `var()` cycles. A colour-space table checks that folded colours equal the evaluator's runtime colours after the canonical scene 1.4 encode and decode. `crates/ascii-scene/tests/style_eval.rs` checks hand-computed cell boxes at 1366x768, 1920x1080, 3440x1440, 1080x1920 and 3840x2160, each at 100, 150 and 200% scale, plus 32:9, 500% and a one-cell grid. It also checks that crossing a breakpoint, a rotation, a DPI change or a preference change flips exactly the expected rules on the next relayout, and that 1,000 unchanged relayouts do no style work.
+
+### Motion as implemented (SDK-004)
+
+The compiler half is `crates/ascii-author/src/css/animation.rs` with the motion lists of `cascade.rs`. `@keyframes` blocks are interned only when an `animation` names them (an unknown name is `SDK-CSS010` at the name); stops are percentages or `from`/`to`, and a stop's `animation-timing-function` becomes its stop easing. `animation` and `transition` shorthands and every longhand compile to the `animations` and `transitions` tables; longhands under a condition layer over the same condition's list or, failing that, the unconditional one, and identical entries are deduplicated. `transition-property: all` expands at compile time to the animatable properties the stylesheet declares. Easing is `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `step-start`, `step-end`, `cubic-bezier()`, `steps(n, jump-*)` and `linear()` point lists. `transform` is a list of at most 8 `translate`/`translateX`/`translateY`/`scale`/`scaleX`/`scaleY`/`rotate` calls; `skew`, 3D functions and matrices are `SDK-CSS010`. The limits (32 keyframes, 16 stops, 64 animations, 64 transitions, and 64 animated bindings over all of them) are `SDK-CSS020` at compile time and the same limits are re-checked by the canonical decoder at `/style`, so a hand-written scene cannot exceed them either.
+
+The engine half is in `crates/ascii-scene/src/style/`:
+
+- `easing.rs`: every easing in Q16.16. `cubic-bezier()` bisects the curve's `x` polynomial in Q2.30 for exactly 30 steps (no tolerance, no data-dependent loop, no floating point), then evaluates `y` and rounds half to even, so every machine gets the same bits. The CSS `ease` curve matches the reference samples.
+- `timeline.rs`: `SceneTime` is the fixed simulation step and rate, never the wall clock. Sampling covers delay (negative too), finite and infinite iterations, all four directions, all four fill modes and `animation-play-state: paused`. Values interpolate per type: lengths, numbers, colours in premultiplied Oklab, and transform lists function by function when their kinds match. Keywords, glyphs, gradients and mismatched lists are discrete and flip at `t = 1/2`.
+- `transform.rs`: transforms resolve in physical pixels around `transform-origin`, and `style::paint` draws a layer or widget by inverse cell sampling. Each destination cell centre maps back through the inverse transform into the source, so rotation is isotropic on non-square cells and glyphs are never stretched. `opacity` and `mix-blend-mode` go through the FX-007 `composite_cell`.
+- `StyleEngine::advance(SceneTime)` re-evaluates only the animated properties and running transitions. A second pass resolves animated custom properties through `var()`. Transitions start when a re-layout or parameter change alters a transitioned property, and they retarget from the current value. Under `prefers-reduced-motion: reduce`, animations hold their fill end state (an infinite animation holds its first frame) and transitions complete at once. `is_static()` turns true once every animation has finished and no transition runs, and `take_output_dirty()` reports whether the last advance changed any output.
+
+Tests: `cargo test -p ascii-scene --test style_animation` checks exact samples for every fill mode and direction, the `ease` reference curve, transitions and retargeting, reduced motion, static detection, the binding limit, and goldens for a rotated and scaled layer at 640x320 and 1280x640 with equal physical proportions. It also exports a 600-step animated overlay twice and gets the same bytes, which also match live playback at step 600. `cargo test -p ascii-author animation` covers the compiler.
+
+### Overlay layout as implemented (SDK-005)
+
+`crates/ascii-scene/src/overlay_layout.rs` is the `builtin.overlay-layout` generator. `activate_overlay_from_scene(scene, node_id)` builds the scene's style tree (every node a layer, plus the widgets of each overlay node) and binds the scene's style tables to it. `ActivatedOverlayNode::generator(glyph_table, OverlayClock)` then yields a `SceneGenerator`.
+
+- Layout works in whole cells, and every distribution (`fr` tracks, `flex-grow`, `flex-shrink`, `space-*`) floors each share and hands the remaining cells to the weighted items one at a time, left to right. `display: flex` supports every direction, `wrap`/`wrap-reverse`, `justify-content`, `align-items`, `gap`, and `flex-grow`/`-shrink`/`-basis`. Shrinking is weighted by base size, and text and clock leaves in a row do not shrink below their longest unbreakable run. `display: grid` supports fixed, percentage, `auto` and `fr` tracks, `repeat()` with a constant count, gaps and line placement with negative lines. Auto tracks stretch when there is no `fr` track, and items without a placement fill free cells row by row. There are no implicit tracks: an item that finds no cell is not drawn. A box without `display` is a block (a stretching column).
+- `padding`, `margin`, `width`/`height` (percentages of the parent's box), `font-size` (text scale `round(font-size / cell height)`, 1 to 4, with glyph rows corrected for the cell aspect), `text-align`, `letter-spacing` in cells and `white-space: normal | nowrap | pre`.
+- Text goes through the clock-typography safe path. Combining marks are dropped, and any scalar the glyph table cannot draw becomes the fallback glyph (`U+FFFD`, then `?`, then a space), one cell each, in logical order with no bidi reordering. Clocks use `format_clock` with the clock-typography formats and locales, on the fixed-step clock from `OverlayClock` (a start timestamp and a fixed UTC offset). A clock at 23:59:59 therefore rolls over to the next day at exactly the same step in an export as in live playback.
+- Every widget is clipped to its own box, to each ancestor's box and to the overlay box. Transformed widgets are drawn off-screen and painted through `style::paint`.
+- `@container` queries can name an ancestor box widget, or use the nearest box. They read the box sizes of the previous layout pass. A pass whose container sizes change the matched rules is followed by exactly one more layout, so container queries cannot loop.
+- Limits: at most 64 widgets and 8 levels of nesting. The TypeScript compiler (`SDK-TS012`), the canonical decoder (`limit-exceeded` at `/widgets` or `/widgets/N/parent`) and the package validator all reject trees over them. Frame memory is estimated from the tree's real depth and kept within the overlay's runtime ceiling.
+
+Tests: `cargo test -p ascii-scene --test overlay_layout` covers:
+
+- flex and grid fixtures against hand-computed rectangles at 80x20, 160x45 and 240x67 cells;
+- a centred `HH:mm:ss` clock golden at 1920x1080 and 1080x1920;
+- an oversized caption clipped both unwrapped and wrapped;
+- `0fr` tracks, a gap wider than the box and zero-size boxes;
+- RTL and combining text;
+- the midnight rollover in an export;
+- container queries;
+- the widget limits, activation, and a 600-step animated overlay export.
+
+`cargo test -p ascii-author --test css_frontend overlay_grid` sends compiled grid and container-query CSS through the package format and the layout.
 
 ## TypeScript and CSS interaction
 
@@ -589,12 +658,23 @@ No engine crate (`ascii-core`, `ascii-program`, `ascii-scene`, `ascii-package`, 
 
 `sdk/asciiwall-sdk/` in the repository holds the type package:
 
-- `index.d.ts`, generated by `cargo xtask sdk-types` from the compiler's surface registry (`ascii-author/src/sdk_surface.rs`), with doc comments stating units, domains, saturation behaviour and cost class for every intrinsic. A drift test fails if the checked-in file differs from the registry.
+- `index.d.ts`, generated by `cargo run -p xtask -- sdk-types` from the compiler's surface registry (`ascii-author/src/sdk_surface.rs`), with doc comments stating units, domains, saturation behaviour and cost class for every intrinsic. A drift test fails if the checked-in file differs from the registry.
 - `package.json`: private, `types` only, no dependencies, no scripts, no runtime JavaScript.
 - `tsconfig.base.json`: `strict`, `noEmit`, `lib: []` (so DOM and Node globals do not type-check, matching SDK-TS002) and a `paths` entry for `@asciiwall/sdk`.
 - `README.md`: getting started.
 
-The CLI embeds these files and `asciiwall init` writes them into the project, so no package registry is needed. Publishing to npm for discoverability is an open question; it would not change the build, which never reads `node_modules`.
+The CLI embeds these files: `asciiwall scene sdk-types --out <dir>` writes them and `--check` compares a directory with them (exit 3 on drift), and `asciiwall init` (SDK-009) writes them into new projects under `sdk/`, so no package registry is needed. Publishing to npm for discoverability is an open question; it would not change the build, which never reads `node_modules`.
+
+As implemented (SDK-008), `ascii_author::sdk_types::files()` renders the package from `sdk_surface.rs`. All SDK type names (`int`, `vec2`, `vec3`, `Color`, `Glyph`, `Cell`, `Time`, `FieldCtx`, `StepCtx`, `DrawCtx`, `Pointer`, `Rng`, `Params<P>`, `CellOut`, `DrawOut`) are declared globally, as the build resolves them without an import, and are re-exported. `index.d.ts` also declares the few core interfaces TypeScript needs under `lib: []` (`Array`, `Boolean`, `Function`, `Number`, `Object`, `String` and so on). They declare no values. `Color`, `Glyph`, `vec2` and `vec3` are branded object types, so a colour cannot be passed as a number or a vector. `int` is `number` with an optional brand: TypeScript cannot type integer literals, so editors accept plain numbers where `int` is expected and the build enforces the split (`SDK-TY001`). Generic functions are emitted as one overload per instantiation. `css.*` take a `` `--${string}` `` name, and `param.choice` infers its option union. Every function's comment states its domain, saturation, and cost in work units (per octave for `noise.fbm2`), and pointer members state their capability.
+
+`crates/ascii-author/tests/sdk_types_drift.rs` regenerates the files in memory and fails on any difference with `sdk/asciiwall-sdk`, or on a stray file there. It also checks that a hand edit, an intrinsic renamed only in Rust, and a base config with `lib: ["dom"]` are each detected. `cargo run -p xtask -- sdk-types` regenerates the directory (`--check` to verify).
+
+Type-checking evidence: TypeScript 7.0.2 (`tsc -p`, with a project `tsconfig.json` extending the base config) checks `pulse`, `sparks`, `hud` and `aurora` from the codegen corpus with no errors. Under `lib: []`, `Math`, `console`, `window` and `Date` are errors. Two subset features have no TypeScript typing, and editors flag them although the build accepts them:
+
+- arithmetic operators on `vec2`/`vec3` (`c.pos * 4`, in `rings`);
+- the `typeof params.$values` spelling (in `starfield`); `Params<typeof params>` is the equivalent that type-checks.
+
+The SDK-011 example projects are not yet written.
 
 ## Dev loop and error reporting
 
@@ -625,6 +705,17 @@ error[SDK-TS005]: loop bound is not a compile-time constant
    |
    = help: declare a maximum (`param.int({ max: 64 })`) and loop to `range(64)` with `if (i >= p.count) break`
 ```
+
+### Dev loop as implemented (SDK-009)
+
+The four commands are implemented in `apps/cli` as specified above; the [command reference](../cli/command-reference.md#implemented-init-build-dev-and-scene-test-behavior-sdk-009) gives flags, output and exit codes. Differences from the design and current limits:
+
+- `asciiwall dev` uses its own live window (`apps/cli/src/dev_window.rs`) built like the `preview` window: an ordinary top-level window with no parent or owner, painted with `StretchDIBits`. It needs no socket and no process, and it never contacts the daemon.
+- Watching uses `ascii_runtime::source_watch::SourceWatcher` directly. The entry module and the stylesheet are its selected files, and a polling loop turns stamp changes into watcher hints. The dev-loop unit tests in `apps/cli/src/dev.rs` script good, broken and fixed edits, atomic-rename saves, deletes, oversized files and edit storms against a temporary project.
+- Rendering uses `ascii_scene::ScenePlayer`, which activates every program, overlay and built-in node of a scene 1.4 document, steps them on the 60 Hz scene clock, evaluates the scene stylesheet against the viewport each step and writes computed custom properties the programs read (`css.number`, `css.color`, angles and times) into their `ld.var` slots, then executes the composite graph. `scene test` renders with the same player, so goldens show what `dev` shows.
+- Hot reload keeps `--param` overrides by id but restarts the scene clock at tick 0, and particle pools start empty after a reload. Carrying the clock and pool state across reloads is a follow-up.
+- CSS `opacity` and `mix-blend-mode` on layers are compiled and validated but not yet applied by the composite graph (code generation emits static `over` composites), and custom properties with length values are not yet bridged into programs. Both match the engine's current scope.
+- `asciiwall package pack <project>` is still planned.
 
 ## Determinism and golden testing
 

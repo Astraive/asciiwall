@@ -1,0 +1,121 @@
+{
+  "authoring": {
+    "compiler": "ascii-author",
+    "compiler_version": "0.1.0",
+    "input_sha256": "4b20d92b56242be80d69f5c0f0ceb987b2b596d12def6d8334b474df4d3ed842",
+    "ir_version": 1
+  },
+  "controls": [],
+  "edges": [],
+  "nodes": [
+    {
+      "id": "sparks",
+      "kind": "particle-system",
+      "params": {
+        "active_param": "count",
+        "capacity": 256,
+        "draw": "sparks-draw",
+        "emit_per_step_max": 8,
+        "spawn": "sparks-spawn",
+        "state": ["x", "y", "life"],
+        "update": "sparks-update"
+      }
+    }
+  ],
+  "output": "sparks",
+  "params": [
+    {
+      "default": 64,
+      "id": "count",
+      "label": "Sparks",
+      "max": 256,
+      "min": 1,
+      "type": "int"
+    },
+    {
+      "default": 32768,
+      "id": "fall",
+      "label": "Fall speed",
+      "max": 131072,
+      "min": 0,
+      "step": 6554,
+      "type": "number"
+    }
+  ],
+  "programs": [
+    {
+      "consts": [-65536, 65536],
+      "id": "sparks-spawn",
+      "ir_version": 1,
+      "ops": [
+        ["ld.const", 3, 0],
+        ["ld.const", 4, 1],
+        ["call", 5, "rand.range", 3, 4],
+        ["mov", 0, 5],
+        ["mov", 1, 3],
+        ["mov", 2, 4],
+        ["st.state", "x", 0],
+        ["st.state", "y", 1],
+        ["st.state", "life", 2]
+      ],
+      "regs": ["fx", "fx", "fx", "fx", "fx", "fx"],
+      "role": "particle-spawn"
+    },
+    {
+      "consts": [0, 1],
+      "id": "sparks-update",
+      "ir_version": 1,
+      "ops": [
+        ["ld.state", 4, "life"],
+        ["ld.time", 5, "dt"],
+        ["sub.fx", 6, 4, 5],
+        ["ld.const", 4, 0],
+        ["le.fx", 7, 6, 4],
+        ["if", 7],
+        ["ld.const", 7, 1],
+        ["mov", 3, 7],
+        ["else"],
+        ["ld.state", 4, "x"],
+        ["ld.state", 8, "y"],
+        ["ld.param", 9, "fall"],
+        ["mul.fx", 10, 9, 5],
+        ["add.fx", 5, 8, 10],
+        ["mov", 0, 4],
+        ["mov", 1, 5],
+        ["mov", 2, 6],
+        ["end"],
+        ["if", 3],
+        ["recycle"],
+        ["else"],
+        ["st.state", "x", 0],
+        ["st.state", "y", 1],
+        ["st.state", "life", 2],
+        ["end"]
+      ],
+      "regs": ["fx", "fx", "fx", "bool", "fx", "fx", "fx", "bool", "fx", "fx", "fx"],
+      "role": "particle-update"
+    },
+    {
+      "consts": [0, 65536],
+      "id": "sparks-draw",
+      "ir_version": 1,
+      "ops": [
+        ["ld.state", 2, "x"],
+        ["ld.state", 3, "y"],
+        ["vec2", 4, 2, 3],
+        ["ld.state", 2, "life"],
+        ["ld.const", 3, 0],
+        ["ld.const", 5, 1],
+        ["clamp.fx", 6, 2, 3, 5],
+        ["mov", 0, 4],
+        ["mov", 1, 6],
+        ["st.pos", 0],
+        ["st.out", "intensity", 1]
+      ],
+      "regs": ["vec2", "fx", "fx", "fx", "vec2", "fx", "fx"],
+      "role": "particle-draw"
+    }
+  ],
+  "scene_version": "1.4",
+  "seed": 7
+}

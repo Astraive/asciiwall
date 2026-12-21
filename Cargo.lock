@@ -107,6 +107,7 @@ name = "ascii-author"
 version = "0.1.0"
 dependencies = [
  "ascii-core",
+ "ascii-package",
  "ascii-program",
  "ascii-scene",
  "oxc_allocator",
@@ -116,6 +117,7 @@ dependencies = [
  "oxc_semantic",
  "oxc_span",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -326,8 +328,10 @@ dependencies = [
  "ascii-library",
  "ascii-media",
  "ascii-package",
+ "ascii-program",
  "ascii-render",
  "ascii-runtime",
+ "ascii-scene",
  "clap",
  "crc32fast",
  "ctrlc",

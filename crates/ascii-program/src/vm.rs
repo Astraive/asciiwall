@@ -229,6 +229,34 @@ pub fn initial_value(property: &PropertyDecl) -> InitialValue {
     }
 }
 
+/// The register value of a computed custom property, for a program's `ld.var` load.
+///
+/// The conversions are exactly those of [`initial_value`]: numbers and integers as Q16.16 or
+/// exact integers, colours packed, angles as Q16.16 radians, times as Q16.16 seconds and
+/// percentages as Q16.16 fractions. Lengths are `None`, like their deferred initial values:
+/// a program reads lengths in world units, which only the layer's layout can provide.
+#[must_use]
+pub fn computed_register(syntax: Syntax, value: &crate::style_math::Scalar) -> Option<Reg> {
+    use crate::style_math::Scalar;
+    let register = match (syntax, *value) {
+        (Syntax::Number, Scalar::Num(value)) => [value, 0, 0],
+        (Syntax::Number, Scalar::Int(value)) => [fixed::from_int(value), 0, 0],
+        (Syntax::Integer, Scalar::Int(value)) => [value, 0, 0],
+        (Syntax::Color, Scalar::Color(rgba)) => [intrinsics::pack(rgba) as i32, 0, 0],
+        (Syntax::Angle, Scalar::Deg(degrees)) => [
+            sat128(div_round(
+                i128::from(degrees) * i128::from(fixed::PI_Q30),
+                180_i128 << 30,
+            )),
+            0,
+            0,
+        ],
+        (Syntax::Time, Scalar::Ms(ms)) => [sat128(div_round(i128::from(ms) << 16, 1_000)), 0, 0],
+        _ => return None,
+    };
+    Some(register)
+}
+
 impl Uniforms {
     /// A zeroed block for a layer seed and step rate.
     #[must_use]
@@ -736,6 +764,70 @@ impl Vm {
             }
         }
         Ok(used)
+    }
+}
+
+/// Evaluates one pure op on constant operands exactly as the interpreter would, for compile-time
+/// constant folding (SDK-007). `args` are the source registers in operand order. Returns `None`
+/// for ops that are not pure functions of their source registers (loads, outputs, control flow,
+/// `call`) or for the wrong number of arguments.
+#[must_use]
+pub fn fold_op(op: Opcode, args: &[Reg]) -> Option<Reg> {
+    use crate::opcodes::OpClass;
+    let class = op.spec().class;
+    if !matches!(
+        class,
+        OpClass::Arithmetic
+            | OpClass::Compare
+            | OpClass::Logic
+            | OpClass::Convert
+            | OpClass::Vector
+    ) {
+        return None;
+    }
+    match *args {
+        [a] => Some(unary(op, a)),
+        [a, b] => Some(binary(op, a, b)),
+        [a, b, c] => Some(ternary(op, a, b, c)),
+        _ => None,
+    }
+}
+
+/// Evaluates an intrinsic on constant arguments, for the intrinsics whose result depends on
+/// nothing but their arguments (trigonometry, `exp`/`log`/`pow`/`sqrt` and the colour
+/// constructors and mixes). Seeded noise, random streams and the glyph ramp depend on the
+/// running layer and return `None`.
+#[must_use]
+pub fn fold_intrinsic(f: Intrinsic, args: &[Reg]) -> Option<Reg> {
+    let arg = |index: usize| args.get(index).map(|reg| reg[0]);
+    let scalar = |value: i32| Some([value, 0, 0]);
+    if args.len() != crate::verify::intrinsic_signature(f).1.len() {
+        return None;
+    }
+    match f {
+        Intrinsic::Sin => scalar(fixed::sin(arg(0)?)),
+        Intrinsic::Cos => scalar(fixed::cos(arg(0)?)),
+        Intrinsic::Atan2 => scalar(fixed::atan2(arg(0)?, arg(1)?)),
+        Intrinsic::Sqrt => scalar(fixed::sqrt(arg(0)?)),
+        Intrinsic::Exp => scalar(fixed::exp(arg(0)?)),
+        Intrinsic::Log => scalar(fixed::log(arg(0)?)),
+        Intrinsic::Pow => scalar(fixed::pow(arg(0)?, arg(1)?)),
+        Intrinsic::ColorRgb => scalar(intrinsics::rgb(arg(0)?, arg(1)?, arg(2)?) as i32),
+        Intrinsic::ColorRgba => scalar(intrinsics::rgba(arg(0)?, arg(1)?, arg(2)?, arg(3)?) as i32),
+        Intrinsic::ColorMixSrgb => {
+            scalar(intrinsics::mix_srgb(arg(0)? as u32, arg(1)? as u32, arg(2)?) as i32)
+        }
+        Intrinsic::ColorMixOklab => {
+            scalar(intrinsics::mix_oklab(arg(0)? as u32, arg(1)? as u32, arg(2)?) as i32)
+        }
+        Intrinsic::NoiseValue2
+        | Intrinsic::NoiseSimplex2
+        | Intrinsic::NoiseSimplex3
+        | Intrinsic::NoiseFbm2
+        | Intrinsic::RandHash
+        | Intrinsic::RandUnit
+        | Intrinsic::RandRange
+        | Intrinsic::GlyphRamp => None,
     }
 }
 

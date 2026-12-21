@@ -93,6 +93,61 @@ pub enum Command {
     /// Check TypeScript scene sources against the deterministic authoring subset.
     #[command(subcommand)]
     Scene(SceneCommand),
+    /// Create a TypeScript + CSS scene project (project file, sources, SDK types, sample test)
+    /// in a new or empty directory; works offline and never overwrites a file.
+    Init(InitArgs),
+    /// Compile a scene project to a verified scene.json and scene.map.json, written atomically.
+    Build(BuildArgs),
+    /// Watch a scene project, rebuild on save and hot-reload it into a preview window.
+    Dev(DevArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// Directory to create (or an existing empty directory).
+    pub dir: PathBuf,
+    /// Scene id (default: derived from the directory name).
+    #[arg(long)]
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct BuildArgs {
+    /// Project directory containing asciiwall.scene.json.
+    #[arg(default_value = ".")]
+    pub project: PathBuf,
+    /// Output directory (default: the project's `out`).
+    #[arg(long, value_name = "DIR")]
+    pub out: Option<PathBuf>,
+    /// Write nothing; exit 3 unless the existing output equals a fresh build byte for byte.
+    #[arg(long)]
+    pub check: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct DevArgs {
+    /// Project directory containing asciiwall.scene.json.
+    #[arg(default_value = ".")]
+    pub project: PathBuf,
+    /// Emulated viewport in physical pixels, WIDTHxHEIGHT (default 1280x720).
+    #[arg(long, value_name = "WxH")]
+    pub size: Option<String>,
+    /// Device pixel ratio of the emulated viewport (1 to 4, default 1).
+    #[arg(long, value_name = "N")]
+    pub dpr: Option<f64>,
+    /// Comma-separated viewports to cycle with the V key (for example 1920x1080,1080x1920);
+    /// the first is shown at start.
+    #[arg(long, value_name = "LIST")]
+    pub viewports: Option<String>,
+    /// Author parameter override ID=VALUE; kept across reloads while the parameter exists.
+    #[arg(long = "param", value_name = "ID=VALUE")]
+    pub params: Vec<String>,
+    /// Local font path (default on Windows: %WINDIR%\Fonts\consola.ttf).
+    #[arg(long, value_name = "PATH")]
+    pub font: Option<PathBuf>,
+    /// Watch, rebuild and verify without opening a preview window.
+    #[arg(long)]
+    pub no_window: bool,
 }
 
 impl Command {
@@ -115,6 +170,9 @@ impl Command {
             Self::Reset(_) => "reset",
             Self::Batch(_) => "batch",
             Self::Scene(_) => "scene",
+            Self::Init(_) => "init",
+            Self::Build(_) => "build",
+            Self::Dev(_) => "dev",
         }
     }
 }
@@ -126,6 +184,32 @@ pub enum SceneCommand {
     Check {
         /// TypeScript entry module (for example src/scene.ts).
         source: PathBuf,
+    },
+    /// Write the @asciiwall/sdk type package (index.d.ts, package.json, tsconfig.base.json,
+    /// README.md) embedded in this build, or compare a directory with it.
+    SdkTypes {
+        /// Directory to write (for example sdk or sdk/asciiwall-sdk); created if missing.
+        #[arg(long)]
+        out: PathBuf,
+        /// Compare instead of writing: exit 3 if any file differs or is missing.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Render the golden cases of a project's tests/scene.tests.json and compare glyphs and
+    /// colours exactly with tests/goldens/.
+    Test {
+        /// Project directory containing asciiwall.scene.json.
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// Record the rendered frames as the new goldens instead of comparing.
+        #[arg(long)]
+        update: bool,
+        /// Local font for every case (overrides the test file's `font`).
+        #[arg(long, value_name = "PATH")]
+        font: Option<PathBuf>,
+        /// Run only the case with this name.
+        #[arg(long, value_name = "NAME")]
+        case: Option<String>,
     },
 }
 

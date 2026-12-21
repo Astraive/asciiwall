@@ -1,0 +1,8 @@
+# SDK-005 overlay goldens: the inked block of each frame and its origin.
+# Regenerate with UPDATE_GOLDENS=1 only for an intended layout or glyph change.
+== clock HH:mm:ss 1080x1920 at (51, 59)
+11113333::::00007777::::33330000
+11113333::::00007777::::33330000
+== clock HH:mm:ss 1920x1080 at (104, 32)
+11113333::::00007777::::33330000
+11113333::::00007777::::33330000

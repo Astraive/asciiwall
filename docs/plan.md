@@ -62,7 +62,7 @@ The backlog tracks **15** `type:research` tickets and **11** unresolved open eng
 |---|---|---|
 | Windows hosting strategy | `WND-001`, `QA-008` | Verified attach/detach placement below icons across current Windows shell builds (`Progman`/`WorkerW`/`DefView`) |
 | Worker confinement primitives | `SEC-002`, `SEC-003`, `SEC-004` | OS-specific restriction guarantees per platform/package format before advertising untrusted media/archive decode |
-| Rust MSRV, graphics & FFmpeg family | `PRJ-002`, `REL-010` | Coherent compiled `wgpu`/`egui`/`winit`/`raw-window-handle` lockfile and `ffmpeg-the-third` vs `ffmpeg-next` ABI/licensing |
+| Rust MSRV, graphics & FFmpeg family | `PRJ-002`, `REL-010` | Coherent compiled `wgpu`/`winit`/`raw-window-handle` daemon graphics lockfile (egui superseded by ADR 0005; the Tauri 2 family is recorded under APP-002) and `ffmpeg-the-third` vs `ffmpeg-next` ABI/licensing |
 | Quality comparison baseline | `QA-009` | Controlled comparative evaluation of original conversion against prior art under matched fonts/repertoires |
 | Plasma & GNOME presentation bridges | `LNX-005`, `LNX-007`, `QA-010` | Measured frame-copy vs glyph-grid overhead and shell-main-thread responsiveness without breaking isolation |
 | Post-1.0 scene & signal research | `FX-015`, `INT-006`, `SCN-011`, `AST-038` | Versioned typed ports, local load/audio signal consent, mathematical pattern bounds, and upstream readiness |

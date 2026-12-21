@@ -10,6 +10,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - [APP-001] Extracted the always-on `apps/daemon` (`asciiwall-daemon.exe`, formerly `asciiwall-desktop.exe`): a tray-only wallpaper controller that links no `ascii-ui`, Tauri, wry or WebView2 crate. Its loop is event-driven (`MsgWaitForMultipleObjectsEx`, a frame pacer that evaluates scenes only on slots of the fps cap and presents only changed frames, no polling), it pauses for user pause, display off, fullscreen or covered displays, session lock and the battery policy, and gives its working set back after 30 s hidden. The notification-area icon (brand icon, also embedded in both executables) offers Open AsciiWall (launches `asciiwall-app.exe` from the install directory), Pause/Resume, the scene list and Quit; a second launch opens the settings app. Protocol 5 adds `playlist.next`, `scenes.list`, `wallpaper.snapshot` and `events.subscribe` (a coalesced cursor read). Upgrades migrate sign-in startup and the `.asciiwall` association from `asciiwall-desktop.exe`, and uninstall removes either name. Scene versions are advertised from a constant instead of compiling the scene 1.4 schema, and the wallpaper GPU instance prefers Vulkan; together they took the daemon from about 1 GB to about 150 MB private memory. `scripts/measure-daemon.py` measures it on cloaked surfaces that never touch the desktop ([daemon efficiency](docs/quality/daemon-efficiency.md)). The E2 memory budget is still missed and the real-desktop run is **NOT RUN**.
+- Added CSS motion ([SDK-004](docs/engine/ts-css-authoring.md#motion-as-implemented-sdk-004)) and the overlay-layout node ([SDK-005](docs/engine/ts-css-authoring.md#overlay-layout-as-implemented-sdk-005)).
+  - `ascii-author` compiles:
+    - `@keyframes` and the `animation`/`transition` shorthands and longhands;
+    - every CSS easing (`cubic-bezier()`, `steps()`, `linear()` included);
+    - `transform` lists;
+    - grid tracks and placement;
+    - `@container` queries that name box widgets.
+  - SDK-CSS021 is retired. The 64 animated-binding limit is enforced at compile time and by the canonical decoder.
+  - `ascii_scene::style::StyleEngine` samples motion on the fixed-step `SceneTime`. It covers:
+    - fill modes and directions, transitions with retargeting, and animated custom properties;
+    - reduced motion and static detection;
+    - inverse cell-sampled transforms with FX-007 opacity and blend modes.
+  - `OverlayLayoutGenerator` and `activate_overlay_from_scene` lay out `box`/`text`/`clock` widgets with a whole-cell flex/grid subset. Clocks and text use the clock-typography safe text path, widgets are clipped to their boxes, and container queries get one bounded re-layout.
+  - Tests: `cargo test -p ascii-scene --test style_animation` and `cargo test -p ascii-scene --test overlay_layout`.
+  - Hosts do not run overlay nodes yet; macOS/Linux deferred.
 - Added the CSS front end and the engine style evaluator ([SDK-003](docs/engine/ts-css-authoring.md#css-front-end-and-style-evaluator-as-implemented-sdk-003)).
   - `ascii_author::css` is an in-house CSS Syntax Level 3 subset tokenizer and parser, with no new dependencies and no MPL `cssparser`/`lightningcss`, capped at 256 KiB and nesting depth 32.
   - It covers `:root`/id/class/type selectors with specificity, the cascade over the scene layer tree, `@property`, `var()` with fallbacks and compile-time cycle detection, and `calc()`/`min()`/`max()`/`clamp()` with dimensional analysis and constant folding.

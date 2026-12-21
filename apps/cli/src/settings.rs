@@ -53,6 +53,7 @@ pub(crate) struct SavedSettings {
 impl SavedSettings {
     /// True when the saved preference disables network use. An absent value is not a saved
     /// preference, so it does not change behavior.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn saved_offline(&self) -> bool {
         self.network_enabled == Some(false)
     }

@@ -2,8 +2,7 @@
 //! viewport (or a container layer's cell box) on the MON-004 breakpoint primitives, evaluated
 //! only at re-layout.
 
-use ascii_program::Ident;
-use ascii_program::style::{Cmp, Condition, Leaf, MediaFeature, Unit};
+use ascii_program::style::{Cmp, Condition, ContainerRef, Leaf, MediaFeature, Unit};
 
 use super::{CellBox, StyleEnv};
 use crate::viewport::{Axis, ContrastPreference, Orientation, RangeCmp, ViewportUnit};
@@ -11,10 +10,10 @@ use crate::viewport::{Axis, ContrastPreference, Orientation, RangeCmp, ViewportU
 pub(super) fn condition_nodes(
     conditions: &[Condition],
     index: usize,
-    out: &mut Vec<(usize, Ident)>,
+    out: &mut Vec<(usize, ContainerRef)>,
 ) {
     match conditions.get(index) {
-        Some(Condition::Container { container, .. }) => out.push((index, container.node.clone())),
+        Some(Condition::Container { container, .. }) => out.push((index, container.clone())),
         Some(Condition::All(children) | Condition::Any(children)) => {
             for child in children {
                 condition_nodes(conditions, usize::from(*child), out);

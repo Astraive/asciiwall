@@ -61,6 +61,8 @@ pub enum ActivationError {
     Program(ascii_program::SceneVerifyError),
     /// The scene's program layers exceed the work or memory budget at this grid (SDK-002).
     Preflight(ascii_program::PreflightError),
+    /// The scene's style tables do not bind to its layer tree (SDK-003..SDK-005).
+    Style(crate::style::StyleError),
 }
 
 impl fmt::Display for ActivationError {
@@ -78,6 +80,7 @@ impl fmt::Display for ActivationError {
             Self::Config(error) => write!(formatter, "generator configuration rejected: {error:?}"),
             Self::Program(error) => write!(formatter, "scene program rejected: {error}"),
             Self::Preflight(error) => write!(formatter, "scene program over budget: {error}"),
+            Self::Style(error) => write!(formatter, "scene style rejected: {error}"),
         }
     }
 }
@@ -423,5 +426,104 @@ pub fn activate_program_from_scene(
         scene_cost,
         uniforms,
         params: program.params().to_vec(),
+    })
+}
+
+/// The style tree of a scene: every node a top-level layer in document order, and the widgets
+/// of every `overlay-layout` node under it (SDK-005). Element indices of the overlay widgets are
+/// [`crate::style::StyleTree::find_widget`] lookups.
+///
+/// # Errors
+///
+/// Duplicate ids (the package validator rejects them first).
+pub fn scene_style_tree(
+    scene: &Scene,
+) -> Result<crate::style::StyleTree, crate::style::StyleError> {
+    let mut tree = crate::style::StyleTree::new();
+    let invalid = || crate::style::StyleError::UnknownTarget { rule: 0 };
+    for node in &scene.nodes {
+        let id = ascii_program::Ident::new(crate::nodes::node_id(node)).ok_or_else(invalid)?;
+        let layer = tree.add_layer(id, None)?;
+        if let SceneNode::OverlayLayout { params, .. } = node {
+            let mut elements: Vec<usize> = Vec::with_capacity(params.widgets.len());
+            for widget in &params.widgets {
+                let parent = widget
+                    .parent
+                    .and_then(|parent| elements.get(usize::from(parent)).copied());
+                elements.push(tree.add_widget(layer, widget.id.clone(), parent)?);
+            }
+        }
+    }
+    Ok(tree)
+}
+
+/// A scene 1.4 `overlay-layout` node bound to the scene's style tables.
+#[derive(Clone, Debug)]
+pub struct ActivatedOverlayNode {
+    /// Stable node identifier from the document.
+    pub node_id: String,
+    /// The node's widget tree (validated by the canonical decoder).
+    pub params: ascii_program::OverlayLayoutParams,
+    /// The style engine over the whole scene's layer tree, parameters at their defaults.
+    pub engine: crate::style::StyleEngine,
+    /// The overlay layer's element index in the engine's tree.
+    pub overlay: usize,
+}
+
+impl ActivatedOverlayNode {
+    /// Builds the node's generator.
+    ///
+    /// # Errors
+    ///
+    /// See [`crate::OverlayLayoutGenerator::new`].
+    pub fn generator<'a>(
+        &'a self,
+        glyph_table: &'a ascii_convert::GlyphTable,
+        clock: crate::OverlayClock,
+    ) -> Result<crate::OverlayLayoutGenerator<'a>, Error> {
+        crate::OverlayLayoutGenerator::new(
+            glyph_table,
+            &self.node_id,
+            self.params.clone(),
+            self.engine.clone(),
+            self.overlay,
+            clock,
+        )
+    }
+}
+
+/// Activates a scene 1.4 `overlay-layout` node: re-runs the graph checks, builds the scene's
+/// style tree and binds the scene's style tables (if any) to it.
+///
+/// # Errors
+///
+/// Graph errors, an unknown or non-overlay node, or style tables that do not bind.
+pub fn activate_overlay_from_scene(
+    scene: &Scene,
+    node_id: &str,
+) -> Result<ActivatedOverlayNode, ActivationError> {
+    validate_graph(scene).map_err(ActivationError::Graph)?;
+    let node = crate::nodes::scene_node(scene, node_id).ok_or(ActivationError::UnknownNode)?;
+    let SceneNode::OverlayLayout { params, .. } = node else {
+        return Err(ActivationError::NotProcedural(node.kind_name()));
+    };
+    let tree = scene_style_tree(scene).map_err(ActivationError::Style)?;
+    let overlay = tree
+        .find_layer(&ascii_program::Ident::new(node_id).ok_or(ActivationError::UnknownNode)?)
+        .ok_or(ActivationError::UnknownNode)?;
+    let (tables, params_decls) = match scene.program.as_deref() {
+        Some(program) => (
+            program.style.clone().unwrap_or_default(),
+            program.params().to_vec(),
+        ),
+        None => (ascii_program::style::StyleTables::default(), Vec::new()),
+    };
+    let engine = crate::style::StyleEngine::new(tables, &params_decls, tree)
+        .map_err(ActivationError::Style)?;
+    Ok(ActivatedOverlayNode {
+        node_id: node_id.to_owned(),
+        params: params.clone(),
+        engine,
+        overlay,
     })
 }

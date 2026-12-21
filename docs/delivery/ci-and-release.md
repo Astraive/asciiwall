@@ -24,7 +24,7 @@ Untrusted PRs never receive signing keys or release-write credentials. Do not ex
 | Signing/publication | `release-sign-publish.yml` | Manual, `release-signing` environment; re-verifies the manifest digest and every artifact hash (`release_manifest.py verify`) before attesting. Key operations are not implemented yet (REL-003 to REL-006). |
 | Library release | `library-release.yml` | Separate workflow and environment; fails until the library tickets implement it. |
 
-Feature jobs: only the default feature set is compiled per target. Backends such as `ascii-media/video-ffmpeg` need the pinned native worker package and get dedicated jobs when it exists; `--all-features` is rejected by the lint. The `wgpu` and `raw-window-handle` versions (and future `egui`) are exact-pinned in Cargo.toml and must be bumped together in one reviewed change; git/branch dependencies are not allowed.
+Feature jobs: only the default feature set is compiled per target. Backends such as `ascii-media/video-ffmpeg` need the pinned native worker package and get dedicated jobs when it exists; `--all-features` is rejected by the lint. The `wgpu` and `raw-window-handle` versions (the daemon graphics family; `egui` is superseded by ADR 0005) are exact-pinned in Cargo.toml and must be bumped together in one reviewed change; git/branch dependencies are not allowed.
 
 The reproducibility figure is measured by diffing manifests from independent builds; the manifest records toolchain, `Cargo.lock` hash, features, targets and per-file SHA-256.
 
@@ -59,7 +59,7 @@ Add feature-matrix jobs rather than blindly assuming `--all-features` is meaning
 
 Pin Rust toolchain, Cargo.lock, native codec source/configuration, target triples, environment-sensitive build inputs, and packaging tools. Record hashes and features in a release manifest. Source timestamp/absolute-path normalization can matter for reproducibility; measure rather than promise byte-identical binaries across arbitrary systems.
 
-Do not reference moving branch names as production dependencies. Review graphics family updates together so wgpu/egui/raw-window-handle types remain coherent. [S25](../research/source-register.md#s25) [S34](../research/source-register.md#s34)
+Do not reference moving branch names as production dependencies. Review graphics family updates together so wgpu/egui/raw-window-handle types remain coherent (egui was dropped by ADR 0005; the settings-app Tauri/WebView2/Vite family is reviewed together under APP-002). [S25](../research/source-register.md#s25) [S34](../research/source-register.md#s34)
 
 ## Test artifacts
 
