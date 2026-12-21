@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "$comment": "Golden cases for `asciiwall scene test`. The font is the repository's synthetic test-cell font, so the goldens are the same on every machine.",
+  "font": "../test-cells.ttf",
+  "cases": [
+    { "name": "landscape-1920x1080", "viewport": { "width": 1920, "height": 1080, "dpr": 1 }, "ticks": [0, 120] },
+    { "name": "ultrawide-3440x1440", "viewport": { "width": 3440, "height": 1440, "dpr": 1 }, "ticks": [0, 120] },
+    { "name": "portrait-1080x1920", "viewport": { "width": 1080, "height": 1920, "dpr": 1 }, "ticks": [0, 120] },
+    {
+      "name": "warp-preset",
+      "viewport": { "width": 640, "height": 360, "dpr": 1 },
+      "ticks": [60],
+      "params": { "count": 2000, "speed": 3, "depth": 50, "color": "#ffffffff" }
+    },
+    {
+      "name": "still-preset",
+      "viewport": { "width": 640, "height": 360, "dpr": 1 },
+      "ticks": [0, 60],
+      "params": { "count": 500, "speed": 0, "depth": 20, "color": "#d8e8ffff" }
+    },
+    { "name": "reduced-motion", "viewport": { "width": 640, "height": 360, "dpr": 1 }, "ticks": [0, 60], "reduced_motion": true },
+    {
+      "name": "pointer-parallax-and-warp",
+      "viewport": { "width": 640, "height": 360, "dpr": 1 },
+      "ticks": [30, 90],
+      "pointer": [{ "tick": 1, "x": 0.8, "y": 0.25 }, { "tick": 45, "x": 0.2, "y": 0.75 }]
+    },
+    {
+      "name": "dense-4k-max",
+      "viewport": { "width": 3840, "height": 2160, "dpr": 2 },
+      "ticks": [30],
+      "params": { "count": 20000, "speed": 10, "depth": 100 }
+    },
+    { "name": "near-depth", "viewport": { "width": 640, "height": 360, "dpr": 1 }, "ticks": [0, 10], "params": { "depth": 0.1 } }
+  ]
+}

@@ -744,7 +744,10 @@ fn render_case(
     let dimensions = case.viewport.dimensions()?;
     let options = PlayerOptions {
         dimensions,
-        pointer: pointer_capability && !case.pointer.is_empty(),
+        // A scene whose programs read the pointer declares the capability; the test grants
+        // it, and steps without a sample (no track, or after the track ends, like consent
+        // revoked mid-run) read zero and inactive.
+        pointer: pointer_capability,
         preferences: MediaPreferences {
             reduced_motion: case.reduced_motion,
             ..MediaPreferences::default()

@@ -923,9 +923,17 @@ fn dev_loop<W: Write>(
         for reason in dropped {
             reporter.error(&format!("[dev] --param ignored: {reason}\n"));
         }
+        // The preview window feeds no pointer samples: a scene that reads the pointer (and so
+        // declares the capability) activates and reads zero and inactive, as without consent.
+        let reads_pointer = scene.scene.program.as_deref().is_some_and(|program| {
+            program
+                .programs()
+                .iter()
+                .any(ascii_program::Program::reads_pointer)
+        });
         let options = PlayerOptions {
             dimensions,
-            pointer: false,
+            pointer: reads_pointer,
             preferences: ascii_scene::MediaPreferences::default(),
             params,
         };

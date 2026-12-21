@@ -1,0 +1,418 @@
+{
+  "authoring": {
+    "compiler": "ascii-author",
+    "compiler_version": "0.1.0",
+    "input_sha256": "b1a534186efc3a4c76e02de6c007ff761b0be56459cc3c6246bac69c194bf2f3",
+    "ir_version": 1
+  },
+  "controls": [],
+  "edges": [],
+  "nodes": [
+    {
+      "id": "stars",
+      "kind": "particle-system",
+      "params": {
+        "active_param": "count",
+        "capacity": 20000,
+        "draw": "stars-draw",
+        "emit_per_step_max": 256,
+        "spawn": "stars-spawn",
+        "state": ["x", "y", "z"],
+        "update": "stars-update"
+      }
+    }
+  ],
+  "output": "stars",
+  "params": [
+    {
+      "default": 500,
+      "group": "Particles",
+      "id": "count",
+      "label": "Stars",
+      "max": 20000,
+      "min": 1,
+      "type": "int"
+    },
+    {
+      "default": 32768,
+      "group": "Motion",
+      "id": "speed",
+      "label": "Speed",
+      "max": 655360,
+      "min": 0,
+      "step": 6554,
+      "type": "number"
+    },
+    {
+      "default": 1310720,
+      "group": "Projection",
+      "id": "depth",
+      "label": "Depth",
+      "max": 6553600,
+      "min": 6554,
+      "step": 6554,
+      "type": "number"
+    },
+    {
+      "default": "#d8e8ffff",
+      "group": "Appearance",
+      "id": "color",
+      "label": "Star colour",
+      "type": "color"
+    }
+  ],
+  "programs": [
+    {
+      "consts": [6554, -65536, 65536],
+      "id": "stars-spawn",
+      "ir_version": 1,
+      "ops": [
+        ["ld.const", 3, 0],
+        ["ld.param", 4, "depth"],
+        ["call", 5, "rand.range", 3, 4],
+        ["ld.const", 3, 1],
+        ["ld.const", 4, 2],
+        ["call", 6, "rand.range", 3, 4],
+        ["ld.var", 7, "--half-width"],
+        ["mul.fx", 8, 6, 7],
+        ["mul.fx", 6, 8, 5],
+        ["call", 7, "rand.range", 3, 4],
+        ["ld.var", 3, "--half-height"],
+        ["mul.fx", 4, 7, 3],
+        ["mul.fx", 3, 4, 5],
+        ["mov", 0, 6],
+        ["mov", 1, 3],
+        ["mov", 2, 5],
+        ["st.state", "x", 0],
+        ["st.state", "y", 1],
+        ["st.state", "z", 2]
+      ],
+      "regs": ["fx", "fx", "fx", "fx", "fx", "fx", "fx", "fx", "fx"],
+      "role": "particle-spawn"
+    },
+    {
+      "consts": [262144, 65536, 6554, 1],
+      "id": "stars-update",
+      "ir_version": 1,
+      "ops": [
+        ["ld.pointer", 4, "down"],
+        ["ld.const", 5, 0],
+        ["ld.const", 6, 1],
+        ["select", 7, 4, 5, 6],
+        ["ld.state", 5, "x"],
+        ["ld.state", 6, "y"],
+        ["ld.state", 8, "z"],
+        ["ld.param", 9, "speed"],
+        ["ld.var", 10, "--warp"],
+        ["mul.fx", 11, 9, 10],
+        ["mul.fx", 9, 11, 7],
+        ["ld.time", 7, "dt"],
+        ["mul.fx", 10, 9, 7],
+        ["sub.fx", 7, 8, 10],
+        ["ld.const", 8, 2],
+        ["gt.fx", 4, 7, 8],
+        ["abs.fx", 8, 5],
+        ["ld.var", 9, "--half-width"],
+        ["mul.fx", 10, 9, 7],
+        ["le.fx", 12, 8, 10],
+        ["and", 13, 4, 12],
+        ["abs.fx", 8, 6],
+        ["ld.var", 9, "--half-height"],
+        ["mul.fx", 10, 9, 7],
+        ["le.fx", 4, 8, 10],
+        ["and", 12, 13, 4],
+        ["if", 12],
+        ["mov", 0, 5],
+        ["mov", 1, 6],
+        ["mov", 2, 7],
+        ["else"],
+        ["ld.const", 4, 3],
+        ["mov", 3, 4],
+        ["end"],
+        ["if", 3],
+        ["recycle"],
+        ["else"],
+        ["st.state", "x", 0],
+        ["st.state", "y", 1],
+        ["st.state", "z", 2],
+        ["end"]
+      ],
+      "regs": ["fx", "fx", "fx", "bool", "bool", "fx", "fx", "fx", "fx", "fx", "fx", "fx", "bool", "bool"],
+      "role": "particle-update"
+    },
+    {
+      "consts": [65536, 6554, 0, 2621, 589824],
+      "id": "stars-draw",
+      "ir_version": 1,
+      "ops": [
+        ["ld.const", 3, 0],
+        ["ld.state", 4, "z"],
+        ["div.fx", 5, 3, 4],
+        ["ld.const", 6, 1],
+        ["sub.fx", 7, 4, 6],
+        ["ld.param", 4, "depth"],
+        ["sub.fx", 8, 4, 6],
+        ["div.fx", 4, 7, 8],
+        ["sub.fx", 6, 3, 4],
+        ["ld.const", 4, 2],
+        ["clamp.fx", 7, 6, 4, 3],
+        ["ld.state", 3, "x"],
+        ["ld.pointer", 4, "x"],
+        ["ld.const", 6, 3],
+        ["mul.fx", 8, 4, 6],
+        ["add.fx", 4, 3, 8],
+        ["mul.fx", 3, 4, 5],
+        ["ld.state", 4, "y"],
+        ["ld.pointer", 8, "y"],
+        ["mul.fx", 9, 8, 6],
+        ["add.fx", 6, 4, 9],
+        ["mul.fx", 4, 6, 5],
+        ["vec2", 10, 3, 4],
+        ["ld.const", 3, 4],
+        ["mul.fx", 4, 7, 3],
+        ["floor.fx", 5, 4],
+        ["div.fx", 4, 5, 3],
+        ["ld.var", 11, "--star"],
+        ["mov", 0, 10],
+        ["mov", 1, 4],
+        ["mov", 2, 11],
+        ["st.pos", 0],
+        ["st.out", "intensity", 1],
+        ["st.out", "fg", 2]
+      ],
+      "regs": ["vec2", "fx", "color", "fx", "fx", "fx", "fx", "fx", "fx", "fx", "vec2", "color"],
+      "role": "particle-draw"
+    }
+  ],
+  "scene_version": "1.4",
+  "seed": 0,
+  "style": {
+    "animations": [
+      {
+        "delay_ms": 0,
+        "direction": "alternate",
+        "duration_ms": 16000,
+        "easing": {
+          "kw": "ease-in-out"
+        },
+        "fill_mode": "none",
+        "iterations": "infinite",
+        "keyframes": 0,
+        "play_state": "running"
+      }
+    ],
+    "conditions": [
+      {
+        "cmp": "ge",
+        "feature": "width",
+        "value": {
+          "len": 167772160,
+          "unit": "px"
+        }
+      },
+      {
+        "cmp": "ge",
+        "feature": "resolution",
+        "value": {
+          "num": 98304
+        }
+      },
+      {
+        "all": [0, 1]
+      },
+      {
+        "cmp": "eq",
+        "feature": "orientation",
+        "value": {
+          "kw": "portrait"
+        }
+      },
+      {
+        "cmp": "eq",
+        "feature": "prefers-reduced-motion",
+        "value": {
+          "kw": "reduce"
+        }
+      }
+    ],
+    "keyframes": [
+      {
+        "name": "breathe",
+        "stops": [
+          {
+            "at": 0,
+            "decls": [
+              {
+                "prop": "--warp",
+                "value": {
+                  "num": 55706
+                }
+              }
+            ]
+          },
+          {
+            "at": 65536,
+            "decls": [
+              {
+                "prop": "--warp",
+                "value": {
+                  "num": 81920
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "properties": [
+      {
+        "inherits": true,
+        "initial": {
+          "len": 0,
+          "unit": "px"
+        },
+        "name": "--half-height",
+        "syntax": "length"
+      },
+      {
+        "inherits": true,
+        "initial": {
+          "len": 0,
+          "unit": "px"
+        },
+        "name": "--half-width",
+        "syntax": "length"
+      },
+      {
+        "inherits": true,
+        "initial": {
+          "color": "#00000000"
+        },
+        "name": "--star",
+        "syntax": "color"
+      },
+      {
+        "inherits": true,
+        "initial": {
+          "num": 65536
+        },
+        "name": "--warp",
+        "syntax": "number"
+      }
+    ],
+    "rules": [
+      {
+        "decls": [
+          {
+            "prop": "--star",
+            "value": {
+              "param": "color"
+            }
+          },
+          {
+            "prop": "--warp",
+            "value": {
+              "num": 65536
+            }
+          },
+          {
+            "prop": "--half-width",
+            "value": {
+              "len": 3276800,
+              "unit": "vw"
+            }
+          },
+          {
+            "prop": "--half-height",
+            "value": {
+              "len": 3276800,
+              "unit": "vh"
+            }
+          }
+        ]
+      },
+      {
+        "decls": [
+          {
+            "prop": "--star",
+            "value": {
+              "expr": [
+                {
+                  "param": "color"
+                },
+                {
+                  "color": "#ffffffff"
+                },
+                {
+                  "num": 9830
+                },
+                "mix-oklab"
+              ]
+            }
+          }
+        ],
+        "when": 2
+      },
+      {
+        "decls": [
+          {
+            "prop": "animation",
+            "value": {
+              "anims": [0]
+            }
+          },
+          {
+            "prop": "color",
+            "value": {
+              "var": "--star"
+            }
+          },
+          {
+            "prop": "--glyph-ramp",
+            "value": {
+              "glyphs": [32, 46, 58, 45, 61, 43, 42, 35, 37, 64]
+            }
+          }
+        ],
+        "node": "stars"
+      },
+      {
+        "decls": [
+          {
+            "prop": "animation",
+            "value": {
+              "kw": "none"
+            }
+          },
+          {
+            "prop": "--warp",
+            "value": {
+              "num": 52429
+            }
+          }
+        ],
+        "node": "stars",
+        "when": 3
+      },
+      {
+        "decls": [
+          {
+            "prop": "animation",
+            "value": {
+              "kw": "none"
+            }
+          },
+          {
+            "prop": "--warp",
+            "value": {
+              "num": 0
+            }
+          }
+        ],
+        "node": "stars",
+        "when": 4
+      }
+    ],
+    "transitions": []
+  }
+}
