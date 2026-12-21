@@ -1513,6 +1513,7 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn displays_must_be_unique_bounded_ids() {
@@ -1553,6 +1554,182 @@ mod tests {
             Request::parse(Operation::DisplaysList, &json!({"x":1})),
             Err(Rejection::InvalidPayload)
         );
+    }
+
+    #[test]
+    fn app_requests_are_strict_and_an_oversize_snapshot_is_refused_at_parse() {
+        // Snapshot bounds are checked on the parsed integers: an oversize or empty grid is
+        // refused before the controller looks at any frame, and a value past u16 never parses.
+        let snapshot = Operation::WallpaperSnapshot;
+        assert_eq!(
+            Request::parse(
+                snapshot,
+                &json!({"display_id":"d1","max_cols":240,"max_rows":80})
+            ),
+            Ok(Request::Snapshot {
+                display_id: "d1".into(),
+                max_cols: 240,
+                max_rows: 80,
+            })
+        );
+        for bad in [
+            json!({"display_id":"d1","max_cols":241,"max_rows":80}),
+            json!({"display_id":"d1","max_cols":240,"max_rows":81}),
+            json!({"display_id":"d1","max_cols":0,"max_rows":10}),
+            json!({"display_id":"d1","max_cols":65_536,"max_rows":10}),
+            json!({"display_id":"d1","max_cols":4_294_967_296_u64,"max_rows":10}),
+            json!({"display_id":"d1","max_cols":-1,"max_rows":10}),
+            json!({"display_id":"d 1","max_cols":10,"max_rows":10}),
+            json!({"display_id":"d1","max_cols":10,"max_rows":10,"render":true}),
+            json!({"display_id":"d1"}),
+        ] {
+            assert_eq!(
+                Request::parse(snapshot, &bad),
+                Err(Rejection::InvalidPayload),
+                "{bad}"
+            );
+        }
+
+        let subscribe = Operation::EventsSubscribe;
+        assert_eq!(
+            Request::parse(subscribe, &json!({"topics":["status","settings"],"since":7})),
+            Ok(Request::Subscribe {
+                topics: vec![Topic::Status, Topic::Settings],
+                since: 7,
+            })
+        );
+        for bad in [
+            json!({"topics":[]}),
+            json!({"topics":["status","displays","assignment","settings","library"]}),
+            json!({"topics":["status","status"]}),
+            json!({"topics":["keyboard"]}),
+            json!({"topics":["status"],"push":true}),
+        ] {
+            assert_eq!(
+                Request::parse(subscribe, &bad),
+                Err(Rejection::InvalidPayload),
+                "{bad}"
+            );
+        }
+
+        assert_eq!(
+            Request::parse(Operation::PlaylistNext, &json!(null)),
+            Ok(Request::Next)
+        );
+        assert_eq!(
+            Request::parse(Operation::PlaylistNext, &json!({"index":2})),
+            Err(Rejection::InvalidPayload)
+        );
+        assert_eq!(
+            Request::parse(Operation::ScenesList, &json!(null)),
+            Ok(Request::ScenesList { offset: 0 })
+        );
+        assert_eq!(
+            Request::parse(Operation::ScenesList, &json!({"offset":512})),
+            Ok(Request::ScenesList { offset: 512 })
+        );
+        assert_eq!(
+            Request::parse(Operation::ScenesList, &json!({"offset":-1})),
+            Err(Rejection::InvalidPayload)
+        );
+    }
+
+    #[test]
+    fn app_requests_answer_from_controller_state_without_rendering() {
+        let mut state = CommandState::new(vec!["d1".into()]).unwrap();
+        let now = Instant::now();
+        // Next without a playlist is Unsupported, never a fake success.
+        assert_eq!(
+            state.control(&Request::Next),
+            Outcome::Failed {
+                reason: Failure::Unsupported
+            }
+        );
+        state.feed_mut().set_playlist_active(true);
+        assert!(matches!(
+            state.control(&Request::Next),
+            Outcome::Succeeded { .. }
+        ));
+
+        // A snapshot of an unknown display fails; before any presented frame the answer says
+        // so instead of rendering one.
+        let snapshot = |display: &str| Request::Snapshot {
+            display_id: display.into(),
+            max_cols: 40,
+            max_rows: 12,
+        };
+        assert_eq!(
+            state.read_snapshot("client", &snapshot("d9"), now),
+            Outcome::Failed {
+                reason: Failure::OperationFailed
+            }
+        );
+        let Outcome::Succeeded { result, .. } = state.read_snapshot("client", &snapshot("d1"), now)
+        else {
+            panic!("snapshot read failed");
+        };
+        assert_eq!(result["frame"], "not_presented");
+
+        // The scene list is the published catalogue, paged.
+        state.feed_mut().publish_scenes(vec![crate::app_feed::SceneEntry {
+            package_id: "scene.particles".into(),
+            title: "Particles".into(),
+            features: vec!["pointer:repel".into()],
+        }]);
+        let Outcome::Succeeded { result, .. } = state.read(&Request::ScenesList { offset: 0 })
+        else {
+            panic!("scene list failed");
+        };
+        assert_eq!(result["scenes"][0]["package_id"], "scene.particles");
+
+        // An apply publishes an assignment notification carrying its committed revision.
+        state.packages.insert("p".into());
+        let envelope = Envelope {
+            protocol_version: crate::PROTOCOL_VERSION,
+            session_id: String::new(),
+            request_id: "r".into(),
+            generation: 0,
+            operation: String::new(),
+            expected_revision: Some(0),
+            payload: Value::Null,
+        };
+        state.commit(
+            &Request::Apply {
+                display_id: "d1".into(),
+                package_id: "p".into(),
+            },
+            &envelope,
+            || Ok(()),
+        );
+        let later = Instant::now() + Duration::from_secs(1);
+        let Outcome::Succeeded { result, .. } = state.read_subscription(
+            &Request::Subscribe {
+                topics: vec![Topic::Assignment],
+                since: 0,
+            },
+            later,
+        ) else {
+            panic!("subscription failed");
+        };
+        let notification = &result["notifications"][0];
+        assert_eq!(notification["topic"], "assignment");
+        assert_eq!(notification["payload"]["revision"], json!(state.revision()));
+        assert_eq!(
+            notification["payload"]["assignments"][0]["package_id"],
+            "p"
+        );
+        // Reading again from the returned cursor yields nothing new.
+        let cursor = result["cursor"].as_u64().unwrap();
+        let Outcome::Succeeded { result, .. } = state.read_subscription(
+            &Request::Subscribe {
+                topics: vec![Topic::Assignment],
+                since: cursor,
+            },
+            later,
+        ) else {
+            panic!("subscription failed");
+        };
+        assert_eq!(result["notifications"], json!([]));
     }
 
     #[test]
