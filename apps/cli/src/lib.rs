@@ -2,6 +2,7 @@
 
 mod arguments;
 mod author;
+mod author_pack;
 mod author_template;
 mod bake;
 mod bake_package;
@@ -588,6 +589,7 @@ fn dispatch_service(
                 &request.project,
                 request.out.as_deref(),
                 request.check,
+                request.reproduce.as_deref(),
                 cancellation,
             )
         }

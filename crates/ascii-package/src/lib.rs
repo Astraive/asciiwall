@@ -1,6 +1,7 @@
 //! Shared draft v1 package contracts. Structural validation is deliberately
 //! separate from archive, graph, compatibility, and capability semantics.
 mod archive;
+mod authoring_inputs;
 mod compatibility;
 mod content_role;
 mod export;
@@ -27,6 +28,7 @@ pub use archive::{
     MAX_FONT_BYTES, MAX_PATH_CHARS, MAX_PATH_COMPONENTS, MAX_PREVIEW_BYTES, PathError,
     inspect_archive, sniff_forbidden_content, validate_portable_path,
 };
+pub use authoring_inputs::{SCENE_SOURCE_MAP_FORMAT, authoring_input_reason, is_scene_source_map};
 pub use compatibility::{
     Activation, BudgetKind, CodecKind, CompatibilityNote, CompatibilityReport, DeviceBudgets,
     FallbackConsent, FallbackDecision, FallbackLabel, FormatSupport, FormatVersion, HostProfile,

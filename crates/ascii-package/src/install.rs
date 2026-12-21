@@ -148,6 +148,9 @@ pub enum ImportErrorCode {
     Archive,
     Manifest,
     Scene,
+    /// SDK-010: a scene 1.4 program failed the verifier or the budget preflight in staging;
+    /// the message names the program.
+    Program,
     Resources,
     /// Same ID and version already installed with a different archive hash.
     IdentityConflict,
@@ -172,6 +175,7 @@ impl ImportErrorCode {
             Self::Archive => "import.archive",
             Self::Manifest => "import.manifest",
             Self::Scene => "import.scene",
+            Self::Program => "import.program",
             Self::Resources => "import.resources",
             Self::IdentityConflict => "import.identity_conflict",
             Self::InstalledCorrupt => "import.installed_corrupt",
@@ -192,6 +196,10 @@ impl ImportErrorCode {
             Self::Archive => "The file is not a valid package; obtain a new copy.",
             Self::Manifest | Self::Scene => {
                 "The package is invalid; ask its author for a corrected version."
+            }
+            Self::Program => {
+                "A scene program failed verification; the package was not installed and the \
+                 current wallpaper is unchanged. Ask its author for a corrected version."
             }
             Self::Resources => "A packaged file failed validation; the package was not installed.",
             Self::IdentityConflict => {
@@ -830,11 +838,16 @@ fn load_scene(
         .read(path)
         .ok_or_else(|| err(ImportErrorCode::Scene, "$.source", "scene file missing"))?;
     let scene = validate_scene(&bytes).map_err(|e| {
-        err(
-            ImportErrorCode::Scene,
-            &e.location,
-            &format!("{:?}", e.kind),
-        )
+        if e.kind == crate::ErrorKind::ProgramRejected {
+            // The verifier's message names the program and ends with its stable code.
+            err(ImportErrorCode::Program, &e.location, &e.message)
+        } else {
+            err(
+                ImportErrorCode::Scene,
+                &e.location,
+                &format!("{:?}", e.kind),
+            )
+        }
     })?;
     validate_graph(&scene).map_err(|_| err(ImportErrorCode::Scene, "$.nodes", "invalid graph"))?;
     validate_scene_source_refs(&scene, manifest).map_err(|_| {

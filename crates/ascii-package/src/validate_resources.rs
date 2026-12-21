@@ -679,6 +679,15 @@ pub fn validate_resources(
             }
             _ => {}
         }
+        if matches!(kind, ContentKind::Json | ContentKind::Text) && crate::is_scene_source_map(head)
+        {
+            // SDK-010: a renamed compiler source map is still a build input.
+            return Err(fail(
+                ResourceErrorCode::UnsupportedContent,
+                &location,
+                "asset content is a scene source map, a build input that is never packaged",
+            ));
+        }
         if !declared_type_matches(kind, &asset.media_type) {
             return Err(fail(
                 ResourceErrorCode::ContentMismatch,

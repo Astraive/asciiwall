@@ -710,14 +710,14 @@ fn import_runs_the_program_verifier_with_pointers_to_the_offending_op() {
             ["add.fx", 0, 0, 2],
             ["st.out", "intensity", 0]
         ])),
-        ErrorKind::Semantic,
+        ErrorKind::ProgramRejected,
         "/programs/0/ops/1/3",
         "type-mismatch",
     );
     // A field program that never stores a cell output on the else path.
     rejects(
         &field_doc(json!([["if", 3], ["st.out", "intensity", 0], ["end"]])),
-        ErrorKind::Semantic,
+        ErrorKind::ProgramRejected,
         "/programs/0",
         "missing-output",
     );
@@ -734,7 +734,7 @@ fn import_runs_the_program_verifier_with_pointers_to_the_offending_op() {
             doc["programs"][0]["ops"][1] = json!(["call", 0, "noise.fbm2", 1, 6]);
             doc
         }),
-        ErrorKind::Semantic,
+        ErrorKind::ProgramRejected,
         "/programs/0",
         "cost-exceeded",
     );
@@ -752,7 +752,7 @@ fn import_rejects_scenes_whose_particle_work_cannot_fit_any_grid() {
         .chain(std::iter::once(json!(["st.state", "x", 0])))
         .collect();
     doc["programs"][1]["ops"] = Value::Array(heavy);
-    rejects(&doc, ErrorKind::Semantic, "/nodes", "program-budget");
+    rejects(&doc, ErrorKind::ProgramRejected, "/nodes", "program-budget");
     // The same pool with a light update fits.
     accepts(&particle_doc(20_000, json!(["x"])));
 }

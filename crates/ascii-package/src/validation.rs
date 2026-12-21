@@ -19,6 +19,9 @@ pub enum ErrorKind {
     SchemaDefinition,
     InventoryMismatch,
     Semantic,
+    /// SDK-010: a scene 1.4 program failed the verifier or the import budget preflight. The
+    /// message names the program (or the node) and ends with the stable program error code.
+    ProgramRejected,
 }
 
 /// Validates scene structure and its bounded, declarative parameter values.
@@ -180,22 +183,27 @@ fn verify_programs(
     program: &ascii_program::SceneProgram,
     nodes: &[ascii_program::NodeRef<'_>],
 ) -> Result<(), Error> {
-    let verified =
-        ascii_program::verify_scene(program, nodes, true).map_err(|rejection| Error {
-            kind: ErrorKind::Semantic,
+    let verified = ascii_program::verify_scene(program, nodes, true).map_err(|rejection| {
+        let id = program
+            .programs()
+            .get(rejection.program)
+            .map_or("?", |program| program.id.as_str());
+        Error {
+            kind: ErrorKind::ProgramRejected,
             location: rejection.pointer(),
             message: format!(
-                "{} ({})",
+                "program `{id}` failed verification: {} ({})",
                 rejection.error.detail,
                 rejection.error.code.as_str()
             ),
-        })?;
+        }
+    })?;
     verified
         .preflight(|_| 0, ascii_program::limits::PREFLIGHT_CATCH_UP_STEPS)
         .map_err(|rejection| Error {
-            kind: ErrorKind::Semantic,
+            kind: ErrorKind::ProgramRejected,
             location: "/nodes".into(),
-            message: format!("{rejection} (program-budget)"),
+            message: format!("programs exceed the import budget: {rejection} (program-budget)"),
         })?;
     Ok(())
 }
