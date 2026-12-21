@@ -220,6 +220,10 @@ pub enum SceneCommand {
         /// Run only the case with this name.
         #[arg(long, value_name = "NAME")]
         case: Option<String>,
+        /// Also write every rendered frame as `<case>-<tick>.png` in this directory, drawn over
+        /// the case's viewport like the wallpaper presenter (for visual review).
+        #[arg(long, value_name = "DIR")]
+        png: Option<PathBuf>,
     },
 }
 

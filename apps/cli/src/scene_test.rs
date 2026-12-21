@@ -48,6 +48,87 @@ pub(crate) struct Options<'a> {
     pub update: bool,
     pub font: Option<&'a Path>,
     pub case: Option<&'a str>,
+    /// Directory for review PNGs of every rendered frame.
+    pub png: Option<&'a Path>,
+}
+
+/// Converts composed cells to the glyph-indexed frame the CPU rasterizer draws; a character
+/// the table lacks draws as its first glyph.
+pub(crate) fn ascii_frame(
+    grid: ascii_core::GridSize,
+    cells: &[CharCell],
+    table: &GlyphTable,
+    budget: &Budget,
+    token: &CancellationToken,
+) -> Result<ascii_core::AsciiFrame, ascii_core::Error> {
+    let glyphs = table.glyphs();
+    let cells = cells
+        .iter()
+        .map(|cell| {
+            let index = glyphs
+                .iter()
+                .position(|glyph| glyph.character() == cell.ch)
+                .unwrap_or(0);
+            ascii_core::AsciiCell::new(index as u32, cell.fg, cell.bg)
+        })
+        .collect();
+    ascii_core::AsciiFrame::try_new(
+        grid,
+        ascii_core::FrameMetadata::new(
+            ascii_core::GlyphTableId::new(*table.fingerprint()),
+            0,
+            1,
+            0,
+            0,
+        ),
+        cells,
+        glyphs.len() as u32,
+        budget,
+        token,
+    )
+}
+
+/// Writes every frame of `golden` as `<dir>/<case>-<tick>.png`, stretched over the case's
+/// physical viewport exactly as the wallpaper presenter draws a frame (MON-004).
+fn write_pngs(
+    dir: &Path,
+    golden: &Golden,
+    viewport: Viewport,
+    table: &GlyphTable,
+    token: &CancellationToken,
+) -> Result<Vec<String>, CliError> {
+    std::fs::create_dir_all(dir)
+        .map_err(|error| author::io_error("cannot create the PNG directory", &error))?;
+    let budget = render_budget();
+    let grid = ascii_core::GridSize::new(golden.columns, golden.rows);
+    let mut written = Vec::with_capacity(golden.frames.len());
+    for (tick, cells) in &golden.frames {
+        let failed = |_| CliError::dynamic(15, "scene.test-png", "internal", "cannot draw a frame");
+        let frame = ascii_frame(grid, cells, table, &budget, token).map_err(failed)?;
+        let raster = ascii_render::rasterize_viewport(
+            &frame,
+            table,
+            viewport.width,
+            viewport.height,
+            &budget,
+            token,
+        )
+        .map_err(failed)?;
+        let mut png = Vec::new();
+        raster.write_png(&mut png, token).map_err(|_| {
+            CliError::dynamic(
+                15,
+                "scene.test-png",
+                "internal",
+                "cannot encode a review PNG",
+            )
+        })?;
+        let name = format!("{}-{tick}.png", golden.case);
+        crate::output::publish_file(&dir.join(&name), true, token, |file| file.write_all(&png))
+            .map_err(|_| CliError::io("cannot write a review PNG"))?;
+        written.push(name);
+    }
+    Ok(written)
 }
 
 /// One emulated viewport.
@@ -884,7 +965,12 @@ pub(crate) fn run(
                 continue;
             }
         };
+        let pngs = match options.png {
+            Some(dir) => write_pngs(dir, &actual, case.viewport, table, token)?,
+            None => Vec::new(),
+        };
         let summary = json!({
+            "pngs": pngs,
             "name": case.name,
             "viewport": case.viewport.to_string(),
             "grid": format!("{}x{}", actual.columns, actual.rows),

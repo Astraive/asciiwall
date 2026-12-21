@@ -13,10 +13,10 @@ pub const SCENE_SOURCE_MAP_FORMAT: &str = "asciiwall-scene-map";
 /// File name suffixes of authoring inputs, compared ASCII case-insensitively.
 const SOURCE_SUFFIXES: &[(&str, &str)] = &[
     (".map.json", "a scene source map"),
-    (".ts", "TypeScript source"),
-    (".mts", "TypeScript source"),
-    (".cts", "TypeScript source"),
-    (".tsx", "TypeScript source"),
+    (".ts", "a TypeScript source"),
+    (".mts", "a TypeScript source"),
+    (".cts", "a TypeScript source"),
+    (".tsx", "a TypeScript source"),
     (".css", "a CSS stylesheet"),
 ];
 

@@ -567,6 +567,7 @@ fn dispatch_service(
             update,
             font,
             case,
+            png,
         }) => {
             reject_authoring_config(config.as_deref(), "scene test")?;
             scene_test::run(
@@ -575,6 +576,7 @@ fn dispatch_service(
                     update,
                     font: font.as_deref(),
                     case: case.as_deref(),
+                    png: png.as_deref(),
                 },
                 cancellation,
             )
