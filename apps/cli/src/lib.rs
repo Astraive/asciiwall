@@ -2,6 +2,7 @@
 
 mod arguments;
 mod author;
+mod author_pack;
 mod author_template;
 mod bake;
 mod bake_package;
@@ -566,6 +567,7 @@ fn dispatch_service(
             update,
             font,
             case,
+            png,
         }) => {
             reject_authoring_config(config.as_deref(), "scene test")?;
             scene_test::run(
@@ -574,6 +576,7 @@ fn dispatch_service(
                     update,
                     font: font.as_deref(),
                     case: case.as_deref(),
+                    png: png.as_deref(),
                 },
                 cancellation,
             )
@@ -588,6 +591,7 @@ fn dispatch_service(
                 &request.project,
                 request.out.as_deref(),
                 request.check,
+                request.reproduce.as_deref(),
                 cancellation,
             )
         }

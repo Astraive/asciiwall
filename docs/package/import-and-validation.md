@@ -46,6 +46,10 @@ Limitations: scene validation covers structure, graph, source references and dec
 
 Bound JSON before parsing; reject duplicate keys and excessive nesting. Validate manifest and scene schema, then semantic graph and asset references. Fonts and media are untrusted binary parsers. Decode dimensions before allocating where possible, enforce total decoded limits, and use isolated workers with timeout/resource restrictions. The image crate's limits have implementation considerations; do not treat one decoder flag as a universal sandbox. [S28](../research/source-register.md#s28)
 
+### Scene programs and authoring inputs (SDK-010)
+
+Scene 1.4 documents go through the program verifier and the grid-independent budget preflight in staging. A rejected program is `import.program`: the message names the program and the failing check, the location is the JSON pointer of the failing op, nothing is installed and the current wallpaper is unchanged. Other scene failures stay `import.scene`. TypeScript and CSS sources, `src/` and scene source maps are build inputs: manifest validation rejects them as asset paths, and staging rejects any JSON or text asset whose first bytes are a source map, whatever its name. `crates/ascii-package/tests/program_packages.rs` covers both through `Library::import_archive` with the restricted worker process.
+
 ### Implemented restricted worker process (PKG-007)
 
 `ascii_package::ProcessResourceWorker` (`crates/ascii-package/src/worker_process.rs`) is the `ResourceWorker` that front ends use when `ascii-resource-worker.exe` is installed beside them (`default_resource_worker()`; otherwise the bounded `InProcessDecoder` validates trusted local input only). The CLI `package import`/`library download` and the desktop package handler use it.

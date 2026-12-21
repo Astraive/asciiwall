@@ -122,6 +122,16 @@ pub struct BuildArgs {
     /// Write nothing; exit 3 unless the existing output equals a fresh build byte for byte.
     #[arg(long)]
     pub check: bool,
+    /// With --check: compare the fresh build with the scene.json packed in this package
+    /// archive instead of the output directory (library intake); a mismatch names the first
+    /// differing JSON pointer and the compiler versions.
+    #[arg(
+        long,
+        value_name = "PACKAGE",
+        requires = "check",
+        conflicts_with = "out"
+    )]
+    pub reproduce: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -210,6 +220,10 @@ pub enum SceneCommand {
         /// Run only the case with this name.
         #[arg(long, value_name = "NAME")]
         case: Option<String>,
+        /// Also write every rendered frame as `<case>-<tick>.png` in this directory, drawn over
+        /// the case's viewport like the wallpaper presenter (for visual review).
+        #[arg(long, value_name = "DIR")]
+        png: Option<PathBuf>,
     },
 }
 
@@ -572,9 +586,12 @@ pub enum PackageCommand {
         /// Package archive.
         archive: PathBuf,
     },
-    /// Build an archive from a source directory containing manifest.source.json.
+    /// Build an archive from a source directory containing manifest.source.json, or build a
+    /// TypeScript + CSS scene project (asciiwall.scene.json) and pack its compiled scene.json
+    /// with the project's package/ directory; sources, stylesheets and source maps are never
+    /// packed.
     Pack {
-        /// Source directory.
+        /// Source directory or scene project directory.
         source: PathBuf,
         /// Archive to create.
         #[arg(long, value_name = "FILE")]

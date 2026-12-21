@@ -1,0 +1,92 @@
+{
+  "schema": 1,
+  "issue": "SDK-011",
+  "environment": {
+    "machine": "13th Gen Intel Core i7-13650HX, 20 logical processors, 15.7 GiB RAM",
+    "os": "Windows 11 Home Single Language 10.0.26300.10251 x64",
+    "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09) x86_64-pc-windows-msvc, LLVM 23.1.5; cargo 1.100.0",
+    "typescript": "TypeScript 7.0.2 on Node v24.16.0 (tsc --noEmit check)",
+    "build": "cargo test --release -p ascii-author --test examples -- --nocapture --test-threads=1",
+    "date": "2026-12-21",
+    "note": "The machine was shared with other parallel builds during the run; port and built-in frames were measured alternately so both saw the same load."
+  },
+  "parity": {
+    "seeds": 32,
+    "stars": 2000,
+    "thresholds": {
+      "anisotropy": 0.05,
+      "histogram_total_variation": 0.03,
+      "ninth": 0.05
+    },
+    "ticks": [
+      120,
+      300
+    ],
+    "viewports": [
+      {
+        "anisotropy_builtin": 0.0001,
+        "anisotropy_port": 0.008,
+        "grid": "240x90",
+        "histogram_distance": 0.0114,
+        "lit_cell_ratio": 0.9962,
+        "viewport": "1920x1080",
+        "worst_ninth_difference": 0.034
+      },
+      {
+        "anisotropy_builtin": 0.0122,
+        "anisotropy_port": 0.006,
+        "grid": "430x120",
+        "histogram_distance": 0.0112,
+        "lit_cell_ratio": 0.996,
+        "viewport": "3440x1440",
+        "worst_ninth_difference": 0.0314
+      },
+      {
+        "anisotropy_builtin": 0.0101,
+        "anisotropy_port": 0.008,
+        "grid": "135x160",
+        "histogram_distance": 0.0119,
+        "lit_cell_ratio": 0.9901,
+        "viewport": "1080x1920",
+        "worst_ninth_difference": 0.0271
+      }
+    ]
+  },
+  "cost": {
+    "cases": [
+      {
+        "builtin_ms": 0.35,
+        "case": "ambient",
+        "count": 500,
+        "depth": 20.0,
+        "port_ms": 0.54,
+        "ratio": 1.55,
+        "speed": 0.5
+      },
+      {
+        "builtin_ms": 0.37,
+        "case": "warp",
+        "count": 2000,
+        "depth": 50.0,
+        "port_ms": 1.08,
+        "ratio": 2.94,
+        "speed": 3.0
+      },
+      {
+        "case": "port-max",
+        "count": 20000,
+        "depth": 100.0,
+        "port_ms": 7.47,
+        "speed": 10.0
+      }
+    ],
+    "frame_work_limit": 33554432,
+    "frame_work_units": 6165056,
+    "frames": 300,
+    "grid": "341x192",
+    "memory_bytes": 1066972,
+    "memory_limit": 4194304,
+    "optimised": true,
+    "viewport": "3840x2160"
+  }
+}

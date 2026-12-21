@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "$comment": "Golden cases for `asciiwall scene test`. The font is the repository's synthetic test-cell font, so the goldens are the same on every machine.",
+  "font": "../test-cells.ttf",
+  "cases": [
+    { "name": "landscape-1920x1080", "viewport": { "width": 1920, "height": 1080, "dpr": 1 }, "ticks": [0, 90] },
+    { "name": "ultrawide-3440x1440", "viewport": { "width": 3440, "height": 1440, "dpr": 1 }, "ticks": [0, 90] },
+    { "name": "portrait-1080x1920", "viewport": { "width": 1080, "height": 1920, "dpr": 1 }, "ticks": [0, 90] },
+    { "name": "compact-1024x640", "viewport": { "width": 1024, "height": 640, "dpr": 1 }, "ticks": [0] },
+    { "name": "hidpi-2560x1440", "viewport": { "width": 2560, "height": 1440, "dpr": 2 }, "ticks": [0] },
+    {
+      "name": "fine-preset",
+      "viewport": { "width": 640, "height": 360, "dpr": 1 },
+      "ticks": [0, 180],
+      "params": { "rings": 14, "sharpness": 0.85, "ink": "#9fd8ffff" }
+    },
+    { "name": "reduced-motion", "viewport": { "width": 640, "height": 360, "dpr": 1 }, "ticks": [0, 180], "reduced_motion": true }
+  ]
+}

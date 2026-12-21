@@ -74,3 +74,8 @@ path = "../../tests/quality/archive_transport.rs"
 [[test]]
 name = "scenes_clips_ec076_080"
 path = "../../tests/quality/scenes_clips_ec076_080.rs"
+
+[[test]]
+# SDK-010: compiled TypeScript + CSS scene packages (the starfield port) through the library import.
+name = "program_packages"
+path = "tests/program_packages.rs"

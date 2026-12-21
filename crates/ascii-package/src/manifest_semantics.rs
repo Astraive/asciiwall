@@ -35,6 +35,19 @@ pub(crate) fn validate_manifest_semantics(
         ));
     }
 
+    // SDK-010: TypeScript, CSS and source maps are build inputs; a package never carries one.
+    for (index, asset) in manifest.assets.iter().enumerate() {
+        if let Some(reason) = crate::authoring_input_reason(&asset.path) {
+            return Err(Error {
+                kind: ErrorKind::Semantic,
+                location: format!("$.assets[{index}].path"),
+                message: format!(
+                    "{reason} is a build input and is never packaged; package the compiled scene.json"
+                ),
+            });
+        }
+    }
+
     let mut license_paths = BTreeSet::new();
     let check_reference = |path: &str, location: String| {
         if manifest.assets.iter().any(|asset| asset.path == path) {

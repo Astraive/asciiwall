@@ -1,0 +1,7 @@
+{
+  "format": "asciiwall-scene-map",
+  "programs": [],
+  "scene": "scene.json",
+  "sources": ["src/scene.ts", "src/style.css"],
+  "version": 1
+}
