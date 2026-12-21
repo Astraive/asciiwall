@@ -11,6 +11,8 @@
 - SDK-007: code generation from the HIR and compiled CSS to verified, canonical scene 1.4 documents and source maps ([Code generation as implemented](#code-generation-as-implemented-sdk-007)).
 - SDK-008: the generated `@asciiwall/sdk` type package in `sdk/asciiwall-sdk` with its drift check ([SDK package and types](#sdk-package-and-types)).
 - SDK-009: `asciiwall init`, `build`, `dev` and `scene test`, and the whole-scene player `ascii_scene::ScenePlayer` they render with ([Dev loop as implemented](#dev-loop-as-implemented-sdk-009)).
+- SDK-010: `asciiwall package pack <project>`, validation and library import of compiled scenes, and `asciiwall build --check --reproduce` ([Packaging as implemented](#packaging-as-implemented-sdk-010)).
+- SDK-011: the `starfield-ts`, `responsive-rings` and `clock-overlay` examples under `examples/scenes/`, with goldens and the parity report against the built-in starfield ([Examples as implemented](#examples-as-implemented-sdk-011)).
 
 The rest describes planned behaviour. Limits are proposed values that later tickets will confirm or tighten; the SDK-002 limits are confirmed. Delivery is tracked by the ordered tickets in [Delivery plan](#delivery-plan). Windows and portable crates are in scope; macOS and Linux items are deferred by user decision.
 
@@ -674,7 +676,7 @@ Type-checking evidence: TypeScript 7.0.2 (`tsc -p`, with a project `tsconfig.jso
 - arithmetic operators on `vec2`/`vec3` (`c.pos * 4`, in `rings`);
 - the `typeof params.$values` spelling (in `starfield`); `Params<typeof params>` is the equivalent that type-checks.
 
-The SDK-011 example projects are not yet written.
+The SDK-011 examples (`starfield-ts`, `responsive-rings`, `clock-overlay`) use `Params<typeof params>` and type-check with no errors. `crates/ascii-author/tests/examples.rs` runs `tsc -p <example>/tsconfig.json --noEmit` on each of them, plus a control file with a type error that must fail. The test finds the compiler through `ASCIIWALL_TSC` (a `tsc`, `tsc.cmd` or `tsc.js` path) or `tsc` on `PATH`. Without one it prints a skip line, and `ASCIIWALL_REQUIRE_TSC=1` turns the missing compiler into a failure. The repository installs no Node packages; the recorded run used TypeScript 7.0.2.
 
 ## Dev loop and error reporting
 
@@ -714,8 +716,11 @@ The four commands are implemented in `apps/cli` as specified above; the [command
 - Watching uses `ascii_runtime::source_watch::SourceWatcher` directly. The entry module and the stylesheet are its selected files, and a polling loop turns stamp changes into watcher hints. The dev-loop unit tests in `apps/cli/src/dev.rs` script good, broken and fixed edits, atomic-rename saves, deletes, oversized files and edit storms against a temporary project.
 - Rendering uses `ascii_scene::ScenePlayer`, which activates every program, overlay and built-in node of a scene 1.4 document, steps them on the 60 Hz scene clock, evaluates the scene stylesheet against the viewport each step and writes computed custom properties the programs read (`css.number`, `css.color`, angles and times) into their `ld.var` slots, then executes the composite graph. `scene test` renders with the same player, so goldens show what `dev` shows.
 - Hot reload keeps `--param` overrides by id but restarts the scene clock at tick 0, and particle pools start empty after a reload. Carrying the clock and pool state across reloads is a follow-up.
-- CSS `opacity` and `mix-blend-mode` on layers are compiled and validated but not yet applied by the composite graph (code generation emits static `over` composites), and custom properties with length values are not yet bridged into programs. Both match the engine's current scope.
-- `asciiwall package pack <project>` is still planned.
+- CSS `opacity` and `mix-blend-mode` on layers are compiled and validated but not yet applied by the composite graph (code generation emits static `over` composites). CSS `object-fit` is not applied to program layers either: they always use contain-centre placement (`ascii_scene::PROGRAM_LAYER_LAYOUT`).
+- Registered `<length>` and `<length-percentage>` custom properties reach programs in the layer's world units: the player converts the computed pixel length by the contain frame's unit (half the shorter side of the layer is 1.0), so `css.length("--half-width")` with `--half-width: 50vw` is the visible half width.
+- `scene test` and `dev` grant the pointer capability a compiled scene declares. Steps without a pointer sample read the pointer as zero and inactive, as a host does when consent is withdrawn.
+- `asciiwall scene test --png DIR` also writes every rendered frame as `<case>-<tick>.png`, drawn over the case's viewport the way the wallpaper presenter draws a frame, for visual review.
+- `asciiwall package pack <project>` is implemented; see [Packaging as implemented](#packaging-as-implemented-sdk-010).
 
 ## Determinism and golden testing
 
@@ -731,6 +736,14 @@ The four commands are implemented in `apps/cli` as specified above; the [command
 - `package validate` and import staging run schema 1.4 validation, the program verifier and the budget preflight. A package whose programs fail verification is rejected before activation and the current wallpaper is kept.
 - Older hosts report `feature-unknown` and show the package's fallback image.
 - Library layout: `wallpapers/<slug>/src/` holds the TypeScript and CSS sources next to `manifest-source.json`; `scene.json` is the build output. Curated intake rebuilds from `src/` with the pinned CLI (`asciiwall build --check`) and requires byte equality with the submitted `scene.json`, so reviewers review readable sources and the archive provably matches them. The `authoring` block records compiler version and input hash for that check.
+
+### Packaging as implemented (SDK-010)
+
+- **Project packs.** A scene project names its package directory with the project key `package` (default `package`). That directory holds `manifest.source.json` (never a final `manifest.json`), images and licence files. `asciiwall package pack <project> --output <archive>` builds the project in memory, stages the package directory plus the compiled `scene.json`, and completes the descriptor: `source` becomes `{"kind": "scene", "path": "scene.json"}` unless it already names another `.json` path, the build's features are merged into `engine.features_required`, and a program that reads the pointer adds `pointer-position` to `capabilities.optional` unless it is already required. The staged directory then goes through the same packer, export transaction and library import validation as any other `package pack`. A build error stops the pack with `build.failed`; a package-directory file at the scene path is `package.project-scene-conflict`; a missing package directory or descriptor is `package.project-package-missing`. `--json` adds `result.build` (project, compiler and version, scene path and SHA-256, features, capabilities, program count, warnings). Presets are not packaged, because the manifest has no presets field yet.
+- **Authoring inputs are refused everywhere.** `ascii_package::authoring_input_reason` names `src/` at the top level and `.ts`, `.mts`, `.cts`, `.tsx`, `.css` and `.map.json` files (case-insensitive). `package pack` (for projects and plain directories) and `package validate` of a directory stop with `package.authoring-input` (exit 3) naming the file. Manifest validation rejects such an asset path, and import staging rejects any JSON or text asset whose first bytes are a scene source map (`"format": "asciiwall-scene-map"`), so a renamed map is caught by content.
+- **Typed program rejections.** A program that fails the verifier, or a scene whose programs exceed the import budget, is `ErrorKind::ProgramRejected` in `ascii_package`. The message names the program (``program `stars-update` failed verification: ... (type-mismatch)``) and the location is the JSON pointer of the failing op. The CLI reports `package.program-rejected` (exit 3); the library import reports `import.program`, installs nothing and keeps the current wallpaper.
+- **Reproducible rebuilds.** `asciiwall build <project> --check --reproduce <archive>` validates the archive, rebuilds the project and compares the packed `scene.json` with the rebuild byte for byte. A match exits 0. A mismatch exits 3 with `build.reproduce-mismatch` and reports both SHA-256 values, both compiler versions and input hashes from the `authoring` blocks, the first differing JSON pointer, and the first differing pointer outside `authoring` (for example `/programs/2/consts/3` after a one-byte edit of a constant).
+- **Tests.** `crates/ascii-package/tests/program_packages.rs` packages the checked-in `starfield-ts` build and imports it through `ascii_library::Library::import_archive` with the restricted resource worker process. It also covers a hand-tampered program and an over-budget program (both `import.program`, with the library unchanged), `.ts`/`.css`/`.map.json`/`src/` entries, a renamed source map, an undeclared `scene-program-v1`, a missing parameter, and a host without `scene-program-v1` (`feature-unknown`, with the fallback image offered only after consent). `apps/cli/tests/author_cli.rs` runs pack, validate, import into a temporary data root, reproduce match and mismatch after a one-byte source edit, and the refusals with their messages.
 
 ## Security analysis
 
@@ -775,100 +788,19 @@ Seeds come from the examples and fixtures; minimized crashers become regression 
 
 ## Proof example: starfield port
 
-The built-in starfield (SCN-003) is a depth-projected particle field: count 1 to 20,000, speed 0 to 10, depth 0.1 to 100, one colour, presets ambient, warp and still. The port keeps those parameters and adds CSS-driven warp and responsive tint. SDK-011 implements it under `examples/scenes/starfield-ts/`.
-
-`src/scene.ts`:
-
-```ts
-import { defineScene, param, particles, css, math, vec2, type Rng, type StepCtx, type DrawCtx } from "@asciiwall/sdk";
-
-const params = {
-  count: param.int({ default: 500, min: 1, max: 20000, label: "Stars", group: "Field" }),
-  speed: param.number({ default: 0.5, min: 0, max: 10, step: 0.1, label: "Speed", group: "Motion" }),
-  depth: param.number({ default: 20, min: 0.1, max: 100, step: 0.1, label: "Depth", group: "Field" }),
-  color: param.color({ default: "#d8e8ffff", label: "Star colour", group: "Look" }),
-};
-
-interface Star { x: number; y: number; z: number }
-
-const NEAR = 0.1;
-
-function spawn(_slot: int, rng: Rng, p: typeof params.$values): Star {
-  // Uniform over the world square; depth uniform over (NEAR, depth].
-  return { x: rng.range(-1, 1), y: rng.range(-1, 1), z: rng.range(NEAR, p.depth) };
-}
-
-function project(s: Star, ctx: StepCtx | DrawCtx): vec2 {
-  const k = 1 / s.z;
-  // Parallax towards the pointer; ctx.pointer is zero without consent.
-  return vec2(s.x * k + ctx.pointer.x * 0.04 * k, s.y * k + ctx.pointer.y * 0.04 * k);
-}
-
-function update(s: Star, ctx: StepCtx, p: typeof params.$values): Star | null {
-  const z = s.z - p.speed * css.number("--warp") * ctx.dt;
-  const next = { x: s.x, y: s.y, z };
-  if (z <= NEAR || !ctx.inLayer(project(next, ctx))) return null; // recycle like the built-in
-  return next;
-}
-
-function draw(s: Star, ctx: DrawCtx, p: typeof params.$values) {
-  return { pos: project(s, ctx), intensity: math.clamp(1 - s.z / p.depth, 0, 1) };
-}
-
-export default defineScene({
-  id: "starfield-ts",
-  params,
-  presets: {
-    ambient: { count: 500, speed: 0.5, depth: 20, color: "#d8e8ffff" },
-    warp: { count: 2000, speed: 3, depth: 50, color: "#ffffffff" },
-    still: { count: 500, speed: 0, depth: 20, color: "#d8e8ffff" },
-  },
-  layers: [
-    particles<Star>("stars", { capacity: 20000, active: (p) => p.count, emit: { perStepMax: 256 }, spawn, update, draw }),
-  ],
-});
-```
-
-`src/style.css`:
-
-```css
-@property --warp { syntax: "<number>"; inherits: true; initial-value: 1; }
-
-:root {
-  --star: var(--param-color);
-  --warp: 1;
-}
-
-#stars {
-  object-fit: cover;                       /* MON-004 Cover: same density on any aspect */
-  color: var(--star);
-  --glyph-ramp: " .:+*";                   /* far to near */
-  animation: breathe 16s ease-in-out infinite alternate;
-}
-
-@keyframes breathe {
-  from { --warp: 0.85; }
-  to   { --warp: 1.25; }
-}
-
-/* Tall screens: slightly slower so stars do not streak off the short axis. */
-@media (orientation: portrait) {
-  #stars { --warp: 0.8; animation: none; }
-}
-
-/* Large, dense displays: lift the tint a little. */
-@media (min-width: 2560px) and (min-resolution: 1.5dppx) {
-  :root { --star: color-mix(in oklab, var(--param-color), white 15%); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  #stars { --warp: 0; animation: none; }
-}
-```
-
-What this exercises: a bounded pool with parameter-driven active count; depth projection in MON-004 world units (stars stay round on every aspect); recycling on near-plane or off-layer; a CSS-animated registered property read as a uniform by the update program; media queries on orientation, size and DPI; reduced motion that freezes motion through CSS; and consent-gated pointer parallax.
+The built-in starfield (SCN-003) is a depth-projected particle field: count 1 to 20,000, speed 0 to 10, depth 0.1 to 100, one colour, presets ambient, warp and still. The port keeps those parameters and adds CSS-driven warp and responsive tint. SDK-011 implements it under `examples/scenes/starfield-ts/`; read `src/scene.ts` and `src/style.css` there for the code.
 
 Acceptance for the port (SDK-011): at equal parameters, star density per screen ninth within +/-5% of the built-in, a documented brightness-histogram threshold, isotropic sprites at 1920x1080, 3440x1440 and 1080x1920, exact self-goldens, and per-frame cost at 3840x2160 within the runtime budget and within 3x the built-in on the same machine. Exact cell equality with the built-in is not a goal, because the port derives randomness per slot through the SDK streams.
+
+### Examples as implemented (SDK-011)
+
+Three projects live under `examples/scenes/`, each with sources, `tsconfig.json`, goldens at 1920x1080, 3440x1440 and 1080x1920 plus extra cases, the built `out/` files and a `package/` directory with engine-rendered preview and fallback images. Their test files use the repository's synthetic font `examples/scenes/test-cells.ttf` (printable ASCII on two rectangle glyphs), so the goldens are the same on every machine.
+
+- **`starfield-ts`.** A particle pool of capacity 20,000 whose active count is the `count` parameter. `spawn` places a star uniformly over the visible part of the layer at a uniform depth, using the bridged lengths `--half-width: 50vw` and `--half-height: 50vh` in world units. `update` moves it towards the viewer at `speed * --warp` (four times faster while the primary button is held, like the built-in) and recycles it at the near plane or off screen. `draw` projects it with pointer parallax and quantises brightness as `floor(nearness * 9)`. The stylesheet animates `--warp` between 0.85 and 1.25, slows portrait screens, tints large high-density displays with `color-mix()` and freezes motion under reduced motion. The `still` preset (speed 0) also freezes it. Presets are part of the build output but not of the package, because the manifest has no presets field yet.
+- **`responsive-rings`.** A per-cell field program drawing concentric rings in world units. The outer radius (`--reach`) and ring density (`--density`) change at breakpoints (ultrawide aspect ratio, portrait, compact landscape), the crest colour is a `color-mix()` of the ink parameter (brighter at 1.5dppx and above), and `--pulse` is a keyframed registered property that moves the rings outwards. Reduced motion stops the animation.
+- **`clock-overlay`.** A flex-laid-out card with a clock, the date and a label over the built-in `noise-field` layer, with no per-frame program. Portrait centres the card and stacks its contents; ultrawide insets it. Its test file adds digits and the label's letters to the repertoire. The live wallpaper's glyph repertoire (`ascii_scene::LIVE_REPERTOIRE`) has no digits, so overlay clock text shows fallback glyphs on the desktop until that repertoire grows; this is an engine limit, not a limit of the example.
+
+`crates/ascii-author/tests/examples.rs` checks that every example builds to its `out/` files byte for byte and validates, plays at the three viewports without stretch, and that `starfield-ts` freezes under reduced motion and the `still` preset. It also runs the parity comparison and the 4K cost measurement against the built-in, and the SDK-008 `tsc --noEmit` check. `apps/cli/tests/author_cli.rs` runs `asciiwall scene test` and `build --check` on all three. The committed [parity report](../../tests/evidence/sdk-011/parity-report.md) records the results with machine, OS build and toolchain. In short: the worst ninth differs by 3.4 % (threshold 5 %), the brightness histogram distance is about 0.012 (threshold 0.03), anisotropy is under 1 % (threshold 5 %), and the port costs 1.55x the built-in at the ambient preset and about 2.9x at the warp preset at 3840x2160. The 20,000-star pool uses 6.2 million of the 33.5 million work units per frame.
 
 Event Horizon is intentionally not ported: its precomputed geodesic table and per-cell supersampling exceed the program budgets. Authored scenes compose it with `builtin("hole", "event-horizon-v2", {...})` and style it with CSS (layer box, fit, opacity, blend, transforms).
 

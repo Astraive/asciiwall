@@ -36,25 +36,25 @@ function spawn(_slot: int, rng: Rng, p: Params<typeof params>): Star {
   };
 }
 
-function onScreen(s: Star): boolean {
-  return s.z > NEAR
-    && math.abs(s.x) <= css.length("--half-width") * s.z
-    && math.abs(s.y) <= css.length("--half-height") * s.z;
-}
-
 function update(s: Star, ctx: StepCtx, p: Params<typeof params>): Star | null {
   const boost = ctx.pointer.down ? BUTTON_WARP : 1;
-  const next = { x: s.x, y: s.y, z: s.z - p.speed * css.number("--warp") * boost * ctx.dt };
-  if (!onScreen(next)) return null; // recycle: the slot respawns on a later step
-  return next;
+  const z = s.z - p.speed * css.number("--warp") * boost * ctx.dt;
+  // Recycle at the near plane or once the star leaves the screen, like the built-in; the slot
+  // respawns on a later step.
+  if (z <= NEAR || math.abs(s.x) > css.length("--half-width") * z || math.abs(s.y) > css.length("--half-height") * z) {
+    return null;
+  }
+  return { x: s.x, y: s.y, z };
 }
 
 function draw(s: Star, ctx: DrawCtx, p: Params<typeof params>) {
   const k = 1 / s.z;
-  const nearness = math.clamp(1 - (s.z - NEAR) / (p.depth - NEAR), 0, 1);
+  // Brightness in ten steps like the built-in: floor(nearness * 9), where nearness runs from 0
+  // at the far plane to 1 at the near plane (z stays within (NEAR, depth]).
+  const level = math.floor((p.depth - s.z) * RAMP_STEPS / (p.depth - NEAR));
   return {
     pos: vec2((s.x + ctx.pointer.x * PARALLAX) * k, (s.y + ctx.pointer.y * PARALLAX) * k),
-    intensity: math.floor(nearness * RAMP_STEPS) / RAMP_STEPS,
+    intensity: level / RAMP_STEPS,
     fg: css.color("--star"),
   };
 }

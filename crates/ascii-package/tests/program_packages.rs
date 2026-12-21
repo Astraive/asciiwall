@@ -337,11 +337,16 @@ fn programs_over_the_import_budget_are_rejected_before_activation() {
     // The pool capacity stays at 20,000 while the update program grows past what the scene
     // budget allows for that pool: a hand edit the compiler would never emit.
     let tampered = tamper(&compiled_scene(), "stars-update", |program| {
-        // Register 11 holds `speed * --warp` (fixed point) from op 9 on.
+        // Repeating an existing fixed-point multiply keeps every register type intact, so
+        // only the cost changes.
         let ops = program["ops"].as_array_mut().unwrap();
-        assert_eq!(ops[9], json!(["mul.fx", 11, 9, 10]));
+        let at = ops
+            .iter()
+            .position(|op| op[0] == "mul.fx")
+            .expect("the update program multiplies");
+        let multiply = ops[at].clone();
         for _ in 0..2_000 {
-            ops.insert(10, json!(["add.fx", 11, 11, 11]));
+            ops.insert(at + 1, multiply.clone());
         }
     });
     let error = validate_scene(&tampered).expect_err("over budget");

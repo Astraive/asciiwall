@@ -687,6 +687,34 @@ fn package_validate_names_a_tampered_program() {
     assert!(!archive.exists());
 }
 
+/// SDK-011 acceptance: `asciiwall scene test` passes for every example against its committed
+/// goldens (the test files name the repository's synthetic font), and `build --check` finds
+/// the committed `out/` files current.
+#[test]
+fn examples_pass_scene_test_and_build_check() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/scenes");
+    for name in ["starfield-ts", "responsive-rings", "clock-overlay"] {
+        let project = examples.join(name);
+        let (output, value) =
+            run_json(&[OsStr::new("scene"), OsStr::new("test"), project.as_os_str()]);
+        assert_eq!(code(&output), 0, "{name}: {value}");
+        let result = &value["result"];
+        assert_eq!(result["failed"], 0, "{name}");
+        assert_eq!(result["environment"], 0, "{name}");
+        let cases = result["cases"].as_array().unwrap();
+        for viewport in ["1920x1080", "3440x1440", "1080x1920"] {
+            assert!(
+                cases
+                    .iter()
+                    .any(|case| case["viewport"] == viewport && case["status"] == "pass"),
+                "{name}: no passing case at {viewport}"
+            );
+        }
+        let (output, value) = build(&project, &[OsStr::new("--check")]);
+        assert_eq!(code(&output), 0, "{name}: {value}");
+    }
+}
+
 fn sha256(bytes: &[u8]) -> String {
     use sha2::Digest as _;
     sha2::Sha256::digest(bytes)
