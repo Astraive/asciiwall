@@ -33,7 +33,7 @@ AsciiWall should feel like a polished live-wallpaper product in the spirit of Li
  │  ┌──────────────────────────────────────────────────────────────────────────────────────┐   │
  │  │ ControllerService (ascii-ipc) · scheduler/playlists · settings watcher (ascii-config) │   │
  │  │ tray icon (Shell_NotifyIconW) · visibility/power observers · Windows host (WorkerW)   │   │
- │  │ scene runtime (ascii-scene/runtime) → glyph renderer (ascii-render, wgpu) → surfaces  │   │
+ │  │ scene runtime (ascii-scene/runtime) → CPU cell canvas (ascii-render) → GDI surfaces   │   │
  │  └──────────────────────────────────────────────────────────────────────────────────────┘   │
  └──────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -346,7 +346,9 @@ GPU dedicated memory comes from `IDXGIAdapter3::QueryVideoMemoryInfo` in the dae
 - **Event-driven loop.** The UI thread blocks in `MsgWaitForMultipleObjectsEx` on the message queue, the IPC event, the settings-change handle and, only while animating, a high-resolution waitable timer (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`) or the DXGI frame-latency waitable object. There are no sleeps, spin loops or polling timers. Visibility, lock, display-state and power come from notifications: `WTSRegisterSessionNotification`, `RegisterPowerSettingNotification` (`GUID_CONSOLE_DISPLAY_STATE`, `GUID_ACDC_POWER_SOURCE`, `GUID_ENERGY_SAVER_STATUS`), `SHQueryUserNotificationState` when the foreground changes, and `SetWinEventHook` (`EVENT_SYSTEM_FOREGROUND`, `EVENT_SYSTEM_MINIMIZESTART/END`, coalesced location changes) feeding the existing occlusion policy.
 - **Frame caps.** The scheduler presents at most `playback.fps`, `power.battery-fps` on battery and 0 when hidden. A scene whose frame did not change is not presented.
 - **Cell-diff rendering.** The renderer diffs each new cell grid against the last presented grid. It updates only the changed instance ranges, and it presents with dirty rectangles (`Present1`, or wgpu partial updates where available) or skips the frame entirely.
-- **Shared, lazy resources.** One font load and one glyph atlas per adapter are shared across outputs. LUTs (density, colour) are built lazily and shared. No per-monitor copies of the atlas or of CPU staging buffers are kept, and CPU-side frame buffers are sized to the grid, not the pixel surface.
+  - *As implemented (APP-001):* the daemon presents without the GPU (`WallpaperPresentation::Software`). `ascii_render::SoftwareCanvas` redraws only the cells that changed into a per-display 32-bit DIB section, with the presenter's pixel model (`ascii-presenter-4`, nearest mask sampling, sRGB-correct composition, glyph aspect preserved), and GDI copies only the damaged row spans to the surface window. `WM_PAINT` repaints from the retained DIB, so a paused wallpaper never re-renders. A frame whose cells did not change is not drawn or copied.
+  - *Why not the GPU:* measured on the reference machine, a wgpu Vulkan instance costs about 49 MB private, the device another 10 MB, and configuring one 1080p swapchain 60 to 75 MB more (Direct3D 12 is worse), so a GPU swapchain alone exceeds E2. The wgpu presenter stays in `ascii-render` for the CLI preview, exports and the GPU host mode (`WallpaperPresentation::Gpu`).
+- **Shared, lazy resources.** One font load and one glyph atlas per adapter are shared across outputs (as implemented: one `SoftwareGlyphs` per glyph table, shared by every display's canvas). LUTs (density, colour) are built lazily and shared. No per-monitor copies of the atlas or of CPU staging buffers are kept, and CPU-side frame buffers are sized to the grid, not the pixel surface.
 - **Idle trim.** After 30 s hidden, the daemon drops scene caches, thumbnails (it keeps none) and staging buffers, releases swapchain back buffers that can be recreated, and calls `SetProcessWorkingSetSizeEx(-1, -1)` once. It returns to E2 within the E8 resume budget.
 - **No UI code.** The daemon has no `ascii-ui`, webview, catalog client or image thumbnails, and debug-only features are off in release builds.
 - **Allocator and build.** Release builds use `lto = "thin"`, `codegen-units = 1`, `panic = "abort"` only if crash handling allows it, and `opt-level = 3`. The allocator stays the system allocator unless a measurement shows a win.
@@ -359,7 +361,7 @@ GPU dedicated memory comes from `IDXGIAdapter3::QueryVideoMemoryInfo` in the dae
 4. Write `tests/evidence/daemon-efficiency/<date>-<rev>.json` with the machine facts, and print a Markdown table. The table is committed into `docs/quality/daemon-efficiency.md`, together with the before (≈ 720 MB) and after numbers.
 5. `--check` mode exits non-zero when any E-budget is exceeded, so the harness can gate merges locally.
 
-The cloaked surface still presents through DXGI and DWM. Real-desktop numbers (WorkerW attach) are recorded once by a person on their own desktop, following the manual steps in APP-001. They are never recorded by an agent.
+The cloaked surface is still composed by DWM; the daemon's GDI copies reach it exactly as they reach a wallpaper window. Real-desktop numbers (WorkerW attach) are recorded once by a person on their own desktop, following the manual steps in APP-001. They are never recorded by an agent.
 
 ## Snapshot harness
 
