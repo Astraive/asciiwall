@@ -1,6 +1,6 @@
 asciiwall-scene-golden 1
 case warp-preset
-glyph-table 7d5b22c6830920d91b0f84ce5dbd3b20ffbc9a9de017aa66179da22791fb45db
+glyph-table c7b6139855327bf1e2312dce968726a2134093cdbf4b39bc2239a8742ace9e23
 grid 80x30
 frame 60
 |.+ =%  +      %  #  #  *.  +  #= ..  +      ##  %#+  =- * %   =  *% ##      -## |

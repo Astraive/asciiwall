@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "$comment": "Golden cases for `asciiwall scene test`. The font is the repository's synthetic test-cell font, so the goldens are the same on every machine. The overlay clock reads the player's fixed host clock, never the system time. The repertoire adds the digits and letters the clock, date and brand text need to the default ramp.",
+  "font": "../test-cells.ttf",
+  "repertoire": " .:-=+*#%@0123456789acilsw",
+  "cases": [
+    { "name": "landscape-1920x1080", "viewport": { "width": 1920, "height": 1080, "dpr": 1 }, "ticks": [0, 120] },
+    { "name": "ultrawide-3440x1440", "viewport": { "width": 3440, "height": 1440, "dpr": 1 }, "ticks": [0, 120] },
+    { "name": "portrait-1080x1920", "viewport": { "width": 1080, "height": 1920, "dpr": 1 }, "ticks": [0, 120] },
+    { "name": "ice-preset", "viewport": { "width": 640, "height": 360, "dpr": 1 }, "ticks": [0], "params": { "accent": "#9fd8ffff" } },
+    { "name": "reduced-motion", "viewport": { "width": 640, "height": 360, "dpr": 1 }, "ticks": [0, 60], "reduced_motion": true }
+  ]
+}
