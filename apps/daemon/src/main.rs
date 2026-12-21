@@ -101,7 +101,9 @@ mod desktop {
     include!("daemon_window.rs");
 
     const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
-    const MAX_GLYPH_RASTER_BYTES: u64 = 32 * 1024 * 1024;
+    // Bounds the glyph raster and each display's software surface (4 bytes per pixel): one
+    // 8K output (7680 x 4320) fits. It is a ceiling checked before allocation, not a reservation.
+    const MAX_RASTER_BYTES: u64 = 128 * 1024 * 1024;
     // MON-004: frames are sized per display by the quality profile; the presenter keeps three
     // copies of a frame's cell records, so the largest profile's frame bytes bound every frame.
     const LIVE_PROFILE: ascii_runtime::quality::QualityProfile =
@@ -456,11 +458,7 @@ mod desktop {
         // APP-001: the one font load of this process. The bytes are dropped once the glyph table
         // is built; every output on the adapter shares that table and the renderer's one atlas.
         let font_bytes = read_bounded_font(launch.font_path)?;
-        let frame_budget = Budget::new(
-            MAX_ASCII_FRAME_BYTES,
-            MAX_GLYPH_RASTER_BYTES,
-            MAX_WORK_UNITS,
-        );
+        let frame_budget = Budget::new(MAX_ASCII_FRAME_BYTES, MAX_RASTER_BYTES, MAX_WORK_UNITS);
         // MON-004: every live scene draws from the preview glyph ramp. Grids are planned from the
         // 96-DPI cell (font advance x line height) scaled per monitor; the atlas itself is
         // rasterized at the system DPI so high-DPI monitors sample a sharp glyph.
@@ -519,6 +517,9 @@ mod desktop {
                 Arc::clone(&cancellation),
             )
             .with_placement(placement)
+            // APP-001: the resident wallpaper draws on the CPU into GDI surfaces; a GPU
+            // swapchain alone exceeds the daemon's memory budget (daemon-efficiency.md).
+            .with_presentation(ascii_platform::WallpaperPresentation::Software)
         };
 
         let mut host = pollster::block_on(WindowsHost::new(host_config()))?;

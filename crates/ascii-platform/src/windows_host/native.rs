@@ -19,8 +19,10 @@ use windows_sys::{
             SetLastError, WPARAM,
         },
         Graphics::Gdi::{
-            ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
-            ScreenToClient,
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, ClientToScreen,
+            CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint,
+            EnumDisplayMonitors, GdiFlush, GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, HMONITOR,
+            MONITORINFOEXW, PAINTSTRUCT, ReleaseDC, SRCCOPY, ScreenToClient, SelectObject,
         },
         System::{
             LibraryLoader::GetModuleHandleW,
@@ -149,6 +151,10 @@ pub(super) enum NativeError {
 
 thread_local! {
     static CREATION_STAGE: Cell<u32> = const { Cell::new(0) };
+    // APP-001: software surfaces of this thread, so `WM_PAINT` can repaint a window from its
+    // retained pixels without a new frame (a paused wallpaper still repaints after damage).
+    static SOFTWARE_SURFACES: std::cell::RefCell<Vec<(HWND, HDC)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     // Controllers on this thread observe the same session while at least one is registered.
     static SESSION_NOTIFICATIONS: Cell<SessionNotificationRegistry> =
         Cell::new(SessionNotificationRegistry::default());
@@ -2430,6 +2436,175 @@ fn win32_error(operation: &'static str) -> NativeError {
     }
 }
 
+const WM_PAINT: u32 = 0x000F;
+
+/// Repaints the invalid region of a software surface window from its retained pixels. Returns
+/// `false` for every other window, which then takes the default path.
+fn software_paint(hwnd: HWND) -> bool {
+    let source = SOFTWARE_SURFACES.with(|surfaces| {
+        surfaces
+            .borrow()
+            .iter()
+            .find(|(window, _)| *window == hwnd)
+            .map(|&(_, memory)| memory)
+    });
+    let Some(memory) = source else {
+        return false;
+    };
+    // SAFETY: zero is a valid PAINTSTRUCT; BeginPaint fills it for this live window on its own
+    // thread, and the memory DC stays selected with its DIB until the surface unregisters.
+    let mut paint: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+    let target = unsafe { BeginPaint(hwnd, &mut paint) };
+    if !target.is_null() {
+        let area = paint.rcPaint;
+        // SAFETY: both DCs are live; BitBlt clips to the window and the DIB extents.
+        unsafe {
+            BitBlt(
+                target,
+                area.left,
+                area.top,
+                area.right - area.left,
+                area.bottom - area.top,
+                memory,
+                area.left,
+                area.top,
+                SRCCOPY,
+            );
+        }
+    }
+    // SAFETY: pairs the BeginPaint above.
+    unsafe { EndPaint(hwnd, &paint) };
+    true
+}
+
+/// APP-001 software presentation target: a top-down 32-bit DIB section the size of one surface
+/// window, selected into a memory DC. Frames are drawn into its pixels on the CPU and copied to
+/// the window with `BitBlt`, only over damaged rectangles; no GPU device or swapchain exists.
+pub(super) struct SoftwareSurface {
+    hwnd: HWND,
+    memory: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    bits: *mut u32,
+    width: u32,
+    height: u32,
+}
+
+impl SoftwareSurface {
+    /// Creates the DIB for `window` and registers it for `WM_PAINT` repaints.
+    pub fn new(window: &Window, width: u32, height: u32) -> Result<Self, NativeError> {
+        let signed_width = i32::try_from(width).map_err(|_| NativeError::InvalidDisplayBounds)?;
+        let signed_height = i32::try_from(height).map_err(|_| NativeError::InvalidDisplayBounds)?;
+        if signed_width == 0 || signed_height == 0 {
+            return Err(NativeError::InvalidDisplayBounds);
+        }
+        // SAFETY: a null DC requests a memory DC compatible with the screen.
+        let memory = unsafe { CreateCompatibleDC(null_mut()) };
+        if memory.is_null() {
+            return Err(win32_error("CreateCompatibleDC"));
+        }
+        // SAFETY: zero is a valid BITMAPINFO; the header is filled below.
+        let mut info: BITMAPINFO = unsafe { std::mem::zeroed() };
+        info.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: signed_width,
+            // Negative height: top-down rows, matching the canvas's row-major pixels.
+            biHeight: -signed_height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..info.bmiHeader
+        };
+        let mut bits: *mut c_void = null_mut();
+        // SAFETY: the header describes a 32-bit top-down DIB; GDI allocates and owns the pixels
+        // and writes their address to `bits`.
+        let bitmap =
+            unsafe { CreateDIBSection(memory, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0) };
+        if bitmap.is_null() || bits.is_null() {
+            let error = win32_error("CreateDIBSection");
+            // SAFETY: the DC was created above and holds no selection yet.
+            unsafe { DeleteDC(memory) };
+            return Err(error);
+        }
+        // SAFETY: both handles were created above on this thread.
+        let previous = unsafe { SelectObject(memory, bitmap as HGDIOBJ) };
+        if previous.is_null() {
+            let error = win32_error("SelectObject(DIB)");
+            // SAFETY: the bitmap is not selected; both handles are released exactly once.
+            unsafe {
+                DeleteObject(bitmap as HGDIOBJ);
+                DeleteDC(memory);
+            }
+            return Err(error);
+        }
+        SOFTWARE_SURFACES.with(|surfaces| {
+            surfaces.borrow_mut().push((window.hwnd, memory));
+        });
+        Ok(Self {
+            hwnd: window.hwnd,
+            memory,
+            bitmap,
+            previous,
+            bits: bits.cast(),
+            width,
+            height,
+        })
+    }
+
+    /// The DIB's pixels: `width * height` row-major BGRX values.
+    pub fn pixels_mut(&mut self) -> &mut [u32] {
+        // SAFETY: the DIB section owns exactly width * height 32-bit pixels at `bits` until it is
+        // deleted in `drop`; the exclusive borrow of self prevents aliasing, and GDI touches the
+        // pixels only inside the BitBlt calls below, which never overlap this borrow.
+        unsafe {
+            std::slice::from_raw_parts_mut(self.bits, self.width as usize * self.height as usize)
+        }
+    }
+
+    /// Copies the damaged rectangles of the DIB to the window.
+    pub fn blit(&self, rects: &[ascii_render::PixelRect]) -> Result<(), NativeError> {
+        // SAFETY: the HWND is the live surface window this object was created for.
+        let target = unsafe { GetDC(self.hwnd) };
+        if target.is_null() {
+            return Err(win32_error("GetDC(surface)"));
+        }
+        let mut result = Ok(());
+        for rect in rects {
+            // Rectangles come from a canvas of this surface's size, which fits in i32.
+            let [x, y, width, height] =
+                [rect.x, rect.y, rect.width, rect.height].map(|value| value as i32);
+            // SAFETY: both DCs are live; BitBlt clips to the window and DIB extents.
+            if unsafe { BitBlt(target, x, y, width, height, self.memory, x, y, SRCCOPY) } == 0 {
+                result = Err(win32_error("BitBlt(surface)"));
+                break;
+            }
+        }
+        // SAFETY: flushes this thread's batched GDI calls, then pairs the GetDC above.
+        unsafe {
+            GdiFlush();
+            ReleaseDC(self.hwnd, target);
+        }
+        result
+    }
+}
+
+impl Drop for SoftwareSurface {
+    fn drop(&mut self) {
+        SOFTWARE_SURFACES.with(|surfaces| {
+            surfaces
+                .borrow_mut()
+                .retain(|&(_, memory)| memory != self.memory);
+        });
+        // SAFETY: restores the DC's original bitmap before deleting the DIB, then the DC; each
+        // handle is released exactly once.
+        unsafe {
+            SelectObject(self.memory, self.previous);
+            DeleteObject(self.bitmap as HGDIOBJ);
+            DeleteDC(self.memory);
+        }
+    }
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -2452,6 +2627,8 @@ unsafe extern "system" fn window_proc(
         MA_NOACTIVATE as LRESULT
     } else if message == wm_erasebkgnd {
         1
+    } else if message == WM_PAINT && software_paint(hwnd) {
+        0
     } else {
         // SAFETY: all other messages are delegated to the default procedure; this adapter never
         // subclasses or invokes Explorer code.
@@ -3266,6 +3443,123 @@ mod tests {
         window
             .verify_hidden_placement(&target, &owned)
             .expect("repaired slot verifies again");
+        drop(window);
+    }
+
+    /// Reads back `width x height` pixels of a window's DC into BGRX values.
+    fn read_window(hwnd: HWND, width: u32, height: u32) -> Vec<u32> {
+        let class_window = Window {
+            hwnd,
+            class_name: Arc::from(&[0_u16][..]),
+            process_id: 0,
+            thread_id: 0,
+            expected_client_rect: None,
+            identity: 0,
+        };
+        // A scratch DIB of the same size receives the copy.
+        let scratch = SoftwareSurface::new(&class_window, width, height).expect("scratch DIB");
+        let source = unsafe { GetDC(hwnd) };
+        assert!(!source.is_null());
+        let copied = unsafe {
+            BitBlt(
+                scratch.memory,
+                0,
+                0,
+                width as i32,
+                height as i32,
+                source,
+                0,
+                0,
+                SRCCOPY,
+            )
+        };
+        unsafe {
+            GdiFlush();
+            ReleaseDC(hwnd, source);
+        }
+        assert_ne!(copied, 0, "BitBlt from the window");
+        // SAFETY: the scratch DIB holds width * height pixels until it drops below.
+        let pixels = unsafe { std::slice::from_raw_parts(scratch.bits, (width * height) as usize) }
+            .iter()
+            .map(|pixel| pixel & 0x00FF_FFFF)
+            .collect();
+        // The scratch surface's window is not owned: forget it without destroying anything.
+        std::mem::forget(class_window);
+        pixels
+    }
+
+    #[test]
+    fn software_surface_blits_damage_and_repaints_from_retained_pixels() {
+        use windows_sys::Win32::Graphics::Gdi::{RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow};
+
+        let class = WindowClass::register(format!(
+            "AsciiWallSoftwareSurface_{}_{}",
+            unsafe { GetCurrentProcessId() },
+            unsafe { GetCurrentThreadId() },
+        ))
+        .expect("register private test class");
+        // Cloaked: composed by DWM but never shown on the desktop.
+        let window = class
+            .create_measurement_window(0, 0, 64, 32)
+            .expect("cloaked test window");
+        let mut surface = SoftwareSurface::new(&window, 64, 32).expect("software surface");
+        assert!(SoftwareSurface::new(&window, 0, 32).is_err());
+
+        let first: Vec<u32> = (0..64 * 32)
+            .map(|index| 0xFF00_0000 | (index * 2_053))
+            .collect();
+        surface.pixels_mut().copy_from_slice(&first);
+        surface
+            .blit(&[ascii_render::PixelRect {
+                x: 0,
+                y: 0,
+                width: 64,
+                height: 32,
+            }])
+            .expect("full blit");
+        let masked = |pixels: &[u32]| pixels.iter().map(|p| p & 0x00FF_FFFF).collect::<Vec<_>>();
+        assert_eq!(read_window(window.hwnd, 64, 32), masked(&first));
+
+        // Only the damaged rectangle reaches the window.
+        let second: Vec<u32> = first.iter().map(|pixel| pixel ^ 0x00FF_FFFF).collect();
+        surface.pixels_mut().copy_from_slice(&second);
+        surface
+            .blit(&[ascii_render::PixelRect {
+                x: 8,
+                y: 4,
+                width: 16,
+                height: 8,
+            }])
+            .expect("partial blit");
+        let shown = read_window(window.hwnd, 64, 32);
+        for y in 0..32 {
+            for x in 0..64 {
+                let index = y * 64 + x;
+                let inside = (8..24).contains(&x) && (4..12).contains(&y);
+                let expected = if inside { second[index] } else { first[index] };
+                assert_eq!(shown[index], expected & 0x00FF_FFFF, "pixel {x},{y}");
+            }
+        }
+
+        // WM_PAINT repaints the invalid region from the retained pixels, without a new blit.
+        unsafe {
+            RedrawWindow(
+                window.hwnd,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_UPDATENOW,
+            )
+        };
+        assert_eq!(read_window(window.hwnd, 64, 32), masked(&second));
+
+        // Dropping the surface unregisters it: painting falls back to the default procedure.
+        drop(surface);
+        assert!(!SOFTWARE_SURFACES.with(|surfaces| {
+            surfaces
+                .borrow()
+                .iter()
+                .any(|&(hwnd, _)| hwnd == window.hwnd)
+        }));
         drop(window);
     }
 }

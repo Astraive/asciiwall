@@ -85,6 +85,6 @@ pub use support_promotion::{
 };
 #[cfg(windows)]
 pub use windows_host::{
-    DisplayInfo, DisplaySnapshot, MAX_WINDOWS_HOST_DISPLAYS, SurfacePlacement, WindowsHost,
-    WindowsHostConfig, WindowsHostError,
+    DisplayInfo, DisplaySnapshot, MAX_WINDOWS_HOST_DISPLAYS, SurfacePlacement,
+    WallpaperPresentation, WindowsHost, WindowsHostConfig, WindowsHostError,
 };

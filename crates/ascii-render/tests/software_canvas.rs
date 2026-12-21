@@ -107,7 +107,7 @@ fn render(
 fn max_delta(pixels: &[u32], reference: &[u8]) -> u8 {
     pixels
         .iter()
-        .zip(reference.chunks_exact(4))
+        .zip(reference.as_chunks::<4>().0)
         .map(|(&pixel, rgba)| {
             assert_eq!(pixel >> 24, 0xFF, "every pixel is opaque");
             let bgr = [(pixel >> 16) as u8, (pixel >> 8) as u8, pixel as u8];
