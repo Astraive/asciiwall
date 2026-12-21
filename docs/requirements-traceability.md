@@ -12,7 +12,7 @@ Every one of the **100** original specification documents has verified read atte
 | `conversion.json` | `11` | `CONVERSION-REQ-001`–`225` | `225` | Image decode, color/alpha, font masks, density/structural matching, video/clips/export |
 | `rendering.json` | `11` | `RENDERING-REQ-001`–`276` | `276` | `wgpu` atlas presenter, v1 procedural scenes, effects graph, transitions |
 | `platform.json` | `15` | `PLATFORM-REQ-001`–`089` | `89` | Windows, macOS, X11, Wayland, Plasma, GNOME, multi-monitor, power/privacy |
-| `settings-ui.json` | `10` | `SETTINGS-UI-REQ-001`–`326` | `326` | 172 settings, precedence/presets, migrations, `egui` editor & accessibility |
+| `settings-ui.json` | `10` | `SETTINGS-UI-REQ-001`–`326` | `326` | 172 settings, precedence/presets, migrations, settings-app editor & accessibility (originally written for `egui`, superseded by ADR 0005) |
 | `package.json` | `15` | `PACKAGE-REQ-001`–`182` | `182` | Draft v1 manifest/scene schemas, safe staged import, export, catalog client |
 | `library.json` | `11` | `LIBRARY-REQ-001`–`473` | `473` | `asciiwall-library` layout, catalog/signatures, licensing, 36 recipe briefs |
 | `security-qa-delivery.json` | `23` | `SQD-REQ-001`–`933` | `933` | Threat model, confinement, supply chain, 120 edge cases, 16 milestone gates |
