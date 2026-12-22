@@ -170,6 +170,10 @@ pub enum Code {
     /// SDK-CG003: the layer declaration cannot be expressed as a scene graph (a group with fewer
     /// than two layers, a particle state field that is not a numeric identifier, no layers).
     Cg003,
+    /// SDK-CG004: the engine's node schema rejects a `builtin` layer: an unregistered kind, or
+    /// parameters the node does not accept (reported when the caller supplies the full engine
+    /// validation, as the CLI does).
+    Cg004,
     /// SDK-BG001: a program's static worst-case cost per invocation exceeds the budget.
     Bg001,
     /// SDK-BG002: the scene's program layers exceed the per-frame work, activation or memory
@@ -181,7 +185,7 @@ pub enum Code {
 }
 
 impl Code {
-    pub const ALL: [Self; 53] = [
+    pub const ALL: [Self; 54] = [
         Self::Ts000,
         Self::Ts001,
         Self::Ts002,
@@ -232,6 +236,7 @@ impl Code {
         Self::Cg001,
         Self::Cg002,
         Self::Cg003,
+        Self::Cg004,
         Self::Bg001,
         Self::Bg002,
         Self::Ir001,
@@ -290,6 +295,7 @@ impl Code {
             Self::Cg001 => "SDK-CG001",
             Self::Cg002 => "SDK-CG002",
             Self::Cg003 => "SDK-CG003",
+            Self::Cg004 => "SDK-CG004",
             Self::Bg001 => "SDK-BG001",
             Self::Bg002 => "SDK-BG002",
             Self::Ir001 => "SDK-IR001",

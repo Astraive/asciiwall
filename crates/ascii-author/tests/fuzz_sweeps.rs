@@ -130,3 +130,102 @@ fn edge_inputs() {
         mutate::guarded("author_pipeline edge", input, &frontends::check_pipeline);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Regressions: minimised reproducers of failures the sweeps found, kept verbatim (also under
+// `fuzz/corpus/<target>/regress-*` so libFuzzer starts from them).
+
+/// Found by `author_ts`: a numeric literal that overflows to an infinity (`1e309`) in built-in
+/// parameters produced neither a module nor a diagnostic (`serde_json::Number::from_f64`
+/// returned `None` and lowering stopped silently).
+const REGRESS_TS_INFINITE_BUILTIN_NUMBER: &[u8] = b"import{defineScene,param,builtin,overlay}from\"@asciiwall/sdk\"\nconst params={accent:param.color({default:\"#f547ff\",label:\"e\"})}\nexport default defineScene({id:\"c\",params,presets:{r:{accent:\"#b547ff\"},e:{accent:\"#98ffff\"}},layers:[builtin(\"b\",\"d\",{e:5,d:1e309}),overlay(\"a\",(o)=>o.box({class:[\"r\"]},[o.box({class:[\"d\"]},[o.clock({id:\"e\",format:\"HH:mm\"}),o.box({class:[\"m\"]},[o.clock({id:\"d\",format:\"yyyy-MM-dd\"}),o.text(\"l\",{class:[\"r\"]})])])]))]})";
+
+/// Found by `author_pipeline`: a `builtin` layer whose kind and parameters the engine's node
+/// schema rejects compiled to a `scene.json` that import then refused.
+const REGRESS_PIPELINE_BUILTIN_SCHEMA: &[u8] = b"import{defineScene,field,overlay,builtin,group,math,type Cell,type Time,type Params,type CellOut}from\"@asciiwall/sdk\";const params={};const glow=(c:Cell,e,p:Params<s>):CellOut=>{return{intensity:math.clamp(math.length(c.pos),0,1)}};export default defineScene({id:\"h\",params,layers:[group(\"p\",[builtin(\"s\",\"o\",{e:4,r:\"\"}),field(\"g\",glow,{class:[\"s\"]})]),overlay(\"h\",(o)=>o.box({class:[\"c\"]},[o.clock({format:\"HH:mm\"}),o.text(\"a\")]))]})\x00.n{display:flex;justify-content:space-between}";
+
+fn ts_codes(source: &[u8]) -> Vec<(ascii_author::Code, String)> {
+    ascii_author::check_module(source)
+        .diagnostics
+        .into_iter()
+        .map(|d| (d.code, d.message))
+        .collect()
+}
+
+#[test]
+fn regress_ts_infinite_builtin_number() {
+    mutate::guarded(
+        "regress",
+        REGRESS_TS_INFINITE_BUILTIN_NUMBER,
+        &frontends::check_ts,
+    );
+    let codes = ts_codes(REGRESS_TS_INFINITE_BUILTIN_NUMBER);
+    assert!(
+        codes
+            .iter()
+            .any(|(code, message)| *code == ascii_author::Code::Ty007 && message.contains("finite")),
+        "{codes:?}"
+    );
+    // The negated form takes the same path.
+    let negated = br#"import { defineScene, builtin } from "@asciiwall/sdk";
+export default defineScene({ id: "c", layers: [builtin("b", "starfield", { count: -1e400 })] });"#;
+    mutate::guarded("regress", negated, &frontends::check_ts);
+    let codes = ts_codes(negated);
+    assert!(
+        codes
+            .iter()
+            .any(|(code, message)| *code == ascii_author::Code::Ty007 && message.contains("finite")),
+        "{codes:?}"
+    );
+    // Holes and spreads in a parameter array are rejected with a diagnostic, never silently.
+    for source in [
+        r#"import { defineScene, builtin } from "@asciiwall/sdk";
+export default defineScene({ id: "c", layers: [builtin("b", "starfield", { list: [1, , 2] })] });"#,
+        r#"import { defineScene, builtin } from "@asciiwall/sdk";
+const xs = [1, 2];
+export default defineScene({ id: "c", layers: [builtin("b", "starfield", { list: [...xs] })] });"#,
+    ] {
+        mutate::guarded("regress", source.as_bytes(), &frontends::check_ts);
+        assert!(ascii_author::check_module(source.as_bytes()).has_errors());
+    }
+}
+
+#[test]
+fn regress_pipeline_builtin_schema() {
+    mutate::guarded(
+        "regress",
+        REGRESS_PIPELINE_BUILTIN_SCHEMA,
+        &frontends::check_pipeline,
+    );
+    let (script, stylesheet) = mutate::split_pipeline(REGRESS_PIPELINE_BUILTIN_SCHEMA);
+    let output = frontends::build_engine(&ascii_author::BuildInput {
+        script,
+        script_name: "src/scene.ts",
+        stylesheet,
+        stylesheet_name: "src/style.css",
+    });
+    assert!(output.build.is_none());
+    let found = output
+        .diagnostics
+        .iter()
+        .find(|d| d.diagnostic.code == ascii_author::Code::Cg004)
+        .expect("SDK-CG004");
+    let span = found.diagnostic.primary.span;
+    let text = std::str::from_utf8(&script[span.start as usize..span.end as usize]).unwrap();
+    assert_eq!(text, r#"builtin("s","o",{e:4,r:""})"#);
+}
+
+#[test]
+fn regression_samples_are_in_the_corpus() {
+    for (target, sample) in [
+        ("author_ts", REGRESS_TS_INFINITE_BUILTIN_NUMBER),
+        ("author_pipeline", REGRESS_PIPELINE_BUILTIN_SCHEMA),
+    ] {
+        assert!(
+            corpus::load_named(MANIFEST, target)
+                .iter()
+                .any(|(name, bytes)| name.starts_with("regress-") && bytes == sample),
+            "{target}: the regression sample is missing from fuzz/corpus/{target}"
+        );
+    }
+}

@@ -8,10 +8,12 @@
 //! - **TS**: no panic (a worker-thread panic surfaces as the "failed unexpectedly" diagnostic and
 //!   counts as one); diagnostics or a typed HIR, never both an error and a module; two checks
 //!   are identical.
-//! - **Pipeline**: TS + CSS -> build. A build that succeeds produces a document that the package
+//! - **Pipeline**: TS + CSS -> build, exactly as `asciiwall build` runs it (with the package
+//!   validator as the engine check). A build that succeeds produces a document that the package
 //!   validator accepts (which re-runs decoding, binding validation, verification and the import
-//!   preflight) and that carries its program sections; an `SDK-IR001` diagnostic (the compiler's
-//!   own self-check rejecting its output) is a failure; two builds are byte-identical.
+//!   preflight) and that carries its program sections, whose programs verify again and run in
+//!   the VM within their static cost; an `SDK-IR001` diagnostic (the compiler's output rejected
+//!   by the engine) is a failure; two builds are byte-identical.
 //!
 //! Shared by the fuzz targets and the sweeps via `#[path]`.
 
@@ -20,7 +22,10 @@
 use std::sync::atomic::AtomicBool;
 
 use ascii_author::css::{ElementKind, LayerTree, ParamInfo, StyleInput, compile};
-use ascii_author::{BuildInput, Code, Diagnostic, TsLimits, build, check_module_with};
+use ascii_author::{
+    BuildInput, BuildOutput, Code, Diagnostic, EngineRejection, TsLimits, build_validated,
+    check_module_with,
+};
 use ascii_program::{ParamDecl, SceneProgram, decode_sections, encode};
 
 /// Largest input the targets accept; larger inputs only exercise the size checks.
@@ -474,6 +479,27 @@ pub fn check_ts(input: &[u8]) {
     assert_eq!(first.module, second.module, "TS lowering is deterministic");
 }
 
+/// The package validator as the CLI supplies it to the compiler.
+fn engine_validation(scene_json: &[u8]) -> Result<(), EngineRejection> {
+    ascii_package::validate_scene_document(scene_json)
+        .map(drop)
+        .map_err(|error| EngineRejection {
+            location: error.location,
+            message: error.message,
+        })
+}
+
+/// A build exactly as `asciiwall build` runs it: default limits and the package validator.
+#[must_use]
+pub fn build_engine(input: &BuildInput<'_>) -> BuildOutput {
+    build_validated(
+        input,
+        &TsLimits::DEFAULT,
+        &AtomicBool::new(false),
+        &engine_validation,
+    )
+}
+
 /// The pipeline oracle. The input is the script, optionally followed by a NUL byte and the
 /// stylesheet (see `mutate::split_pipeline`).
 pub fn check_pipeline(input: &[u8]) {
@@ -487,7 +513,7 @@ pub fn check_pipeline(input: &[u8]) {
         stylesheet,
         stylesheet_name: "src/style.css",
     };
-    let first = build(&build_input);
+    let first = build_engine(&build_input);
     let diagnostics: Vec<Diagnostic> = first
         .diagnostics
         .iter()
@@ -506,7 +532,7 @@ pub fn check_pipeline(input: &[u8]) {
         "a build is produced exactly when there is no error: {}",
         describe(&diagnostics)
     );
-    let second = build(&build_input);
+    let second = build_engine(&build_input);
     assert_eq!(
         first.diagnostics, second.diagnostics,
         "build diagnostics are deterministic"
@@ -570,7 +596,7 @@ pub fn ts_accepted(input: &[u8]) -> bool {
 #[must_use]
 pub fn pipeline_accepted(input: &[u8]) -> bool {
     let (script, stylesheet) = crate::mutate::split_pipeline(input);
-    build(&BuildInput {
+    build_engine(&BuildInput {
         script,
         script_name: "src/scene.ts",
         stylesheet,
