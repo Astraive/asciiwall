@@ -1,0 +1,2 @@
+:root { --a: 1; --b: var(--a, var(--a, var(--a, var(--a, 2)))); }
+#stars { opacity: var(--b); }

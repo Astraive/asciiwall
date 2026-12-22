@@ -1,0 +1,1 @@
+@media (min-width: 600px) { @media (orientation: portrait) { #hud { opacity: 0.5; } } }

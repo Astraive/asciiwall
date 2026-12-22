@@ -10,8 +10,9 @@
 //! - `package pack <project>` (SDK-010, `author_pack.rs`) builds like `build` and packs the
 //!   compiled `scene.json` with the project's `package/` directory, never its sources.
 //! - `build` reads the sources as bounded bytes (an oversized file is reported by size with its
-//!   front end's diagnostic and never read whole), compiles them with `ascii_author::build_with`
-//!   (which re-checks its own output with the engine's decoder, verifier and budget preflight),
+//!   front end's diagnostic and never read whole), compiles them with
+//!   `ascii_author::build_validated` (which re-checks its own output with the engine's decoder,
+//!   verifier and budget preflight, then with the package validator, node schemas included),
 //!   and writes `scene.map.json` and then `scene.json`, each through the CLI's atomic
 //!   publication: a failed build writes nothing, so a previous good `scene.json` is never
 //!   replaced. `--check` writes nothing and compares the outputs byte for byte (exit 3 on drift).
@@ -496,7 +497,12 @@ pub(crate) fn compile(
                 std::thread::park_timeout(CANCEL_POLL);
             }
         });
-        let output = ascii_author::build_with(&compiled.input(), &TsLimits::DEFAULT, &cancel);
+        let output = ascii_author::build_validated(
+            &compiled.input(),
+            &TsLimits::DEFAULT,
+            &cancel,
+            &engine_validation,
+        );
         done.store(true, Ordering::Release);
         bridge.thread().unpark();
         output
@@ -506,6 +512,17 @@ pub(crate) fn compile(
     }
     compiled.output = output;
     Some(compiled)
+}
+
+/// The package validator's full check of a compiled scene, as import will run it (node
+/// schemas included, which the compiler's own self-check cannot see for `builtin` layers).
+fn engine_validation(scene_json: &[u8]) -> Result<(), ascii_author::EngineRejection> {
+    ascii_package::validate_scene_document(scene_json)
+        .map(drop)
+        .map_err(|error| ascii_author::EngineRejection {
+            location: error.location,
+            message: error.message,
+        })
 }
 
 /// The failure of a build with errors: exit 3 with every diagnostic under `result`.

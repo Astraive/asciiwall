@@ -1,0 +1,6 @@
+.soft { opacity: 0.8; }
+
+.corner {
+  display: flex;
+  justify-content: space-between;
+}

@@ -1496,6 +1496,20 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
         Some(params)
     }
 
+    /// A finite number as JSON; `1e309` and other literals that overflow to an infinity have
+    /// no JSON form and are rejected with a diagnostic.
+    fn json_number(&mut self, value: f64, span: oxc_span::Span) -> Option<serde_json::Value> {
+        match serde_json::Number::from_f64(value) {
+            Some(number) => Some(serde_json::Value::Number(number)),
+            None => self.fail(
+                Code::Ty007,
+                span,
+                "built-in parameter numbers must be finite",
+                "this literal overflows to an infinity",
+            ),
+        }
+    }
+
     fn json_literal(
         &mut self,
         expression: &'p Expression<'a>,
@@ -1515,15 +1529,13 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
             Expression::StringLiteral(literal) => {
                 Some(serde_json::Value::String(literal.value.to_string()))
             }
-            Expression::NumericLiteral(literal) => {
-                serde_json::Number::from_f64(literal.value).map(serde_json::Value::Number)
-            }
+            Expression::NumericLiteral(literal) => self.json_number(literal.value, literal.span),
             Expression::UnaryExpression(unary)
                 if unary.operator == UnaryOperator::UnaryNegation =>
             {
                 match self.data(&unary.argument) {
                     Expression::NumericLiteral(literal) => {
-                        serde_json::Number::from_f64(-literal.value).map(serde_json::Value::Number)
+                        self.json_number(-literal.value, unary.span)
                     }
                     other => self.fail(
                         Code::Ty007,
@@ -1536,7 +1548,16 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
             Expression::ArrayExpression(array) => {
                 let mut values = Vec::new();
                 for element in &array.elements {
-                    values.push(self.json_literal(element.as_expression()?, depth + 1)?);
+                    let Some(element_expression) = element.as_expression() else {
+                        // A hole (`[1, , 2]`) or a spread (`[...xs]`) has no literal value.
+                        return self.fail(
+                            Code::Ty007,
+                            array.span,
+                            "built-in parameter arrays must list literal values",
+                            "holes and spreads are not literals",
+                        );
+                    };
+                    values.push(self.json_literal(element_expression, depth + 1)?);
                 }
                 Some(serde_json::Value::Array(values))
             }

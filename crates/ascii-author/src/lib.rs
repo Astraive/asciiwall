@@ -26,6 +26,9 @@ pub mod sdk_surface;
 pub mod sdk_types;
 pub mod ts;
 
-pub use codegen::{Build, BuildDiagnostic, BuildInput, BuildOutput, SourceKind, build, build_with};
+pub use codegen::{
+    Build, BuildDiagnostic, BuildInput, BuildOutput, EngineRejection, EngineValidator, SourceKind,
+    build, build_validated, build_with,
+};
 pub use diagnostics::{Code, Diagnostic, Label, Severity, SourceFile, Span};
 pub use ts::{TsLimits, TsOutput, check_module, check_module_with, source_too_large};

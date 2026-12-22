@@ -1,0 +1,13 @@
+:root {
+  --glow: 1;
+  --base: #20406aff;
+}
+
+.glow {
+  mix-blend-mode: plus-lighter;
+  --base: color-mix(in oklab, var(--param-tint), black 40%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glow { --glow: 0.6; }
+}
