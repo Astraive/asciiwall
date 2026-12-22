@@ -70,7 +70,7 @@ mod desktop {
     use ascii_runtime::{
         cancel::{CancelLevel, CancelScope},
         refresh::RefreshScope,
-        startup::{CrashLoopPolicy, LaunchDecision, LaunchRequest, SafeModeReason, StartupGuard},
+        startup::{LaunchDecision, LaunchRequest, SafeModeReason, StartupGuard},
     };
     use ascii_scene::{ApprovedSnapshots, SceneParameters, SceneResourceBudget};
     use windows_sys::Win32::{
@@ -153,6 +153,15 @@ mod desktop {
             return super::package_open::run_inspection(package, &location.roots.library);
         }
         let measure = options.measure;
+        // CFG-014: startup and recovery behaviour comes from the user's settings, read once
+        // here (bounded and validated, never migrated on disk); the run loop re-reads the
+        // runtime keys on every change. An unreadable file keeps the documented defaults.
+        let settings_path = location.roots.config.join("settings.toml");
+        let startup_settings =
+            match super::daemon_settings::SettingsReader::new(settings_path.clone()).reload(None) {
+                super::daemon_settings::Reload::Applied(settings) => settings,
+                _ => super::daemon_settings::DaemonSettings::default(),
+            };
         // APP-001: a sign-in entry this installation registered as `asciiwall-desktop.exe`
         // now starts the renamed daemon. Only that exact command is rewritten; a measurement
         // run never reads or writes sign-in startup.
@@ -161,6 +170,7 @@ mod desktop {
         }
         if options.autostart
             && !launch::wait_for_desktop_ready(
+                startup_settings.startup_delay,
                 launch::desktop_ready_backoff(),
                 launch::shell_desktop_ready,
                 std::thread::sleep,
@@ -196,9 +206,11 @@ mod desktop {
             .and_then(|measure| measure.scene.as_deref())
         {
             Some(scene) => scene.to_owned(),
-            None => daemon_shell.startup_scene(options.safe_mode, |package| {
-                scene_from_package(package).is_some()
-            }),
+            // `startup.restore-last = false` starts with the default scene, as safe mode does.
+            None => daemon_shell.startup_scene(
+                options.safe_mode || !startup_settings.restore_last,
+                |package| scene_from_package(package).is_some(),
+            ),
         };
         let mut initial_scene =
             scene_from_package(&restored_scene).unwrap_or(SceneChoice::Particles);
@@ -239,7 +251,7 @@ mod desktop {
         let mut crashes = launch::HostCrashRecord::open(
             Some(location.roots.data.as_path()),
             super::desktop_control::unix_ms(),
-            ascii_runtime::recovery::CrashPolicy::default(),
+            startup_settings.crash_policy(),
         );
         if crashes.previous_run_crashed() {
             control.record(
@@ -253,7 +265,7 @@ mod desktop {
         let mut guard = guard_file
             .as_ref()
             .map_or_else(StartupGuard::new, launch::GuardFile::load);
-        let policy = CrashLoopPolicy::DEFAULT;
+        let policy = startup_settings.crash_loop_policy();
         let assignment = launch::default_assignment();
         let request = if options.safe_mode {
             LaunchRequest::SafeMode
@@ -318,7 +330,7 @@ mod desktop {
         let launch_facts = DaemonLaunch {
             font_path: &font_path,
             restore,
-            settings_path: location.roots.config.join("settings.toml"),
+            settings_path,
             install_directory: executable
                 .parent()
                 .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
@@ -584,6 +596,7 @@ mod desktop {
             frames_evaluated: 0,
             first_frame: None,
             idle_trim: super::pacing::IdleTrim::default(),
+            visibility_debounce: super::visibility::VisibilityDebounce::default(),
         };
         if launch
             .measure
@@ -1614,6 +1627,8 @@ mod desktop {
         /// E8: time from process start to the first presented frame.
         first_frame: Option<Duration>,
         idle_trim: super::pacing::IdleTrim,
+        /// CFG-011 `visibility.pause-delay-ms` / `resume-delay-ms` per display.
+        visibility_debounce: super::visibility::VisibilityDebounce<MonitorId>,
     }
 
     impl ShellRuntime<'_> {
@@ -2199,19 +2214,32 @@ mod desktop {
                 display_on: shell.visibility.display_on || !settings.pause_on_display_sleep,
                 ..shell.visibility
             };
-            let hidden: Vec<(MonitorId, super::visibility::HiddenReason)> = live
+            // CFG-011: the user's visibility rules decide which coverage pauses a display, and
+            // the pause and resume delays keep a window being dragged from flapping it.
+            let decisions: Vec<(MonitorId, Option<super::visibility::HiddenReason>)> = live
                 .iter()
-                .filter_map(|display| {
+                .map(|display| {
                     let rect = super::visibility::ScreenRect::new(
                         display.left,
                         display.top,
                         display.left.saturating_add_unsigned(display.width),
                         display.top.saturating_add_unsigned(display.height),
                     );
-                    super::visibility::display_hidden(&visibility, rect)
-                        .map(|reason| (display.monitor, reason))
+                    let was_covered = shell.visibility_debounce.was_covered(display.monitor);
+                    (
+                        display.monitor,
+                        super::visibility::display_hidden(
+                            &visibility,
+                            rect,
+                            &settings.visibility,
+                            was_covered,
+                        ),
+                    )
                 })
                 .collect();
+            let hidden: Vec<(MonitorId, super::visibility::HiddenReason)> = shell
+                .visibility_debounce
+                .update(&decisions, &settings.visibility, Instant::now());
             let battery_paused = shell.on_battery(window)
                 && settings.on_battery == super::daemon_settings::BatteryPolicy::Pause;
             host_status = tray_status(
@@ -2647,8 +2675,15 @@ mod desktop {
             } else {
                 super::pacing::LoopState::Animating
             };
-            let timeout =
-                super::pacing::wait_timeout(state, &pacer, now, shell.idle_trim.deadline());
+            // Wake for the idle trim or a delayed visibility change, whichever is first.
+            let deadline = match (
+                shell.idle_trim.deadline(),
+                shell.visibility_debounce.deadline(),
+            ) {
+                (Some(trim), Some(visibility)) => Some(trim.min(visibility)),
+                (trim, visibility) => trim.or(visibility),
+            };
+            let timeout = super::pacing::wait_timeout(state, &pacer, now, deadline);
             let frame = (state == super::pacing::LoopState::Animating)
                 .then(|| pacer.until_next(now))
                 .flatten();

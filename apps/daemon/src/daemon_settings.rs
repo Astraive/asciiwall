@@ -10,8 +10,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use ascii_config::{Registry, SettingValue, read_only_snapshot, standard_registry};
+
+use crate::visibility::VisibilityRules;
 
 /// Largest settings file the daemon reads.
 const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
@@ -43,6 +46,16 @@ pub(crate) struct DaemonSettings {
     pub(crate) open_settings: bool,
     /// `privacy.interaction-scope = global-observed`: clicks react everywhere (INT-002).
     pub(crate) clicks_everywhere: bool,
+    /// CFG-011 `visibility.*`: when windows on top of the wallpaper pause it.
+    pub(crate) visibility: VisibilityRules,
+    /// CFG-014 `startup.restore-last`: start with the last live scene (otherwise the default).
+    pub(crate) restore_last: bool,
+    /// CFG-014 `startup.delay-ms`: wait this long after sign-in before probing the shell.
+    pub(crate) startup_delay: Duration,
+    /// CFG-014 `recovery.max-retries`: failures tolerated per window before safe mode.
+    pub(crate) max_retries: u32,
+    /// CFG-014 `recovery.window-seconds`: the failure window.
+    pub(crate) recovery_window: Duration,
 }
 
 impl Default for DaemonSettings {
@@ -56,6 +69,11 @@ impl Default for DaemonSettings {
             pointer_observation: false,
             open_settings: false,
             clicks_everywhere: false,
+            visibility: VisibilityRules::default(),
+            restore_last: true,
+            startup_delay: Duration::from_millis(1500),
+            max_retries: 3,
+            recovery_window: Duration::from_secs(300),
         }
     }
 }
@@ -72,6 +90,28 @@ impl DaemonSettings {
             BatteryPolicy::Reduce => self.fps.min(self.battery_fps).clamp(1, 120),
             BatteryPolicy::Static | BatteryPolicy::Pause => 0,
         }
+    }
+
+    /// Failed launches of one assignment (`StartupGuard`) and runtime crashes inside the window
+    /// (`CrashPolicy`) tolerated before safe mode. Both count at least one failure: a value of
+    /// zero retries still enters safe mode after the first failure instead of before any launch.
+    pub(crate) fn crash_threshold(&self) -> u32 {
+        self.max_retries
+            .clamp(1, ascii_runtime::startup::MAX_CRASH_LOOP_THRESHOLD)
+    }
+
+    /// The runtime crash policy (`recovery.max-retries` within `recovery.window-seconds`).
+    pub(crate) fn crash_policy(&self) -> ascii_runtime::recovery::CrashPolicy {
+        ascii_runtime::recovery::CrashPolicy {
+            max_crashes: self.crash_threshold(),
+            window_ms: u64::try_from(self.recovery_window.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    /// The launch crash-loop policy (`recovery.max-retries` consecutive failed launches).
+    pub(crate) fn crash_loop_policy(&self) -> ascii_runtime::startup::CrashLoopPolicy {
+        ascii_runtime::startup::CrashLoopPolicy::new(self.crash_threshold())
+            .unwrap_or(ascii_runtime::startup::CrashLoopPolicy::DEFAULT)
     }
 
     /// A short JSON-safe summary of the effective values, for `SettingsReloaded`.
@@ -93,8 +133,22 @@ impl DaemonSettings {
             } else {
                 "desktop-only"
             },
+            "visibility.pause-fullscreen": self.visibility.pause_fullscreen,
+            "visibility.pause-covered": self.visibility.pause_covered,
+            "visibility.covered-threshold": self.visibility.covered_threshold,
+            "visibility.resume-threshold": self.visibility.resume_threshold,
+            "visibility.pause-delay-ms": duration_ms(self.visibility.pause_delay),
+            "visibility.resume-delay-ms": duration_ms(self.visibility.resume_delay),
+            "startup.restore-last": self.restore_last,
+            "startup.delay-ms": duration_ms(self.startup_delay),
+            "recovery.max-retries": self.max_retries,
+            "recovery.window-seconds": self.recovery_window.as_secs(),
         })
     }
+}
+
+fn duration_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Reads and validates settings files against the standard registry.
@@ -166,7 +220,28 @@ impl SettingsReader {
             Some(SettingValue::Boolean(flag)) => flag,
             _ => default,
         };
+        let number = |key: &str, default: f64| match value(key) {
+            Some(SettingValue::Number(number)) if number.is_finite() => number,
+            Some(SettingValue::Integer(number)) => number as f64,
+            _ => default,
+        };
+        let millis = |key: &str, default: Duration| match value(key) {
+            Some(SettingValue::Integer(number)) => u64::try_from(number)
+                .map(Duration::from_millis)
+                .unwrap_or(default),
+            _ => default,
+        };
         let defaults = DaemonSettings::default();
+        let rules = defaults.visibility;
+        // The registry validates each value's range; the pair must also stay ordered, so a
+        // resume threshold at or above the cover threshold falls back to the defaults.
+        let covered_threshold = number("visibility.covered-threshold", rules.covered_threshold);
+        let resume_threshold = number("visibility.resume-threshold", rules.resume_threshold);
+        let (covered_threshold, resume_threshold) = if resume_threshold < covered_threshold {
+            (covered_threshold, resume_threshold)
+        } else {
+            (rules.covered_threshold, rules.resume_threshold)
+        };
         Reload::Applied(DaemonSettings {
             revision: snapshot.revision(),
             fps: integer("playback.fps", defaults.fps),
@@ -190,6 +265,23 @@ impl SettingsReader {
                 value("privacy.interaction-scope"),
                 Some(SettingValue::Text(text)) if &*text == "global-observed"
             ),
+            visibility: VisibilityRules {
+                pause_fullscreen: boolean("visibility.pause-fullscreen", rules.pause_fullscreen),
+                pause_covered: boolean("visibility.pause-covered", rules.pause_covered),
+                covered_threshold,
+                resume_threshold,
+                pause_delay: millis("visibility.pause-delay-ms", rules.pause_delay),
+                resume_delay: millis("visibility.resume-delay-ms", rules.resume_delay),
+            },
+            restore_last: boolean("startup.restore-last", defaults.restore_last),
+            startup_delay: millis("startup.delay-ms", defaults.startup_delay),
+            max_retries: integer("recovery.max-retries", defaults.max_retries),
+            recovery_window: match value("recovery.window-seconds") {
+                Some(SettingValue::Integer(seconds)) => u64::try_from(seconds)
+                    .map(Duration::from_secs)
+                    .unwrap_or(defaults.recovery_window),
+                _ => defaults.recovery_window,
+            },
         })
     }
 }
@@ -333,6 +425,64 @@ mod settings_tests {
             "schema_version = 2\nrevision = 8\n\n[settings]\n\"playback.fps\" = 0\n",
         );
         assert!(matches!(reader.reload(Some(7)), Reload::Rejected { .. }));
+    }
+
+    #[test]
+    fn behaviour_keys_of_cfg_011_and_cfg_014_are_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(
+            dir.path(),
+            "schema_version = 2\nrevision = 3\n\n[settings]\n\"visibility.pause-fullscreen\" = false\n\"visibility.pause-covered\" = false\n\"visibility.covered-threshold\" = 0.95\n\"visibility.resume-threshold\" = 0.5\n\"visibility.pause-delay-ms\" = 0\n\"visibility.resume-delay-ms\" = 2000\n\"startup.restore-last\" = false\n\"startup.delay-ms\" = 0\n\"recovery.max-retries\" = 5\n\"recovery.window-seconds\" = 60\n",
+        );
+        let Reload::Applied(settings) = SettingsReader::new(path).reload(None) else {
+            panic!("expected the behaviour keys to apply");
+        };
+        assert!(!settings.visibility.pause_fullscreen);
+        assert!(!settings.visibility.pause_covered);
+        assert!((settings.visibility.covered_threshold - 0.95).abs() < 1e-9);
+        assert!((settings.visibility.resume_threshold - 0.5).abs() < 1e-9);
+        assert_eq!(settings.visibility.pause_delay, Duration::ZERO);
+        assert_eq!(settings.visibility.resume_delay, Duration::from_secs(2));
+        assert!(!settings.restore_last);
+        assert_eq!(settings.startup_delay, Duration::ZERO);
+        assert_eq!(settings.crash_policy().max_crashes, 5);
+        assert_eq!(settings.crash_policy().window_ms, 60_000);
+        assert_eq!(settings.summary()["recovery.window-seconds"], 60);
+        assert_eq!(settings.summary()["visibility.pause-covered"], false);
+    }
+
+    #[test]
+    fn defaults_follow_the_settings_reference_and_bad_pairs_fall_back() {
+        let defaults = DaemonSettings::default();
+        assert_eq!(defaults.visibility, VisibilityRules::default());
+        assert!(defaults.restore_last);
+        assert_eq!(defaults.startup_delay, Duration::from_millis(1500));
+        assert_eq!(defaults.crash_policy().max_crashes, 3);
+        assert_eq!(defaults.crash_policy().window_ms, 300_000);
+        // Zero retries still lets the first launch run; the first failure enters safe mode.
+        let none = DaemonSettings {
+            max_retries: 0,
+            ..DaemonSettings::default()
+        };
+        assert_eq!(none.crash_threshold(), 1);
+        assert_eq!(
+            none.crash_loop_policy(),
+            ascii_runtime::startup::CrashLoopPolicy::new(1).unwrap()
+        );
+        // A resume threshold above the cover threshold is not a usable pair.
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(
+            dir.path(),
+            "schema_version = 2\nrevision = 4\n\n[settings]\n\"visibility.covered-threshold\" = 0.6\n\"visibility.resume-threshold\" = 0.9\n",
+        );
+        match SettingsReader::new(path).reload(None) {
+            Reload::Applied(settings) => {
+                assert_eq!(settings.visibility, VisibilityRules::default());
+            }
+            // The registry may reject the inverted pair itself; either way it is not applied.
+            Reload::Rejected { .. } => {}
+            Reload::Unchanged => panic!("a new revision must be read"),
+        }
     }
 
     #[test]

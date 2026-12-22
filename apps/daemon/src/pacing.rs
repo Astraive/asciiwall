@@ -117,18 +117,20 @@ pub(crate) enum LoopState {
 }
 
 /// How long the loop may block. `None` blocks until a message, IPC wake or settings change.
+/// `deadline` is the next one-shot event the loop owes (the idle trim, or a visibility change
+/// waiting for its pause or resume delay).
 pub(crate) fn wait_timeout(
     state: LoopState,
     pacer: &FramePacer,
     now: Instant,
-    trim_at: Option<Instant>,
+    deadline: Option<Instant>,
 ) -> Option<Duration> {
     let base = match state {
         LoopState::Animating => pacer.until_next(now).or(Some(HOUSEKEEPING)),
         LoopState::Idle => Some(HOUSEKEEPING),
         LoopState::Recovering => Some(RECOVERY_CADENCE),
     };
-    let trim = trim_at.map(|at| at.saturating_duration_since(now));
+    let trim = deadline.map(|at| at.saturating_duration_since(now));
     match (base, trim) {
         (Some(base), Some(trim)) => Some(base.min(trim)),
         (base, trim) => base.or(trim),

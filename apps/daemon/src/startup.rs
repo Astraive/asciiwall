@@ -490,19 +490,27 @@ fn migrate_autostart_in<S: AutostartStore>(store: S, executable: &Path, legacy: 
         .is_some_and(|mut controller| controller.migrate_from(legacy).unwrap_or(false))
 }
 
+/// Upper bound of `startup.delay-ms` (the registry's own maximum).
+const MAX_STARTUP_DELAY: Duration = Duration::from_millis(15_000);
+
 /// Backoff for waiting on the shell after sign-in: about 16 s in total at most.
 pub(crate) fn desktop_ready_backoff() -> AttachBackoff {
     AttachBackoff::new(Duration::from_millis(250), Duration::from_secs(4), 7)
         .unwrap_or_else(|_| unreachable!("constant backoff bounds are valid"))
 }
 
-/// Waits until `ready` reports the desktop is up, sleeping with `sleep` between probes. Returns
-/// whether the desktop became ready within the backoff budget.
+/// Waits `initial_delay` (`startup.delay-ms`, so sign-in settles first), then until `ready`
+/// reports the desktop is up, sleeping with `sleep` between probes. Returns whether the desktop
+/// became ready within the backoff budget.
 pub(crate) fn wait_for_desktop_ready(
+    initial_delay: Duration,
     mut backoff: AttachBackoff,
     mut ready: impl FnMut() -> bool,
     mut sleep: impl FnMut(Duration),
 ) -> bool {
+    if !initial_delay.is_zero() {
+        sleep(initial_delay.min(MAX_STARTUP_DELAY));
+    }
     if ready() {
         return true;
     }
@@ -658,6 +666,7 @@ mod startup_tests {
         let mut probes = 0;
         let mut slept = Duration::ZERO;
         let ready = wait_for_desktop_ready(
+            Duration::ZERO,
             desktop_ready_backoff(),
             || {
                 probes += 1;
@@ -669,8 +678,34 @@ mod startup_tests {
         assert_eq!(probes, 8);
         assert_eq!(slept, desktop_ready_backoff().total_budget());
         assert!(slept <= Duration::from_secs(20));
+        // `startup.delay-ms` comes first, before any probe, and is bounded.
+        let first = std::cell::Cell::new(None);
+        let mut probed_after = None;
+        assert!(wait_for_desktop_ready(
+            Duration::from_millis(1500),
+            desktop_ready_backoff(),
+            || {
+                probed_after = first.get();
+                true
+            },
+            |delay| {
+                if first.get().is_none() {
+                    first.set(Some(delay));
+                }
+            },
+        ));
+        assert_eq!(probed_after, Some(Duration::from_millis(1500)));
+        let mut slept = Duration::ZERO;
+        wait_for_desktop_ready(
+            Duration::from_secs(3600),
+            desktop_ready_backoff(),
+            || true,
+            |delay| slept += delay,
+        );
+        assert_eq!(slept, MAX_STARTUP_DELAY);
         let mut calls = 0;
         assert!(wait_for_desktop_ready(
+            Duration::ZERO,
             desktop_ready_backoff(),
             || {
                 calls += 1;
