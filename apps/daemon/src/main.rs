@@ -569,8 +569,11 @@ mod desktop {
         }
         let startup_commands =
             daemon_shell.startup_commands(launch.autostart, settings.open_settings);
-        let foreground =
-            super::visibility::ForegroundWatch::install(window.hwnd(), VISIBILITY_MESSAGE);
+        // A measurement run fixes visibility at launch (see `refresh_visibility`), so it installs
+        // no foreground hooks: other windows on the measuring machine must not wake it.
+        let foreground = launch.measure.is_none().then(|| {
+            super::visibility::ForegroundWatch::install(window.hwnd(), VISIBILITY_MESSAGE)
+        });
         let mut shell = ShellRuntime {
             desktop: daemon_shell,
             tray,
@@ -1610,7 +1613,8 @@ mod desktop {
         install_directory: PathBuf,
         /// Commands queued for the next iteration (startup `open-settings`).
         pending: Vec<super::desktop_shell::DaemonCommand>,
-        foreground: super::visibility::ForegroundWatch,
+        /// Foreground and minimize hooks; `None` in a measurement run.
+        foreground: Option<super::visibility::ForegroundWatch>,
         visibility: super::visibility::VisibilityInputs,
         settings_reader: super::daemon_settings::SettingsReader,
         settings_watch: Option<super::daemon_settings::SettingsWatch>,
@@ -1639,10 +1643,10 @@ mod desktop {
         /// fullscreen app, the display timing out) must not change the state being measured.
         /// Session lock still pauses it through the controller, and the stats say so.
         fn refresh_visibility(&mut self, window: &DaemonWindow) {
-            if self.measure.is_some() {
+            let Some(foreground) = self.foreground.as_mut() else {
                 return;
-            }
-            self.foreground.follow_foreground();
+            };
+            foreground.follow_foreground();
             self.visibility.foreground = super::visibility::read_foreground();
             self.visibility.fullscreen_app = super::visibility::fullscreen_app_running();
             self.visibility.display_on = window.power().display_on;
