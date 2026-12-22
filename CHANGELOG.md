@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 **Repository status:** Early Rust implementation with Windows one-shot image CLI and separate persistent animated desktop GUI. Windows host remains experimental; native transport/device completion is absent and native/manual acceptance is **NOT RUN**. Installer/distributable release, video, catalog, profiling, and complete #23 feature acceptance remain outstanding.
 
 ### Added
+- Added the built-in `builtin-mono` face ([manifest](assets/bundled-font-manifests/builtin-mono.md)). It is an original MIT bitmap design for printable ASCII, compiled into `ascii-convert` with exact integer area coverage. `asciiwall bake` uses it when `--font` is absent, so `bake --format ascii-clip` and `--format package` no longer need a local font and write byte-identical output on every host. `result.font` records the font provenance: built-in face and version, or the local font's digest and size, never its path. `doctor` reports `bake.ascii_clip` as `conformant`. See [Built-in font for `bake`](docs/cli/command-reference.md#built-in-font-for-bake).
 - Added CSS motion ([SDK-004](docs/engine/ts-css-authoring.md#motion-as-implemented-sdk-004)) and the overlay-layout node ([SDK-005](docs/engine/ts-css-authoring.md#overlay-layout-as-implemented-sdk-005)).
   - `ascii-author` compiles:
     - `@keyframes` and the `animation`/`transition` shorthands and longhands;
