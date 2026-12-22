@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 
 use ascii_author::Code;
 use ascii_author::sdk_surface::{self, CostClass};
@@ -42,7 +43,8 @@ fn root() -> PathBuf {
 }
 
 fn read_doc(path: &str) -> String {
-    let text = fs::read_to_string(root().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let text =
+        fs::read_to_string(root().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
     text.replace("\r\n", "\n")
 }
 
@@ -227,17 +229,54 @@ fn statement_module(statements: &str) -> String {
     )
 }
 
-/// Builds `script` and `style` in a fresh `init` project and returns the exit code, the diagnostic
-/// codes, the JSON diagnostics (for failure messages) and the human rendering of a second,
-/// non-JSON build.
-fn build_alone(script: &str, style: &str) -> (i32, BTreeSet<String>, String, Output) {
+/// A project written by `asciiwall init`, created once and copied for every snippet.
+fn template() -> &'static Path {
+    static TEMPLATE: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+    let (_, path) = TEMPLATE.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let init = asciiwall(
+            dir.path(),
+            &[
+                "init".into(),
+                "snippet".into(),
+                "--id".into(),
+                "snippet".into(),
+            ],
+        );
+        assert_eq!(init.status.code(), Some(0), "{}", combined(&init));
+        let path = dir.path().join("snippet");
+        (dir, path)
+    });
+    path
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+struct Built {
+    exit: i32,
+    codes: BTreeSet<String>,
+    /// The JSON diagnostics, for failure messages.
+    detail: String,
+    /// The human rendering of a second, non-JSON build, when asked for.
+    human: Option<String>,
+}
+
+/// Builds `script` and `style` in a copy of a fresh `init` project.
+fn build_alone(script: &str, style: &str, human: bool) -> Built {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("snippet");
-    let init = asciiwall(
-        dir.path(),
-        &["init".into(), "snippet".into(), "--id".into(), "snippet".into()],
-    );
-    assert_eq!(init.status.code(), Some(0), "{}", combined(&init));
+    copy_tree(template(), &project);
     fs::write(project.join("src/scene.ts"), script).unwrap();
     fs::write(project.join("src/style.css"), style).unwrap();
     let output = asciiwall(
@@ -247,16 +286,18 @@ fn build_alone(script: &str, style: &str) -> (i32, BTreeSet<String>, String, Out
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     let json: Value = serde_json::from_str(text.lines().next().unwrap_or("{}"))
         .unwrap_or_else(|error| panic!("not JSON ({error}): {text}\n{}", combined(&output)));
-    let human = asciiwall(dir.path(), &["build".into(), "snippet".into()]);
-    (
-        output.status.code().unwrap_or(-1),
-        codes_of(&json),
-        serde_json::to_string_pretty(&json["result"]["diagnostics"]).unwrap(),
+    let human =
+        human.then(|| combined(&asciiwall(dir.path(), &["build".into(), "snippet".into()])));
+    Built {
+        exit: output.status.code().unwrap_or(-1),
+        codes: codes_of(&json),
+        detail: serde_json::to_string_pretty(&json["result"]["diagnostics"]).unwrap(),
         human,
-    )
+    }
 }
 
-fn check_expectation(block: &Block, exit: i32, codes: &BTreeSet<String>, detail: &str, action: &str) {
+fn check_expectation(block: &Block, built: &Built, action: &str) {
+    let (exit, codes, detail) = (built.exit, &built.codes, &built.detail);
     let at = block.at();
     if matches!(action, "ok" | "stmt-ok") {
         assert_eq!(exit, 0, "{at}: expected the build to succeed\n{detail}");
@@ -354,10 +395,17 @@ impl Walkthrough {
                 let from = block.body.lines().find_map(|l| l.strip_prefix("from: "));
                 let to = block.body.lines().find_map(|l| l.strip_prefix("to: "));
                 let (Some(from), Some(to)) = (from, to) else {
-                    panic!("{}: an edit block needs `from:` and `to:` lines", block.at());
+                    panic!(
+                        "{}: an edit block needs `from:` and `to:` lines",
+                        block.at()
+                    );
                 };
                 let text = fs::read_to_string(&path).unwrap();
-                assert!(text.contains(from), "{}: `{from}` is not in the file", block.at());
+                assert!(
+                    text.contains(from),
+                    "{}: `{from}` is not in the file",
+                    block.at()
+                );
                 fs::write(&path, text.replacen(from, to, 1)).unwrap();
             }
             "copy" => {
@@ -368,8 +416,9 @@ impl Walkthrough {
                     let from = root().join(from.trim());
                     let target = self.path(to.trim());
                     fs::create_dir_all(target.parent().unwrap()).unwrap();
-                    fs::copy(&from, &target)
-                        .unwrap_or_else(|error| panic!("{}: {}: {error}", block.at(), from.display()));
+                    fs::copy(&from, &target).unwrap_or_else(|error| {
+                        panic!("{}: {}: {error}", block.at(), from.display())
+                    });
                 }
             }
             "run" => {
@@ -395,53 +444,111 @@ impl Walkthrough {
     }
 }
 
+/// A stand-alone build whose result is checked after the walkthrough has run.
+struct Job {
+    block: Block,
+    script: String,
+    style: String,
+    /// A following `doctest:output` block, checked against the human rendering.
+    output: Option<Block>,
+}
+
+fn run_job(job: &Job) {
+    let action = job.block.action.clone().unwrap();
+    let built = build_alone(&job.script, &job.style, job.output.is_some());
+    check_expectation(&job.block, &built, &action);
+    if let Some(output) = &job.output {
+        let text = built.human.as_deref().unwrap();
+        let want = output.body.trim_end();
+        assert!(
+            text.contains(want),
+            "{}: the build of the snippet at {} does not print the documented text.\n--- documented\n{want}\n--- actual\n{text}",
+            output.at(),
+            job.block.at()
+        );
+    }
+}
+
 fn run_document(doc: &'static str) -> usize {
     let mut walkthrough = Walkthrough::new();
-    let mut previous_ts: Option<Block> = None;
+    let mut jobs: Vec<Job> = Vec::new();
     let mut executed = 0;
     let mut all = tagged(doc).into_iter().peekable();
     while let Some(block) = all.next() {
         let action = block.action.clone().unwrap();
         executed += 1;
-        match (block.lang.as_str(), action.as_str()) {
-            (_, "pair") => {
-                // Handled together with the preceding `ts` block.
-            }
+        let job = match (block.lang.as_str(), action.as_str()) {
             ("ts", a) if a.starts_with("stmt-") => {
-                let (exit, codes, detail, human) = build_alone(&statement_module(&block.body), "");
-                walkthrough.last = Some(("build of the snippet".to_owned(), human));
-                check_expectation(&block, exit, &codes, &detail, a);
+                Some((statement_module(&block.body), String::new()))
             }
             ("ts", a) if a == "ok" || a.starts_with("error=") => {
-                let pair = match all.peek() {
+                // A `pair` stylesheet directly after the module is built with it.
+                let style = match all.peek() {
                     Some(next) if next.action.as_deref() == Some("pair") => {
-                        Some(all.next().unwrap())
+                        executed += 1;
+                        all.next().unwrap().body
+                    }
+                    _ => String::new(),
+                };
+                Some((block.body.clone(), style))
+            }
+            ("css", a) if a == "ok" || a.starts_with("error=") => {
+                Some((SHOWCASE_TS.to_owned(), block.body.clone()))
+            }
+            _ => None,
+        };
+        match job {
+            Some((script, style)) => {
+                let output = match all.peek() {
+                    Some(next) if next.action.as_deref() == Some("output") => {
+                        executed += 1;
+                        all.next()
                     }
                     _ => None,
                 };
-                executed += usize::from(pair.is_some());
-                let style = pair.as_ref().map_or("", |pair| pair.body.as_str());
-                let (exit, codes, detail, human) = build_alone(&block.body, style);
-                walkthrough.last = Some(("build of the snippet".to_owned(), human));
-                check_expectation(&block, exit, &codes, &detail, a);
-                previous_ts = Some(block);
+                jobs.push(Job {
+                    block,
+                    script,
+                    style,
+                    output,
+                });
             }
-            ("css", a) if a == "ok" || a.starts_with("error=") => {
-                let (exit, codes, detail, human) = build_alone(SHOWCASE_TS, &block.body);
-                walkthrough.last = Some(("build of the snippet".to_owned(), human));
-                check_expectation(&block, exit, &codes, &detail, a);
-            }
-            (_, a) => walkthrough.apply(&block, a),
+            None => walkthrough.apply(&block, &action),
         }
     }
-    let _ = previous_ts;
+    // The snippets are independent of each other and of the walkthrough, so they run in parallel.
+    let workers = std::thread::available_parallelism()
+        .map_or(2, |n| n.get())
+        .min(6);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let Some(job) = jobs.get(index) else { break };
+                        run_job(job);
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            if let Err(panic) = handle.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+    });
     executed
 }
 
 #[test]
 fn the_guide_blocks_run_as_written() {
     let executed = run_document(GUIDE);
-    assert!(executed >= 60, "the guide documents too little: {executed} blocks ran");
+    assert!(
+        executed >= 60,
+        "the guide documents too little: {executed} blocks ran"
+    );
 }
 
 #[test]
@@ -458,11 +565,16 @@ fn the_reviewer_checklist_blocks_run_as_written() {
 fn documented_codes(text: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     for line in text.lines().filter(|line| line.starts_with('|')) {
-        let first = line.trim_start_matches('|').split('|').next().unwrap_or("").trim();
-        if let Some(code) = first.strip_prefix('`').and_then(|c| c.strip_suffix('`')) {
-            if code.starts_with("SDK-") {
-                found.insert(code.to_owned());
-            }
+        let first = line
+            .trim_start_matches('|')
+            .split('|')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if let Some(code) = first.strip_prefix('`').and_then(|c| c.strip_suffix('`'))
+            && code.starts_with("SDK-")
+        {
+            found.insert(code.to_owned());
         }
     }
     found
@@ -472,11 +584,20 @@ fn documented_codes(text: &str) -> BTreeSet<String> {
 fn every_compiler_diagnostic_code_is_documented_and_every_documented_code_exists() {
     let guide = read_doc(GUIDE);
     let documented = documented_codes(&guide);
-    let real: BTreeSet<String> = Code::ALL.iter().map(|code| code.as_str().to_owned()).collect();
+    let real: BTreeSet<String> = Code::ALL
+        .iter()
+        .map(|code| code.as_str().to_owned())
+        .collect();
     let missing: Vec<_> = real.difference(&documented).collect();
-    assert!(missing.is_empty(), "codes missing from the guide's tables: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "codes missing from the guide's tables: {missing:?}"
+    );
     let unknown: Vec<_> = documented.difference(&real).collect();
-    assert!(unknown.is_empty(), "the guide documents codes that do not exist: {unknown:?}");
+    assert!(
+        unknown.is_empty(),
+        "the guide documents codes that do not exist: {unknown:?}"
+    );
     // Any other mention in either page must also be a real code.
     for doc in [GUIDE, CHECKLIST] {
         let text = read_doc(doc);
@@ -491,9 +612,14 @@ fn every_compiler_diagnostic_code_is_documented_and_every_documented_code_exists
                 .chars()
                 .last()
                 .is_some_and(|c| c.is_ascii_digit())
-                && word.trim_start_matches("SDK-").starts_with(|c: char| c.is_ascii_uppercase());
+                && word
+                    .trim_start_matches("SDK-")
+                    .starts_with(|c: char| c.is_ascii_uppercase());
             if is_code && !word.starts_with("SDK-0") {
-                assert!(real.contains(word), "{doc} mentions {word}, which is not a diagnostic code");
+                assert!(
+                    real.contains(word),
+                    "{doc} mentions {word}, which is not a diagnostic code"
+                );
             }
         }
     }
@@ -574,7 +700,9 @@ fn the_cost_class_table_lists_every_sdk_function_with_its_real_cost() {
         for name in cells[1].split(',').map(str::trim) {
             let name = name.trim_matches('`');
             assert!(
-                listed.insert(name.to_owned(), cells[0].to_owned()).is_none(),
+                listed
+                    .insert(name.to_owned(), cells[0].to_owned())
+                    .is_none(),
                 "{name} is listed twice"
             );
         }
@@ -582,10 +710,16 @@ fn the_cost_class_table_lists_every_sdk_function_with_its_real_cost() {
     if listed.is_empty() {
         let mut by_cost: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for function in sdk_surface::FUNCTIONS {
-            by_cost.entry(cost_text(function.cost())).or_default().push(format!("`{}`", function.path));
+            by_cost
+                .entry(cost_text(function.cost()))
+                .or_default()
+                .push(format!("`{}`", function.path));
         }
         for constant in sdk_surface::CONSTANTS {
-            by_cost.entry("compile time".to_owned()).or_default().push(format!("`{}`", constant.path));
+            by_cost
+                .entry("compile time".to_owned())
+                .or_default()
+                .push(format!("`{}`", constant.path));
         }
         let mut table = String::new();
         for (cost, names) in &by_cost {
@@ -610,7 +744,10 @@ fn the_cost_class_table_lists_every_sdk_function_with_its_real_cost() {
             .unwrap_or_else(|| panic!("the cost table does not list `{}`", constant.path));
         assert_eq!(documented, "compile time", "{}", constant.path);
     }
-    assert!(listed.is_empty(), "the cost table lists names the SDK does not have: {listed:?}");
+    assert!(
+        listed.is_empty(),
+        "the cost table lists names the SDK does not have: {listed:?}"
+    );
 }
 
 #[test]
@@ -635,13 +772,22 @@ fn the_limits_table_matches_the_engine_constants() {
         ("MAX_LOOP_NESTING", limits::MAX_LOOP_NESTING as u64),
         ("MAX_TRIP_PRODUCT", u64::from(limits::MAX_TRIP_PRODUCT)),
         ("MAX_STATIC_COST", u64::from(limits::MAX_STATIC_COST)),
-        ("MAX_PARTICLE_CAPACITY", u64::from(limits::MAX_PARTICLE_CAPACITY)),
-        ("MAX_TOTAL_PARTICLE_CAPACITY", u64::from(limits::MAX_TOTAL_PARTICLE_CAPACITY)),
+        (
+            "MAX_PARTICLE_CAPACITY",
+            u64::from(limits::MAX_PARTICLE_CAPACITY),
+        ),
+        (
+            "MAX_TOTAL_PARTICLE_CAPACITY",
+            u64::from(limits::MAX_TOTAL_PARTICLE_CAPACITY),
+        ),
         ("MAX_STATE_FIELDS", limits::MAX_STATE_FIELDS as u64),
         ("MAX_PROGRAM_MEMORY_BYTES", limits::MAX_PROGRAM_MEMORY_BYTES),
         ("MAX_FRAME_WORK_UNITS", limits::MAX_FRAME_WORK_UNITS),
         ("MAX_PARAMS", limits::MAX_PARAMS as u64),
-        ("MAX_CUSTOM_PROPERTIES", limits::MAX_CUSTOM_PROPERTIES as u64),
+        (
+            "MAX_CUSTOM_PROPERTIES",
+            limits::MAX_CUSTOM_PROPERTIES as u64,
+        ),
         ("MAX_STYLE_RULES", limits::MAX_STYLE_RULES as u64),
         ("MAX_KEYFRAMES", limits::MAX_KEYFRAMES as u64),
         ("MAX_KEYFRAME_STOPS", limits::MAX_KEYFRAME_STOPS as u64),
@@ -666,7 +812,12 @@ fn the_limits_table_matches_the_engine_constants() {
         let documented: u64 = cells[2]
             .replace([',', '_'], "")
             .parse()
-            .unwrap_or_else(|_| panic!("`limits::{name}`: value cell `{}` is not a number", cells[2]));
+            .unwrap_or_else(|_| {
+                panic!(
+                    "`limits::{name}`: value cell `{}` is not a number",
+                    cells[2]
+                )
+            });
         assert_eq!(documented, *value, "limits::{name} differs from the engine");
         seen.insert(name.to_owned());
     }
@@ -681,7 +832,14 @@ fn the_limits_table_matches_the_engine_constants() {
 #[test]
 fn repository_paths_named_in_the_pages_exist() {
     let prefixes = [
-        "crates/", "apps/", "docs/", "examples/", "tests/", "fuzz/", "scripts/", "sdk/",
+        "crates/",
+        "apps/",
+        "docs/",
+        "examples/",
+        "tests/",
+        "fuzz/",
+        "scripts/",
+        "sdk/",
     ];
     for doc in [GUIDE, CHECKLIST] {
         let text = read_doc(doc);
@@ -702,7 +860,13 @@ fn repository_paths_named_in_the_pages_exist() {
                     continue;
                 }
                 // Names inside a scene project, not in this repository.
-                if matches!(piece, "tests/scene.tests.json" | "tests/goldens" | "tests/goldens/" | "sdk/tsconfig.base.json") {
+                if matches!(
+                    piece,
+                    "tests/scene.tests.json"
+                        | "tests/goldens"
+                        | "tests/goldens/"
+                        | "sdk/tsconfig.base.json"
+                ) {
                     continue;
                 }
                 let path = piece.trim_end_matches('/');
@@ -721,13 +885,16 @@ fn repository_paths_named_in_the_pages_exist() {
 fn the_pages_are_linked_from_the_readme_and_the_documentation_index() {
     for (file, needle) in [
         ("README.md", "docs/engine/authoring-guide.md"),
-        ("README.md", "docs/security/scene-program-review-checklist.md"),
+        (
+            "README.md",
+            "docs/security/scene-program-review-checklist.md",
+        ),
         ("docs/documentation-index.md", "engine/authoring-guide.md"),
-        ("docs/documentation-index.md", "security/scene-program-review-checklist.md"),
+        (
+            "docs/documentation-index.md",
+            "security/scene-program-review-checklist.md",
+        ),
     ] {
-        assert!(
-            read_doc(file).contains(needle),
-            "{file} must link {needle}"
-        );
+        assert!(read_doc(file).contains(needle), "{file} must link {needle}");
     }
 }
