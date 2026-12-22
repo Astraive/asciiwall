@@ -1,0 +1,2 @@
+@property --warp { syntax: '<number>'; inherits: true; initial-value: 0; }
+:root { --warp: 2; }

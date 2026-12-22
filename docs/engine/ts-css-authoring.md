@@ -13,6 +13,9 @@
 - SDK-009: `asciiwall init`, `build`, `dev` and `scene test`, and the whole-scene player `ascii_scene::ScenePlayer` they render with ([Dev loop as implemented](#dev-loop-as-implemented-sdk-009)).
 - SDK-010: `asciiwall package pack <project>`, validation and library import of compiled scenes, and `asciiwall build --check --reproduce` ([Packaging as implemented](#packaging-as-implemented-sdk-010)).
 - SDK-011: the `starfield-ts`, `responsive-rings` and `clock-overlay` examples under `examples/scenes/`, with goldens and the parity report against the built-in starfield ([Examples as implemented](#examples-as-implemented-sdk-011)).
+- SDK-012: cargo-fuzz targets for the CSS and TypeScript front ends, scene validation and verification, the VM and the whole build, with stable deterministic sweeps of the same oracles in `cargo test` ([Fuzzing](#fuzzing)). The long libFuzzer campaign needs a nightly toolchain at or above the Rust floor.
+
+- SDK-013: the [creator guide](authoring-guide.md), with every command and snippet executed in CI, and the [scene program review checklist](../security/scene-program-review-checklist.md).
 
 The rest describes planned behaviour. Limits are proposed values that later tickets will confirm or tighten; the SDK-002 limits are confirmed. Delivery is tracked by the ordered tickets in [Delivery plan](#delivery-plan). Windows and portable crates are in scope; macOS and Linux items are deferred by user decision.
 
@@ -248,6 +251,7 @@ Beyond the rejection table, the codes are: `SDK-TS000` for parser syntax errors,
 4. The static cost is computed exactly as the verifier computes it: both branches at their maximum, loop bodies times their trips, intrinsics per call or per octave. A program over 8,192 work units fails with `SDK-BG001` at its hottest source span, weighted by the trips of the loops around it, with the loops as secondary labels.
 5. Layers become nodes in order. `field` is one `program-field` node, `particles` one `particle-system` node with `<id>-spawn/update/draw` programs, `overlay` an `overlay-layout` node and `builtin` the registry node with its parameters. Layers join bottom to top through `composite` nodes (`mode: over`, `opacity: 1`, slot 0 below and slot 1 above). A group's last composite takes the group's id; other composites are `composite-<n>`. CSS `opacity` and `mix-blend-mode` are applied by the engine when it paints each layer, not by these composites. Parameters go to `params`. Presets are returned for the package manifest, since scene 1.4 has no place for them.
 6. The document is written canonically: object keys sorted by byte, two-space indentation, scalar arrays on one line (so each op is one line), LF line endings and one trailing newline. The `authoring` block records the compiler id and version, IR version and the SHA-256 of the length-prefixed inputs, for provenance only. The written bytes are then decoded with the engine's decoder and checked with binding validation, the verifier and the import budget preflight, exactly as package validation will. A rejection there is `SDK-IR001` (a compiler bug) and nothing is returned. `SDK-BG002` reports a scene whose particle layers exceed the import budget. The budget report also gives the per-frame cost at a 240 x 68 reference grid.
+7. `build_validated` then runs a caller-supplied engine validator over the written bytes. `ascii-author` depends on `ascii-program` alone, so it cannot see the registry node schemas that check a `builtin(id, kind, params)` layer's parameters; the CLI passes `ascii_package::validate_scene_document`, so `asciiwall build`, `dev` and `package pack` never write a document import would refuse. A rejection inside a `builtin` layer's node is `SDK-CG004` at that layer (an unregistered kind, or parameters the node's schema does not accept); any other rejection is `SDK-IR001`. A built-in parameter number that overflows to an infinity (`1e309`) is `SDK-TY007`, since JSON has no form for it.
 
 `scene.map.json` (`format: "asciiwall-scene-map"`) lists, for each program, every op's `[line, column, start, end]` in the script. `scene.json` never names it, and packages never contain it.
 
@@ -276,7 +280,7 @@ Every operation is total, so a verified program has no runtime error path; the o
 
 ### Diagnostics and source maps
 
-Diagnostics carry a code (SDK-TS, SDK-TY, SDK-CSS, SDK-LK for TypeScript/CSS linking, SDK-CG for code generation limits and graph structure, SDK-IR for verifier rejections of compiler output, SDK-BG for budgets), a message, primary and secondary spans, notes and a help line. `ascii-author` renders them itself, in the `error[CODE]: message` / `--> file:line:column` layout shown under [Dev loop and error reporting](#dev-loop-and-error-reporting), and as JSON with `--json`. No extra rendering dependency is needed. `asciiwall scene check`, `asciiwall build` and `asciiwall dev` use this. Budget errors name the hot span: for example, a loop whose trip product pushes a field program over its per-cell cost.
+Diagnostics carry a code (SDK-TS, SDK-TY, SDK-CSS, SDK-LK for TypeScript/CSS linking, SDK-CG for code generation limits, graph structure and engine-rejected built-in layers, SDK-IR for verifier rejections of compiler output, SDK-BG for budgets), a message, primary and secondary spans, notes and a help line. `ascii-author` renders them itself, in the `error[CODE]: message` / `--> file:line:column` layout shown under [Dev loop and error reporting](#dev-loop-and-error-reporting), and as JSON with `--json`. No extra rendering dependency is needed. `asciiwall scene check`, `asciiwall build` and `asciiwall dev` use this. Budget errors name the hot span: for example, a loop whose trip product pushes a field program over its per-cell cost.
 
 The compiler writes `scene.map.json` beside `scene.json`: for each program, op index to source line, column and byte range. The engine never reads it. `asciiwall dev` uses it to point VM-side reports (cost per program, verifier rejections of hand-edited output) back to source.
 
@@ -774,17 +778,21 @@ This follows ADR 0003's "Revisit when" guidance (extend the declarative registry
 
 ### Fuzzing
 
-SDK-012 adds cargo-fuzz targets run with `scripts/run-fuzz-isolated.ps1`:
+SDK-012 adds five cargo-fuzz targets in `fuzz/` (an isolated Cargo workspace), run with `scripts/run-fuzz-isolated.ps1`. Their oracles live in `fuzz/harness/` and are shared with stable sweeps that `cargo test` runs on every build:
 
-| Target | Oracle |
-| --- | --- |
-| `author_css` | No panic or stack overflow; diagnostics or a valid style table. |
-| `author_ts` | No panic or stack overflow; diagnostics or a typed HIR. |
-| `scene13_validate_verify` | Arbitrary JSON: validation and verification terminate without panic. |
-| `program_vm` | Structure-aware generation of verified programs: execution never panics, fuel used is at most the static cost, two runs are identical. |
-| `author_pipeline` | Anything the compiler accepts passes validation and verification. |
+| Target | Oracle | Stable sweep |
+| --- | --- | --- |
+| `author_css` | No panic or stack overflow; diagnostics with an error (never an internal one), or style tables that pass the canonical scene 1.4 decoder and round-trip through it unchanged; two compilations are identical. | `cargo test -p ascii-author --test fuzz_sweeps` |
+| `author_ts` | No panic (a worker-thread panic surfaces as the "failed unexpectedly" `SDK-TS012` and counts as one); a module exactly when there is no error; diagnostics capped; two checks are identical. | same |
+| `author_pipeline` | TS + CSS (split at the first NUL byte) built exactly as `asciiwall build` builds them. No `SDK-IR001`; a build exactly when there is no error; anything built passes `ascii_package::validate_scene_document`, and its programs verify, pass the import preflight and run within their static cost; two builds are byte-identical. | same |
+| `scene13_validate_verify` | Arbitrary bytes through scene validation (1.0 to 1.4, the 1.3 layout, the 1.4 program sections). An accepted document re-validates to itself, and its programs verify, pass the preflight and run within their static cost. | `cargo test -p ascii-package --test fuzz_sweeps` |
+| `program_vm` | Structure-aware generation of typed programs (balanced blocks, role-legal operands, trip products and cost kept in budget most of the time, programs at the register, constant, op, nesting and state limits, and one hostile operand now and then). For every program the verifier accepts: fuel used is at most the static cost, a run on a VM dirtied by another input is identical, lowered fuel stops cleanly with `Exhausted`, and the canonical encoding round-trips. | `cargo test -p ascii-program --test fuzz_sweeps` |
 
-Seeds come from the examples and fixtures; minimized crashers become regression tests in the owning crate.
+The sweeps exist because libFuzzer needs a nightly toolchain with sanitizer support at or above the workspace Rust floor, which the Windows development host does not have and may not download. Each sweep runs every committed seed, then a fixed budget of mutated inputs from a fixed SplitMix64 seed, so it is identical on every machine: bit flips, interesting bytes, truncation, range deletion, duplication and swaps, splices between seeds, numeric extremes, and grammar-aware insertion of tokens from a per-target dictionary (selectors, at-rules, `calc(`, `var(`, SDK calls, JSON keys), including deep repetition of openers. Scene documents also get structure-aware JSON edits (numeric extremes and perturbations, type swaps, deleted, duplicated and transplanted members, deep wrapping), so most mutations reach the verifier and VM. Only inputs that get past the first stage join the mutation pool. A sweep fails when no mutated input is accepted (it would only test rejection paths) and when one execution exceeds 10 seconds; it prints the slowest execution. On a failure the input is minimised and printed as a Rust byte-string literal.
+
+- `ASCIIWALL_FUZZ_ITERATIONS=<n>` overrides every budget for a longer local run; `ASCIIWALL_FUZZ_SEED=<n>` starts a different deterministic campaign; `ASCIIWALL_FUZZ_SHOW_SLOWEST=1` prints each new slowest input. Use `--release` for long runs.
+- Seed corpora are committed under `fuzz/corpus/<target>/`: the SDK-011 examples, the SDK-007 codegen fixtures, the SDK-003 `every-feature.css`, the SDK-001 full scene 1.4 fixture, a scene 1.3 layout document, hand-written edge cases and `program_vm` header variants. libFuzzer reads the same directories.
+- A minimised failure is kept twice: as `fuzz/corpus/<target>/regress-<name>` and as a named test that asserts the fixed behaviour (`regress_*` in the sweep file). The sweeps found two compiler bugs, both fixed: a built-in parameter literal overflowing to an infinity produced neither a module nor a diagnostic (now `SDK-TY007`), and a `builtin` layer whose node schema rejects its kind or parameters compiled to a document import refused (now `SDK-CG004` through `build_validated`).
 
 ## Proof example: starfield port
 

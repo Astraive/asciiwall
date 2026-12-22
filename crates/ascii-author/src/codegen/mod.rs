@@ -195,9 +195,51 @@ pub fn input_sha256(input: &BuildInput<'_>) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// A rejection reported by an [`EngineValidator`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EngineRejection {
+    /// JSON pointer of the rejected value in the scene document, for example `/nodes/2/params`.
+    pub location: String,
+    pub message: String,
+}
+
+/// The engine's complete scene validation, supplied by the caller.
+///
+/// The built-in self-check decodes the document and runs binding validation, the verifier and
+/// the import preflight, which covers everything the compiler generates. The parameters of a
+/// `builtin(id, kind, params)` layer are the author's data, checked only by that registry
+/// node's schema, which lives in `ascii-package`; `ascii-author` depends on `ascii-program`
+/// alone, so the CLI passes `ascii_package::validate_scene_document` here (see
+/// [`build_validated`]).
+pub type EngineValidator<'a> = &'a dyn Fn(&[u8]) -> Result<(), EngineRejection>;
+
 /// [`build`] with explicit front-end limits and a cancel flag polled between stages.
 #[must_use]
 pub fn build_with(input: &BuildInput<'_>, limits: &TsLimits, cancel: &AtomicBool) -> BuildOutput {
+    build_inner(input, limits, cancel, None)
+}
+
+/// [`build_with`], then the caller's full engine validation of the written document.
+///
+/// A rejection inside a `builtin` layer's node is the author's error, `SDK-CG004`, reported
+/// at that layer; any other rejection is `SDK-IR001` (a compiler bug). Either way no build is
+/// returned, so nothing the engine would refuse is ever written.
+#[must_use]
+pub fn build_validated(
+    input: &BuildInput<'_>,
+    limits: &TsLimits,
+    cancel: &AtomicBool,
+    validator: EngineValidator<'_>,
+) -> BuildOutput {
+    build_inner(input, limits, cancel, Some(validator))
+}
+
+fn build_inner(
+    input: &BuildInput<'_>,
+    limits: &TsLimits,
+    cancel: &AtomicBool,
+    validator: Option<EngineValidator<'_>>,
+) -> BuildOutput {
     let mut output = BuildOutput::default();
     let checked = check_module_with(input.script, limits, cancel);
     output
@@ -367,6 +409,14 @@ pub fn build_with(input: &BuildInput<'_>, limits: &TsLimits, cancel: &AtomicBool
             return output;
         }
     };
+    if let Some(validator) = validator
+        && let Err(rejection) = validator(scene_json.as_bytes())
+    {
+        output
+            .diagnostics
+            .push(script(engine_rejection(&graph, &module, &rejection)));
+        return output;
+    }
     let source_map_json = source_map(input, &graph, &spans);
     output.build = Some(Build {
         scene_json,
@@ -377,6 +427,44 @@ pub fn build_with(input: &BuildInput<'_>, limits: &TsLimits, cancel: &AtomicBool
         presets: module.scene.presets.clone(),
     });
     output
+}
+
+/// The diagnostic of an [`EngineValidator`] rejection: `SDK-CG004` at the `builtin` layer whose
+/// node was rejected, otherwise `SDK-IR001`.
+fn engine_rejection(graph: &Graph, module: &HirModule, rejection: &EngineRejection) -> Diagnostic {
+    let node = rejection
+        .location
+        .strip_prefix("/nodes/")
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|index| index.parse::<usize>().ok())
+        .and_then(|index| graph.nodes.get(index));
+    if let Some(Node {
+        id,
+        kind: NodeKind::Builtin { kind, .. },
+        span,
+    }) = node
+    {
+        return Diagnostic::error(
+            Code::Cg004,
+            span.unwrap_or(module.scene.span),
+            format!(
+                "built-in layer `{id}` (`{kind}`) is rejected by the engine: {}",
+                rejection.message
+            ),
+        )
+        .with_help(
+            "use a registered node kind and only the parameters its schema allows, within range",
+        );
+    }
+    Diagnostic::error(
+        Code::Ir001,
+        node.and_then(|node| node.span).unwrap_or(module.scene.span),
+        format!(
+            "the engine would reject the compiled scene: {}: {}",
+            rejection.location, rejection.message
+        ),
+    )
+    .with_note("this is a compiler bug; nothing was written")
 }
 
 /// Scene shapes the graph cannot express.
@@ -470,6 +558,8 @@ enum NodeKind {
 struct Node {
     id: Ident,
     kind: NodeKind,
+    /// The layer that declares the node; `None` for the composites that join layers.
+    span: Option<Span>,
 }
 
 /// The scene graph of the layers, and the programs to compile in node order.
@@ -564,6 +654,7 @@ impl Graph {
             self.nodes.push(Node {
                 id: name.clone(),
                 kind: NodeKind::Composite,
+                span: None,
             });
             self.edges.push((acc, name.clone(), 0));
             self.edges.push((id, name.clone(), 1));
@@ -645,6 +736,7 @@ impl Graph {
         self.nodes.push(Node {
             id: id.clone(),
             kind,
+            span: Some(layer.span),
         });
         Some(id)
     }

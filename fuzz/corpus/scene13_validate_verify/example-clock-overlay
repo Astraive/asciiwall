@@ -1,0 +1,419 @@
+{
+  "authoring": {
+    "compiler": "ascii-author",
+    "compiler_version": "0.1.0",
+    "input_sha256": "aba5f14fe09168726e566c2e05ee8abfe983cc0fd5078d9cdb35ecf5de8142b8",
+    "ir_version": 1
+  },
+  "controls": [],
+  "edges": [
+    {
+      "from": "backdrop",
+      "slot": 0,
+      "to": "composite-1"
+    },
+    {
+      "from": "panel",
+      "slot": 1,
+      "to": "composite-1"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "backdrop",
+      "kind": "noise-field",
+      "params": {
+        "color": "#1b2a40ff",
+        "scale": 0.35,
+        "speed": 0.15
+      }
+    },
+    {
+      "id": "panel",
+      "kind": "overlay-layout",
+      "params": {
+        "widgets": [
+          {
+            "id": "box-0",
+            "type": "box"
+          },
+          {
+            "id": "box-1",
+            "parent": 0,
+            "type": "box"
+          },
+          {
+            "format": "HH:mm",
+            "id": "time",
+            "parent": 1,
+            "type": "clock"
+          },
+          {
+            "id": "box-3",
+            "parent": 1,
+            "type": "box"
+          },
+          {
+            "format": "yyyy-MM-dd",
+            "id": "date",
+            "parent": 3,
+            "type": "clock"
+          },
+          {
+            "id": "text-5",
+            "parent": 3,
+            "text": "asciiwall",
+            "type": "text"
+          }
+        ]
+      }
+    },
+    {
+      "id": "composite-1",
+      "kind": "composite",
+      "params": {
+        "mode": "over",
+        "opacity": 1
+      }
+    }
+  ],
+  "output": "composite-1",
+  "params": [
+    {
+      "default": "#ffb547ff",
+      "group": "Appearance",
+      "id": "accent",
+      "label": "Accent",
+      "type": "color"
+    }
+  ],
+  "scene_version": "1.4",
+  "seed": 0,
+  "style": {
+    "animations": [],
+    "conditions": [
+      {
+        "cmp": "eq",
+        "feature": "orientation",
+        "value": {
+          "kw": "portrait"
+        }
+      },
+      {
+        "cmp": "ge",
+        "feature": "aspect-ratio",
+        "value": {
+          "num": 131072
+        }
+      }
+    ],
+    "keyframes": [],
+    "properties": [
+      {
+        "inherits": true,
+        "initial": {
+          "color": "#00000000"
+        },
+        "name": "--accent",
+        "syntax": "color"
+      },
+      {
+        "inherits": true,
+        "initial": {
+          "color": "#00000000"
+        },
+        "name": "--muted",
+        "syntax": "color"
+      }
+    ],
+    "rules": [
+      {
+        "decls": [
+          {
+            "prop": "--accent",
+            "value": {
+              "param": "accent"
+            }
+          },
+          {
+            "prop": "--muted",
+            "value": {
+              "expr": [
+                {
+                  "param": "accent"
+                },
+                {
+                  "color": "#1b2a40ff"
+                },
+                {
+                  "num": 36045
+                },
+                "mix-oklab"
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "decls": [
+          {
+            "prop": "display",
+            "value": {
+              "kw": "flex"
+            }
+          },
+          {
+            "prop": "flex-direction",
+            "value": {
+              "kw": "column"
+            }
+          },
+          {
+            "prop": "justify-content",
+            "value": {
+              "kw": "flex-end"
+            }
+          },
+          {
+            "prop": "align-items",
+            "value": {
+              "kw": "flex-start"
+            }
+          },
+          {
+            "prop": "width",
+            "value": {
+              "len": 6553600,
+              "unit": "vw"
+            }
+          },
+          {
+            "prop": "height",
+            "value": {
+              "len": 6553600,
+              "unit": "vh"
+            }
+          },
+          {
+            "prop": "padding",
+            "value": {
+              "list": [
+                {
+                  "len": 393216,
+                  "unit": "vh"
+                },
+                {
+                  "len": 327680,
+                  "unit": "vw"
+                }
+              ]
+            }
+          }
+        ],
+        "node": "panel",
+        "widget": "box-0"
+      },
+      {
+        "decls": [
+          {
+            "prop": "display",
+            "value": {
+              "kw": "flex"
+            }
+          },
+          {
+            "prop": "flex-direction",
+            "value": {
+              "kw": "column"
+            }
+          },
+          {
+            "prop": "align-items",
+            "value": {
+              "kw": "flex-start"
+            }
+          },
+          {
+            "prop": "gap",
+            "value": {
+              "len": 65536,
+              "unit": "lh"
+            }
+          },
+          {
+            "prop": "padding",
+            "value": {
+              "list": [
+                {
+                  "len": 65536,
+                  "unit": "lh"
+                },
+                {
+                  "len": 131072,
+                  "unit": "ch"
+                }
+              ]
+            }
+          },
+          {
+            "prop": "background-color",
+            "value": {
+              "color": "#0b1220cc"
+            }
+          }
+        ],
+        "node": "panel",
+        "widget": "box-1"
+      },
+      {
+        "decls": [
+          {
+            "prop": "display",
+            "value": {
+              "kw": "flex"
+            }
+          },
+          {
+            "prop": "flex-direction",
+            "value": {
+              "kw": "row"
+            }
+          },
+          {
+            "prop": "justify-content",
+            "value": {
+              "kw": "space-between"
+            }
+          },
+          {
+            "prop": "column-gap",
+            "value": {
+              "len": 262144,
+              "unit": "ch"
+            }
+          },
+          {
+            "prop": "color",
+            "value": {
+              "var": "--muted"
+            }
+          }
+        ],
+        "node": "panel",
+        "widget": "box-3"
+      },
+      {
+        "decls": [
+          {
+            "prop": "color",
+            "value": {
+              "var": "--muted"
+            }
+          }
+        ],
+        "node": "panel",
+        "widget": "text-5"
+      },
+      {
+        "decls": [
+          {
+            "prop": "justify-content",
+            "value": {
+              "kw": "center"
+            }
+          },
+          {
+            "prop": "align-items",
+            "value": {
+              "kw": "center"
+            }
+          }
+        ],
+        "node": "panel",
+        "when": 0,
+        "widget": "box-0"
+      },
+      {
+        "decls": [
+          {
+            "prop": "align-items",
+            "value": {
+              "kw": "center"
+            }
+          }
+        ],
+        "node": "panel",
+        "when": 0,
+        "widget": "box-1"
+      },
+      {
+        "decls": [
+          {
+            "prop": "flex-direction",
+            "value": {
+              "kw": "column"
+            }
+          },
+          {
+            "prop": "align-items",
+            "value": {
+              "kw": "center"
+            }
+          },
+          {
+            "prop": "row-gap",
+            "value": {
+              "len": 65536,
+              "unit": "lh"
+            }
+          }
+        ],
+        "node": "panel",
+        "when": 0,
+        "widget": "box-3"
+      },
+      {
+        "decls": [
+          {
+            "prop": "padding",
+            "value": {
+              "list": [
+                {
+                  "len": 524288,
+                  "unit": "vh"
+                },
+                {
+                  "len": 786432,
+                  "unit": "vw"
+                }
+              ]
+            }
+          }
+        ],
+        "node": "panel",
+        "when": 1,
+        "widget": "box-0"
+      },
+      {
+        "decls": [
+          {
+            "prop": "color",
+            "value": {
+              "var": "--accent"
+            }
+          },
+          {
+            "prop": "letter-spacing",
+            "value": {
+              "len": 65536,
+              "unit": "ch"
+            }
+          }
+        ],
+        "node": "panel",
+        "widget": "time"
+      }
+    ],
+    "transitions": []
+  }
+}

@@ -24,6 +24,7 @@ Start with the specification orientation, then inspect the planning and architec
   - [docs/platform-support.md](docs/platform-support.md) — tuple-based support policy and current unverified native status
   - [docs/release-process.md](docs/release-process.md) — SemVer, signing custody, codec/font compliance, and release gates
   - [docs/references.md](docs/references.md) — 62 primary vendor/protocol sources and reference conventions
+- **Scene authors and reviewers:** [docs/engine/authoring-guide.md](docs/engine/authoring-guide.md) (TypeScript and CSS scenes: `asciiwall init`, `build`, `dev` and `scene test`, the supported subset and its diagnostic codes, budgets, packaging and a starfield walkthrough, all executed in CI) · [docs/security/scene-program-review-checklist.md](docs/security/scene-program-review-checklist.md) (why compiled programs are data, and the reviewer steps)
 - **Operations & tooling:** [docs/github-setup.md](docs/github-setup.md) · [docs/backlog-validation.md](docs/backlog-validation.md) · [docs/backlog-publication.md](docs/backlog-publication.md) · [docs/quality/documentation-verification.md](docs/quality/documentation-verification.md)
 
 ---

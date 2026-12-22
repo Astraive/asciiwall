@@ -116,6 +116,8 @@ The package and library subcommands call one shared service layer (`apps/cli/src
 
 ### Implemented `init`, `build`, `dev` and `scene test` behavior (SDK-009)
 
+The [creator guide](../engine/authoring-guide.md) walks through these commands from an empty directory to an imported package, and every command in it is executed in CI (`apps/cli/tests/authoring_docs.rs`).
+
 These commands work on a scene project: a directory holding `asciiwall.scene.json` (see the [project layout](../engine/ts-css-authoring.md#project-layout)). `<project>` defaults to the current directory. They read and write local files only, never open a socket and never start a process (the SEC-006 source scan covers them), and they reject `--config` (exit 4). Paths are echoed as typed with terminal controls removed. With `--json`, `init`, `build` and `scene test` print exactly one status object; `dev` prints progress lines and one final status object (below).
 
 The project file is JSON, at most 64 KiB: `schema` (must be `1`), `id` (lowercase letters, digits and `-`), and optional `title`, `entry` (default `src/scene.ts`), `stylesheet` (default `src/style.css`; `null` for none), `out` (default `out`), `tests` (default `tests/scene.tests.json`), `package` (default `package`: the directory `package pack <project>` packs with the compiled scene) and `$comment`. Unknown keys are rejected, and every path must be relative, use `/` and stay inside the project. A directory without a project file is `project.missing` and an invalid one `project.invalid` (both exit 3); read failures are `cli.io` (exit 8) or `cli.permission-denied` (exit 5).

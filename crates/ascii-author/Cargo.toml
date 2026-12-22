@@ -47,3 +47,7 @@ path = "tests/sdk_types_drift.rs"
 # tsc check of the examples.
 name = "examples"
 path = "tests/examples.rs"
+
+[[test]]
+name = "fuzz_sweeps"
+path = "tests/fuzz_sweeps.rs"

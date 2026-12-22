@@ -1,0 +1,1 @@
+#stars { color: var(--param-tint); opacity: calc(var(--param-fade) * 0.5); }

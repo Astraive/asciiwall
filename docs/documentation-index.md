@@ -75,6 +75,7 @@ Original conversion algorithms, fonts/colors, media timing, rendering, scenes, c
 - [Responsive scene layout reference (MON-004)](engine/responsive-layout.md)
 - [ASCII quality evaluation and algorithm tradeoffs](engine/quality-evaluation.md)
 - [TypeScript and CSS scene authoring (design, SDK-EPIC)](engine/ts-css-authoring.md)
+- [Authoring scenes in TypeScript and CSS: creator guide (SDK-013)](engine/authoring-guide.md)
 - [Video decoding, timing, and animated image behavior](engine/video-timing-and-decoding.md)
 
 ## Interaction (5)
@@ -181,6 +182,7 @@ Threat boundaries, restricted media, offline privacy, supply chain, and data-onl
 - [Catalog key operations and compromise recovery](security/catalog-key-operations.md)
 - [Incident runbook: private vulnerability handling and emergency releases (REL-008)](security/incident-runbook.md)
 - [Plugin, script, and shader policy](security/plugin-and-shader-policy.md)
+- [Scene program review checklist (SDK-013)](security/scene-program-review-checklist.md)
 - [Offline operation and network policy](security/privacy-and-network-policy.md)
 - [Supply chain, signatures, and updates](security/supply-chain-and-updates.md)
 - [Security threat model](security/threat-model.md)

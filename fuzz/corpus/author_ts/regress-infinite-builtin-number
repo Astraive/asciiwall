@@ -1,0 +1,3 @@
+import{defineScene,param,builtin,overlay}from"@asciiwall/sdk"
+const params={accent:param.color({default:"#f547ff",label:"e"})}
+export default defineScene({id:"c",params,presets:{r:{accent:"#b547ff"},e:{accent:"#98ffff"}},layers:[builtin("b","d",{e:5,d:1e309}),overlay("a",(o)=>o.box({class:["r"]},[o.box({class:["d"]},[o.clock({id:"e",format:"HH:mm"}),o.box({class:["m"]},[o.clock({id:"d",format:"yyyy-MM-dd"}),o.text("l",{class:["r"]})])])]))]})

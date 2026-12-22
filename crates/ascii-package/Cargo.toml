@@ -79,3 +79,7 @@ path = "../../tests/quality/scenes_clips_ec076_080.rs"
 # SDK-010: compiled TypeScript + CSS scene packages (the starfield port) through the library import.
 name = "program_packages"
 path = "tests/program_packages.rs"
+
+[[test]]
+name = "fuzz_sweeps"
+path = "tests/fuzz_sweeps.rs"

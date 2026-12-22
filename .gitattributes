@@ -35,3 +35,6 @@
 *.ascii-clip binary
 
 tests/fixtures/ascii-package/regression/*.bin -text
+
+# Fuzz corpora are raw bytes: never normalise line endings.
+fuzz/corpus/** binary
