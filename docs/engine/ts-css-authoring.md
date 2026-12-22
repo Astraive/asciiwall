@@ -15,6 +15,8 @@
 - SDK-011: the `starfield-ts`, `responsive-rings` and `clock-overlay` examples under `examples/scenes/`, with goldens and the parity report against the built-in starfield ([Examples as implemented](#examples-as-implemented-sdk-011)).
 - SDK-012: cargo-fuzz targets for the CSS and TypeScript front ends, scene validation and verification, the VM and the whole build, with stable deterministic sweeps of the same oracles in `cargo test` ([Fuzzing](#fuzzing)). The long libFuzzer campaign needs a nightly toolchain at or above the Rust floor.
 
+- SDK-013: the [creator guide](authoring-guide.md), with every command and snippet executed in CI, and the [scene program review checklist](../security/scene-program-review-checklist.md).
+
 The rest describes planned behaviour. Limits are proposed values that later tickets will confirm or tighten; the SDK-002 limits are confirmed. Delivery is tracked by the ordered tickets in [Delivery plan](#delivery-plan). Windows and portable crates are in scope; macOS and Linux items are deferred by user decision.
 
 User decisions this design implements:
