@@ -1,6 +1,8 @@
 # Bundled font manifests
 
-This directory holds provenance and licence metadata for fonts that the application bundles. It currently contains **no manifests and no font binaries**, because no third-party font is bundled. System fonts are discovered on the user's machine and are never redistributed.
+This directory holds provenance and licence metadata for fonts that the application bundles. It contains **no font binaries**, because no third-party font is bundled. System fonts are discovered on the user's machine and are never redistributed.
+
+The one bundled face is the engine's own [`builtin-mono`](builtin-mono.md). It is an original bitmap design compiled from source under the repository's MIT licence, so it has a manifest but no font file or third-party licence.
 
 A font may be added to the application only after a manifest exists here, in the same change, recording:
 

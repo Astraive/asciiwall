@@ -79,8 +79,14 @@ pub fn report_with(request: &DoctorArgs, live: &LiveHost) -> Result<Report, CliE
         human.push_str(line);
         human.push('\n');
     }
+    human.push_str("bake export capabilities\n");
+    for line in crate::bake::capability_lines() {
+        human.push_str(&line);
+        human.push('\n');
+    }
     let mut json = capabilities_json(&capabilities);
     if let Some(target) = json.as_object_mut() {
+        target.insert("bake".to_owned(), crate::bake::capability_report());
         target.insert(
             "video".to_owned(),
             json!({
@@ -376,5 +382,17 @@ mod tests {
         assert_eq!(report.json["animation"]["min_frame_duration_ms"], 10);
         assert!(report.human.contains("webp animated: unsupported"));
         assert!(report.human.contains("webp animated gate:"));
+    }
+
+    #[test]
+    fn report_marks_ascii_clip_bake_conformant_with_the_builtin_font() {
+        let report = report(&args()).unwrap();
+        let clip = &report.json["bake"]["ascii_clip"];
+        assert_eq!(clip["status"], "conformant");
+        assert_eq!(clip["deterministic"], true);
+        assert_eq!(clip["default_font"]["face"], "builtin-mono");
+        assert_eq!(clip["default_font"]["license"], "MIT");
+        assert_eq!(report.json["bake"]["video"]["status"], "implemented");
+        assert!(report.human.contains("bake ascii-clip: conformant"));
     }
 }
