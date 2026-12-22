@@ -26,6 +26,8 @@
 //! Glyph masks are prepared once per glyph table in [`SoftwareGlyphs`] and shared by every
 //! canvas, the software counterpart of one glyph atlas per adapter shared across outputs.
 
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, OnceLock};
 
 use ascii_convert::GlyphTable;
@@ -44,6 +46,8 @@ const ENCODE_STEPS: usize = 1 << 14;
 const POLL_INTERVAL: usize = 4096;
 /// An opaque pixel's alpha byte in the BGRX target.
 const OPAQUE: u32 = 0xFF00_0000;
+/// Composited colours the tile cache keeps (4 bytes each, 512 KiB) before it starts over.
+const TILE_CACHE_COLORS: usize = 128 * 1024;
 
 /// One glyph mask reduced to its distinct coverage values.
 #[derive(Debug)]
@@ -157,10 +161,16 @@ struct CanvasLayout {
     column_starts: Vec<u32>,
     /// First target row of every grid row, plus the target height.
     row_starts: Vec<u32>,
-    /// Mask column sampled by every target column, or [`OUTSIDE`].
+    /// Mask column sampled by every target column, or the cell width (one past the last mask
+    /// column) for a pixel outside the fitted glyph.
     column_masks: Vec<u16>,
     /// Mask row sampled by every target row, or [`OUTSIDE`].
     row_masks: Vec<u16>,
+    /// Per grid column, which distinct target-column sampling pattern its pixels use; cells
+    /// with the same pattern (and glyph and colours) have identical pixels.
+    column_variants: Vec<u32>,
+    /// Per grid row, which distinct target-row sampling pattern its pixels use.
+    row_variants: Vec<u32>,
 }
 
 /// An incremental CPU presenter for one target of a fixed pixel size.
@@ -172,8 +182,107 @@ pub struct SoftwareCanvas {
     layout: Option<CanvasLayout>,
     /// The cells whose pixels the target currently holds; empty when nothing valid is drawn.
     drawn: Vec<AsciiCell>,
-    palette: Vec<u32>,
+    tiles: TileCache,
     damage: Vec<PixelRect>,
+}
+
+/// Identity of a pre-scaled cell tile: glyph, foreground, background and the column and row
+/// sampling variants of the cell's position.
+type TileKey = (u32, [u8; 4], [u8; 4], u32, u32);
+
+/// Cells drawn in target pixels, reused across cells and frames. Scenes draw few colour pairs
+/// (often one) and a uniformly stretched grid repeats few sampling patterns, so most cells are a
+/// copy of a cached tile, row by row, instead of a per-pixel mask lookup. The cache is bounded
+/// and starts over when full.
+#[derive(Debug, Default)]
+struct TileCache {
+    /// Pixels of every cached tile, back to back, row-major.
+    pixels: Vec<u32>,
+    /// Where each cached tile starts in `pixels`.
+    index: HashMap<TileKey, usize, BuildHasherDefault<TileHasher>>,
+    /// Composited colour of every coverage level (scratch, reused).
+    levels: Vec<u32>,
+}
+
+/// A multiply-rotate hasher for the tile index, looked up once per drawn cell. Keys are cell
+/// contents a scene produces, never attacker-chosen network input, and the cache is bounded, so a
+/// collision-resistant hasher buys nothing here.
+#[derive(Debug, Default)]
+struct TileHasher(u64);
+
+impl Hasher for TileHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte));
+        }
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.write_u64(u64::from(value));
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+}
+
+impl TileCache {
+    fn clear(&mut self) {
+        self.pixels.clear();
+        self.index.clear();
+    }
+
+    /// The `columns.len() x rows.len()` tile of `glyph` drawn with the cell's foreground over
+    /// `stored` (the encoded premultiplied background), built on first use. `columns` holds the
+    /// mask column of each target column (`cell_width` outside the fitted glyph) and `rows` the
+    /// mask row of each target row ([`OUTSIDE`] outside it).
+    fn tile(
+        &mut self,
+        key: TileKey,
+        glyph: &PreparedGlyph,
+        stored: [u8; 3],
+        cell_width: usize,
+        (columns, rows): (&[u16], &[u16]),
+    ) -> &[u32] {
+        let len = columns.len() * rows.len();
+        let start = match self.index.get(&key) {
+            Some(&start) => start,
+            None => {
+                if self.pixels.len() + len > TILE_CACHE_COLORS {
+                    self.clear();
+                }
+                let start = self.pixels.len();
+                self.levels.clear();
+                composite_levels(glyph, key.1, stored, &mut self.levels);
+                let background = pack(stored);
+                for &mask_row in rows {
+                    if mask_row == OUTSIDE {
+                        self.pixels
+                            .extend(std::iter::repeat_n(background, columns.len()));
+                        continue;
+                    }
+                    let indices =
+                        &glyph.indices[usize::from(mask_row) * cell_width..][..cell_width];
+                    self.pixels.extend(columns.iter().map(|&mask_column| {
+                        indices
+                            .get(usize::from(mask_column))
+                            .map_or(background, |&level| self.levels[usize::from(level)])
+                    }));
+                }
+                self.index.insert(key, start);
+                start
+            }
+        };
+        &self.pixels[start..start + len]
+    }
 }
 
 impl SoftwareCanvas {
@@ -205,7 +314,7 @@ impl SoftwareCanvas {
             height,
             layout: None,
             drawn: Vec::new(),
-            palette: Vec::new(),
+            tiles: TileCache::default(),
             damage: Vec::new(),
         })
     }
@@ -286,6 +395,8 @@ impl SoftwareCanvas {
             layout.size == frame.size() && layout.preserve_glyph_aspect == preserve_glyph_aspect
         }) {
             self.drawn.clear();
+            // Tiles are keyed by the old layout's sampling variants.
+            self.tiles.clear();
             self.layout = Some(CanvasLayout::new(
                 frame.size(),
                 preserve_glyph_aspect,
@@ -322,7 +433,7 @@ impl SoftwareCanvas {
                     (column, row),
                     cell_width,
                     self.width as usize,
-                    &mut self.palette,
+                    &mut self.tiles,
                     pixels,
                 );
                 changed = Some(changed.map_or((column, column), |(first, _)| (first, column)));
@@ -376,8 +487,17 @@ impl CanvasLayout {
         } else {
             [1.0; 2]
         };
-        let (column_starts, column_masks) = axis(columns, target.0, cell.0, scale[0])?;
+        let (column_starts, mut column_masks) = axis(columns, target.0, cell.0, scale[0])?;
+        // `axis` bounds the cell width to at most OUTSIDE, so it fits a u16.
+        let outside_column = cell.0 as u16;
+        for mask in &mut column_masks {
+            if *mask == OUTSIDE {
+                *mask = outside_column;
+            }
+        }
         let (row_starts, row_masks) = axis(rows, target.1, cell.1, scale[1])?;
+        let column_variants = variants(&column_starts, &column_masks)?;
+        let row_variants = variants(&row_starts, &row_masks)?;
         Ok(Self {
             size,
             preserve_glyph_aspect,
@@ -385,8 +505,26 @@ impl CanvasLayout {
             row_starts,
             column_masks,
             row_masks,
+            column_variants,
+            row_variants,
         })
     }
+}
+
+/// Numbers the distinct sampling patterns of the cells along one axis (`starts` as from
+/// [`axis`]): a uniform stretch repeats a few patterns, so cells share pre-scaled tiles.
+fn variants(starts: &[u32], masks: &[u16]) -> Result<Vec<u32>, Error> {
+    let mut seen: HashMap<&[u16], u32> = HashMap::new();
+    let mut variants = Vec::new();
+    variants
+        .try_reserve_exact(starts.len().saturating_sub(1))
+        .map_err(|_| Error::AllocationFailed)?;
+    for span in starts.windows(2) {
+        let pattern = &masks[span[0] as usize..span[1] as usize];
+        let next = u32::try_from(seen.len()).map_err(|_| Error::SizeOverflow)?;
+        variants.push(*seen.entry(pattern).or_insert(next));
+    }
+    Ok(variants)
 }
 
 /// Maps `extent` target pixels onto `count` cells of `cell_extent` mask pixels: the first pixel
@@ -441,7 +579,7 @@ fn draw_cell(
     (column, row): (usize, usize),
     cell_width: usize,
     stride: usize,
-    palette: &mut Vec<u32>,
+    tiles: &mut TileCache,
     pixels: &mut [u32],
 ) {
     let x_range = layout.column_starts[column] as usize..layout.column_starts[column + 1] as usize;
@@ -464,11 +602,39 @@ fn draw_cell(
         }
         return;
     }
+    let key = (
+        cell.glyph(),
+        fg,
+        bg,
+        layout.column_variants[column],
+        layout.row_variants[row],
+    );
+    let width = x_range.len();
+    let tile = tiles.tile(
+        key,
+        glyph,
+        stored,
+        cell_width,
+        (
+            &layout.column_masks[x_range.clone()],
+            &layout.row_masks[y_range.clone()],
+        ),
+    );
+    for (y, tile_row) in y_range.zip(tile.chunks_exact(width)) {
+        pixels[y * stride + x_range.start..y * stride + x_range.end].copy_from_slice(tile_row);
+    }
+}
+
+/// Appends the composited colour of every coverage level of `glyph`: `fg` with alpha
+/// `fg_alpha * coverage` over `stored`, the encoded premultiplied background, encoded once.
+fn composite_levels(glyph: &PreparedGlyph, fg: [u8; 4], stored: [u8; 3], colors: &mut Vec<u32>) {
+    let decode = decode_table();
+    let encode = encode_table();
+    let background = pack(stored);
     let stored_linear = stored.map(|value| decode[usize::from(value)]);
     let foreground = [0, 1, 2].map(|channel| decode[usize::from(fg[channel])]);
     let foreground_alpha = f32::from(fg[3]) / 255.0;
-    palette.clear();
-    palette.extend(glyph.levels.iter().map(|&coverage| {
+    colors.extend(glyph.levels.iter().map(|&coverage| {
         if coverage == 0 {
             return background;
         }
@@ -480,22 +646,6 @@ fn draw_cell(
             )
         }))
     }));
-    for y in y_range {
-        let line = &mut pixels[y * stride + x_range.start..y * stride + x_range.end];
-        let mask_row = layout.row_masks[y];
-        if mask_row == OUTSIDE {
-            line.fill(background);
-            continue;
-        }
-        let indices = &glyph.indices[usize::from(mask_row) * cell_width..][..cell_width];
-        for (pixel, &mask_column) in line.iter_mut().zip(&layout.column_masks[x_range.clone()]) {
-            *pixel = if mask_column == OUTSIDE {
-                background
-            } else {
-                palette[usize::from(indices[usize::from(mask_column)])]
-            };
-        }
-    }
 }
 
 const fn pack([red, green, blue]: [u8; 3]) -> u32 {

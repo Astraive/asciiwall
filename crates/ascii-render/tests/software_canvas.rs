@@ -335,3 +335,49 @@ fn invalid_frames_targets_and_budgets_are_refused_and_forget_the_contents() {
         Error::BudgetExceeded(BudgetKind::RasterBytes)
     );
 }
+
+#[test]
+fn cached_palettes_stay_exact_across_repeated_and_overflowing_colour_pairs() {
+    let table = table();
+    let mut rng = Rng(0x0BAD_CAFE);
+    // A one-colour scene (the common case) reuses one palette per glyph across frames.
+    let size = GridSize::new(40, 12);
+    let (width, height) = (320, 192);
+    let mut canvas = canvas(&table, width, height);
+    let mut pixels = vec![0; canvas.pixel_count()];
+    let glyphs = table.glyphs().len() as u32;
+    let fg = [255, 181, 71, 255];
+    let bg = [12, 12, 12, 255];
+    for step in 0..6 {
+        let cells: Vec<AsciiCell> = (0..size.cell_count())
+            .map(|_| AsciiCell::new((rng.next() % u64::from(glyphs)) as u32, fg, bg))
+            .collect();
+        let next = frame(&table, size, cells);
+        render(&mut canvas, &next, false, &mut pixels);
+        let reference = rasterize_viewport(
+            &next,
+            &table,
+            width,
+            height,
+            &budget(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let delta = max_delta(&pixels, reference.pixels());
+        assert!(delta <= 1, "one-colour step {step}: channel delta {delta}");
+    }
+    // Far more distinct colour pairs than the bounded cache holds: it starts over and every
+    // frame still matches a fresh canvas exactly.
+    let size = GridSize::new(120, 68);
+    let (width, height) = (480, 272);
+    let mut canvas = self::canvas(&table, width, height);
+    let mut pixels = vec![0; canvas.pixel_count()];
+    for step in 0..3 {
+        let next = frame(&table, size, random_cells(&mut rng, &table, size));
+        render(&mut canvas, &next, false, &mut pixels);
+        let mut fresh = self::canvas(&table, width, height);
+        let mut expected = vec![0; fresh.pixel_count()];
+        render(&mut fresh, &next, false, &mut expected);
+        assert_eq!(pixels, expected, "overflow step {step}");
+    }
+}
