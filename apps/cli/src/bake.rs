@@ -66,6 +66,52 @@ pub(crate) fn video_encoders() -> Vec<&'static str> {
         .collect()
 }
 
+/// What `bake` can produce in this build, for the engine capability report (`doctor`).
+///
+/// `ascii-clip` is conformant: it needs no external tool or font, and two runs of the same
+/// recipe write byte-identical clips on every host (pinned by the CLI conformance tests).
+pub(crate) fn capability_report() -> Value {
+    json!({
+        "ascii_clip": {
+            "status": "conformant",
+            "writer": "ascii-clip v1, uncompressed",
+            "deterministic": true,
+            "default_font": {
+                "source": "builtin",
+                "face": BUILTIN_MONO_FACE,
+                "design_version": BUILTIN_MONO_DESIGN_VERSION,
+                "license": BUILTIN_MONO_LICENSE,
+                "coverage": "printable ASCII (U+0020..U+007E)",
+            },
+            "font_option": "--font PATH selects a local font file instead",
+            "repertoire": BAKE_REPERTOIRE,
+        },
+        "package": {
+            "status": "implemented",
+            "source": "the ascii-clip writer above, packed as a portable .asciiwall package",
+        },
+        "video": {
+            "status": "implemented",
+            "encoder_names": video_encoders(),
+            "webm": "unavailable: no WebM encoder is compiled into this build",
+        },
+    })
+}
+
+/// One line per bake format for the human `doctor` report.
+pub(crate) fn capability_lines() -> Vec<String> {
+    vec![
+        format!(
+            "bake ascii-clip: conformant (default font {BUILTIN_MONO_FACE} v{BUILTIN_MONO_DESIGN_VERSION}, {BUILTIN_MONO_LICENSE}; byte-identical output)"
+        ),
+        "bake package: implemented (ascii-clip source)".to_owned(),
+        format!(
+            "bake video: implemented (encoders: {}; WebM unavailable)",
+            video_encoders().join(", ")
+        ),
+    ]
+}
+
 fn container_for(encoder: &str) -> Option<AnimatedContainer> {
     let combination = video_encoder_capabilities()
         .combinations
