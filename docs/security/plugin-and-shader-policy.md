@@ -6,6 +6,20 @@ A `.asciiwall` package may select built-in generators/effects, provide bounded p
 
 This still allows extensive customization: colors, fonts, character sets, density, matching, source media, graph composition, seeds, timing, reactions, transitions, and quality settings. 'Fully customizable' does not mean 'run arbitrary code from any wallpaper download.'
 
+## Verified scene programs (SDK-013)
+
+Scene 1.4 packages, written in TypeScript and CSS and compiled by `asciiwall build`, stay inside the stable v1 rule above. A package carries no TypeScript, CSS, JavaScript, WebAssembly, native code or WGSL; `package pack` refuses them under any name and import rejects an archive that holds them. What it carries is JSON: style tables of typed values, declared parameters and `programs`, which are arrays of mnemonics from a closed instruction set that is implemented, reviewed and versioned in engine Rust, with integer operands and names checked against declared parameters, custom properties and state fields.
+
+That is why a verified program is data under SEC-007:
+
+- no operation performs I/O, reads a clock, queries the operating system, allocates, calls the host or addresses memory;
+- control flow is structured with constant trip counts, there is no recursion, and arithmetic is total fixed point, so every verified program terminates and has no runtime error path;
+- the exact worst-case cost of each program (at most 8,192 work units) and the scene's frame, activation and memory budgets are computed before anything is allocated, and a scene over budget is rejected rather than run and stopped;
+- the pointer is readable only with a declared capability and the user's consent, and programs have no output channel but cells on the user's own screen;
+- the engine verifies every program at import and again at activation and runs only verified programs, so the compiler is not the trust boundary and a hand-written `scene.json` gains nothing.
+
+The evidence is listed in the [scene program review checklist](scene-program-review-checklist.md#evidence): the verifier fixtures, the decoder and VM property tests, the package boundary tests, and the fuzz targets and their stable sweeps. Curated library intake reviews the TypeScript and CSS sources and requires a byte-identical rebuild (`asciiwall build --check --reproduce`). This does not change the answer for extensions: a general plugin system, including the WebAssembly design below, remains unimplemented and undecided.
+
 ## Why shaders are not automatically safe
 
 A syntactically valid shader can consume excessive GPU time, allocate expensive resources through its host, trigger driver bugs, or hang a display path. Validation alone is not a dependable execution-time budget. Do not permit unreviewed shaders in the same process/device path that keeps the user's desktop responsive.
