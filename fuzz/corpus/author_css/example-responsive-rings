@@ -1,0 +1,49 @@
+/* Responsive rings: breakpoints, color-mix() and a keyframed custom property. */
+
+@property --reach { syntax: "<number>"; inherits: true; initial-value: 1; }
+@property --density { syntax: "<number>"; inherits: true; initial-value: 1; }
+@property --pulse { syntax: "<number>"; inherits: true; initial-value: 0; }
+
+:root {
+  --ink: var(--param-ink);
+  /* The bright crest of every ring: the ink mixed towards white. */
+  --glow: color-mix(in oklab, var(--param-ink), white 45%);
+  --reach: 0.95;
+  --density: 1;
+}
+
+#rings {
+  --glyph-ramp: " .:-=+*#%@";
+  animation: ripple 6s linear infinite;
+}
+
+/* One ring spacing per cycle: the rings travel outwards and loop seamlessly. */
+@keyframes ripple {
+  from { --pulse: 0; }
+  to   { --pulse: 1; }
+}
+
+/* Ultrawide: a wider disc reaching into the side space, with more rings across it. */
+@media (min-aspect-ratio: 2/1) {
+  :root { --reach: 1.6; --density: 1.5; }
+}
+
+/* Portrait: the short axis is horizontal, so the disc fills it and the rings tighten. */
+@media (orientation: portrait) {
+  :root { --reach: 0.98; --density: 1.25; }
+}
+
+/* Small landscape screens: fewer, broader rings stay legible. */
+@media (max-width: 1279px) and (orientation: landscape) {
+  :root { --density: 0.75; }
+}
+
+/* High-density displays: a slightly brighter crest. */
+@media (min-resolution: 1.5dppx) {
+  :root { --glow: color-mix(in oklab, var(--param-ink), white 60%); }
+}
+
+/* Reduced motion: the rings stand still. */
+@media (prefers-reduced-motion: reduce) {
+  #rings { animation: none; --pulse: 0; }
+}

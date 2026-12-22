@@ -23,7 +23,7 @@ use ascii_program::fixed::ONE;
 use ascii_program::ir::{Ident, Op, Operand, Program};
 use ascii_program::limits::{
     MAX_BLOCK_NESTING, MAX_CONSTANTS, MAX_LOOP_NESTING, MAX_OPS_PER_PROGRAM, MAX_REGISTERS,
-    MAX_STATE_FIELDS,
+    MAX_STATE_FIELDS, MAX_STATIC_COST, MAX_TRIP_PRODUCT,
 };
 use ascii_program::opcodes::{
     CellField, INTRINSICS, Intrinsic, OPCODES, Opcode, OutField, PointerField, RegType, Role,
@@ -191,7 +191,12 @@ impl Layout {
     }
 
     fn reg(&self, ty: RegType, source: &mut Source<'_>) -> Operand {
-        let (_, first, count) = self.ranges.iter().find(|(t, _, _)| *t == ty).copied().unwrap();
+        let (_, first, count) = self
+            .ranges
+            .iter()
+            .find(|(t, _, _)| *t == ty)
+            .copied()
+            .unwrap();
         Operand::Reg(first + source.below(usize::from(count)) as u16)
     }
 }
@@ -258,10 +263,11 @@ fn random_op(
     layout: &Layout,
     consts: usize,
     state: &[Ident],
+    pointer: bool,
     source: &mut Source<'_>,
 ) -> Option<Op> {
     let spec = &OPCODES[source.below(OPCODES.len())];
-    if !spec.roles.contains(role) {
+    if !spec.roles.contains(role) || (spec.opcode == Opcode::LdPointer && !pointer) {
         return None;
     }
     let reg = |ty, source: &mut Source<'_>| layout.reg(ty, source);
@@ -282,7 +288,10 @@ fn random_op(
         }
         Opcode::LdVar => {
             let (name, ty) = VARS[source.below(VARS.len())];
-            vec![reg(ty, source), Operand::Var(CustomName::new(name).unwrap())]
+            vec![
+                reg(ty, source),
+                Operand::Var(CustomName::new(name).unwrap()),
+            ]
         }
         Opcode::LdCell => {
             let field = CellField::ALL[source.below(CellField::ALL.len())];
@@ -348,6 +357,36 @@ fn random_op(
     })
 }
 
+/// Work units of one execution of `op`, as the verifier counts them.
+fn op_cost(op: &Op) -> u64 {
+    let spec = OPCODES
+        .iter()
+        .find(|spec| spec.opcode == op.opcode)
+        .expect("every opcode has a spec");
+    let mut cost = u64::from(spec.cost);
+    let intrinsic = op.operands.iter().find_map(|operand| match operand {
+        Operand::Intrinsic(f) => Some(*f),
+        _ => None,
+    });
+    if let Some(f) = intrinsic {
+        let spec = INTRINSICS
+            .iter()
+            .find(|spec| spec.intrinsic == f)
+            .expect("every intrinsic has a spec");
+        let octaves = op.operands.iter().find_map(|operand| match operand {
+            Operand::Octaves(n) => Some(u64::from(*n)),
+            _ => None,
+        });
+        cost += u64::from(spec.cost)
+            * if spec.cost_per_octave {
+                octaves.unwrap_or(1)
+            } else {
+                1
+            };
+    }
+    cost
+}
+
 /// A generated program and the context it is verified in.
 pub struct Generated {
     pub program: Program,
@@ -395,59 +434,94 @@ pub fn generate(data: &[u8]) -> Generated {
         4 + source.below(120)
     };
     let mut ops: Vec<Op> = Vec::with_capacity(length + 80);
-    // Open blocks: true for loops; whether the `if` may still take an `else`.
-    let mut open: Vec<(bool, bool)> = Vec::new();
+    // Open blocks: the loop's trip count (0 for an `if`) and whether an `if` may still take an
+    // `else`.
+    let mut open: Vec<(u32, bool)> = Vec::new();
     let max_blocks = if deep { MAX_BLOCK_NESTING } else { 6 };
-    while ops.len() < length {
-        let loops = open.iter().filter(|(is_loop, _)| *is_loop).count();
-        match source.below(if deep { 6 } else { 12 }) {
+    // Most programs stay inside the static budgets (trip product, cost) so they reach the VM;
+    // one in sixteen ignores them so the verifier's rejections stay covered.
+    let respect_budgets = !source.chance(16);
+    let mut cost: u64 = 0;
+    let mut attempts = 0usize;
+    while ops.len() < length && attempts < length * 8 {
+        attempts += 1;
+        let loops = open.iter().filter(|(trip, _)| *trip > 0).count();
+        let product: u32 = open
+            .iter()
+            .filter(|(trip, _)| *trip > 0)
+            .map(|(trip, _)| *trip)
+            .product();
+        let op = match source.below(if deep { 6 } else { 12 }) {
             0 if open.len() < max_blocks => {
-                ops.push(Op {
+                open.push((0, true));
+                Op {
                     opcode: Opcode::If,
                     operands: vec![layout.reg(RegType::Bool, &mut source)],
-                });
-                open.push((false, true));
+                }
             }
             1 if loops < MAX_LOOP_NESTING && open.len() < max_blocks => {
-                // Trip products past 256 are legal to generate: the verifier rejects them.
-                let span = if source.chance(8) { 300 } else { 16 };
+                let room = (MAX_TRIP_PRODUCT / product.max(1)).max(1) as usize;
+                let span = if respect_budgets && long {
+                    // A long program spends its cost budget on length, not iterations.
+                    1
+                } else if respect_budgets {
+                    room.min(if source.chance(8) { 256 } else { 16 })
+                } else {
+                    300
+                };
                 let trip = 1 + source.below(span) as u16;
-                ops.push(Op {
+                open.push((u32::from(trip), false));
+                Op {
                     opcode: Opcode::Loop,
                     operands: vec![Operand::Trip(trip), layout.reg(RegType::I32, &mut source)],
-                });
-                open.push((true, false));
+                }
             }
             2 if !open.is_empty() => {
                 let (_, else_allowed) = open.last().copied().unwrap();
                 if else_allowed && source.chance(2) {
-                    ops.push(Op {
+                    open.last_mut().unwrap().1 = false;
+                    Op {
                         opcode: Opcode::Else,
                         operands: vec![],
-                    });
-                    open.last_mut().unwrap().1 = false;
+                    }
                 } else {
-                    ops.push(Op {
+                    open.pop();
+                    Op {
                         opcode: Opcode::End,
                         operands: vec![],
-                    });
-                    open.pop();
+                    }
                 }
             }
-            3 if loops > 0 => ops.push(Op {
+            3 if loops > 0 => Op {
                 opcode: if source.chance(2) {
                     Opcode::BreakIf
                 } else {
                     Opcode::ContinueIf
                 },
                 operands: vec![layout.reg(RegType::Bool, &mut source)],
-            }),
+            },
             _ => {
-                if let Some(op) = random_op(role, &layout, consts.len(), &state, &mut source) {
-                    ops.push(op);
+                let Some(op) = random_op(role, &layout, consts.len(), &state, pointer, &mut source)
+                else {
+                    continue;
+                };
+                let unit = op_cost(&op);
+                if respect_budgets {
+                    // Long programs keep to the cheapest ops so they fit the cost budget.
+                    if long && unit > 1 {
+                        continue;
+                    }
+                    // Reserve room for the closing ends and the role's required stores.
+                    let reserve = 64 + 4 * state.len() as u64;
+                    if cost + unit * u64::from(product) + reserve > u64::from(MAX_STATIC_COST) {
+                        break;
+                    }
                 }
+                op
             }
-        }
+        };
+        cost += op_cost(&op) * u64::from(product);
+        ops.push(op);
     }
     for _ in 0..open.len() {
         ops.push(Op {
@@ -541,7 +615,10 @@ pub fn uniforms(scene: &SceneProgram, inputs: &Inputs) -> Box<Uniforms> {
         let _ = uniforms.set_param_value(params, param.id.as_str(), ParamValue::Number(v[1]));
         let _ = uniforms.set_param_value(params, param.id.as_str(), ParamValue::Int(v[2] % 101));
     }
-    let properties = scene.style.as_ref().map_or(0, |style| style.properties.len());
+    let properties = scene
+        .style
+        .as_ref()
+        .map_or(0, |style| style.properties.len());
     for slot in 0..properties.min(ascii_program::limits::MAX_CUSTOM_PROPERTIES) {
         let value = v[(3 + slot) % 12];
         uniforms.set_var(slot, [value, value.rotate_left(7), v[4]]);

@@ -1,0 +1,386 @@
+{
+  "authoring": {
+    "compiler": "ascii-author",
+    "compiler_version": "0.1.0",
+    "input_sha256": "d5eae1bc6259689ae324fbe384a491b21a155da52af09fe269fd786c5a7df3f6",
+    "ir_version": 1
+  },
+  "controls": [],
+  "edges": [],
+  "nodes": [
+    {
+      "id": "rings",
+      "kind": "program-field",
+      "params": {
+        "program": "rings"
+      }
+    }
+  ],
+  "output": "rings",
+  "params": [
+    {
+      "default": 6,
+      "group": "Shape",
+      "id": "rings",
+      "label": "Rings",
+      "max": 16,
+      "min": 1,
+      "type": "int"
+    },
+    {
+      "default": 39322,
+      "group": "Shape",
+      "id": "sharpness",
+      "label": "Sharpness",
+      "max": 62259,
+      "min": 0,
+      "step": 3277,
+      "type": "number"
+    },
+    {
+      "default": "#ffb547ff",
+      "group": "Appearance",
+      "id": "ink",
+      "label": "Ink",
+      "type": "color"
+    }
+  ],
+  "programs": [
+    {
+      "consts": [65536, 0, 32768, 411775, 1],
+      "id": "rings",
+      "ir_version": 1,
+      "ops": [
+        ["ld.cell", 3, "pos"],
+        ["length.v2", 4, 3],
+        ["ld.var", 5, "--reach"],
+        ["div.fx", 6, 4, 5],
+        ["ld.const", 4, 0],
+        ["ge.fx", 7, 6, 4],
+        ["if", 7],
+        ["ld.const", 5, 1],
+        ["mov", 0, 5],
+        ["ld.const", 8, 1],
+        ["mov", 2, 8],
+        ["else"],
+        ["ld.param", 8, "rings"],
+        ["i2fx", 5, 8],
+        ["mul.fx", 9, 6, 5],
+        ["ld.var", 5, "--density"],
+        ["mul.fx", 10, 9, 5],
+        ["ld.var", 5, "--pulse"],
+        ["sub.fx", 9, 10, 5],
+        ["ld.const", 5, 2],
+        ["ld.const", 10, 3],
+        ["mul.fx", 11, 9, 10],
+        ["call", 9, "cos", 11],
+        ["mul.fx", 10, 5, 9],
+        ["add.fx", 9, 5, 10],
+        ["ld.param", 5, "sharpness"],
+        ["smoothstep.fx", 10, 5, 4, 9],
+        ["mul.fx", 5, 6, 6],
+        ["sub.fx", 6, 4, 5],
+        ["mul.fx", 4, 10, 6],
+        ["ld.var", 12, "--ink"],
+        ["ld.var", 13, "--glow"],
+        ["call", 14, "color.mix.oklab", 12, 13, 4],
+        ["mov", 0, 4],
+        ["mov", 1, 14],
+        ["ld.const", 8, 4],
+        ["mov", 2, 8],
+        ["end"],
+        ["ld.const", 8, 1],
+        ["eq.i32", 7, 2, 8],
+        ["if", 7],
+        ["st.out", "intensity", 0],
+        ["else"],
+        ["st.out", "intensity", 0],
+        ["st.out", "fg", 1],
+        ["end"]
+      ],
+      "regs": ["fx", "color", "i32", "vec2", "fx", "fx", "fx", "bool", "i32", "fx", "fx", "fx", "color", "color", "color"],
+      "role": "field"
+    }
+  ],
+  "scene_version": "1.4",
+  "seed": 0,
+  "style": {
+    "animations": [
+      {
+        "delay_ms": 0,
+        "direction": "normal",
+        "duration_ms": 6000,
+        "easing": {
+          "kw": "linear"
+        },
+        "fill_mode": "none",
+        "iterations": "infinite",
+        "keyframes": 0,
+        "play_state": "running"
+      }
+    ],
+    "conditions": [
+      {
+        "cmp": "ge",
+        "feature": "aspect-ratio",
+        "value": {
+          "num": 131072
+        }
+      },
+      {
+        "cmp": "eq",
+        "feature": "orientation",
+        "value": {
+          "kw": "portrait"
+        }
+      },
+      {
+        "cmp": "le",
+        "feature": "width",
+        "value": {
+          "len": 83820544,
+          "unit": "px"
+        }
+      },
+      {
+        "cmp": "eq",
+        "feature": "orientation",
+        "value": {
+          "kw": "landscape"
+        }
+      },
+      {
+        "all": [2, 3]
+      },
+      {
+        "cmp": "ge",
+        "feature": "resolution",
+        "value": {
+          "num": 98304
+        }
+      },
+      {
+        "cmp": "eq",
+        "feature": "prefers-reduced-motion",
+        "value": {
+          "kw": "reduce"
+        }
+      }
+    ],
+    "keyframes": [
+      {
+        "name": "ripple",
+        "stops": [
+          {
+            "at": 0,
+            "decls": [
+              {
+                "prop": "--pulse",
+                "value": {
+                  "num": 0
+                }
+              }
+            ]
+          },
+          {
+            "at": 65536,
+            "decls": [
+              {
+                "prop": "--pulse",
+                "value": {
+                  "num": 65536
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "properties": [
+      {
+        "inherits": true,
+        "initial": {
+          "num": 65536
+        },
+        "name": "--density",
+        "syntax": "number"
+      },
+      {
+        "inherits": true,
+        "initial": {
+          "color": "#00000000"
+        },
+        "name": "--glow",
+        "syntax": "color"
+      },
+      {
+        "inherits": true,
+        "initial": {
+          "color": "#00000000"
+        },
+        "name": "--ink",
+        "syntax": "color"
+      },
+      {
+        "inherits": true,
+        "initial": {
+          "num": 0
+        },
+        "name": "--pulse",
+        "syntax": "number"
+      },
+      {
+        "inherits": true,
+        "initial": {
+          "num": 65536
+        },
+        "name": "--reach",
+        "syntax": "number"
+      }
+    ],
+    "rules": [
+      {
+        "decls": [
+          {
+            "prop": "--ink",
+            "value": {
+              "param": "ink"
+            }
+          },
+          {
+            "prop": "--glow",
+            "value": {
+              "expr": [
+                {
+                  "param": "ink"
+                },
+                {
+                  "color": "#ffffffff"
+                },
+                {
+                  "num": 29491
+                },
+                "mix-oklab"
+              ]
+            }
+          },
+          {
+            "prop": "--reach",
+            "value": {
+              "num": 62259
+            }
+          },
+          {
+            "prop": "--density",
+            "value": {
+              "num": 65536
+            }
+          }
+        ]
+      },
+      {
+        "decls": [
+          {
+            "prop": "--reach",
+            "value": {
+              "num": 104858
+            }
+          },
+          {
+            "prop": "--density",
+            "value": {
+              "num": 98304
+            }
+          }
+        ],
+        "when": 0
+      },
+      {
+        "decls": [
+          {
+            "prop": "--reach",
+            "value": {
+              "num": 64225
+            }
+          },
+          {
+            "prop": "--density",
+            "value": {
+              "num": 81920
+            }
+          }
+        ],
+        "when": 1
+      },
+      {
+        "decls": [
+          {
+            "prop": "--density",
+            "value": {
+              "num": 49152
+            }
+          }
+        ],
+        "when": 4
+      },
+      {
+        "decls": [
+          {
+            "prop": "--glow",
+            "value": {
+              "expr": [
+                {
+                  "param": "ink"
+                },
+                {
+                  "color": "#ffffffff"
+                },
+                {
+                  "num": 39322
+                },
+                "mix-oklab"
+              ]
+            }
+          }
+        ],
+        "when": 5
+      },
+      {
+        "decls": [
+          {
+            "prop": "animation",
+            "value": {
+              "anims": [0]
+            }
+          },
+          {
+            "prop": "--glyph-ramp",
+            "value": {
+              "glyphs": [32, 46, 58, 45, 61, 43, 42, 35, 37, 64]
+            }
+          }
+        ],
+        "node": "rings"
+      },
+      {
+        "decls": [
+          {
+            "prop": "animation",
+            "value": {
+              "kw": "none"
+            }
+          },
+          {
+            "prop": "--pulse",
+            "value": {
+              "num": 0
+            }
+          }
+        ],
+        "node": "rings",
+        "when": 6
+      }
+    ],
+    "transitions": []
+  }
+}

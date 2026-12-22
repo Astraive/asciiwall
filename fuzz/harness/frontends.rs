@@ -29,42 +29,298 @@ pub const MAX_INPUT_BYTES: usize = 256 * 1024;
 /// Tokens the CSS mutator inserts: selectors, at-rules, properties, functions, units and the
 /// openers whose repetition builds deep nesting.
 pub const CSS_DICT: &[&str] = &[
-    "{", "}", "(", ")", "[", "]", ";", ":", ",", "/*", "*/", "\"", "'", "\\", "@media", "@container",
-    "@supports", "@keyframes", "@property", "@layer", "@import", "@scope", " and ", " or ", " not ",
-    "only screen", "(min-width: 600px)", "(orientation: portrait)", "(prefers-reduced-motion: reduce)",
-    "(aspect-ratio > 2/1)", "(resolution >= 1.5dppx)", "#stars", ".bg", "#hud", "#card", "#title",
-    "#time", "#sky", "#world", "#dust", "field", "particles", "overlay", ">", "+", "~", "*", ":root",
-    ":hover", "::before", "&", "--warp", "--n", "--c", "--a", "--param-tint", "--param-layers",
-    "--param-fade", "var(", "var(--warp, ", "calc(", "min(", "max(", "clamp(", "color-mix(in oklab, ",
-    "rgb(", "rgba(", "hsl(", "hwb(", "oklab(", "oklch(", "linear-gradient(", "radial-gradient(",
-    "translate(", "rotate(", "scale(", "steps(", "cubic-bezier(", "env(", "attr(", "url(", "1px",
-    "2vw", "50vh", "10vmin", "1rem", "3ch", "45deg", "1turn", "2rad", "200ms", "1s", "50%", "1fr",
-    "auto", "none", "inherit", "initial", "unset", "!important", "#fff", "#ffb547", "#12345678",
-    "transparent", "currentcolor", "red", "opacity", "color", "background", "inset", "transform",
-    "animation", "animation-name", "animation-duration", "transition", "display", "flex",
-    "flex-direction", "justify-content", "align-items", "gap", "grid-template-columns", "width",
-    "height", "padding", "margin", "font-size", "z-index", "mix-blend-mode", "glyph-ramp",
-    "syntax: '<number>'", "inherits: true", "initial-value: 0", "from", "to", "infinite",
-    "alternate", "ease-in-out", "\u{0}", "\u{feff}", "\u{1f600}", "e+", "1e-", "-.", "+.5",
+    "{",
+    "}",
+    "(",
+    ")",
+    "[",
+    "]",
+    ";",
+    ":",
+    ",",
+    "/*",
+    "*/",
+    "\"",
+    "'",
+    "\\",
+    "@media",
+    "@container",
+    "@supports",
+    "@keyframes",
+    "@property",
+    "@layer",
+    "@import",
+    "@scope",
+    " and ",
+    " or ",
+    " not ",
+    "only screen",
+    "(min-width: 600px)",
+    "(orientation: portrait)",
+    "(prefers-reduced-motion: reduce)",
+    "(aspect-ratio > 2/1)",
+    "(resolution >= 1.5dppx)",
+    "#stars",
+    ".bg",
+    "#hud",
+    "#card",
+    "#title",
+    "#time",
+    "#sky",
+    "#world",
+    "#dust",
+    "field",
+    "particles",
+    "overlay",
+    ">",
+    "+",
+    "~",
+    "*",
+    ":root",
+    ":hover",
+    "::before",
+    "&",
+    "--warp",
+    "--n",
+    "--c",
+    "--a",
+    "--param-tint",
+    "--param-layers",
+    "--param-fade",
+    "var(",
+    "var(--warp, ",
+    "calc(",
+    "min(",
+    "max(",
+    "clamp(",
+    "color-mix(in oklab, ",
+    "rgb(",
+    "rgba(",
+    "hsl(",
+    "hwb(",
+    "oklab(",
+    "oklch(",
+    "linear-gradient(",
+    "radial-gradient(",
+    "translate(",
+    "rotate(",
+    "scale(",
+    "steps(",
+    "cubic-bezier(",
+    "env(",
+    "attr(",
+    "url(",
+    "1px",
+    "2vw",
+    "50vh",
+    "10vmin",
+    "1rem",
+    "3ch",
+    "45deg",
+    "1turn",
+    "2rad",
+    "200ms",
+    "1s",
+    "50%",
+    "1fr",
+    "auto",
+    "none",
+    "inherit",
+    "initial",
+    "unset",
+    "!important",
+    "#fff",
+    "#ffb547",
+    "#12345678",
+    "transparent",
+    "currentcolor",
+    "red",
+    "opacity",
+    "color",
+    "background",
+    "inset",
+    "transform",
+    "animation",
+    "animation-name",
+    "animation-duration",
+    "transition",
+    "display",
+    "flex",
+    "flex-direction",
+    "justify-content",
+    "align-items",
+    "gap",
+    "grid-template-columns",
+    "width",
+    "height",
+    "padding",
+    "margin",
+    "font-size",
+    "z-index",
+    "mix-blend-mode",
+    "glyph-ramp",
+    "syntax: '<number>'",
+    "inherits: true",
+    "initial-value: 0",
+    "from",
+    "to",
+    "infinite",
+    "alternate",
+    "ease-in-out",
+    "\u{0}",
+    "\u{feff}",
+    "\u{1f600}",
+    "e+",
+    "1e-",
+    "-.",
+    "+.5",
 ];
 
 /// Tokens the TS mutator inserts.
 pub const TS_DICT: &[&str] = &[
-    "{", "}", "(", ")", "[", "]", ";", ",", ":", "=>", "=", "==", "===", "!==", "?", "?.", "??", "...",
-    "`", "${", "\"", "'", "/*", "*/", "//", "\n", "import ", "export ", "export default ", "from ",
-    "\"@asciiwall/sdk\"", "type ", "interface ", "const ", "let ", "var ", "function ", "return ",
-    "if (", "else ", "for (", "while (", "do ", "switch (", "case ", "break;", "continue;", "new ",
-    "class ", "this", "typeof ", "as ", "as const", "satisfies ", "async ", "await ", "yield ",
-    "eval(", "Function(", "globalThis", "Math.random()", "Date.now()", "defineScene(", "param.int(",
-    "param.number(", "param.bool(", "param.color(", "param.choice(", "field(", "particles(",
-    "overlay(", "group(", "builtin(", "box(", "text(", "clock(", "math.sin(", "math.cos(",
-    "math.length(", "math.smoothstep(", "math.clamp(", "math.TAU", "noise.fbm2(", "rand.range(",
-    "color.mixOklab(", "css.number(\"--reach\")", "css.color(\"--ink\")", "num(", "vec2(", "vec3(",
-    "c.pos", "c.uv", "t.seconds", "p.rings", "s.x", "id: \"a\"", "layers: [", "params", "presets: {",
-    "state: { x: 0 }", "capacity: 20000", "default: 1", "min: 0", "max: 1", "label: \"L\"",
-    "intensity: 0", "fg: ", "0", "1", "0.5", "-1", "1e9", "0x10", "1_000", "Infinity", "NaN",
-    "true", "false", "null", "undefined", "x", "y", "_", "\u{0}", "\u{feff}", "\u{1f600}", "<", ">",
-    "+", "-", "*", "/", "%", "**", "&&", "||", "!", "~", "<<", ">>", "|", "&", "^",
+    "{",
+    "}",
+    "(",
+    ")",
+    "[",
+    "]",
+    ";",
+    ",",
+    ":",
+    "=>",
+    "=",
+    "==",
+    "===",
+    "!==",
+    "?",
+    "?.",
+    "??",
+    "...",
+    "`",
+    "${",
+    "\"",
+    "'",
+    "/*",
+    "*/",
+    "//",
+    "\n",
+    "import ",
+    "export ",
+    "export default ",
+    "from ",
+    "\"@asciiwall/sdk\"",
+    "type ",
+    "interface ",
+    "const ",
+    "let ",
+    "var ",
+    "function ",
+    "return ",
+    "if (",
+    "else ",
+    "for (",
+    "while (",
+    "do ",
+    "switch (",
+    "case ",
+    "break;",
+    "continue;",
+    "new ",
+    "class ",
+    "this",
+    "typeof ",
+    "as ",
+    "as const",
+    "satisfies ",
+    "async ",
+    "await ",
+    "yield ",
+    "eval(",
+    "Function(",
+    "globalThis",
+    "Math.random()",
+    "Date.now()",
+    "defineScene(",
+    "param.int(",
+    "param.number(",
+    "param.bool(",
+    "param.color(",
+    "param.choice(",
+    "field(",
+    "particles(",
+    "overlay(",
+    "group(",
+    "builtin(",
+    "box(",
+    "text(",
+    "clock(",
+    "math.sin(",
+    "math.cos(",
+    "math.length(",
+    "math.smoothstep(",
+    "math.clamp(",
+    "math.TAU",
+    "noise.fbm2(",
+    "rand.range(",
+    "color.mixOklab(",
+    "css.number(\"--reach\")",
+    "css.color(\"--ink\")",
+    "num(",
+    "vec2(",
+    "vec3(",
+    "c.pos",
+    "c.uv",
+    "t.seconds",
+    "p.rings",
+    "s.x",
+    "id: \"a\"",
+    "layers: [",
+    "params",
+    "presets: {",
+    "state: { x: 0 }",
+    "capacity: 20000",
+    "default: 1",
+    "min: 0",
+    "max: 1",
+    "label: \"L\"",
+    "intensity: 0",
+    "fg: ",
+    "0",
+    "1",
+    "0.5",
+    "-1",
+    "1e9",
+    "0x10",
+    "1_000",
+    "Infinity",
+    "NaN",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "x",
+    "y",
+    "_",
+    "\u{0}",
+    "\u{feff}",
+    "\u{1f600}",
+    "<",
+    ">",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "**",
+    "&&",
+    "||",
+    "!",
+    "~",
+    "<<",
+    ">>",
+    "|",
+    "&",
+    "^",
 ];
 
 /// The layer tree the CSS oracle compiles against: every element kind, nested groups and
@@ -80,12 +336,20 @@ pub const TS_DICT: &[&str] = &[
 pub fn css_tree() -> LayerTree {
     let mut tree = LayerTree::new();
     let world = tree.add("world", ElementKind::Group, &[], None).unwrap();
-    tree.add("stars", ElementKind::Field, &["bg"], Some(world)).unwrap();
-    tree.add("dust", ElementKind::Particles, &[], Some(world)).unwrap();
-    let hud = tree.add("hud", ElementKind::Overlay, &["hud"], None).unwrap();
-    let card = tree.add("card", ElementKind::Box, &["label"], Some(hud)).unwrap();
-    tree.add("title", ElementKind::Text, &[], Some(card)).unwrap();
-    tree.add("time", ElementKind::Clock, &[], Some(hud)).unwrap();
+    tree.add("stars", ElementKind::Field, &["bg"], Some(world))
+        .unwrap();
+    tree.add("dust", ElementKind::Particles, &[], Some(world))
+        .unwrap();
+    let hud = tree
+        .add("hud", ElementKind::Overlay, &["hud"], None)
+        .unwrap();
+    let card = tree
+        .add("card", ElementKind::Box, &["label"], Some(hud))
+        .unwrap();
+    tree.add("title", ElementKind::Text, &[], Some(card))
+        .unwrap();
+    tree.add("time", ElementKind::Clock, &[], Some(hud))
+        .unwrap();
     tree.add("sky", ElementKind::Builtin, &[], None).unwrap();
     tree
 }
@@ -162,7 +426,9 @@ pub fn check_css(input: &[u8]) {
                 describe(&diagnostics)
             );
             assert!(
-                !diagnostics.iter().any(|d| d.message.starts_with("internal")),
+                !diagnostics
+                    .iter()
+                    .any(|d| d.message.starts_with("internal")),
                 "internal CSS compiler error: {}",
                 describe(&diagnostics)
             );
@@ -201,7 +467,10 @@ pub fn check_ts(input: &[u8]) {
         "diagnostics are capped"
     );
     let second = check_module_with(input, &limits, &cancel);
-    assert_eq!(first.diagnostics, second.diagnostics, "TS diagnostics are deterministic");
+    assert_eq!(
+        first.diagnostics, second.diagnostics,
+        "TS diagnostics are deterministic"
+    );
     assert_eq!(first.module, second.module, "TS lowering is deterministic");
 }
 
@@ -238,13 +507,22 @@ pub fn check_pipeline(input: &[u8]) {
         describe(&diagnostics)
     );
     let second = build(&build_input);
-    assert_eq!(first.diagnostics, second.diagnostics, "build diagnostics are deterministic");
+    assert_eq!(
+        first.diagnostics, second.diagnostics,
+        "build diagnostics are deterministic"
+    );
     let Some(built) = first.build else {
         return;
     };
     let again = second.build.expect("the second build succeeds too");
-    assert_eq!(built.scene_json, again.scene_json, "builds are byte-identical");
-    assert_eq!(built.source_map_json, again.source_map_json, "source maps are identical");
+    assert_eq!(
+        built.scene_json, again.scene_json,
+        "builds are byte-identical"
+    );
+    assert_eq!(
+        built.source_map_json, again.source_map_json,
+        "source maps are identical"
+    );
     assert_eq!(built.report, again.report, "budget reports are identical");
 
     let validated = match ascii_package::validate_scene_document(built.scene_json.as_bytes()) {
@@ -260,4 +538,44 @@ pub fn check_pipeline(input: &[u8]) {
     );
     // The engine's verifier and VM accept every program of the compiled scene.
     crate::scene::verify_and_run(&validated.scene);
+}
+
+/// Whether a stylesheet compiles (pool admission for the sweeps).
+#[must_use]
+pub fn css_accepted(input: &[u8]) -> bool {
+    let Ok(source) = std::str::from_utf8(input) else {
+        return false;
+    };
+    let tree = css_tree();
+    let infos: Vec<ParamInfo> = css_params().iter().map(ParamInfo::from).collect();
+    compile(
+        source,
+        &StyleInput {
+            tree: &tree,
+            params: &infos,
+        },
+    )
+    .is_ok()
+}
+
+/// Whether a script type-checks and lowers (pool admission for the sweeps).
+#[must_use]
+pub fn ts_accepted(input: &[u8]) -> bool {
+    check_module_with(input, &TsLimits::DEFAULT, &AtomicBool::new(false))
+        .module
+        .is_some()
+}
+
+/// Whether a script and stylesheet build (pool admission for the sweeps).
+#[must_use]
+pub fn pipeline_accepted(input: &[u8]) -> bool {
+    let (script, stylesheet) = crate::mutate::split_pipeline(input);
+    build(&BuildInput {
+        script,
+        script_name: "src/scene.ts",
+        stylesheet,
+        stylesheet_name: "src/style.css",
+    })
+    .build
+    .is_some()
 }

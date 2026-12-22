@@ -1,0 +1,74 @@
+{
+ "scene_version": "1.3",
+ "seed": 1,
+ "nodes": [
+  {
+   "id": "hole",
+   "kind": "event-horizon-v2",
+   "params": {
+    "speed": 3,
+    "inclination": 6,
+    "roll": -4,
+    "spin": "counterclockwise",
+    "horizon": 0.2,
+    "disk_inner": 6,
+    "disk_outer": 20,
+    "temperature": 5200,
+    "beaming": 0.8,
+    "exposure": 1,
+    "stars": 0.35,
+    "twinkle": 0.5,
+    "quality": "high"
+   }
+  },
+  {
+   "id": "sky",
+   "kind": "starfield",
+   "params": {
+    "count": 400,
+    "speed": 1,
+    "depth": 8,
+    "color": "#ffffffff"
+   }
+  }
+ ],
+ "edges": [],
+ "output": "hole",
+ "controls": [],
+ "layout": {
+  "fit": "contain",
+  "anchor": {
+   "x": "center",
+   "y": "40%"
+  },
+  "breakpoints": [
+   {
+    "when": {
+     "min_aspect": 2.0
+    },
+    "set": {
+     "hole.disk_outer": 26,
+     "sky.count": 900
+    }
+   },
+   {
+    "when": {
+     "orientation": "portrait",
+     "max_width": "1200px"
+    },
+    "set": {
+     "hole.horizon": 0.3
+    }
+   },
+   {
+    "when": {
+     "min_scale": 1.5,
+     "min_height": "60rem"
+    },
+    "set": {
+     "sky.speed": 2
+    }
+   }
+  ]
+ }
+}

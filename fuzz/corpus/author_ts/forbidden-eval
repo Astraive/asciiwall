@@ -1,0 +1,3 @@
+import { defineScene } from "@asciiwall/sdk";
+eval("1");
+export default defineScene({ id: "a", layers: [] });

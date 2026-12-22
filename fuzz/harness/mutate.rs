@@ -85,7 +85,13 @@ pub const DEFAULT_MAX_LEN: usize = 64 * 1024;
 
 /// One mutated copy of `input`: one to eight stacked mutations.
 #[must_use]
-pub fn mutate(input: &[u8], seeds: &[Vec<u8>], dict: &[&str], rng: &mut Rng, max_len: usize) -> Vec<u8> {
+pub fn mutate(
+    input: &[u8],
+    seeds: &[Vec<u8>],
+    dict: &[&str],
+    rng: &mut Rng,
+    max_len: usize,
+) -> Vec<u8> {
     let mut data = input.to_vec();
     let rounds = 1 + rng.below(8);
     for _ in 0..rounds {
@@ -150,7 +156,12 @@ fn mutate_once(data: &mut Vec<u8>, seeds: &[Vec<u8>], dict: &[&str], rng: &mut R
             let token = dict[rng.below(dict.len())].as_bytes();
             let times = [2, 8, 33, 65, 257, 1025][rng.below(6)];
             let at = boundary(data, rng);
-            let repeated: Vec<u8> = token.iter().copied().cycle().take(token.len() * times).collect();
+            let repeated: Vec<u8> = token
+                .iter()
+                .copied()
+                .cycle()
+                .take(token.len() * times)
+                .collect();
             data.splice(at..at, repeated);
         }
         // Number replaced by an extreme.
@@ -213,6 +224,10 @@ fn replace_number(data: &mut Vec<u8>, rng: &mut Rng) {
     data.splice(start..end, number.iter().copied());
 }
 
+/// A structure-aware mutator: a new input derived from `input`, or `None` when it does not
+/// apply (the byte mutator is used instead).
+pub type Structural<'a> = &'a dyn Fn(&[u8], &[Vec<u8>], &mut Rng) -> Option<Vec<u8>>;
+
 /// Configuration of one sweep.
 pub struct Sweep<'a> {
     pub name: &'a str,
@@ -222,6 +237,33 @@ pub struct Sweep<'a> {
     pub iterations: usize,
     pub rng_seed: u64,
     pub max_len: usize,
+    /// Optional structure-aware mutator, used for half of the mutations.
+    pub structural: Option<Structural<'a>>,
+    /// Which inputs join the mutation pool. Admitting only inputs that get past the parser
+    /// (for example, documents the validator accepts) keeps later mutations deep in the
+    /// pipeline instead of drifting into inputs the first stage rejects. `None` admits all.
+    pub keep: Option<&'a dyn Fn(&[u8]) -> bool>,
+}
+
+impl<'a> Sweep<'a> {
+    /// A byte-level sweep with no structural mutator that admits every input to the pool.
+    #[must_use]
+    pub fn new(name: &'a str, seeds: Vec<Vec<u8>>, dict: &'a [&'a str], iterations: usize) -> Self {
+        let mut rng_seed = 0xcbf2_9ce4_8422_2325_u64;
+        for &byte in name.as_bytes() {
+            rng_seed = (rng_seed ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+        Self {
+            name,
+            seeds,
+            dict,
+            iterations,
+            rng_seed,
+            max_len: DEFAULT_MAX_LEN,
+            structural: None,
+            keep: None,
+        }
+    }
 }
 
 /// What a sweep executed.
@@ -229,10 +271,12 @@ pub struct Sweep<'a> {
 pub struct SweepStats {
     pub executions: usize,
     pub seeds: usize,
+    /// Mutated inputs admitted to the pool by `keep` (all of them when `keep` is `None`).
+    pub kept: usize,
 }
 
 /// Runs `check` on every seed and on `iterations` mutated inputs. Mutations stack on inputs
-/// that already passed (a small evolving pool), so later inputs drift further from the seeds.
+/// from a small evolving pool, so later inputs drift further from the seeds.
 ///
 /// # Panics
 /// When `check` panics: the input is minimised and reported as an escaped literal.
@@ -251,16 +295,29 @@ pub fn run(sweep: &Sweep<'_>, check: &dyn Fn(&[u8])) -> SweepStats {
         pool.push(Vec::new());
     }
     for _ in 0..sweep.iterations {
-        let base = pool[rng.below(pool.len())].clone();
-        let input = mutate(&base, &sweep.seeds, sweep.dict, &mut rng, sweep.max_len);
+        let base = if !sweep.seeds.is_empty() && rng.chance(4) {
+            sweep.seeds[rng.below(sweep.seeds.len())].clone()
+        } else {
+            pool[rng.below(pool.len())].clone()
+        };
+        let structural = match sweep.structural {
+            Some(structural) if rng.chance(2) => structural(&base, &sweep.seeds, &mut rng),
+            _ => None,
+        };
+        let mut input = structural
+            .unwrap_or_else(|| mutate(&base, &sweep.seeds, sweep.dict, &mut rng, sweep.max_len));
+        input.truncate(sweep.max_len);
         guarded(sweep.name, &input, check);
         stats.executions += 1;
-        // Keep a bounded pool: replace a random member so the pool keeps evolving.
-        if pool.len() < 64 {
-            pool.push(input);
-        } else if rng.chance(4) {
-            let slot = rng.below(pool.len());
-            pool[slot] = input;
+        if sweep.keep.is_none_or(|keep| keep(&input)) {
+            stats.kept += 1;
+            // Keep a bounded pool: replace a random member so the pool keeps evolving.
+            if pool.len() < 64 {
+                pool.push(input);
+            } else {
+                let slot = rng.below(pool.len());
+                pool[slot] = input;
+            }
         }
     }
     stats
