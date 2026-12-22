@@ -1,0 +1,96 @@
+{
+  "environment": {
+    "arch": "x86_64",
+    "binary_sha256": "62b926f604fdc4b8ddd3db4ee841d55e741a34c7226df2251324deb6df91a343",
+    "font": "synthetic test-cell fonts only (crates/ascii-convert/tests/support/synthetic_font.rs; examples/scenes/test-cells.ttf), 8x12 cells",
+    "glyph_table_fingerprint": "7d5b22c6830920d91b0f84ce5dbd3b20ffbc9a9de017aa66179da22791fb45db",
+    "os": "windows",
+    "os_build": "Microsoft Windows [Version 10.0.26300.10251]",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)"
+  },
+  "steps": [
+    {
+      "detail": {
+        "project": null
+      },
+      "step": "init"
+    },
+    {
+      "detail": {
+        "added": [
+          "package/"
+        ],
+        "edited": [
+          "src/style.css"
+        ]
+      },
+      "step": "author"
+    },
+    {
+      "detail": {
+        "builds_compared": 2,
+        "byte_identical": true,
+        "map_sha256": "8d116e142bdb3827ebc2325da8a38f6f1731169ede8e5628caf8c75e263d4a81",
+        "scene_sha256": "602fb0ffb772848c184c45555248bf8ac757d413cd715237985e926f5f931ff8",
+        "scene_version": null
+      },
+      "step": "build"
+    },
+    {
+      "detail": {
+        "failed": 0,
+        "goldens": "exact glyph and colour match",
+        "passed": 2
+      },
+      "step": "scene-test"
+    },
+    {
+      "detail": {
+        "active_after_import": false,
+        "archive_bytes": 1879,
+        "archive_sha256": "42134ce224747ec58e795018a48af1851a8e2d0827c54e904e32eb0b1ae8d53c",
+        "build": "602fb0ffb772848c184c45555248bf8ac757d413cd715237985e926f5f931ff8",
+        "installed_scene_sha256": "602fb0ffb772848c184c45555248bf8ac757d413cd715237985e926f5f931ff8",
+        "package_id": "org.asciiwall.e2e.ripple-demo"
+      },
+      "step": "pack-validate-import"
+    },
+    {
+      "detail": [
+        {
+          "debug_build_600_steps_ms": 4081,
+          "frame_sha256": "abd16b1c088437c6ce94528ae2304dfb2ec3468b543bfbfe0a04765cd9d70fbf",
+          "grid": "240x90",
+          "identical_on_repeat": true,
+          "steps": 600,
+          "viewport": "1920x1080",
+          "visible_cells": 18604
+        },
+        {
+          "debug_build_600_steps_ms": 4050,
+          "frame_sha256": "3dcbcf81b794332c7f4994c7b3882075ab1e8cbf1a5bedb4c1b3b0f807c81403",
+          "grid": "135x160",
+          "identical_on_repeat": true,
+          "steps": 600,
+          "viewport": "1080x1920",
+          "visible_cells": 18140
+        }
+      ],
+      "step": "play-installed-scene"
+    },
+    {
+      "detail": {
+        "exported_sha256": "42134ce224747ec58e795018a48af1851a8e2d0827c54e904e32eb0b1ae8d53c",
+        "reimported_scene_sha256": "602fb0ffb772848c184c45555248bf8ac757d413cd715237985e926f5f931ff8"
+      },
+      "step": "export-reimport"
+    },
+    {
+      "detail": {
+        "listed_after_remove": false
+      },
+      "step": "uninstall"
+    }
+  ],
+  "test": "creator_flow_init_build_test_pack_import_play_export_remove"
+}
