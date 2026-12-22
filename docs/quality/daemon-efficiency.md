@@ -12,8 +12,9 @@ met, missed or not yet measured.
 
 - Every trial starts a fresh release daemon with its own temporary data root, a private controller
   namespace (`desktop-measure-<pid>`), `--no-tray` and `--measure-surface cloaked`. The daemon then
-  renders with the production renderer and presents through DXGI and DWM into one cloaked top-level
-  window per display (`DWMWA_CLOAK`). It never probes, re-parents or repairs WorkerW, never writes
+  renders with the production path (`ascii_render::SoftwareCanvas`, changed cells only) and presents
+  through GDI into one cloaked top-level window per display (`DWMWA_CLOAK`), exactly as it presents
+  to WorkerW. It never probes, re-parents or repairs WorkerW, never writes
   the registry, sign-in startup or file associations, never reads or restores the static wallpaper
   and never talks to another AsciiWall process, such as a wallpaper running from another folder.
 - The state under test is a launch flag, not an IPC override: `--measure-state animating`,
