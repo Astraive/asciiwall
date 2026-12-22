@@ -1,6 +1,7 @@
 //! Bounded CPU density conversion, font rasterization, immutable glyph-table primitives, shared geometry, color normalization, and alpha compositing.
 
 mod adjustments;
+mod builtin_font;
 mod color;
 mod color_fit;
 mod contour;
@@ -22,6 +23,10 @@ mod worker;
 pub use adjustments::{
     ADJUSTMENT_ALGORITHM_VERSION, AdjustmentError, AdjustmentIdentity, AdjustmentSettings,
     ArtisticAdjustments, EdgeSettings, adjustment_invalidation, apply_adjustments,
+};
+pub use builtin_font::{
+    BUILTIN_MONO_DESIGN_VERSION, BUILTIN_MONO_FACE, BUILTIN_MONO_LICENSE,
+    build_builtin_glyph_table, builtin_mono_covers,
 };
 pub use color::{
     Alpha, ColorNormalizationError, ColorNormalizationWarning, EncodedOutputColor, EncodedSrgb,
