@@ -24,10 +24,7 @@ const MANIFEST: &str = env!("CARGO_MANIFEST_DIR");
 /// Prints the sweep's statistics and fails a vacuous sweep: when no mutated input gets past
 /// the front end, only the rejection paths were exercised.
 fn report(name: &str, stats: SweepStats) {
-    println!(
-        "{name} executions={} seeds={} kept={}",
-        stats.executions, stats.seeds, stats.kept
-    );
+    stats.report(name);
     assert!(stats.kept > 0, "{name}: no mutated input was accepted");
 }
 
@@ -41,7 +38,7 @@ fn css_front_end_sweep() {
                 "author_css",
                 corpus::load(MANIFEST, "author_css"),
                 frontends::CSS_DICT,
-                iterations(2_000),
+                iterations(10_000),
             )
         },
         &frontends::check_css,
@@ -59,7 +56,7 @@ fn ts_front_end_sweep() {
                 "author_ts",
                 corpus::load(MANIFEST, "author_ts"),
                 frontends::TS_DICT,
-                iterations(600),
+                iterations(5_000),
             )
         },
         &frontends::check_ts,
@@ -79,7 +76,7 @@ fn build_pipeline_sweep() {
                 "author_pipeline",
                 corpus::load(MANIFEST, "author_pipeline"),
                 &dict,
-                iterations(300),
+                iterations(3_000),
             )
         },
         &frontends::check_pipeline,

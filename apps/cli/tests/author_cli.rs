@@ -277,6 +277,42 @@ fn a_failed_build_never_replaces_the_good_output() {
     );
 }
 
+/// SDK-012 regression: a `builtin` layer the engine's node schema rejects fails the build with
+/// `SDK-CG004` at the layer and writes nothing, instead of a `scene.json` import refuses.
+#[test]
+fn a_builtin_layer_the_engine_rejects_fails_the_build() {
+    let fixture = Fixture::new();
+    init(&fixture);
+    let project = fixture.project();
+    let script = project.join("src/scene.ts");
+    edit(
+        &script,
+        "import { defineScene, param, field,",
+        "import { defineScene, param, field, builtin, group,",
+    );
+    edit(
+        &script,
+        r#"layers: [field("ripple", ripple)]"#,
+        r#"layers: [group("all", [builtin("sky", "no-such-node", { e: 4 }), field("ripple", ripple)])]"#,
+    );
+    let (output, value) = build(&project, &[]);
+    assert_eq!(code(&output), 3, "{value}");
+    assert_eq!(value["error"]["code"], "build.failed");
+    let diagnostics = value["result"]["diagnostics"].as_array().unwrap();
+    let found = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == "SDK-CG004")
+        .unwrap_or_else(|| panic!("no SDK-CG004 in {value}"));
+    let text = fs::read_to_string(&script).unwrap();
+    let start = found["primary"]["start"].as_u64().unwrap() as usize;
+    let end = found["primary"]["end"].as_u64().unwrap() as usize;
+    assert_eq!(
+        &text[start..end],
+        r#"builtin("sky", "no-such-node", { e: 4 })"#
+    );
+    assert!(!project.join("out/scene.json").exists());
+}
+
 #[test]
 fn a_different_font_is_an_environment_error_not_a_diff() {
     let fixture = Fixture::new();

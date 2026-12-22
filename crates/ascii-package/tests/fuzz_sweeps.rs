@@ -31,15 +31,12 @@ fn scene_validate_verify_sweep() {
                 "scene13_validate_verify",
                 corpus::load(MANIFEST, "scene13_validate_verify"),
                 scene::SCENE_DICT,
-                iterations(1_500),
+                iterations(6_000),
             )
         },
         &scene::check_scene,
     );
-    println!(
-        "scene13_validate_verify executions={} seeds={} kept={}",
-        stats.executions, stats.seeds, stats.kept
-    );
+    stats.report("scene13_validate_verify");
     // At least one in twenty mutated documents must still validate, so the verifier, the
     // preflight and the VM see mutated programs rather than only parse errors.
     assert!(

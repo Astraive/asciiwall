@@ -17,11 +17,18 @@ evidence; it records no pass for runs it did not complete.
 
 .EXAMPLE
 pwsh scripts/run-fuzz-isolated.ps1 -Target ipc_envelope -MaxTotalTimeSeconds 300
+
+.EXAMPLE
+pwsh scripts/run-fuzz-isolated.ps1 -Target author_pipeline -MaxTotalTimeSeconds 1800
+
+The SDK-012 targets (author_css, author_ts, author_pipeline, scene13_validate_verify,
+program_vm) start from their committed corpus in fuzz/corpus/<target>.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('archive_inspect', 'manifest_scene', 'clip_reader', 'ipc_envelope', 'image_decode')]
+    [ValidateSet('archive_inspect', 'manifest_scene', 'clip_reader', 'ipc_envelope', 'image_decode',
+        'author_css', 'author_ts', 'author_pipeline', 'scene13_validate_verify', 'program_vm')]
     [string]$Target,
     [ValidateRange(1, 3600)] [int]$MaxTotalTimeSeconds = 300,
     [ValidateRange(64, 8192)] [int]$RssLimitMb = 2048,

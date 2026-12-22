@@ -253,6 +253,7 @@ impl<'a> Sweep<'a> {
         for &byte in name.as_bytes() {
             rng_seed = (rng_seed ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         }
+        rng_seed ^= campaign_seed();
         Self {
             name,
             seeds,
@@ -273,6 +274,57 @@ pub struct SweepStats {
     pub seeds: usize,
     /// Mutated inputs admitted to the pool by `keep` (all of them when `keep` is `None`).
     pub kept: usize,
+    /// Longest single execution of the oracle, and the length of that input: the evidence
+    /// that no input drives a front end into super-linear work.
+    pub slowest: std::time::Duration,
+    pub slowest_len: usize,
+    /// FNV-1a hash of the slowest input; with `ASCIIWALL_FUZZ_SHOW_SLOWEST` set the input
+    /// itself is printed.
+    pub slowest_hash: u64,
+}
+
+/// Generous wall-clock bound on one oracle execution in a sweep (debug builds included). A
+/// front end that goes super-linear on some input blows through it long before a real hang.
+pub const SLOWEST_EXECUTION_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl SweepStats {
+    /// Prints the statistics and fails a sweep whose slowest execution exceeds
+    /// [`SLOWEST_EXECUTION_BOUND`].
+    pub fn report(&self, name: &str) {
+        println!(
+            "{name} executions={} seeds={} kept={} slowest={:?} ({} bytes, fnv1a {:016x})",
+            self.executions,
+            self.seeds,
+            self.kept,
+            self.slowest,
+            self.slowest_len,
+            self.slowest_hash
+        );
+        assert!(
+            self.slowest <= SLOWEST_EXECUTION_BOUND,
+            "{name}: one execution took {:?} (set ASCIIWALL_FUZZ_SHOW_SLOWEST to print the input)",
+            self.slowest
+        );
+    }
+
+    fn time(&mut self, input: &[u8], check: &dyn Fn(&[u8]), name: &str) {
+        let start = std::time::Instant::now();
+        guarded(name, input, check);
+        let elapsed = start.elapsed();
+        if elapsed > self.slowest {
+            self.slowest = elapsed;
+            self.slowest_len = input.len();
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            for &byte in input {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+            self.slowest_hash = hash;
+            if std::env::var_os("ASCIIWALL_FUZZ_SHOW_SLOWEST").is_some() {
+                eprintln!("{name}: slowest so far {elapsed:?}: {}", escape(input));
+            }
+        }
+        self.executions += 1;
+    }
 }
 
 /// Runs `check` on every seed and on `iterations` mutated inputs. Mutations stack on inputs
@@ -285,9 +337,13 @@ pub fn run(sweep: &Sweep<'_>, check: &dyn Fn(&[u8])) -> SweepStats {
         seeds: sweep.seeds.len(),
         ..SweepStats::default()
     };
+    // Warm-up: the first execution pays one-time initialisation (schema compilation, lazy
+    // tables), which would otherwise mask the slowest real input.
+    if let Some(first) = sweep.seeds.first() {
+        guarded(sweep.name, first, check);
+    }
     for seed in &sweep.seeds {
-        guarded(sweep.name, seed, check);
-        stats.executions += 1;
+        stats.time(seed, check, sweep.name);
     }
     let mut rng = Rng::new(sweep.rng_seed);
     let mut pool: Vec<Vec<u8>> = sweep.seeds.clone();
@@ -307,8 +363,7 @@ pub fn run(sweep: &Sweep<'_>, check: &dyn Fn(&[u8])) -> SweepStats {
         let mut input = structural
             .unwrap_or_else(|| mutate(&base, &sweep.seeds, sweep.dict, &mut rng, sweep.max_len));
         input.truncate(sweep.max_len);
-        guarded(sweep.name, &input, check);
-        stats.executions += 1;
+        stats.time(&input, check, sweep.name);
         if sweep.keep.is_none_or(|keep| keep(&input)) {
             stats.kept += 1;
             // Keep a bounded pool: replace a random member so the pool keeps evolving.
@@ -401,6 +456,16 @@ pub fn iterations(default: usize) -> usize {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(default)
+}
+
+/// `ASCIIWALL_FUZZ_SEED`, mixed into every sweep's RNG seed for a different local campaign
+/// (0, the committed stream, when unset).
+#[must_use]
+pub fn campaign_seed() -> u64 {
+    std::env::var("ASCIIWALL_FUZZ_SEED")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
 }
 
 /// Splits a pipeline input into the script and the optional stylesheet at the first NUL byte.

@@ -1,4 +1,4 @@
-# Fuzz targets (QA-002)
+# Fuzz targets (QA-002, SDK-012)
 
 Isolated libFuzzer targets for the untrusted-input parsers. This directory is its own Cargo
 workspace so sanitizer builds never touch the product build.
@@ -10,6 +10,14 @@ workspace so sanitizer builds never touch the product build.
 | `clip_reader` | clip binary reader and frame decode | `clip-arithmetic` |
 | `ipc_envelope` | IPC length prefix and envelope JSON | `ipc-envelope` |
 | `image_decode` | raster decoders (pre-existing) | `fuzz/corpus/image_decode` |
+| `author_css` | CSS front end (SDK-003 to SDK-005) | `fuzz/corpus/author_css` |
+| `author_ts` | TypeScript front end (SDK-006) | `fuzz/corpus/author_ts` |
+| `author_pipeline` | TS + CSS build as `asciiwall build` runs it (SDK-007) | `fuzz/corpus/author_pipeline` |
+| `scene13_validate_verify` | scene validation 1.0 to 1.4, verifier, preflight, VM | `fuzz/corpus/scene13_validate_verify` |
+| `program_vm` | structure-aware programs through the verifier and VM (SDK-002) | `fuzz/corpus/program_vm` |
+
+The SDK-012 oracles are in `harness/` and shared, through `#[path]`, with the stable sweeps
+below; [the design doc](../docs/engine/ts-css-authoring.md#fuzzing) states each oracle.
 
 ## Running
 
@@ -21,6 +29,31 @@ inputs and crash artifacts never land in the repository, and no sample is ever o
 previewed or executed by the desktop shell. The Job Object bounds memory, process count and
 lifetime only; it does not block network or filesystem access, so use a disposable VM or CI
 runner for anything beyond a bounded local run.
+
+## Stable deterministic sweeps (SDK-012)
+
+The same oracles run under `cargo test` on the pinned stable toolchain, with fixed budgets and
+a fixed RNG seed, so they are identical on every machine:
+
+```powershell
+cargo test -p ascii-author --test fuzz_sweeps    # author_css, author_ts, author_pipeline
+cargo test -p ascii-package --test fuzz_sweeps   # scene13_validate_verify
+cargo test -p ascii-program --test fuzz_sweeps   # program_vm
+# A longer local campaign (any seed gives a different, still reproducible stream):
+$env:ASCIIWALL_FUZZ_ITERATIONS = 100000; $env:ASCIIWALL_FUZZ_SEED = 7
+cargo test -p ascii-author -p ascii-package -p ascii-program --test fuzz_sweeps --release -- --nocapture
+```
+
+Each sweep runs every file of `corpus/<target>/`, then mutated inputs (bit flips, truncation,
+deletions, duplication, splices, numeric extremes, grammar-aware dictionary tokens, and JSON
+tree edits for scene documents). It prints executions, accepted inputs and the slowest
+execution, fails if nothing mutated is accepted or one execution exceeds 10 s, and on a
+failure prints the minimised input as a Rust byte string. `ASCIIWALL_FUZZ_SHOW_SLOWEST=1`
+prints each new slowest input. These sweeps are regression and property coverage on stable;
+they are not a substitute for a coverage-guided libFuzzer campaign.
+
+Regression samples of fixed SDK-012 failures are `corpus/<target>/regress-*`, each with a
+named `regress_*` test in the sweep file.
 
 ## Portable regressions versus fuzz coverage
 
@@ -36,6 +69,6 @@ Sanitizer builds are not currently runnable here, so no fuzz run has been record
 stable toolchain (1.100.0) links libFuzzer without a sanitizer only with unresolved
 `__stop___sancov_pcs` errors on MSVC, and the installed nightly (1.99) is older than the
 workspace `rust-version` (1.100) and fails to build the standard library for `-Zbuild-std`.
-All five targets do compile with `cargo check --bins` in this directory. Run the script on a
+All ten targets do compile with `cargo check --bins` in this directory. Run the script on a
 host with a nightly toolchain at or above 1.100 to produce fuzz evidence; until then none is
 claimed.

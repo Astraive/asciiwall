@@ -28,15 +28,12 @@ fn verifier_and_vm_sweep() {
                 "program_vm",
                 corpus::load(MANIFEST, "program_vm"),
                 &[],
-                iterations(400),
+                iterations(2_500),
             )
         },
         &program::check_program,
     );
-    println!(
-        "program_vm executions={} seeds={}",
-        stats.executions, stats.seeds
-    );
+    stats.report("program_vm");
 }
 
 /// The generator must actually reach the VM: a sweep where the verifier rejects everything
