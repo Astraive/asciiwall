@@ -367,7 +367,8 @@ pub struct BakeArgs {
     /// error that lists the encoders actually compiled in.
     #[arg(long)]
     pub encoder: Option<String>,
-    /// Local font path; required because no built-in font is supplied.
+    /// Local font path. Without it the built-in `builtin-mono` face (printable ASCII, original
+    /// MIT bitmap design) is used, which gives byte-identical bakes on every host.
     #[arg(long, value_name = "PATH")]
     pub font: Option<PathBuf>,
     /// Event replay choice recorded with the recipe; `recorded` needs a scene event log.

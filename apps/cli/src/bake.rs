@@ -19,8 +19,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ascii_convert::{
-    ColorNormalizationError, DensityConversionError, GlyphConfig, GlyphRepertoire, GlyphTable,
-    NormalizedRasterResources,
+    BUILTIN_MONO_DESIGN_VERSION, BUILTIN_MONO_FACE, BUILTIN_MONO_LICENSE, ColorNormalizationError,
+    DensityConversionError, GlyphConfig, GlyphRepertoire, GlyphTable, NormalizedRasterResources,
+    build_builtin_glyph_table, build_glyph_table,
 };
 use ascii_core::{
     AsciiCell, AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, GridSize,
@@ -39,7 +40,7 @@ use sha2::{Digest, Sha256};
 
 use crate::arguments::{BakeArgs, BakeFormat, Color, EventReplay, Format, Matcher};
 use crate::diagnostic::CliError;
-use crate::font::{load_glyph_table_with_repertoire, open_regular_input_file};
+use crate::font::{FontLoadError, open_regular_input_file, read_font_bytes};
 use crate::{ExecutionError, conversion_budget, convert, density_error, export, font_error};
 
 const MAX_FRAMES: u64 = 108_000;
@@ -93,6 +94,7 @@ pub(crate) struct BakeRecipe {
     pub encoder: Option<String>,
     /// Lower-case output extension when it names a video container.
     pub container_extension: Option<&'static str>,
+    /// Whether a local font file was selected; otherwise the built-in face is used.
     pub font_recorded: bool,
     pub event_replay: EventReplay,
 }
@@ -114,6 +116,15 @@ impl BakeRecipe {
             "seed_defaulted": self.seed_defaulted,
             "encoder": self.encoder,
             "font_recorded": self.font_recorded,
+            "font": if self.font_recorded {
+                json!({ "source": "local-file" })
+            } else {
+                json!({
+                    "source": "builtin",
+                    "face": BUILTIN_MONO_FACE,
+                    "design_version": BUILTIN_MONO_DESIGN_VERSION,
+                })
+            },
             "event_replay": match self.event_replay {
                 EventReplay::None => "none",
                 EventReplay::Recorded => "recorded",
@@ -657,6 +668,44 @@ impl AsciiFrameSequence for BakeSequence<'_> {
     }
 }
 
+/// Builds the bake glyph table from `--font` or, without it, from the built-in face.
+///
+/// A local font goes through the same regular-file, size and parser checks as every other
+/// command; only its digest and size are reported, never its path. The built-in face needs no
+/// input and gives the same table on every host. The returned JSON is the font provenance.
+fn load_bake_font(
+    path: Option<&Path>,
+    repertoire: &GlyphRepertoire,
+    geometry: &GlyphConfig,
+    budget: &Budget,
+    cancellation: &CancellationToken,
+) -> Result<(GlyphTable, Value), CliError> {
+    let Some(path) = path else {
+        let glyphs = build_builtin_glyph_table(repertoire, geometry, budget, cancellation)
+            .map_err(|error| font_error(FontLoadError::Engine(error)))?;
+        let provenance = json!({
+            "source": "builtin",
+            "face": BUILTIN_MONO_FACE,
+            "design_version": BUILTIN_MONO_DESIGN_VERSION,
+            "license": BUILTIN_MONO_LICENSE,
+            "redistributable": true,
+            "glyph_table_sha256": hex(glyphs.fingerprint()),
+        });
+        return Ok((glyphs, provenance));
+    };
+    let bytes = read_font_bytes(path, budget, cancellation).map_err(font_error)?;
+    let glyphs = build_glyph_table(&bytes, repertoire, geometry, budget, cancellation)
+        .map_err(|error| font_error(FontLoadError::Engine(error)))?;
+    let provenance = json!({
+        "source": "local-file",
+        "file_sha256": hex(&Sha256::digest(&bytes)),
+        "file_bytes": bytes.len(),
+        "redistributable": Value::Null,
+        "glyph_table_sha256": hex(glyphs.fingerprint()),
+    });
+    Ok((glyphs, provenance))
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -694,9 +743,6 @@ pub(crate) fn run(
         )
         .into());
     }
-    let font_path = request.font.as_deref().ok_or_else(|| {
-        CliError::capability("no built-in font is available; select a local font with --font")
-    })?;
     // The package identity and license files are checked before any frame is baked.
     let descriptor = request
         .package_descriptor
@@ -710,9 +756,13 @@ pub(crate) fn run(
         .map_err(|_| CliError::validation("bake repertoire is invalid"))?;
     let geometry = GlyphConfig::new(8.0, 8, 12, 9)
         .map_err(|_| CliError::validation("configured font geometry is invalid"))?;
-    let glyphs =
-        load_glyph_table_with_repertoire(font_path, &repertoire, &geometry, &budget, cancellation)
-            .map_err(font_error)?;
+    let (glyphs, font) = load_bake_font(
+        request.font.as_deref(),
+        &repertoire,
+        &geometry,
+        &budget,
+        cancellation,
+    )?;
 
     let source_bytes = read_source(&request.source, budget.max_raster_bytes(), cancellation)?;
     let source_sha256: [u8; 32] = Sha256::digest(&source_bytes).into();
@@ -847,6 +897,7 @@ pub(crate) fn run(
             "grid": { "columns": grid.0, "rows": grid.1 },
             "frames": recipe.frames,
             "receipt": export::receipt_json(&receipt),
+            "font": font,
         });
         if let Some(baked) = &packaged {
             // The clip was validated and committed to private staging, then packed: its
