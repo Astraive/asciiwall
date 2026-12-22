@@ -703,6 +703,7 @@ def main(argv: list[str] | None = None) -> int:
             "cpu_percent": "delta(user + kernel) / delta(wall) / logical cores x 100",
             "aggregation": "p50 and p95 (nearest rank) of per-trial values",
             "settings": "fresh data root: playback.fps 30, power.on-battery reduce, battery-fps 10",
+            "power": "fixed at launch: battery state simulates battery, every other state AC",
         },
         "groups": groups,
     }
