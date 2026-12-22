@@ -648,26 +648,7 @@ fn ascii_frame(
     budget: &Budget,
     token: &CancellationToken,
 ) -> Result<AsciiFrame, ascii_core::Error> {
-    let glyphs = table.glyphs();
-    let cells = frame
-        .cells()
-        .iter()
-        .map(|cell| {
-            let index = glyphs
-                .iter()
-                .position(|glyph| glyph.character() == cell.ch)
-                .unwrap_or(0);
-            AsciiCell::new(index as u32, cell.fg, cell.bg)
-        })
-        .collect();
-    AsciiFrame::try_new(
-        frame.grid(),
-        FrameMetadata::new(GlyphTableId::new(*table.fingerprint()), 0, 1, 0, 0),
-        cells,
-        glyphs.len() as u32,
-        budget,
-        token,
-    )
+    scene_test::ascii_frame(frame.grid(), frame.cells(), table, budget, token)
 }
 
 /// Rasterizes `frame` and draws `banner` (if any) as a red bottom line.
@@ -923,9 +904,17 @@ fn dev_loop<W: Write>(
         for reason in dropped {
             reporter.error(&format!("[dev] --param ignored: {reason}\n"));
         }
+        // The preview window feeds no pointer samples: a scene that reads the pointer (and so
+        // declares the capability) activates and reads zero and inactive, as without consent.
+        let reads_pointer = scene.scene.program.as_deref().is_some_and(|program| {
+            program
+                .programs()
+                .iter()
+                .any(ascii_program::Program::reads_pointer)
+        });
         let options = PlayerOptions {
             dimensions,
-            pointer: false,
+            pointer: reads_pointer,
             preferences: ascii_scene::MediaPreferences::default(),
             params,
         };

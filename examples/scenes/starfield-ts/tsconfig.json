@@ -1,0 +1,4 @@
+{
+  "extends": "../../../sdk/asciiwall-sdk/tsconfig.base.json",
+  "include": ["src/**/*.ts"]
+}

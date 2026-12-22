@@ -17,6 +17,9 @@
 //! program layer are loaded into its uniform block (the `ld.var` slots) with
 //! [`ascii_program::vm::computed_register`], so media and container queries, `@keyframes` and
 //! transitions on custom properties reach the programs exactly as the compiler linked them.
+//! `<length>` properties (physical pixels after style evaluation) are converted to the layer's
+//! world units, so `css.length("--half-width")` with `--half-width: 50vw` is the visible half
+//! width of the layer (SDK-011).
 //!
 //! Time is the fixed-step clock only: [`ScenePlayer::step`] advances every layer by exactly one
 //! step (with an optional synthetic pointer sample) and [`ScenePlayer::render`] composes the
@@ -144,6 +147,35 @@ struct SceneStyle {
         ascii_program::CustomName,
         ascii_program::style::Syntax,
     )>,
+    /// Physical pixels per world unit of a program layer (its contain-centre frame), Q16.16:
+    /// `<length>` custom properties reach programs in world units (`css.length`).
+    world_unit_q16: i64,
+}
+
+/// Physical pixels per world unit of the program layers on `dimensions`, Q16.16 (at least 1).
+fn world_unit_q16(dimensions: SceneDimensions, table: &GlyphTable) -> i64 {
+    let layout = crate::viewport::Layout::for_table(dimensions, table);
+    let unit = crate::PROGRAM_LAYER_LAYOUT.frame(&layout).unit_px();
+    let scaled = (unit * 65_536.0).round();
+    if scaled.is_finite() && scaled >= 1.0 {
+        scaled.min(f64::from(i32::MAX)) as i64
+    } else {
+        1
+    }
+}
+
+/// A computed `<length>` (physical pixels, Q16.16) in world units, Q16.16, rounded half away
+/// from zero and saturated.
+fn px_to_world(px_q16: i32, unit_q16: i64) -> i32 {
+    let numerator = i128::from(px_q16) << 16;
+    let denominator = i128::from(unit_q16.max(1));
+    let half = denominator / 2;
+    let rounded = if numerator >= 0 {
+        (numerator + half) / denominator
+    } else {
+        (numerator - half) / denominator
+    };
+    rounded.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
 }
 
 fn activation(node: &str) -> impl Fn(ActivationError) -> PlayerError + '_ {
@@ -234,7 +266,11 @@ impl<'a> ScenePlayer<'a> {
                 engine.advance(SceneTime::new(0, PLAYER_HZ));
                 engine.relayout(env);
                 engine.take_output_dirty();
-                Some(SceneStyle { engine, properties })
+                Some(SceneStyle {
+                    engine,
+                    properties,
+                    world_unit_q16: world_unit_q16(dimensions, table),
+                })
             }
             _ => None,
         };
@@ -465,6 +501,15 @@ impl SceneStyle {
             .iter()
             .filter_map(
                 |(slot, name, syntax)| match computed.custom(name.as_str())? {
+                    CustomValue::Scalar(ascii_program::style_math::Scalar::Px(px))
+                        if matches!(
+                            syntax,
+                            ascii_program::style::Syntax::Length
+                                | ascii_program::style::Syntax::LengthPercentage
+                        ) =>
+                    {
+                        Some((*slot, [px_to_world(*px, self.world_unit_q16), 0, 0]))
+                    }
                     CustomValue::Scalar(scalar) => {
                         ascii_program::vm::computed_register(*syntax, scalar)
                             .map(|value| (*slot, value))
@@ -516,5 +561,23 @@ impl FrameSourceProvider for Provider<'_, '_> {
             }
         };
         char_frame(self.table, &frame, request.grid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::px_to_world;
+
+    #[test]
+    fn lengths_reach_programs_in_world_units() {
+        // 960 px with 540 px per world unit (contain on 1920x1080) is 16/9 world units.
+        let unit = 540 << 16;
+        assert_eq!(px_to_world(960 << 16, unit), 116_508);
+        assert_eq!(px_to_world(-(960 << 16), unit), -116_508);
+        assert_eq!(px_to_world(540 << 16, unit), 1 << 16);
+        assert_eq!(px_to_world(0, unit), 0);
+        // Saturation instead of overflow, and a degenerate unit never divides by zero.
+        assert_eq!(px_to_world(i32::MAX, 1), i32::MAX);
+        assert_eq!(px_to_world(i32::MIN, 0), i32::MIN);
     }
 }

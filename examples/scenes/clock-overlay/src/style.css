@@ -1,0 +1,53 @@
+/* Clock overlay: flex layout over a built-in noise field. */
+
+:root {
+  --accent: var(--param-accent);
+  --muted: color-mix(in oklab, var(--param-accent), #1b2a40 55%);
+}
+
+/* The whole screen; the card sits in the lower-left third. */
+.frame {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: flex-start;
+  width: 100vw;
+  height: 100vh;
+  padding: 6vh 5vw;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1lh;
+  padding: 1lh 2ch;
+  background-color: #0b1220cc;
+}
+
+#time {
+  color: var(--accent);
+  letter-spacing: 1ch;
+}
+
+.meta {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  column-gap: 4ch;
+  color: var(--muted);
+}
+
+.brand { color: var(--muted); }
+
+/* Portrait: centre the card and stack the date under the brand. */
+@media (orientation: portrait) {
+  .frame { justify-content: center; align-items: center; }
+  .card { align-items: center; }
+  .meta { flex-direction: column; align-items: center; row-gap: 1lh; }
+}
+
+/* Ultrawide: keep the card off the far edge. */
+@media (min-aspect-ratio: 2/1) {
+  .frame { padding: 8vh 12vw; }
+}

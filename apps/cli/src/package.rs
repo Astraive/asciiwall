@@ -95,6 +95,9 @@ fn manifest_error(error: ascii_package::Error) -> CliError {
             CliError::dynamic(13, "package.inventory-mismatch", "integrity", message)
         }
         ErrorKind::Semantic => CliError::dynamic(3, "package.semantic", "validation", message),
+        ErrorKind::ProgramRejected => {
+            CliError::dynamic(3, "package.program-rejected", "validation", message)
+        }
     }
 }
 
@@ -236,7 +239,7 @@ fn stream_entry(
     Ok(())
 }
 
-fn sanitize(text: &str) -> String {
+pub(crate) fn sanitize(text: &str) -> String {
     text.chars()
         .take(80)
         .map(|c| if c.is_ascii_graphic() { c } else { '?' })
@@ -383,13 +386,19 @@ fn examine(
                     && entry.uncompressed_size <= MAX_SCENE_BYTES as u64;
                 let mut hasher = Sha256::new();
                 let mut captured = Vec::new();
+                let mut head = Vec::new();
                 stream_entry(file, entry, token, |chunk| {
                     hasher.update(chunk);
+                    if head.len() < SNIFF_HEAD {
+                        let take = (SNIFF_HEAD - head.len()).min(chunk.len());
+                        head.extend_from_slice(&chunk[..take]);
+                    }
                     if capture {
                         captured.extend_from_slice(chunk);
                     }
                     Ok(())
                 })?;
+                refuse_authoring_input(&entry.path, Some(&head))?;
                 if capture {
                     scene_bytes = Some(captured);
                 }
@@ -408,6 +417,30 @@ fn examine(
         inventory,
         scene_bytes,
     })
+}
+
+/// Validates an archive on disk and returns its packed scene document (SDK-010 reproduce
+/// check). A package whose source is not a scene is a validation error.
+pub(crate) fn validated_scene_bytes(
+    path: &Path,
+    token: &CancellationToken,
+) -> Result<(ValidatedPackage, Vec<u8>), CliError> {
+    let (mut file, plan) = open_archive(path)?;
+    let examined = examine(&mut file, &plan, token)?;
+    let package = validate_parts(
+        &examined.manifest_bytes,
+        examined.inventory,
+        examined.scene_bytes.as_deref(),
+    )?;
+    let scene = examined.scene_bytes.ok_or_else(|| {
+        CliError::dynamic(
+            3,
+            "build.reproduce-not-scene",
+            "validation",
+            "the package source is not a scene document, so it cannot be rebuilt from a project",
+        )
+    })?;
+    Ok((package, scene))
 }
 
 /// Validates an archive on disk with the shared validator; the UI importer calls this same path.
@@ -429,7 +462,7 @@ pub fn validate_archive(
 // inspect / validate
 // ---------------------------------------------------------------------------------------------
 
-fn clip(text: &str) -> String {
+pub(crate) fn clip(text: &str) -> String {
     text.chars().take(200).collect()
 }
 
@@ -557,12 +590,39 @@ fn validation_report(
 // pack
 // ---------------------------------------------------------------------------------------------
 
-struct SourceFile {
+pub(crate) struct SourceFile {
     size: u64,
     sha256: String,
+    /// The first [`SNIFF_HEAD`] bytes, for content checks (a renamed source map).
+    head: Vec<u8>,
 }
 
-fn walk_source(
+/// Leading bytes kept per packed file for content checks.
+const SNIFF_HEAD: usize = 4096;
+
+/// SDK-010: refuses an authoring input (`src/`, TypeScript, CSS or a source map, by name or by
+/// content) in a tree about to be packed. Packages carry the compiled `scene.json` only.
+fn refuse_authoring_input(relative: &str, head: Option<&[u8]>) -> Result<(), CliError> {
+    let reason = ascii_package::authoring_input_reason(relative).or_else(|| {
+        head.filter(|head| ascii_package::is_scene_source_map(head))
+            .map(|_| "a scene source map")
+    });
+    match reason {
+        None => Ok(()),
+        Some(reason) => Err(CliError::dynamic(
+            3,
+            "package.authoring-input",
+            "validation",
+            format!(
+                "{}: {reason} is a build input and is never packaged; packages carry only the \
+                 compiled scene.json (`asciiwall package pack <project>` builds and packs it)",
+                sanitize(relative)
+            ),
+        )),
+    }
+}
+
+pub(crate) fn walk_source(
     skip_top_level: Option<&str>,
     dir: &Path,
     prefix: &str,
@@ -655,6 +715,7 @@ fn hash_source(
     let mut hasher = Sha256::new();
     let mut size = 0u64;
     let mut captured = capture_limit.map(|_| Vec::new());
+    let mut head = Vec::new();
     let mut buffer = vec![0u8; CHUNK];
     let cap = size_cap(relative);
     loop {
@@ -675,6 +736,10 @@ fn hash_source(
             ));
         }
         hasher.update(&buffer[..read]);
+        if head.len() < SNIFF_HEAD {
+            let take = (SNIFF_HEAD - head.len()).min(read);
+            head.extend_from_slice(&buffer[..take]);
+        }
         if let (Some(bytes), Some(limit)) = (captured.as_mut(), capture_limit) {
             if bytes.len() + read > limit {
                 return Err(CliError::resource("scene source exceeds its size limit"));
@@ -686,6 +751,7 @@ fn hash_source(
         SourceFile {
             size,
             sha256: hex(&hasher.finalize()),
+            head,
         },
         captured,
     ))
@@ -714,6 +780,7 @@ fn descriptor_error(location: &str, message: &str) -> CliError {
 }
 
 /// Pack options.
+#[derive(Clone, Copy)]
 pub struct PackOptions<'a> {
     pub source: &'a Path,
     pub output: &'a Path,
@@ -724,12 +791,15 @@ pub struct PackOptions<'a> {
     pub verify_declared: bool,
 }
 
-struct Packed {
+pub(crate) struct Packed {
     files: BTreeMap<String, SourceFile>,
-    validated: ValidatedPackage,
+    pub(crate) validated: ValidatedPackage,
 }
 
-fn prepare_pack(options: &PackOptions<'_>, token: &CancellationToken) -> Result<Packed, CliError> {
+pub(crate) fn prepare_pack(
+    options: &PackOptions<'_>,
+    token: &CancellationToken,
+) -> Result<Packed, CliError> {
     let metadata = fs::symlink_metadata(options.source)
         .map_err(|error| io_error("cannot read package source directory", &error))?;
     if !metadata.is_dir() {
@@ -738,6 +808,9 @@ fn prepare_pack(options: &PackOptions<'_>, token: &CancellationToken) -> Result<
     let mut paths = BTreeMap::new();
     let skip = options.verify_declared.then_some(RECEIPT_FILE);
     walk_source(skip, options.source, "", 1, &mut paths)?;
+    for relative in paths.keys() {
+        refuse_authoring_input(relative, None)?;
+    }
     let has_source_descriptor = paths.remove(SOURCE_DESCRIPTOR);
     let has_manifest = paths.remove(MANIFEST_PATH);
     let descriptor_path = match (has_source_descriptor, has_manifest) {
@@ -796,6 +869,7 @@ fn prepare_pack(options: &PackOptions<'_>, token: &CancellationToken) -> Result<
     for (relative, path) in &paths {
         let capture = (scene_path.as_deref() == Some(relative.as_str())).then_some(MAX_SCENE_BYTES);
         let (source, captured) = hash_source(path, relative, capture, token)?;
+        refuse_authoring_input(relative, Some(&source.head))?;
         if captured.is_some() {
             scene_bytes = captured;
         }
@@ -935,7 +1009,7 @@ impl ascii_package::PackContents for VerifiedContents<'_> {
 }
 
 /// A package committed by the shared packer inside the export transaction.
-struct Published {
+pub(crate) struct Published {
     receipt: ascii_render::commit::ExportReceipt,
     digest: ascii_package::PackageDigest,
     isolation: &'static str,
@@ -944,7 +1018,7 @@ struct Published {
 /// Plans and packs `packed` with the shared PKG-009/PKG-010 packer and commits it through the
 /// VID-014 transaction: staged beside `output`, rehashed, accepted by the library import
 /// validator, then published atomically (replacing an existing file only with `overwrite`).
-fn publish_package(
+pub(crate) fn publish_package(
     packed: &Packed,
     tree: &Path,
     output: &Path,
@@ -993,7 +1067,7 @@ fn publish_package(
 }
 
 /// Refuses a directory target and, without `overwrite`, an existing one before any work.
-fn check_output_target(output: &Path, overwrite: bool) -> Result<(), CliError> {
+pub(crate) fn check_output_target(output: &Path, overwrite: bool) -> Result<(), CliError> {
     match fs::symlink_metadata(output) {
         Ok(metadata) if metadata.is_dir() => Err(CliError::io("output path is a directory")),
         Ok(_) if !overwrite => Err(CliError::usage(
@@ -1006,7 +1080,7 @@ fn check_output_target(output: &Path, overwrite: bool) -> Result<(), CliError> {
 }
 
 /// Machine-readable result shared by `package pack` and `package export`.
-fn published_json(manifest: &Manifest, published: &Published) -> Value {
+pub(crate) fn published_json(manifest: &Manifest, published: &Published) -> Value {
     let package: Value = serde_json::from_str(&published.digest.to_json()).unwrap_or(Value::Null);
     json!({
         "id": manifest.id,
@@ -1028,6 +1102,9 @@ fn published_json(manifest: &Manifest, published: &Published) -> Value {
 /// real size and SHA-256 of every file. The archive is written by the shared PKG-010 packer
 /// and validated by the library importer before publication (see [`publish_package`]).
 pub fn pack(options: &PackOptions<'_>, token: &CancellationToken) -> Result<Report, CliError> {
+    if !options.verify_declared && options.source.join(crate::author::PROJECT_FILE).is_file() {
+        return crate::author_pack::pack_project(options, token);
+    }
     let packed = prepare_pack(options, token)?;
     let published = publish_package(
         &packed,
@@ -1132,6 +1209,7 @@ pub(crate) fn import_error(error: &ImportError) -> CliError {
         ImportErrorCode::Archive
         | ImportErrorCode::Manifest
         | ImportErrorCode::Scene
+        | ImportErrorCode::Program
         | ImportErrorCode::Resources => CliError::dynamic(3, code, "validation", message),
     }
 }

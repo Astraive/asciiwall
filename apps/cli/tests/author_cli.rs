@@ -441,3 +441,284 @@ const JSON_CSS: &str = r#"{
     ]
   }
 }"#;
+
+// ---------------------------------------------------------------------------------------------
+// SDK-010: `package pack <project>`, `package validate`, `package import` and
+// `build --check --reproduce`, on a copy of the starfield TS+CSS example.
+// ---------------------------------------------------------------------------------------------
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// A private copy of `examples/scenes/starfield-ts` inside the fixture.
+fn starfield(fixture: &Fixture) -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/scenes/starfield-ts");
+    let project = fixture.dir.path().join("star field");
+    copy_tree(&source, &project);
+    project
+}
+
+fn pack(project: &Path, archive: &Path) -> (Output, Value) {
+    run_json(&[
+        OsStr::new("package"),
+        OsStr::new("pack"),
+        project.as_os_str(),
+        OsStr::new("--output"),
+        archive.as_os_str(),
+    ])
+}
+
+fn reproduce(project: &Path, archive: &Path) -> (Output, Value) {
+    build(
+        project,
+        &[
+            OsStr::new("--check"),
+            OsStr::new("--reproduce"),
+            archive.as_os_str(),
+        ],
+    )
+}
+
+#[test]
+fn package_pack_validate_import_round_trip_of_the_starfield_example() {
+    let fixture = Fixture::new();
+    let project = starfield(&fixture);
+    let archive = fixture.dir.path().join("starfield.asciiwall");
+
+    let (output, value) = pack(&project, &archive);
+    assert_eq!(code(&output), 0, "{value}");
+    let result = &value["result"];
+    assert_eq!(result["build"]["project"], "starfield-ts");
+    assert_eq!(result["build"]["compiler"], "ascii-author");
+    assert_eq!(result["build"]["programs"], 3);
+    assert_eq!(result["build"]["features"], json!(["scene-program-v1"]));
+    assert_eq!(result["build"]["capabilities"], json!(["pointer"]));
+    let scene_sha = result["build"]["scene_sha256"].as_str().unwrap().to_owned();
+    // The packed scene is the checked-in build output, byte for byte.
+    let checked_in = fs::read(project.join("out/scene.json")).unwrap();
+    assert_eq!(scene_sha, sha256(&checked_in));
+
+    let (output, value) = run_json(&[
+        OsStr::new("package"),
+        OsStr::new("validate"),
+        archive.as_os_str(),
+    ]);
+    assert_eq!(code(&output), 0, "{value}");
+
+    let data = fixture.dir.path().join("data");
+    let (output, value) = run_json(&[
+        OsStr::new("--data-root"),
+        data.as_os_str(),
+        OsStr::new("package"),
+        OsStr::new("import"),
+        archive.as_os_str(),
+    ]);
+    assert_eq!(code(&output), 0, "{value}");
+    let text = value.to_string();
+    assert!(
+        text.contains("org.asciiwall.examples.starfield-ts"),
+        "{text}"
+    );
+    // Only the compiled scene, the images and the licence were installed.
+    let mut installed = Vec::new();
+    let mut stack = vec![data.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                installed.push(path);
+            }
+        }
+    }
+    assert!(
+        installed.iter().any(|path| path.ends_with("scene.json")),
+        "{installed:?}"
+    );
+    for path in &installed {
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(
+            !name.ends_with(".ts") && !name.ends_with(".css") && !name.ends_with(".map.json"),
+            "{path:?}"
+        );
+    }
+
+    // A clean rebuild reproduces the packed scene.
+    let (output, value) = reproduce(&project, &archive);
+    assert_eq!(code(&output), 0, "{value}");
+    assert_eq!(value["result"]["match"], true);
+    assert_eq!(value["result"]["packed"]["sha256"], json!(scene_sha));
+}
+
+#[test]
+fn package_reproduce_fails_on_a_one_byte_source_edit() {
+    let fixture = Fixture::new();
+    let project = starfield(&fixture);
+    let archive = fixture.dir.path().join("starfield.asciiwall");
+    let (output, value) = pack(&project, &archive);
+    assert_eq!(code(&output), 0, "{value}");
+
+    // One byte: the parallax constant 0.04 becomes 0.05.
+    edit(
+        &project.join("src/scene.ts"),
+        "const PARALLAX = 0.04;",
+        "const PARALLAX = 0.05;",
+    );
+    let (output, value) = reproduce(&project, &archive);
+    assert_eq!(code(&output), 3, "{value}");
+    assert_eq!(value["error"]["code"], "build.reproduce-mismatch");
+    let result = &value["result"];
+    assert_eq!(result["match"], false);
+    assert_ne!(result["packed"]["sha256"], result["rebuilt"]["sha256"]);
+    assert_eq!(
+        result["packed"]["compiler_version"],
+        result["rebuilt"]["compiler_version"]
+    );
+    // The first difference is in the draw program's constant pool.
+    let pointer = result["first_scene_difference"].as_str().unwrap();
+    assert!(pointer.starts_with("/programs/2/consts/"), "{pointer}");
+
+    // Reverting the byte reproduces again.
+    edit(
+        &project.join("src/scene.ts"),
+        "const PARALLAX = 0.05;",
+        "const PARALLAX = 0.04;",
+    );
+    let (output, value) = reproduce(&project, &archive);
+    assert_eq!(code(&output), 0, "{value}");
+}
+
+#[test]
+fn package_pack_refuses_typescript_css_and_source_maps_with_clear_messages() {
+    let fixture = Fixture::new();
+    let project = starfield(&fixture);
+    let map = fs::read(project.join("out/scene.map.json")).unwrap();
+    let cases: [(&str, &[u8], &str); 6] = [
+        ("scene.ts", b"export {};\n", "scene.ts: a TypeScript source"),
+        (
+            "extra/style.css",
+            b":root {}\n",
+            "extra/style.css: a CSS stylesheet",
+        ),
+        ("scene.map.json", &map, "scene.map.json: a scene source map"),
+        // A source map renamed to an innocent name is recognised by its content.
+        (
+            "data/extra.json",
+            &map,
+            "data/extra.json: a scene source map",
+        ),
+        ("src/notes.txt", b"notes\n", "src/notes.txt: "),
+        (
+            "lib/view.tsx",
+            b"export {};\n",
+            "lib/view.tsx: a TypeScript source",
+        ),
+    ];
+    for (index, (path, bytes, expected)) in cases.into_iter().enumerate() {
+        let file = project.join("package").join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, bytes).unwrap();
+        let archive = fixture
+            .dir
+            .path()
+            .join(format!("refused-{index}.asciiwall"));
+        let (output, value) = pack(&project, &archive);
+        assert_eq!(code(&output), 3, "{path}: {value}");
+        assert_eq!(value["error"]["code"], "package.authoring-input", "{path}");
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(message.starts_with(expected), "{path}: {message}");
+        assert!(message.contains("never packaged"), "{path}: {message}");
+        assert!(!archive.exists(), "{path}: no archive is written");
+        fs::remove_file(&file).unwrap();
+    }
+    // With the inputs gone the same project packs.
+    let archive = fixture.dir.path().join("clean.asciiwall");
+    let (output, value) = pack(&project, &archive);
+    assert_eq!(code(&output), 0, "{value}");
+}
+
+#[test]
+fn package_validate_names_a_tampered_program() {
+    let fixture = Fixture::new();
+    let project = starfield(&fixture);
+    // A plain package directory (no project): the descriptor, the images, and a compiled scene
+    // whose update program was edited by hand to add a boolean register.
+    let dir = fixture.dir.path().join("tampered");
+    copy_tree(&project.join("package"), &dir);
+    let mut scene: Value =
+        serde_json::from_slice(&fs::read(project.join("out/scene.json")).unwrap()).unwrap();
+    let ops = scene["programs"][1]["ops"].as_array_mut().unwrap();
+    assert_eq!(ops[0], json!(["ld.pointer", 4, "down"]));
+    ops.insert(1, json!(["add.fx", 11, 4, 4]));
+    fs::write(
+        dir.join("scene.json"),
+        serde_json::to_vec_pretty(&scene).unwrap(),
+    )
+    .unwrap();
+    let mut descriptor: Value =
+        serde_json::from_slice(&fs::read(dir.join("manifest.source.json")).unwrap()).unwrap();
+    descriptor["source"] = json!({ "kind": "scene", "path": "scene.json" });
+    descriptor["engine"]["features_required"] = json!(["scene-v1", "scene-program-v1"]);
+    descriptor["capabilities"]["optional"] = json!(["pointer-position"]);
+    fs::write(
+        dir.join("manifest.source.json"),
+        serde_json::to_vec_pretty(&descriptor).unwrap(),
+    )
+    .unwrap();
+
+    let archive = fixture.dir.path().join("tampered.asciiwall");
+    let (output, value) = pack(&dir, &archive);
+    assert_eq!(code(&output), 3, "{value}");
+    assert_eq!(value["error"]["code"], "package.program-rejected");
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(message.contains("program `stars-update`"), "{message}");
+    assert!(message.contains("type-mismatch"), "{message}");
+    assert!(!archive.exists());
+}
+
+/// SDK-011 acceptance: `asciiwall scene test` passes for every example against its committed
+/// goldens (the test files name the repository's synthetic font), and `build --check` finds
+/// the committed `out/` files current.
+#[test]
+fn examples_pass_scene_test_and_build_check() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/scenes");
+    for name in ["starfield-ts", "responsive-rings", "clock-overlay"] {
+        let project = examples.join(name);
+        let (output, value) =
+            run_json(&[OsStr::new("scene"), OsStr::new("test"), project.as_os_str()]);
+        assert_eq!(code(&output), 0, "{name}: {value}");
+        let result = &value["result"];
+        assert_eq!(result["failed"], 0, "{name}");
+        assert_eq!(result["environment"], 0, "{name}");
+        let cases = result["cases"].as_array().unwrap();
+        for viewport in ["1920x1080", "3440x1440", "1080x1920"] {
+            assert!(
+                cases
+                    .iter()
+                    .any(|case| case["viewport"] == viewport && case["status"] == "pass"),
+                "{name}: no passing case at {viewport}"
+            );
+        }
+        let (output, value) = build(&project, &[OsStr::new("--check")]);
+        assert_eq!(code(&output), 0, "{name}: {value}");
+    }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}

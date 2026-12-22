@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "id": "starfield-ts",
+  "title": "Starfield (TypeScript + CSS)",
+  "entry": "src/scene.ts",
+  "stylesheet": "src/style.css",
+  "out": "out",
+  "tests": "tests/scene.tests.json",
+  "package": "package"
+}

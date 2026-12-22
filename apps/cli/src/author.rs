@@ -7,6 +7,8 @@
 //!
 //! - `init` writes the template from data embedded in the CLI. It never overwrites anything: the
 //!   directory must be new or empty and every file is created exclusively.
+//! - `package pack <project>` (SDK-010, `author_pack.rs`) builds like `build` and packs the
+//!   compiled `scene.json` with the project's `package/` directory, never its sources.
 //! - `build` reads the sources as bounded bytes (an oversized file is reported by size with its
 //!   front end's diagnostic and never read whole), compiles them with `ascii_author::build_with`
 //!   (which re-checks its own output with the engine's decoder, verifier and budget preflight),
@@ -63,6 +65,9 @@ pub(crate) struct Project {
     pub out: String,
     /// Project-relative golden test file.
     pub tests: String,
+    /// Project-relative package directory (`manifest.source.json`, previews, fallback and
+    /// licences) that `package pack <project>` combines with the compiled `scene.json`.
+    pub package: String,
 }
 
 impl Project {
@@ -153,7 +158,7 @@ fn parse_project(dir: &Path, value: &Value) -> Result<Project, CliError> {
             "{PROJECT_FILE} must be a JSON object"
         )));
     };
-    const KEYS: [&str; 8] = [
+    const KEYS: [&str; 9] = [
         "schema",
         "id",
         "title",
@@ -161,6 +166,7 @@ fn parse_project(dir: &Path, value: &Value) -> Result<Project, CliError> {
         "stylesheet",
         "out",
         "tests",
+        "package",
         "$comment",
     ];
     if let Some(unknown) = object.keys().find(|key| !KEYS.contains(&key.as_str())) {
@@ -215,6 +221,10 @@ fn parse_project(dir: &Path, value: &Value) -> Result<Project, CliError> {
             .get("tests")
             .unwrap_or(&json!("tests/scene.tests.json")),
     )?;
+    let package = relative_path(
+        "package",
+        object.get("package").unwrap_or(&json!("package")),
+    )?;
     Ok(Project {
         root: dir.to_path_buf(),
         id,
@@ -223,6 +233,7 @@ fn parse_project(dir: &Path, value: &Value) -> Result<Project, CliError> {
         stylesheet,
         out,
         tests,
+        package,
     })
 }
 
@@ -709,6 +720,7 @@ pub fn build(
     dir: &Path,
     out: Option<&Path>,
     check: bool,
+    reproduce: Option<&Path>,
     token: &CancellationToken,
 ) -> Result<Report, CliError> {
     let project = load_project(dir)?;
@@ -728,6 +740,9 @@ pub fn build(
     else {
         return Err(build_failed(&compiled, &project));
     };
+    if let Some(archive) = reproduce {
+        return crate::author_pack::reproduce(&project, &compiled, archive, token);
+    }
     let out_dir = out.map_or_else(|| project.path(&project.out), Path::to_path_buf);
     let shown = display(&out_dir);
     let outputs = [
@@ -864,5 +879,7 @@ mod tests {
         assert_eq!(project.entry, "src/scene.ts");
         assert_eq!(project.stylesheet, None);
         assert_eq!(project.out, "out");
+        assert_eq!(project.package, "package");
+        assert!(parse_project(dir, &json!({"schema": 1, "id": "a", "package": "../p"})).is_err());
     }
 }

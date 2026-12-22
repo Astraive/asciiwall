@@ -1,0 +1,40 @@
+/* Starfield (TypeScript + CSS): the stylesheet drives warp, tint, extents and motion. */
+
+@property --warp { syntax: "<number>"; inherits: true; initial-value: 1; }
+@property --half-width { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --half-height { syntax: "<length>"; inherits: true; initial-value: 0px; }
+
+:root {
+  --star: var(--param-color);
+  --warp: 1;
+  /* The visible half extents; programs read them in world units with css.length(). */
+  --half-width: 50vw;
+  --half-height: 50vh;
+}
+
+#stars {
+  color: var(--star);
+  --glyph-ramp: " .:-=+*#%@";             /* far to near, ten steps like the built-in */
+  animation: breathe 16s ease-in-out infinite alternate;
+}
+
+/* The field breathes: warp eases between 85% and 125% of the speed parameter. */
+@keyframes breathe {
+  from { --warp: 0.85; }
+  to   { --warp: 1.25; }
+}
+
+/* Tall screens: slightly slower so stars do not streak off the short axis. */
+@media (orientation: portrait) {
+  #stars { --warp: 0.8; animation: none; }
+}
+
+/* Large, dense displays: lift the tint a little. */
+@media (min-width: 2560px) and (min-resolution: 1.5dppx) {
+  :root { --star: color-mix(in oklab, var(--param-color), white 15%); }
+}
+
+/* Reduced motion freezes the field, as the built-in does. */
+@media (prefers-reduced-motion: reduce) {
+  #stars { --warp: 0; animation: none; }
+}
