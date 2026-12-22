@@ -1650,13 +1650,16 @@ mod desktop {
 
         /// Whether the battery policy applies: the real power source, or a measurement run that
         /// simulates battery power.
+        ///
+        /// Like visibility, a measurement run fixes the power source at launch: the battery
+        /// state simulates battery power and every other state measures AC behaviour (the
+        /// reference setup), so unplugging the measuring laptop does not change the state under
+        /// test. The harness records the real power source with the machine facts.
         fn on_battery(&self, window: &DaemonWindow) -> bool {
-            window.power().on_battery
-                || window.power().battery_saver
-                || self
-                    .measure
-                    .as_ref()
-                    .is_some_and(|measure| measure.state == super::startup::MeasureState::Battery)
+            match self.measure.as_ref() {
+                Some(measure) => measure.state == super::startup::MeasureState::Battery,
+                None => window.power().on_battery || window.power().battery_saver,
+            }
         }
 
         /// The measurement counters, written once per housekeeping tick of a measurement run.
