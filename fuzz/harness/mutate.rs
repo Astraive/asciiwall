@@ -228,6 +228,9 @@ fn replace_number(data: &mut Vec<u8>, rng: &mut Rng) {
 /// apply (the byte mutator is used instead).
 pub type Structural<'a> = &'a dyn Fn(&[u8], &[Vec<u8>], &mut Rng) -> Option<Vec<u8>>;
 
+/// Pool admission predicate (see [`Sweep::keep`]).
+pub type Keep<'a> = &'a dyn Fn(&[u8]) -> bool;
+
 /// Configuration of one sweep.
 pub struct Sweep<'a> {
     pub name: &'a str,
@@ -242,7 +245,7 @@ pub struct Sweep<'a> {
     /// Which inputs join the mutation pool. Admitting only inputs that get past the parser
     /// (for example, documents the validator accepts) keeps later mutations deep in the
     /// pipeline instead of drifting into inputs the first stage rejects. `None` admits all.
-    pub keep: Option<&'a dyn Fn(&[u8]) -> bool>,
+    pub keep: Option<Keep<'a>>,
 }
 
 impl<'a> Sweep<'a> {
