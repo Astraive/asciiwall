@@ -51,9 +51,147 @@ pub fn composite_font() -> Vec<u8> {
     )
 }
 
-fn font_with_glyphs(mut glyphs: Vec<Vec<u8>>, alias_b: bool) -> Vec<u8> {
+/// Source-owned synthetic font covering all 383 policy scalars with deterministic outlines.
+///
+/// The fixture uses 1000 units per em, a 600-unit advance, blank space/Braille blank glyphs,
+/// rectangular block-element shapes, and eight distinct Braille dot rectangles.
+pub fn repertoire_font() -> Vec<u8> {
+    let mut glyphs = vec![rectangle(600, 800), Vec::new()];
+    let mut mappings = Vec::with_capacity(383);
+    for scalar in 0x20u16..=0x7e {
+        let glyph_index = u16::try_from(glyphs.len()).expect("fixture glyph index fits");
+        mappings.push((scalar, glyph_index));
+        glyphs.push(if scalar == 0x20 {
+            Vec::new()
+        } else {
+            rectangle(500, 700)
+        });
+    }
+    for scalar in 0x2580u16..=0x259f {
+        let glyph_index = u16::try_from(glyphs.len()).expect("fixture glyph index fits");
+        mappings.push((scalar, glyph_index));
+        glyphs.push(block_element(scalar));
+    }
+    for scalar in 0x2800u16..=0x28ff {
+        let glyph_index = u16::try_from(glyphs.len()).expect("fixture glyph index fits");
+        mappings.push((scalar, glyph_index));
+        glyphs.push(braille_pattern(scalar - 0x2800));
+    }
+    let advances = vec![600; glyphs.len()];
+    font_with_parts(glyphs, cmap_mappings(&mappings), advances)
+}
+
+/// Source-owned proportional fixture; the space advance intentionally differs from ASCII letters.
+pub fn variable_width_font() -> Vec<u8> {
+    let glyphs = vec![
+        rectangle(600, 800),
+        Vec::new(),
+        rectangle(500, 700),
+        rectangle(500, 700),
+    ];
+    let cmap = cmap_mappings(&[(0x20, 1), (0x41, 2), (0x42, 3)]);
+    font_with_parts(glyphs, cmap, vec![600, 300, 600, 600])
+}
+
+fn block_element(scalar: u16) -> Vec<u8> {
+    let mut rects = Vec::with_capacity(48);
+    match scalar {
+        0x2580 => rects.push([0, 400, 600, 800]),
+        0x2581..=0x2587 => {
+            let height = (scalar - 0x2580) * 100;
+            rects.push([0, 0, 600, height]);
+        }
+        0x2588 => rects.push([0, 0, 600, 800]),
+        0x2589..=0x258f => {
+            let width = (0x2590 - scalar) * 100;
+            rects.push([0, 0, width, 800]);
+        }
+        0x2590 => rects.push([300, 0, 600, 800]),
+        0x2591..=0x2593 => {
+            let filled = usize::from(scalar - 0x2590) * 4;
+            for row in 0..4u16 {
+                for column in 0..4u16 {
+                    if usize::from((column * 5 + row * 4) % 16) < filled {
+                        rects.push([
+                            column * 150,
+                            row * 200,
+                            (column + 1) * 150,
+                            (row + 1) * 200,
+                        ]);
+                    }
+                }
+            }
+        }
+        0x2594 => rects.push([0, 700, 600, 800]),
+        0x2595 => rects.push([500, 0, 600, 800]),
+        0x2596..=0x259f => {
+            let quadrants = match scalar {
+                0x2596 => 0b0001,
+                0x2597 => 0b0010,
+                0x2598 => 0b0100,
+                0x2599 => 0b0111,
+                0x259a => 0b0110,
+                0x259b => 0b1101,
+                0x259c => 0b1110,
+                0x259d => 0b1000,
+                0x259e => 0b1001,
+                0x259f => 0b1011,
+                _ => unreachable!("quadrant scalar is in the matched range"),
+            };
+            for (bit, bounds) in [
+                [0, 0, 300, 400],
+                [300, 0, 600, 400],
+                [0, 400, 300, 800],
+                [300, 400, 600, 800],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if quadrants & (1 << bit) != 0 {
+                    rects.push(bounds);
+                }
+            }
+        }
+        _ => unreachable!("fixture only requests Block Elements"),
+    }
+    rectangles(&rects)
+}
+
+fn braille_pattern(pattern: u16) -> Vec<u8> {
+    let dot_origins = [
+        (60, 650),
+        (60, 430),
+        (60, 210),
+        (380, 650),
+        (380, 430),
+        (380, 210),
+        (60, 0),
+        (380, 0),
+    ];
+    let rects = dot_origins
+        .into_iter()
+        .enumerate()
+        .filter_map(|(bit, (x, y))| {
+            (pattern & (1 << bit) != 0).then_some([x, y, x + 160, y + 150])
+        })
+        .collect::<Vec<_>>();
+    rectangles(&rects)
+}
+
+fn font_with_glyphs(glyphs: Vec<Vec<u8>>, alias_b: bool) -> Vec<u8> {
+    let advances = vec![600; glyphs.len()];
+    font_with_parts(glyphs, cmap(alias_b), advances)
+}
+
+fn font_with_parts(
+    mut glyphs: Vec<Vec<u8>>,
+    cmap: Vec<u8>,
+    advances: Vec<u16>,
+) -> Vec<u8> {
+    assert_eq!(glyphs.len(), advances.len());
+    let glyph_count = glyphs.len();
     let mut glyf = Vec::new();
-    let mut offsets = Vec::with_capacity(glyphs.len() + 1);
+    let mut offsets = Vec::with_capacity(glyph_count + 1);
     for glyph in &mut glyphs {
         offsets.push(u16::try_from(glyf.len() / 2).expect("fixture loca offset fits"));
         glyf.append(glyph);
@@ -65,15 +203,15 @@ fn font_with_glyphs(mut glyphs: Vec<Vec<u8>>, alias_b: bool) -> Vec<u8> {
         push_u16(&mut loca, offset);
     }
     let tables = vec![
-        (*b"cmap", cmap(alias_b)),
+        (*b"cmap", cmap),
         (*b"glyf", glyf),
         (*b"head", head()),
-        (*b"hhea", hhea()),
-        (*b"hmtx", hmtx()),
+        (*b"hhea", hhea(glyph_count)),
+        (*b"hmtx", hmtx(&advances)),
         // A version-0 kern table with no subtables is valid and inert.
         (*b"kern", vec![0, 0, 0, 0]),
         (*b"loca", loca),
-        (*b"maxp", maxp()),
+        (*b"maxp", maxp(glyph_count)),
     ];
     sfnt(tables)
 }
@@ -158,6 +296,52 @@ fn rectangle(width: u16, height: u16) -> Vec<u8> {
     glyph
 }
 
+fn rectangles(rects: &[[u16; 4]]) -> Vec<u8> {
+    if rects.is_empty() {
+        return Vec::new();
+    }
+    let mut glyph = Vec::new();
+    let contour_count = i16::try_from(rects.len()).expect("fixture contour count fits");
+    let min_x = rects.iter().map(|rect| rect[0]).min().expect("nonempty");
+    let min_y = rects.iter().map(|rect| rect[1]).min().expect("nonempty");
+    let max_x = rects.iter().map(|rect| rect[2]).max().expect("nonempty");
+    let max_y = rects.iter().map(|rect| rect[3]).max().expect("nonempty");
+    push_i16(&mut glyph, contour_count);
+    push_i16(&mut glyph, i16::try_from(min_x).expect("fixture x fits"));
+    push_i16(&mut glyph, i16::try_from(min_y).expect("fixture y fits"));
+    push_i16(&mut glyph, i16::try_from(max_x).expect("fixture x fits"));
+    push_i16(&mut glyph, i16::try_from(max_y).expect("fixture y fits"));
+    for contour in 0..rects.len() {
+        let end_point = (contour + 1)
+            .checked_mul(4)
+            .and_then(|value| value.checked_sub(1))
+            .and_then(|value| u16::try_from(value).ok())
+            .expect("fixture contour endpoint fits");
+        push_u16(&mut glyph, end_point);
+    }
+    push_u16(&mut glyph, 0); // no instructions
+    for _ in 0..rects.len() {
+        glyph.extend_from_slice(&[1, 1, 1, 1]); // four on-curve points
+    }
+    let mut previous_x = 0i32;
+    for &[x0, _, x1, _] in rects {
+        for x in [x0, x1, x1, x0] {
+            let delta = i32::from(x) - previous_x;
+            push_i16(&mut glyph, i16::try_from(delta).expect("fixture x delta fits"));
+            previous_x = i32::from(x);
+        }
+    }
+    let mut previous_y = 0i32;
+    for &[_, y0, _, y1] in rects {
+        for y in [y0, y0, y1, y1] {
+            let delta = i32::from(y) - previous_y;
+            push_i16(&mut glyph, i16::try_from(delta).expect("fixture y delta fits"));
+            previous_y = i32::from(y);
+        }
+    }
+    glyph
+}
+
 fn head() -> Vec<u8> {
     let mut table = Vec::with_capacity(54);
     push_u32(&mut table, 0x0001_0000); // version
@@ -179,7 +363,7 @@ fn head() -> Vec<u8> {
     table
 }
 
-fn hhea() -> Vec<u8> {
+fn hhea(glyph_count: usize) -> Vec<u8> {
     let mut table = Vec::with_capacity(36);
     push_u32(&mut table, 0x0001_0000); // version
     push_i16(&mut table, 800); // ascent
@@ -194,26 +378,82 @@ fn hhea() -> Vec<u8> {
     push_i16(&mut table, 0); // caret offset
     table.extend_from_slice(&[0; 8]); // reserved fields
     push_i16(&mut table, 0); // metric data format
-    push_u16(&mut table, 4); // number of long horizontal metrics
+    push_u16(
+        &mut table,
+        u16::try_from(glyph_count).expect("fixture horizontal metric count fits"),
+    );
     table
 }
 
-fn hmtx() -> Vec<u8> {
-    let mut table = Vec::with_capacity(16);
-    for advance in [600, 300, 600, 600] {
+fn hmtx(advances: &[u16]) -> Vec<u8> {
+    let mut table = Vec::with_capacity(advances.len() * 4);
+    for &advance in advances {
         push_u16(&mut table, advance);
         push_i16(&mut table, 0);
     }
     table
 }
 
-fn maxp() -> Vec<u8> {
+fn maxp(glyph_count: usize) -> Vec<u8> {
     let mut table = Vec::with_capacity(32);
     push_u32(&mut table, 0x0001_0000); // TrueType outlines
-    push_u16(&mut table, 4);
+    push_u16(&mut table, u16::try_from(glyph_count).expect("fixture glyph count fits"));
     for value in [1024, 256, 2048, 512, 1, 0, 0, 0, 0, 0, 0, 2, 1] {
         push_u16(&mut table, value);
     }
+    table
+}
+
+fn cmap_mappings(mappings: &[(u16, u16)]) -> Vec<u8> {
+    let mut sorted = mappings.to_vec();
+    sorted.sort_unstable_by_key(|&(scalar, _)| scalar);
+    assert!(
+        sorted.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "fixture cmap scalars are unique"
+    );
+    let segment_count = sorted.len() + 1;
+    let segment_count_u16 = u16::try_from(segment_count).expect("fixture segment count fits");
+    let power = 1usize << segment_count.ilog2();
+    let search_range =
+        u16::try_from(power * 2).expect("fixture format-four search range fits");
+    let segment_count_x2 = segment_count_u16 * 2;
+    let mut subtable = Vec::new();
+    push_u16(&mut subtable, 4); // format 4
+    push_u16(&mut subtable, 0); // length, filled below
+    push_u16(&mut subtable, 0); // language
+    push_u16(&mut subtable, segment_count_x2);
+    push_u16(&mut subtable, search_range);
+    push_u16(
+        &mut subtable,
+        u16::try_from(power.ilog2()).expect("fixture entry selector fits"),
+    );
+    push_u16(&mut subtable, segment_count_x2 - search_range);
+    for &(scalar, _) in &sorted {
+        push_u16(&mut subtable, scalar);
+    }
+    push_u16(&mut subtable, 0xffff); // sentinel end code
+    push_u16(&mut subtable, 0); // reservedPad
+    for &(scalar, _) in &sorted {
+        push_u16(&mut subtable, scalar);
+    }
+    push_u16(&mut subtable, 0xffff); // sentinel start code
+    for &(scalar, glyph_index) in &sorted {
+        push_u16(&mut subtable, glyph_index.wrapping_sub(scalar));
+    }
+    push_u16(&mut subtable, 1); // sentinel delta
+    for _ in 0..segment_count {
+        push_u16(&mut subtable, 0); // glyphIdArray offsets
+    }
+    let length = u16::try_from(subtable.len()).expect("fixture cmap length fits");
+    subtable[2..4].copy_from_slice(&length.to_be_bytes());
+
+    let mut table = Vec::new();
+    push_u16(&mut table, 0); // version
+    push_u16(&mut table, 1); // one encoding record
+    push_u16(&mut table, 3); // Windows platform
+    push_u16(&mut table, 1); // Unicode BMP encoding
+    push_u32(&mut table, 12); // subtable offset
+    table.extend_from_slice(&subtable);
     table
 }
 

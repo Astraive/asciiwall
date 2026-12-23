@@ -1,6 +1,6 @@
 mod support;
 
-use ascii_convert::{GlyphConfig, build_glyph_table};
+use ascii_convert::{GlyphConfig, GlyphRejectionReason, build_glyph_table};
 use ascii_core::{
     Budget, BudgetKind, CancellationToken, Error, MalformedReason, UnsupportedReason,
 };
@@ -105,18 +105,22 @@ fn invalid_and_missing_repertoires_return_typed_errors() {
         build_glyph_table(&font, "", &config(), &generous, &token),
         Err(Error::Malformed(MalformedReason::InvalidConfiguration))
     );
-    assert_eq!(
-        build_glyph_table(&font, "A\n", &config(), &generous, &token),
-        Err(Error::Malformed(MalformedReason::InvalidConfiguration))
-    );
+    let rejected_control = build_glyph_table(&font, "A\n", &config(), &generous, &token)
+        .expect_err("control scalar is rejected with its entry");
+    let control = rejected_control
+        .rejected_glyph()
+        .expect("control rejection preserves glyph details");
+    assert_eq!(control.character(), '\n');
+    assert_eq!(control.reason(), GlyphRejectionReason::ControlCharacter);
     assert_eq!(
         build_glyph_table(&font, "AA", &config(), &generous, &token),
         Err(Error::Malformed(MalformedReason::InvalidConfiguration))
     );
-    assert_eq!(
-        build_glyph_table(&font, "C", &config(), &generous, &token),
-        Err(Error::Unsupported(UnsupportedReason::GlyphUnavailable))
-    );
+    let missing = build_glyph_table(&font, "C", &config(), &generous, &token)
+        .expect_err("missing font glyph reports its scalar");
+    let missing = missing.rejected_glyph().expect("missing glyph has details");
+    assert_eq!(missing.character(), 'C');
+    assert_eq!(missing.reason(), GlyphRejectionReason::GlyphUnavailable);
     assert_eq!(
         build_glyph_table(&[0, 1, 2], "A", &config(), &generous, &token),
         Err(Error::Malformed(MalformedReason::InvalidEncodedData))

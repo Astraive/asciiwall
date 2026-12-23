@@ -26,7 +26,7 @@ All integers are little-endian; no native Rust layout is serialized. Header leng
 | 52 | 8 | frame-index offset |
 | 60 | 4 | reserved, zero |
 
-Glyph-table entries are `u16 byte_length` followed by UTF-8 bytes. Version one accepts only supported single-cell glyphs, length 1-32 bytes, with no control sequences. The table must contain exactly the declared count. Font identity and license information remain in the enclosing package manifest/settings.
+Glyph-table entries are `u16 byte_length` followed by UTF-8 bytes. The strict single-cell repertoire policy is printable ASCII U+0020–U+007E, Block Elements U+2580–U+259F, and Braille Patterns U+2800–U+28FF, classified by `ascii-convert::is_supported_single_cell_glyph(char)`; this policy makes no platform-width claim and does not prove font coverage. A future clip reader must apply this same predicate to every decoded glyph entry. Version one also requires length 1–32 bytes, no control sequences, and exactly the declared count. Font identity and license information remain in the enclosing package manifest/settings.
 
 ## Frame index
 

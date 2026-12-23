@@ -1,26 +1,27 @@
 //! Font parsing, bounded rasterization, and stable table identity.
 
 use crate::font_preflight::preflight_font;
+use crate::repertoire::{
+    GlyphRejection, GlyphRejectionReason, GlyphTableError, validate_supported_single_cell_glyph,
+};
 
 extern crate alloc;
 
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
 
-use ascii_core::{
-    Budget, BudgetKind, CancellationToken, Error, MalformedReason, UnsupportedReason,
-};
+use ascii_core::{Budget, BudgetKind, CancellationToken, Error, MalformedReason};
 use fontdue::{Font, FontSettings};
 use sha2::{Digest, Sha256};
 
 use crate::glyphs::{Centroid, EdgeOrientation, GlyphBounds, GlyphMetrics, describe};
 
 const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_GLYPHS: usize = 4096;
+const MAX_GLYPHS: usize = 383;
 const MAX_GLYPH_RASTER_PIXELS: usize = 16 * 1024 * 1024;
 const MAX_GLYPH_RASTER_DIMENSION: usize = 16 * 1024;
 const MAX_CHARSET_BYTES: usize = MAX_GLYPHS * 4;
-const DESCRIPTOR_VERSION: u32 = 1;
+const DESCRIPTOR_VERSION: u32 = 2;
 const RENDERING_MODE: &[u8] = b"fontdue-0.9.3-gray8-no-gsub-v1";
 
 /// Validated geometry and raster size for a single-cell glyph table.
@@ -124,6 +125,12 @@ impl GlyphRecord {
     pub const fn mean_coverage(&self) -> f32 {
         self.mean_coverage
     }
+    /// Whether the actual rasterized mask contains visible ink.
+    #[must_use]
+    pub const fn is_visible(&self) -> bool {
+        self.mean_coverage > 0.0
+    }
+
 
     #[must_use]
     pub const fn edge_orientation(&self) -> EdgeOrientation {
@@ -133,6 +140,62 @@ impl GlyphRecord {
     #[must_use]
     pub fn mask(&self) -> &[u8] {
         &self.mask
+    }
+}
+
+/// A no-copy view of a table glyph's rasterized preview and matching metadata.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlyphPreview<'a> {
+    character: char,
+    cell_width: u32,
+    cell_height: u32,
+    mask: &'a [u8],
+    bounds: GlyphBounds,
+    mean_coverage: f32,
+    visible: bool,
+}
+
+impl GlyphPreview<'_> {
+    /// The glyph represented by this preview.
+    #[must_use]
+    pub const fn character(&self) -> char {
+        self.character
+    }
+
+    /// Width of the single-cell preview in pixels.
+    #[must_use]
+    pub const fn cell_width(&self) -> u32 {
+        self.cell_width
+    }
+
+    /// Height of the single-cell preview in pixels.
+    #[must_use]
+    pub const fn cell_height(&self) -> u32 {
+        self.cell_height
+    }
+
+    /// Row-major coverage mask borrowed directly from the matching record.
+    #[must_use]
+    pub const fn mask(&self) -> &[u8] {
+        self.mask
+    }
+
+    /// Bounds of nonzero coverage in the preview mask.
+    #[must_use]
+    pub const fn bounds(&self) -> GlyphBounds {
+        self.bounds
+    }
+
+    /// Normalized mean coverage measured from the preview mask.
+    #[must_use]
+    pub const fn mean_coverage(&self) -> f32 {
+        self.mean_coverage
+    }
+
+    /// Whether the actual preview mask contains visible ink.
+    #[must_use]
+    pub const fn is_visible(&self) -> bool {
+        self.visible
     }
 }
 
@@ -166,6 +229,26 @@ impl GlyphTable {
     pub fn glyphs(&self) -> &[GlyphRecord] {
         &self.glyphs
     }
+
+    /// Returns the actual rasterized mask and coverage metadata for a requested glyph.
+    ///
+    /// The mask is borrowed from the same immutable record used for matching; this does not
+    /// allocate or substitute a fallback glyph. A missing entry returns `None`.
+    #[must_use]
+    pub fn preview(&self, character: char) -> Option<GlyphPreview<'_>> {
+        self.glyphs
+            .iter()
+            .find(|record| record.character == character)
+            .map(|record| GlyphPreview {
+                character,
+                cell_width: self.cell_width,
+                cell_height: self.cell_height,
+                mask: record.mask(),
+                bounds: record.bounds(),
+                mean_coverage: record.mean_coverage(),
+                visible: record.is_visible(),
+            })
+    }
 }
 
 /// Builds a fully measured, cell-clipped table. No table is published unless every glyph succeeds.
@@ -175,28 +258,32 @@ pub fn build_glyph_table(
     config: &GlyphConfig,
     budget: &Budget,
     cancellation: &CancellationToken,
-) -> Result<GlyphTable, Error> {
+) -> Result<GlyphTable, GlyphTableError> {
     if cancellation.is_cancelled() {
-        return Err(Error::Cancelled);
+        return Err(Error::Cancelled.into());
     }
     if font_bytes.is_empty() {
-        return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+        return Err(Error::Malformed(MalformedReason::InvalidEncodedData).into());
     }
     if font_bytes.len() > MAX_FONT_BYTES {
-        return Err(Error::BudgetExceeded(BudgetKind::EncodedBytes));
+        return Err(Error::BudgetExceeded(BudgetKind::EncodedBytes).into());
     }
     if charset.len() > MAX_CHARSET_BYTES {
-        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
+        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits).into());
     }
     let glyph_count = charset.chars().count();
     if glyph_count == 0 {
-        return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
     }
     if glyph_count > MAX_GLYPHS {
-        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
+        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits).into());
     }
-    if charset.chars().any(char::is_control) {
-        return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+    if let Some(rejection) = charset
+        .chars()
+        .filter_map(|character| validate_supported_single_cell_glyph(character).err())
+        .min_by_key(|rejection| rejection.character())
+    {
+        return Err(GlyphTableError::RejectedGlyph(rejection));
     }
 
     let glyph_count_u64 = u64::try_from(glyph_count).map_err(|_| Error::SizeOverflow)?;
@@ -228,7 +315,7 @@ pub fn build_glyph_table(
         .and_then(|value| value.checked_add(glyph_indices_bytes))
         .ok_or(Error::SizeOverflow)?;
     if base_bytes > budget.max_raster_bytes() {
-        return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+        return Err(Error::BudgetExceeded(BudgetKind::RasterBytes).into());
     }
 
     let font_settings = FontSettings {
@@ -267,13 +354,13 @@ pub fn build_glyph_table(
         .checked_add(parser_preflight.parser_bytes)
         .ok_or(Error::SizeOverflow)?;
     if base_bytes > budget.max_raster_bytes() {
-        return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+        return Err(Error::BudgetExceeded(BudgetKind::RasterBytes).into());
     }
     let preparse_work = preparse_work
         .checked_add(parser_preflight.work_units)
         .ok_or(Error::SizeOverflow)?;
     if preparse_work > budget.max_work_units() {
-        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
+        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits).into());
     }
 
     let mut characters = Vec::new();
@@ -283,19 +370,19 @@ pub fn build_glyph_table(
     characters.extend(charset.chars());
     characters.sort_unstable();
     if characters.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
+        return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
     }
 
     let font = Font::from_bytes(font_bytes, font_settings)
         .map_err(|_| Error::Malformed(MalformedReason::InvalidEncodedData))?;
     if cancellation.is_cancelled() {
-        return Err(Error::Cancelled);
+        return Err(Error::Cancelled.into());
     }
     let line_height = font
         .horizontal_line_metrics(config.raster_size())
         .map_or(0.0, |metrics| metrics.new_line_size);
     if !line_height.is_finite() || line_height < 0.0 {
-        return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+        return Err(Error::Malformed(MalformedReason::InvalidEncodedData).into());
     }
 
     let mut glyph_indices = Vec::new();
@@ -304,24 +391,48 @@ pub fn build_glyph_table(
         .map_err(|_| Error::AllocationFailed)?;
     let mut max_bitmap_area = 0usize;
     let mut raster_work = 0u64;
+    let mut fixed_advance = None;
     for &character in &characters {
         if cancellation.is_cancelled() {
-            return Err(Error::Cancelled);
+            return Err(Error::Cancelled.into());
         }
-        let glyph_index = lookup_glyph_index(&font, character)
-            .ok_or(Error::Unsupported(UnsupportedReason::GlyphUnavailable))?;
+        let glyph_index = match lookup_glyph_index(&font, character) {
+            Some(index) if index != 0 => index,
+            _ => {
+                return Err(GlyphTableError::RejectedGlyph(GlyphRejection::new(
+                    character,
+                    GlyphRejectionReason::GlyphUnavailable,
+                )));
+            }
+        };
         let metrics = font.metrics_indexed(glyph_index, config.raster_size());
         validate_metrics(metrics.advance_width, line_height)?;
+        if metrics.advance_width <= 0.0 {
+            return Err(GlyphTableError::RejectedGlyph(GlyphRejection::new(
+                character,
+                GlyphRejectionReason::VariableAdvanceWidth,
+            )));
+        }
+        if let Some(advance) = fixed_advance {
+            if metrics.advance_width != advance {
+                return Err(GlyphTableError::RejectedGlyph(GlyphRejection::new(
+                    character,
+                    GlyphRejectionReason::VariableAdvanceWidth,
+                )));
+            }
+        } else {
+            fixed_advance = Some(metrics.advance_width);
+        }
         if metrics.width > MAX_GLYPH_RASTER_DIMENSION || metrics.height > MAX_GLYPH_RASTER_DIMENSION
         {
-            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes).into());
         }
         let bitmap_area = metrics
             .width
             .checked_mul(metrics.height)
             .ok_or(Error::SizeOverflow)?;
         if bitmap_area > MAX_GLYPH_RASTER_PIXELS {
-            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+            return Err(Error::BudgetExceeded(BudgetKind::RasterBytes).into());
         }
         max_bitmap_area = max_bitmap_area.max(bitmap_area);
         // Each requested scalar is rasterized independently, including aliases.
@@ -330,7 +441,7 @@ pub fn build_glyph_table(
             .get(usize::from(glyph_index))
             .ok_or(Error::Malformed(MalformedReason::InvalidEncodedData))?;
         if edge_work == u64::MAX {
-            return Err(Error::SizeOverflow);
+            return Err(Error::SizeOverflow.into());
         }
         let glyph_work = u64::try_from(bitmap_area)
             .map_err(|_| Error::SizeOverflow)?
@@ -361,7 +472,7 @@ pub fn build_glyph_table(
         .checked_add(raster_scratch)
         .ok_or(Error::SizeOverflow)?;
     if total_bytes > budget.max_raster_bytes() {
-        return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
+        return Err(Error::BudgetExceeded(BudgetKind::RasterBytes).into());
     }
     let total_work = table_work
         .checked_add(lookup_work)
@@ -370,7 +481,7 @@ pub fn build_glyph_table(
         .and_then(|value| value.checked_add(parser_preflight.work_units))
         .ok_or(Error::SizeOverflow)?;
     if total_work > budget.max_work_units() {
-        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
+        return Err(Error::BudgetExceeded(BudgetKind::WorkUnits).into());
     }
 
     let mut fingerprint = Sha256::new();
@@ -401,7 +512,7 @@ pub fn build_glyph_table(
         .map_err(|_| Error::AllocationFailed)?;
     for (&character, &glyph_index) in characters.iter().zip(&glyph_indices) {
         if cancellation.is_cancelled() {
-            return Err(Error::Cancelled);
+            return Err(Error::Cancelled.into());
         }
         let (metrics, bitmap) = font.rasterize_indexed(glyph_index, config.raster_size());
         validate_metrics(metrics.advance_width, line_height)?;
@@ -410,7 +521,7 @@ pub fn build_glyph_table(
             .checked_mul(metrics.height)
             .ok_or(Error::SizeOverflow)?;
         if bitmap.len() != bitmap_len {
-            return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+            return Err(Error::Malformed(MalformedReason::InvalidEncodedData).into());
         }
 
         let mut mask = Vec::new();
@@ -423,7 +534,7 @@ pub fn build_glyph_table(
         let y_origin =
             f64::from(config.baseline()) - (f64::from(metrics.ymin) + metrics.height as f64);
         if !x_origin.is_finite() || !y_origin.is_finite() {
-            return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+            return Err(Error::Malformed(MalformedReason::InvalidEncodedData).into());
         }
         let fully_clipped = x_origin + metrics.width as f64 <= 0.0
             || x_origin >= f64::from(config.cell_width())
@@ -435,13 +546,13 @@ pub fn build_glyph_table(
                 || y_origin < -(MAX_GLYPH_RASTER_DIMENSION as f64)
                 || y_origin > f64::from(config.cell_height()))
         {
-            return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+            return Err(Error::Malformed(MalformedReason::InvalidEncodedData).into());
         }
         let x_origin = x_origin as i64;
         let y_origin = y_origin.floor() as i64;
         for source_y in 0..metrics.height {
             if cancellation.is_cancelled() {
-                return Err(Error::Cancelled);
+                return Err(Error::Cancelled.into());
             }
             for source_x in 0..metrics.width {
                 let target_x = x_origin

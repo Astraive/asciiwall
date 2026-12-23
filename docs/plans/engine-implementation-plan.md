@@ -82,15 +82,15 @@ Raster validation supports top-down 8-bit Gray/RGB/RGBA with sRGB primaries and 
 
 ## E02: Font masks and glyph descriptors
 
-**Files:** Create or modify `crates/ascii-convert/src/{glyphs.rs,font.rs}`. Test file: `crates/ascii-convert/tests/glyph_table.rs`. Any necessary crate manifest/setup belongs to this unit, not an untestable separate scaffold ticket.
+**Files:** Create or modify `crates/ascii-convert/src/{glyphs.rs,font.rs,repertoire.rs}`. Tests: `crates/ascii-convert/tests/glyph_table.rs` and `crates/ascii-convert/tests/repertoire.rs`. Any necessary crate manifest/setup belongs to this unit, not an untestable separate scaffold ticket.
 
 **Consumes and owns:** E01; defines GlyphConfig and immutable GlyphTable with fingerprint.
 
-**Produces:** `build_glyph_table(font_bytes: &[u8], charset: &str, config: &GlyphConfig, budget: &Budget) -> Result<GlyphTable, Error>`
+**Produces:** `build_glyph_table(font_bytes: &[u8], charset: &str, config: &GlyphConfig, budget: &Budget, cancellation: &CancellationToken) -> Result<GlyphTable, GlyphTableError>` plus the public strict single-cell predicate.
 
 **Dependencies:** E01.
 
-- [ ] Write the failing contract test in `crates/ascii-convert/tests/glyph_table.rs`. Assertions: Reject controls and unsupported multi-cell symbols; retain stable ordering for equal coverage; fingerprint changes with font bytes.
+- [ ] Write the contract tests in the glyph-table and repertoire integration tests. Assertions: Reject controls, bidi controls, combining sequences and unsupported multi-cell symbols with the exact offending scalar; retain stable ordering for equal coverage; fingerprint changes with font bytes and canonicalizes repertoire order; preview the same actual masks as matching.
 - [ ] Run `cargo test -p ascii-convert --test glyph_table -- --nocapture` and confirm the new assertion fails for the intended missing behavior, not an unrelated environment/setup failure. Native-only evidence uses an ignored/feature-gated test plus the named manual script; do not fabricate a CI pass.
 - [ ] Implement the stated interface in the owned files with validated inputs, explicit error categories, cancellation/resource limits where relevant, and no package-controlled OS/network actions.
 - [ ] Run `cargo test -p ascii-convert --test glyph_table -- --nocapture` again, then affected workspace regressions. Expected: all applicable assertions pass; record unsupported native environments separately, not as success.
