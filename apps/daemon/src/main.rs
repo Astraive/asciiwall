@@ -1067,6 +1067,18 @@ mod desktop {
         }
     }
 
+    /// How far the scene moves in the first frame after a hidden or paused stretch: one step of
+    /// the slowest built-in scene (matrix rain changes at about 10 Hz).
+    const RESUME_ADVANCE: Duration = Duration::from_millis(100);
+
+    /// E8: gives a resumed scene time to advance by. Without it the first frame only restarts the
+    /// clock and shows the retained picture for another frame period, 100 ms at the battery cap.
+    fn resume_clock(last_update: &mut Option<Instant>, now: Instant) {
+        if last_update.is_none() {
+            *last_update = now.checked_sub(RESUME_ADVANCE);
+        }
+    }
+
     fn playback_elapsed(
         last_update: &mut Option<Instant>,
         now: Instant,
@@ -2082,6 +2094,8 @@ mod desktop {
         let mut current_choice = shell.initial;
         let mut excluded: Vec<MonitorId> = Vec::new();
         let mut last_ui_paused = window.is_paused();
+        // E8: the wallpaper just became visible; its next frame must move at once.
+        let mut resumed = false;
         let mut last_assignments = 0_usize;
         let mut last_report: Option<Instant> = None;
         // Host truth the tray reads; refreshed every iteration once coverage is known.
@@ -2456,6 +2470,7 @@ mod desktop {
             if paused != last_paused {
                 pointer.clear(observer.as_ref().map_or(0, WindowsObserver::now_ms));
                 last_paused = paused;
+                resumed = !paused;
             }
             let observer_stopped = observer.as_mut().and_then(|active| {
                 if wallpaper_available && let Some(topology) = topology.as_ref() {
@@ -2564,6 +2579,9 @@ mod desktop {
             // below and the scene clock keeps running from the last frame.
             let frame_now = Instant::now();
             let frame_due = pacer.due(frame_now) || scene_changed;
+            if frame_due && !paused && wallpaper_available && std::mem::take(&mut resumed) {
+                resume_clock(&mut last_update, frame_now);
+            }
             let elapsed = if frame_due || paused || !wallpaper_available {
                 playback_elapsed(
                     &mut last_update,
@@ -3155,12 +3173,12 @@ mod desktop {
             Coverage, DISPLAY_COVERAGE_CHECK_INTERVAL, HOST_REBUILD_BASE_DELAY,
             HOST_REBUILD_MAX_DELAY, LeaseSubmission, MAX_NEW_OUTPUT_ATTACH_BACKOFF_STEPS,
             NewOutputAttachRetry, ObserverNoticeState, ObserverStop, PendingScene, PlaybackState,
-            PlaybackStatus, SceneChoice, SceneParameters, SceneResourceBudget, detach_all,
-            host_rebuild_delay, is_host_device_loss, new_lease_set, observer_stop,
+            PlaybackStatus, RESUME_ADVANCE, SceneChoice, SceneParameters, SceneResourceBudget,
+            detach_all, host_rebuild_delay, is_host_device_loss, new_lease_set, observer_stop,
             observer_suspension_message, offered_scenes, playback_elapsed,
             pointer_observation_label, present_leases, privacy_label_text, queue_scene_request,
-            reduce_lease_events, replace_leases_from_snapshot, scale_from_dpi, scene_switch_ready,
-            work_area_insets,
+            reduce_lease_events, replace_leases_from_snapshot, resume_clock, scale_from_dpi,
+            scene_switch_ready, work_area_insets,
         };
         use ascii_core::{MonitorFallbackMatch, MonitorId, MonitorIdentity};
         use ascii_platform::{
@@ -3482,6 +3500,32 @@ mod desktop {
             assert_eq!(host_rebuild_delay(1), HOST_REBUILD_BASE_DELAY);
             assert!(host_rebuild_delay(3) > host_rebuild_delay(2));
             assert_eq!(host_rebuild_delay(1_000), HOST_REBUILD_MAX_DELAY);
+        }
+
+        #[test]
+        fn a_resumed_scene_advances_in_its_first_frame() {
+            let now = Instant::now() + Duration::from_secs(60);
+            let mut last_update = None;
+            // Without a resume the first frame only starts the clock.
+            assert_eq!(
+                playback_elapsed(&mut last_update, now, false, true, false, false),
+                None
+            );
+            assert_eq!(
+                playback_elapsed(&mut last_update, now, true, true, false, false),
+                None
+            );
+            resume_clock(&mut last_update, now);
+            assert_eq!(
+                playback_elapsed(&mut last_update, now, false, true, false, false),
+                Some(RESUME_ADVANCE)
+            );
+            // A running clock is never moved back.
+            resume_clock(&mut last_update, now);
+            assert_eq!(
+                playback_elapsed(&mut last_update, now, false, true, false, false),
+                Some(Duration::ZERO)
+            );
         }
 
         #[test]
