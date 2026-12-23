@@ -25,7 +25,7 @@ def fake_pe(machine: int) -> bytes:
 def bins(tmp: Path, machine: int = 0x8664, skip: str | None = None) -> Path:
     directory = tmp / "bin"
     directory.mkdir()
-    for name in ("asciiwall.exe", "asciiwall-desktop.exe", "asciiwall-setup.exe"):
+    for name in ("asciiwall.exe", "asciiwall-daemon.exe", "asciiwall-setup.exe"):
         if name != skip:
             (directory / name).write_bytes(fake_pe(machine))
     return directory
@@ -42,7 +42,7 @@ class StagePortableTests(unittest.TestCase):
             tmp = Path(raw)
             inventory = stage(bins(tmp), tmp / "out", "x86_64", "1.2.3")
             paths = {entry["path"] for entry in inventory["files"]}
-            self.assertTrue({"asciiwall.exe", "asciiwall-desktop.exe", "asciiwall-setup.exe",
+            self.assertTrue({"asciiwall.exe", "asciiwall-daemon.exe", "asciiwall-setup.exe",
                              "portable.marker"} <= paths)
             self.assertTrue(any(path.startswith("notices/") for path in paths))
             self.assertEqual(inventory["app_version"], "1.2.3")

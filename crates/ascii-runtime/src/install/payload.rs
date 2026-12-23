@@ -32,14 +32,17 @@ pub const MAX_PAYLOAD_PATH_CHARS: usize = 200;
 /// Marker that selects portable mode; never installed by the per-user installer.
 pub const PORTABLE_MARKER: &str = "portable.marker";
 
-/// Controller GUI.
-pub const DESKTOP_EXE: &str = "asciiwall-desktop.exe";
+/// The always-on wallpaper daemon: tray icon, wallpaper surfaces and the control endpoint.
+pub const DAEMON_EXE: &str = "asciiwall-daemon.exe";
+/// The daemon's executable name before APP-001. Sign-in and association values that still name
+/// it are migrated to [`DAEMON_EXE`] on upgrade, and uninstall still recognises them.
+pub const LEGACY_DESKTOP_EXE: &str = "asciiwall-desktop.exe";
 /// Command-line interface.
 pub const CLI_EXE: &str = "asciiwall.exe";
 /// Per-user installer and uninstaller.
 pub const SETUP_EXE: &str = "asciiwall-setup.exe";
 /// Files every installable payload must contain.
-pub const REQUIRED_FILES: [&str; 3] = [DESKTOP_EXE, CLI_EXE, SETUP_EXE];
+pub const REQUIRED_FILES: [&str; 3] = [DAEMON_EXE, CLI_EXE, SETUP_EXE];
 
 /// CPU architectures a payload can target.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

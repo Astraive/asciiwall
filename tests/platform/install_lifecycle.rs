@@ -10,12 +10,14 @@ use std::time::Duration;
 
 use ascii_runtime::install::engine::{RECORD_FILE, STARTUP_GUARD_FILE};
 use ascii_runtime::install::payload::{
-    Architecture, CLI_EXE, DESKTOP_EXE, INVENTORY_FILE, PayloadError, PayloadTrust, SETUP_EXE,
-    SIGNATURE_FILE, verify_payload, write_inventory,
+    Architecture, CLI_EXE, DAEMON_EXE, INVENTORY_FILE, LEGACY_DESKTOP_EXE, PayloadError,
+    PayloadTrust, SETUP_EXE, SIGNATURE_FILE, verify_payload, write_inventory,
 };
 use ascii_runtime::install::portable::{self, StorageMode, StorageReport, measure_usage};
 use ascii_runtime::install::registry::RUN_KEY;
-use ascii_runtime::install::surfaces::{AUTOSTART_NAME, UNINSTALL_KEY};
+use ascii_runtime::install::surfaces::{
+    AUTOSTART_NAME, UNINSTALL_KEY, autostart_command, open_command,
+};
 use ascii_runtime::install::{
     Consent, InstallError, InstallOptions, InstallRecord, MemoryRegistry, OwnedProcess,
     ProcessError, ProcessPort, RegistryPort, RegistryValue, StopOutcome, UninstallRequest,
@@ -66,7 +68,7 @@ fn arch() -> Architecture {
 fn make_payload(dir: &Path, version: &str) {
     fs::create_dir_all(dir.join("notices")).unwrap();
     let machine = arch().pe_machine();
-    for name in [DESKTOP_EXE, CLI_EXE, SETUP_EXE] {
+    for name in [DAEMON_EXE, CLI_EXE, SETUP_EXE] {
         fs::write(
             dir.join(name),
             fake_pe(machine, &format!("{name} {version}")),
@@ -307,7 +309,7 @@ fn install_without_consent_writes_only_the_uninstall_entry() {
     )
     .unwrap();
     assert!(!report.upgraded && !report.associations_changed);
-    for name in [DESKTOP_EXE, CLI_EXE, SETUP_EXE, RECORD_FILE] {
+    for name in [DAEMON_EXE, CLI_EXE, SETUP_EXE, RECORD_FILE] {
         assert!(root.join(name).is_file(), "{name} missing");
     }
     assert!(root.join("notices").join("NOTICE.txt").is_file());
@@ -359,7 +361,7 @@ fn consented_association_and_autostart_record_and_restore_what_they_replaced() {
         registry.get(EXTENSION_KEY, "").unwrap(),
         string("AsciiWall.Package")
     );
-    let desktop = root.join(DESKTOP_EXE);
+    let desktop = root.join(DAEMON_EXE);
     assert_eq!(
         registry.get(OPEN_KEY, "").unwrap(),
         string(&format!(
@@ -473,10 +475,10 @@ fn upgrade_stops_the_running_app_keeps_ownership_and_drops_withdrawn_consent() {
         &options(),
     )
     .unwrap();
-    processes.spawn(500, root.join(DESKTOP_EXE), true, true);
+    processes.spawn(500, root.join(DAEMON_EXE), true, true);
     processes.spawn(
         501,
-        scratch.0.join("elsewhere").join(DESKTOP_EXE),
+        scratch.0.join("elsewhere").join(DAEMON_EXE),
         true,
         true,
     );
@@ -511,6 +513,138 @@ fn upgrade_stops_the_running_app_keeps_ownership_and_drops_withdrawn_consent() {
     );
     assert!(registry.get(RUN_KEY, AUTOSTART_NAME).unwrap().is_some());
     assert!(!InstallRecord::load(&root).unwrap().consent.association());
+}
+
+/// Rewrites a fresh install into the layout a pre-APP-001 release left: the daemon still named
+/// `asciiwall-desktop.exe`, and every owned registry value (record and live registry) naming it.
+fn downgrade_to_legacy_layout(root: &Path, registry: &mut MemoryRegistry) {
+    fs::rename(root.join(DAEMON_EXE), root.join(LEGACY_DESKTOP_EXE)).unwrap();
+    let text = fs::read_to_string(root.join(RECORD_FILE))
+        .unwrap()
+        .replace(DAEMON_EXE, LEGACY_DESKTOP_EXE);
+    fs::write(root.join(RECORD_FILE), &text).unwrap();
+    for value in InstallRecord::load(root).unwrap().registry {
+        registry.set(&value.key, &value.name, &value.value).unwrap();
+    }
+    assert_eq!(
+        registry.get(RUN_KEY, AUTOSTART_NAME).unwrap(),
+        string(&autostart_command(&root.join(LEGACY_DESKTOP_EXE)).unwrap())
+    );
+}
+
+#[test]
+fn upgrade_from_asciiwall_desktop_migrates_autostart_and_association_to_the_daemon() {
+    let scratch = Scratch::new("legacy-upgrade");
+    let root = scratch.0.join("Programs").join("AsciiWall");
+    let v1 = scratch.0.join("v1");
+    make_payload(&v1, "1.0.0");
+    let mut registry = MemoryRegistry::new();
+    let mut processes = MockProcesses::default();
+    install(
+        &verify_payload(&v1, arch(), None).unwrap(),
+        &root,
+        Consent::from_user_choices(true, true),
+        &mut registry,
+        &mut processes,
+        &options(),
+    )
+    .unwrap();
+    downgrade_to_legacy_layout(&root, &mut registry);
+    // The old desktop process is still running from the install root.
+    processes.spawn(600, root.join(LEGACY_DESKTOP_EXE), true, true);
+
+    let v2 = scratch.0.join("v2");
+    make_payload(&v2, "2.0.0");
+    let report = install(
+        &verify_payload(&v2, arch(), None).unwrap(),
+        &root,
+        Consent::from_user_choices(true, true),
+        &mut registry,
+        &mut processes,
+        &options(),
+    )
+    .unwrap();
+    assert!(report.upgraded && report.associations_changed);
+    assert_eq!(report.stopped.len(), 1, "the legacy process was stopped");
+    assert!(!processes.alive(600));
+    assert!(root.join(DAEMON_EXE).is_file());
+    assert!(!root.join(LEGACY_DESKTOP_EXE).exists());
+    let daemon = root.join(DAEMON_EXE);
+    assert_eq!(
+        registry.get(RUN_KEY, AUTOSTART_NAME).unwrap(),
+        string(&autostart_command(&daemon).unwrap()),
+        "sign-in entry now starts the daemon"
+    );
+    assert_eq!(
+        registry.get(OPEN_KEY, "").unwrap(),
+        string(&open_command(&daemon).unwrap()),
+        ".asciiwall now opens through the daemon"
+    );
+    // Nothing was recorded as foreign: the legacy values were ours, so uninstall removes all.
+    let record = InstallRecord::load(&root).unwrap();
+    assert!(record.registry.iter().all(|value| value.previous.is_none()));
+    let report = uninstall(
+        &UninstallRequest {
+            root: root.clone(),
+            choices: UninstallChoices::default(),
+            storage: None,
+            referenced_originals: Vec::new(),
+            self_exe: None,
+            retire_dir: None,
+            self_pid: Some(1),
+            stop_timeout: Duration::from_millis(10),
+        },
+        &mut registry,
+        &mut processes,
+    )
+    .unwrap();
+    assert!(
+        report
+            .registry
+            .iter()
+            .all(|value| value.outcome == ValueOutcome::Removed)
+    );
+    assert_eq!(registry.get(RUN_KEY, AUTOSTART_NAME).unwrap(), None);
+    assert_eq!(registry.get(EXTENSION_KEY, "").unwrap(), None);
+}
+
+#[test]
+fn uninstall_of_a_damaged_legacy_install_removes_values_naming_asciiwall_desktop() {
+    let scratch = Scratch::new("legacy-crashed");
+    let root = scratch.0.join("AsciiWall");
+    let payload_dir = scratch.0.join("payload");
+    make_payload(&payload_dir, "1.0.0");
+    let mut registry = MemoryRegistry::new();
+    install(
+        &verify_payload(&payload_dir, arch(), None).unwrap(),
+        &root,
+        Consent::from_user_choices(true, true),
+        &mut registry,
+        &mut MockProcesses::default(),
+        &options(),
+    )
+    .unwrap();
+    downgrade_to_legacy_layout(&root, &mut registry);
+    fs::write(root.join(RECORD_FILE), b"{\"schema_version\": 1").unwrap();
+    let report = uninstall(
+        &UninstallRequest {
+            root: root.clone(),
+            choices: UninstallChoices::default(),
+            storage: None,
+            referenced_originals: Vec::new(),
+            self_exe: None,
+            retire_dir: None,
+            self_pid: Some(1),
+            stop_timeout: Duration::from_millis(10),
+        },
+        &mut registry,
+        &mut MockProcesses::default(),
+    )
+    .unwrap();
+    assert!(report.record_reconstructed);
+    assert_eq!(registry.get(RUN_KEY, AUTOSTART_NAME).unwrap(), None);
+    assert_eq!(registry.get(OPEN_KEY, "").unwrap(), None);
+    assert!(!root.join(LEGACY_DESKTOP_EXE).exists());
 }
 
 #[test]
@@ -551,7 +685,7 @@ fn uninstall_of_an_active_app_stops_it_and_keeps_foreign_entries_and_originals()
 
     // The desktop app ignores the close request (hung); its worker closes normally.
     let mut processes = MockProcesses::default();
-    processes.spawn(700, root.join(DESKTOP_EXE), false, true);
+    processes.spawn(700, root.join(DAEMON_EXE), false, true);
     processes.spawn(701, root.join("ascii-media-video-worker.exe"), true, true);
     let report = uninstall(
         &UninstallRequest {
@@ -597,7 +731,7 @@ fn uninstall_of_an_active_app_stops_it_and_keeps_foreign_entries_and_originals()
         "startup state removed"
     );
     // Installed files gone, the user's file kept, so the root stays.
-    assert!(!root.join(DESKTOP_EXE).exists() && !root.join(RECORD_FILE).exists());
+    assert!(!root.join(DAEMON_EXE).exists() && !root.join(RECORD_FILE).exists());
     assert_eq!(report.foreign_files_kept, vec![root.join("my-notes.txt")]);
     assert!(!report.root_removed);
 }
@@ -619,7 +753,7 @@ fn uninstall_aborts_without_changes_when_an_owned_process_survives() {
     )
     .unwrap();
     let mut processes = MockProcesses::default();
-    processes.spawn(900, root.join(DESKTOP_EXE), false, false);
+    processes.spawn(900, root.join(DAEMON_EXE), false, false);
     let error = uninstall(
         &UninstallRequest {
             root: root.clone(),
@@ -640,7 +774,7 @@ fn uninstall_aborts_without_changes_when_an_owned_process_survives() {
     )
     .unwrap_err();
     assert_eq!(error, InstallError::ProcessStillRunning(900));
-    assert!(root.join(DESKTOP_EXE).is_file());
+    assert!(root.join(DAEMON_EXE).is_file());
     assert!(registry.get(RUN_KEY, AUTOSTART_NAME).unwrap().is_some());
 }
 
@@ -699,7 +833,7 @@ fn uninstall_after_a_crash_with_a_damaged_record_removes_only_exact_matches() {
         None
     );
     // Notices were not in the reconstructed list, so they are kept rather than guessed at.
-    assert!(!root.join(DESKTOP_EXE).exists());
+    assert!(!root.join(DAEMON_EXE).exists());
     assert_eq!(
         report.foreign_files_kept,
         vec![root.join("notices").join("NOTICE.txt")]

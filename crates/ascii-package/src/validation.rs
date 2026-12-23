@@ -24,6 +24,13 @@ pub enum ErrorKind {
     ProgramRejected,
 }
 
+/// Highest scene document minor version [`validate_scene_document`] accepts: `1.0..=1.4`.
+///
+/// Hosts advertise this instead of probing the validator, because probing compiles every
+/// embedded schema and the scene 1.4 schema alone costs hundreds of megabytes to compile
+/// (APP-001). A test keeps it equal to what the validator really accepts.
+pub const MAX_SCENE_MINOR_VERSION: u32 = 4;
+
 /// Validates scene structure and its bounded, declarative parameter values.
 ///
 /// A scene 1.3 `layout` object is validated and then dropped; use

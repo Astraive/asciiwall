@@ -25,6 +25,9 @@ use ascii_runtime::refresh::RefreshScope;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::app_feed::{
+    AppFeed, MAX_SNAPSHOT_COLUMNS, MAX_SNAPSHOT_ROWS, MAX_SUBSCRIBED_TOPICS, Topic,
+};
 use crate::supervisor::{HostState, HostSupervisor};
 use crate::{Envelope, Failure, Operation, Outcome, Rejection};
 
@@ -100,7 +103,7 @@ impl Recovery {
     #[must_use]
     pub const fn after_transport_error(operation: Operation) -> Self {
         match operation {
-            Operation::DisplaysList | Operation::WallpaperStatus => Self::Done,
+            operation if operation.is_read_only() => Self::Done,
             _ => Self::ReplaySameRequest,
         }
     }
@@ -137,7 +140,8 @@ pub enum PauseReason {
 }
 
 impl PauseReason {
-    const ALL: [Self; 3] = [Self::User, Self::SessionLocked, Self::Power];
+    /// Every reason, in reporting order.
+    pub const ALL: [Self; 3] = [Self::User, Self::SessionLocked, Self::Power];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -235,6 +239,50 @@ pub enum Request {
     },
     Quit,
     Cancel,
+    /// APP-001: advance the active playlist; `Unsupported` while none is active.
+    Next,
+    /// APP-001: one page of the scene catalogue.
+    ScenesList {
+        offset: u32,
+    },
+    /// APP-001: the last presented frame of one display, at most 240 x 80 cells.
+    Snapshot {
+        display_id: String,
+        max_cols: u16,
+        max_rows: u16,
+    },
+    /// APP-001: topics published after cursor `since`, coalesced per 250 ms.
+    Subscribe {
+        topics: Vec<Topic>,
+        since: u64,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenesPayload {
+    #[serde(default)]
+    offset: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnapshotPayload {
+    display_id: String,
+    max_cols: u16,
+    max_rows: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubscribePayload {
+    topics: Vec<String>,
+    #[serde(default)]
+    since: u64,
+}
+
+fn empty_payload(payload: &Value) -> bool {
+    payload.is_null() || payload.as_object().is_some_and(serde_json::Map::is_empty)
 }
 
 #[derive(Deserialize)]
@@ -368,6 +416,51 @@ impl Request {
             }
             // The transport validates the cancel target itself.
             Operation::JobCancel => Self::Cancel,
+            Operation::PlaylistNext => {
+                if !empty_payload(payload) {
+                    return Err(Rejection::InvalidPayload);
+                }
+                Self::Next
+            }
+            Operation::ScenesList => Self::ScenesList {
+                offset: if payload.is_null() {
+                    0
+                } else {
+                    parse::<ScenesPayload>(payload)?.offset
+                },
+            },
+            Operation::WallpaperSnapshot => {
+                // Bounds are checked on the parsed integers, before any grid is touched.
+                let snapshot: SnapshotPayload = parse(payload)?;
+                if !(1..=MAX_SNAPSHOT_COLUMNS).contains(&snapshot.max_cols)
+                    || !(1..=MAX_SNAPSHOT_ROWS).contains(&snapshot.max_rows)
+                {
+                    return Err(Rejection::InvalidPayload);
+                }
+                Self::Snapshot {
+                    display_id: checked(snapshot.display_id)?,
+                    max_cols: snapshot.max_cols,
+                    max_rows: snapshot.max_rows,
+                }
+            }
+            Operation::EventsSubscribe => {
+                let subscribe: SubscribePayload = parse(payload)?;
+                if subscribe.topics.is_empty() || subscribe.topics.len() > MAX_SUBSCRIBED_TOPICS {
+                    return Err(Rejection::InvalidPayload);
+                }
+                let mut topics = Vec::with_capacity(subscribe.topics.len());
+                for name in &subscribe.topics {
+                    let topic = Topic::parse(name).ok_or(Rejection::InvalidPayload)?;
+                    if topics.contains(&topic) {
+                        return Err(Rejection::InvalidPayload);
+                    }
+                    topics.push(topic);
+                }
+                Self::Subscribe {
+                    topics,
+                    since: subscribe.since,
+                }
+            }
         })
     }
 
@@ -500,6 +593,7 @@ pub struct CommandState {
     refreshes: VecDeque<RefreshScope>,
     quit_requested: bool,
     host_report: Option<HostReport>,
+    feed: AppFeed,
 }
 
 /// Construction error for [`CommandState`].
@@ -549,7 +643,37 @@ impl CommandState {
             refreshes: VecDeque::new(),
             quit_requested: false,
             host_report: None,
+            feed: AppFeed::default(),
         }
+    }
+
+    /// APP-001 state for the settings app: notifications, scenes, snapshots, playlist hook.
+    #[must_use]
+    pub const fn feed(&self) -> &AppFeed {
+        &self.feed
+    }
+
+    pub const fn feed_mut(&mut self) -> &mut AppFeed {
+        &mut self.feed
+    }
+
+    /// The assignment notification: the revision and every display's assignment.
+    fn notify_assignments(&mut self) {
+        let assignments: Vec<Value> = self
+            .assignments
+            .iter()
+            .map(|(display, assignment)| {
+                json!({
+                    "display_id": display,
+                    "package_id": assignment.package_id,
+                    "generation": assignment.generation,
+                    "paused": assignment.paused(),
+                    "pause_reasons": assignment.pause.names(),
+                })
+            })
+            .collect();
+        let payload = json!({ "revision": self.revision, "assignments": assignments });
+        self.feed.notify(Topic::Assignment, payload, Instant::now());
     }
 
     /// Local display IDs the controller currently accepts.
@@ -587,6 +711,9 @@ impl CommandState {
         }
         self.displays = displays;
         self.revision += 1;
+        let payload = json!({ "revision": self.revision, "displays": self.displays });
+        self.feed.notify(Topic::Displays, payload, Instant::now());
+        self.notify_assignments();
         Ok(true)
     }
 
@@ -601,6 +728,10 @@ impl CommandState {
                 | Request::Refresh { .. }
                 | Request::Quit
                 | Request::Cancel
+                | Request::Next
+                | Request::ScenesList { .. }
+                | Request::Snapshot { .. }
+                | Request::Subscribe { .. }
         ) || self.scope(request).is_err()
         {
             return Outcome::Failed {
@@ -627,6 +758,8 @@ impl CommandState {
         report
             .displays
             .retain(|display| valid_id(&display.display_id));
+        self.feed
+            .notify(Topic::Status, report.to_json(), Instant::now());
         self.host_report = Some(report);
     }
 
@@ -685,6 +818,7 @@ impl CommandState {
         }
         assignment.pause.set(reason, active);
         self.revision += 1;
+        self.notify_assignments();
         true
     }
 
@@ -704,6 +838,14 @@ impl CommandState {
             Request::Quit => {
                 self.quit_requested = true;
                 json!({ "quit": "requested" })
+            }
+            Request::Next => {
+                if !self.feed.request_next() {
+                    return Outcome::Failed {
+                        reason: Failure::Unsupported,
+                    };
+                }
+                json!({ "next": "requested" })
             }
             _ => {
                 return Outcome::Failed {
@@ -825,6 +967,48 @@ impl CommandState {
         }
     }
 
+    /// Answers a snapshot read for one client session (the transport's session ID), applying
+    /// the per-client rate bound. Never renders: the answer is the last mirrored frame.
+    pub fn read_snapshot(&mut self, session: &str, request: &Request, now: Instant) -> Outcome {
+        let Request::Snapshot {
+            display_id,
+            max_cols,
+            max_rows,
+        } = request
+        else {
+            return Outcome::Failed {
+                reason: Failure::OperationFailed,
+            };
+        };
+        if !self.displays.contains(display_id) {
+            return Outcome::Failed {
+                reason: Failure::OperationFailed,
+            };
+        }
+        match self
+            .feed
+            .read_snapshot(session, display_id, *max_cols, *max_rows, now)
+        {
+            Ok(Some(result)) => Outcome::Succeeded {
+                revision: Some(self.revision),
+                result,
+            },
+            Ok(None) => Outcome::Succeeded {
+                revision: Some(self.revision),
+                result: json!({ "display_id": display_id, "frame": "not_presented" }),
+            },
+            Err(_) => Outcome::Failed {
+                reason: Failure::RateLimited,
+            },
+        }
+    }
+
+    /// Answers a subscription after publishing payloads whose coalescing window passed.
+    pub fn read_subscription(&mut self, request: &Request, now: Instant) -> Outcome {
+        self.feed.flush(now);
+        self.read(request)
+    }
+
     /// Answers read-only requests from authoritative state.
     pub fn read(&self, request: &Request) -> Outcome {
         let result = match request {
@@ -859,8 +1043,11 @@ impl CommandState {
                     "assignments": assignments,
                     "capabilities": capabilities(),
                     "host_report": self.host_report.as_ref().map(HostReport::to_json),
+                    "playlist_active": self.feed.playlist_active(),
                 })
             }
+            Request::ScenesList { offset } => self.feed.scenes_page(*offset),
+            Request::Subscribe { topics, since } => self.feed.subscription(topics, *since),
             _ => {
                 return Outcome::Failed {
                     reason: Failure::OperationFailed,
@@ -932,12 +1119,14 @@ impl CommandState {
                     && self.hosts.state(current.id).is_some()
                 {
                     // Same package already assigned: reuse the existing host and generation.
+                    let generation = current.generation;
                     self.revision += 1;
+                    self.notify_assignments();
                     return Outcome::Succeeded {
                         revision: Some(self.revision),
                         result: json!({
                             "display_id": display_id,
-                            "generation": current.generation,
+                            "generation": generation,
                             "host_created": false,
                         }),
                     };
@@ -991,6 +1180,9 @@ impl CommandState {
             }
         };
         self.revision += 1;
+        if !matches!(request, Request::Import { .. }) {
+            self.notify_assignments();
+        }
         Outcome::Succeeded {
             revision: Some(self.revision),
             result,
@@ -1048,7 +1240,12 @@ fn capabilities() -> Value {
             Operation::DesktopRefresh.name(),
             Operation::ControllerQuit.name(),
             Operation::JobCancel.name(),
+            Operation::PlaylistNext.name(),
+            Operation::ScenesList.name(),
+            Operation::WallpaperSnapshot.name(),
+            Operation::EventsSubscribe.name(),
         ],
+        "topics": Topic::ALL.map(Topic::name),
         "refresh_scopes": scopes,
         "pause_reasons": PauseReason::ALL.map(PauseReason::name),
         "max_displays": MAX_DISPLAYS,
@@ -1066,11 +1263,12 @@ const fn host_state_name(state: Option<HostState>) -> &'static str {
 }
 
 #[cfg(windows)]
-pub use self::windows::{ControllerCommands, ImportStager, NoStaging, Permissions};
+pub use self::windows::{ControllerCommands, ImportStager, NoStaging, Permissions, Waker};
 
 #[cfg(windows)]
 mod windows {
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::time::Instant;
 
     use serde_json::Value;
 
@@ -1127,7 +1325,7 @@ mod windows {
 
         const fn allows(self, operation: Operation) -> bool {
             match operation {
-                Operation::DisplaysList | Operation::WallpaperStatus => self.read,
+                operation if operation.is_read_only() => self.read,
                 Operation::JobCancel => self.cancel,
                 _ => self.mutate,
             }
@@ -1137,10 +1335,14 @@ mod windows {
     /// First-party [`Handler`] over [`CommandState`]. The transport has already authenticated
     /// the peer's OS identity and checked the handshake session before any method here runs;
     /// nothing here treats a session or request ID as a credential.
+    /// Called after a client request changed what the owner must act on.
+    pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
     pub struct ControllerCommands<S = NoStaging> {
         state: Mutex<CommandState>,
         permissions: Permissions,
         stager: S,
+        waker: Mutex<Option<Waker>>,
     }
 
     impl<S: ImportStager> ControllerCommands<S> {
@@ -1149,6 +1351,24 @@ mod windows {
                 state: Mutex::new(state),
                 permissions,
                 stager,
+                waker: Mutex::new(None),
+            }
+        }
+
+        /// Installs the owner's wake function (APP-001). The owner blocks on its own event
+        /// sources; after a client request that it must act on (any mutation, refresh, quit,
+        /// next, or a snapshot read that needs a mirrored frame) this function is called once
+        /// from the pipe thread. It must only signal, never call back into this handler.
+        pub fn set_waker(&self, waker: Waker) {
+            if let Ok(mut slot) = self.waker.lock() {
+                *slot = Some(waker);
+            }
+        }
+
+        fn wake(&self) {
+            let waker = self.waker.lock().ok().and_then(|slot| slot.clone());
+            if let Some(waker) = waker {
+                waker();
             }
         }
 
@@ -1224,15 +1444,40 @@ mod windows {
                 };
             };
             if !operation.requires_revision() {
-                return self.state().map_or(
-                    Outcome::Failed {
-                        reason: Failure::OperationFailed,
-                    },
+                let now = Instant::now();
+                let (outcome, wake) = self.state().map_or(
+                    (
+                        Outcome::Failed {
+                            reason: Failure::OperationFailed,
+                        },
+                        false,
+                    ),
                     |mut state| match request {
-                        Request::Refresh { .. } | Request::Quit => state.control(&request),
-                        _ => state.read(&request),
+                        Request::Refresh { .. } | Request::Quit | Request::Next => {
+                            (state.control(&request), true)
+                        }
+                        Request::Snapshot { .. } => {
+                            let outcome = state.read_snapshot(&envelope.session_id, &request, now);
+                            // The owner mirrors frames only on demand: wake it when this
+                            // display has no mirrored frame yet.
+                            let missing = match &request {
+                                Request::Snapshot { display_id, .. } => {
+                                    !state.feed().has_snapshot(display_id)
+                                }
+                                _ => false,
+                            };
+                            (outcome, missing)
+                        }
+                        Request::Subscribe { .. } => {
+                            (state.read_subscription(&request, now), false)
+                        }
+                        _ => (state.read(&request), false),
                     },
                 );
+                if wake {
+                    self.wake();
+                }
+                return outcome;
             }
             let previous = match self.state() {
                 Some(mut state) => state.begin_job(&envelope.request_id, operation),
@@ -1259,6 +1504,7 @@ mod windows {
             if let Some(mut state) = self.state() {
                 state.finish_job(&envelope.request_id, &outcome);
             }
+            self.wake();
             outcome
         }
     }
@@ -1267,6 +1513,7 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn displays_must_be_unique_bounded_ids() {
@@ -1307,6 +1554,184 @@ mod tests {
             Request::parse(Operation::DisplaysList, &json!({"x":1})),
             Err(Rejection::InvalidPayload)
         );
+    }
+
+    #[test]
+    fn app_requests_are_strict_and_an_oversize_snapshot_is_refused_at_parse() {
+        // Snapshot bounds are checked on the parsed integers: an oversize or empty grid is
+        // refused before the controller looks at any frame, and a value past u16 never parses.
+        let snapshot = Operation::WallpaperSnapshot;
+        assert_eq!(
+            Request::parse(
+                snapshot,
+                &json!({"display_id":"d1","max_cols":240,"max_rows":80})
+            ),
+            Ok(Request::Snapshot {
+                display_id: "d1".into(),
+                max_cols: 240,
+                max_rows: 80,
+            })
+        );
+        for bad in [
+            json!({"display_id":"d1","max_cols":241,"max_rows":80}),
+            json!({"display_id":"d1","max_cols":240,"max_rows":81}),
+            json!({"display_id":"d1","max_cols":0,"max_rows":10}),
+            json!({"display_id":"d1","max_cols":65_536,"max_rows":10}),
+            json!({"display_id":"d1","max_cols":4_294_967_296_u64,"max_rows":10}),
+            json!({"display_id":"d1","max_cols":-1,"max_rows":10}),
+            json!({"display_id":"d 1","max_cols":10,"max_rows":10}),
+            json!({"display_id":"d1","max_cols":10,"max_rows":10,"render":true}),
+            json!({"display_id":"d1"}),
+        ] {
+            assert_eq!(
+                Request::parse(snapshot, &bad),
+                Err(Rejection::InvalidPayload),
+                "{bad}"
+            );
+        }
+
+        let subscribe = Operation::EventsSubscribe;
+        assert_eq!(
+            Request::parse(
+                subscribe,
+                &json!({"topics":["status","settings"],"since":7})
+            ),
+            Ok(Request::Subscribe {
+                topics: vec![Topic::Status, Topic::Settings],
+                since: 7,
+            })
+        );
+        for bad in [
+            json!({"topics":[]}),
+            json!({"topics":["status","displays","assignment","settings","library"]}),
+            json!({"topics":["status","status"]}),
+            json!({"topics":["keyboard"]}),
+            json!({"topics":["status"],"push":true}),
+        ] {
+            assert_eq!(
+                Request::parse(subscribe, &bad),
+                Err(Rejection::InvalidPayload),
+                "{bad}"
+            );
+        }
+
+        assert_eq!(
+            Request::parse(Operation::PlaylistNext, &json!(null)),
+            Ok(Request::Next)
+        );
+        assert_eq!(
+            Request::parse(Operation::PlaylistNext, &json!({"index":2})),
+            Err(Rejection::InvalidPayload)
+        );
+        assert_eq!(
+            Request::parse(Operation::ScenesList, &json!(null)),
+            Ok(Request::ScenesList { offset: 0 })
+        );
+        assert_eq!(
+            Request::parse(Operation::ScenesList, &json!({"offset":512})),
+            Ok(Request::ScenesList { offset: 512 })
+        );
+        assert_eq!(
+            Request::parse(Operation::ScenesList, &json!({"offset":-1})),
+            Err(Rejection::InvalidPayload)
+        );
+    }
+
+    #[test]
+    fn app_requests_answer_from_controller_state_without_rendering() {
+        let mut state = CommandState::new(vec!["d1".into()]).unwrap();
+        let now = Instant::now();
+        // Next without a playlist is Unsupported, never a fake success.
+        assert_eq!(
+            state.control(&Request::Next),
+            Outcome::Failed {
+                reason: Failure::Unsupported
+            }
+        );
+        state.feed_mut().set_playlist_active(true);
+        assert!(matches!(
+            state.control(&Request::Next),
+            Outcome::Succeeded { .. }
+        ));
+
+        // A snapshot of an unknown display fails; before any presented frame the answer says
+        // so instead of rendering one.
+        let snapshot = |display: &str| Request::Snapshot {
+            display_id: display.into(),
+            max_cols: 40,
+            max_rows: 12,
+        };
+        assert_eq!(
+            state.read_snapshot("client", &snapshot("d9"), now),
+            Outcome::Failed {
+                reason: Failure::OperationFailed
+            }
+        );
+        let Outcome::Succeeded { result, .. } = state.read_snapshot("client", &snapshot("d1"), now)
+        else {
+            panic!("snapshot read failed");
+        };
+        assert_eq!(result["frame"], "not_presented");
+
+        // The scene list is the published catalogue, paged.
+        state
+            .feed_mut()
+            .publish_scenes(vec![crate::app_feed::SceneEntry {
+                package_id: "scene.particles".into(),
+                title: "Particles".into(),
+                features: vec!["pointer:repel".into()],
+            }]);
+        let Outcome::Succeeded { result, .. } = state.read(&Request::ScenesList { offset: 0 })
+        else {
+            panic!("scene list failed");
+        };
+        assert_eq!(result["scenes"][0]["package_id"], "scene.particles");
+
+        // An apply publishes an assignment notification carrying its committed revision.
+        state.packages.insert("p".into());
+        let envelope = Envelope {
+            protocol_version: crate::PROTOCOL_VERSION,
+            session_id: String::new(),
+            request_id: "r".into(),
+            generation: 0,
+            operation: String::new(),
+            expected_revision: Some(0),
+            payload: Value::Null,
+        };
+        state.commit(
+            &Request::Apply {
+                display_id: "d1".into(),
+                package_id: "p".into(),
+            },
+            &envelope,
+            || Ok(()),
+        );
+        let later = Instant::now() + Duration::from_secs(1);
+        let Outcome::Succeeded { result, .. } = state.read_subscription(
+            &Request::Subscribe {
+                topics: vec![Topic::Assignment],
+                since: 0,
+            },
+            later,
+        ) else {
+            panic!("subscription failed");
+        };
+        let notification = &result["notifications"][0];
+        assert_eq!(notification["topic"], "assignment");
+        assert_eq!(notification["payload"]["revision"], json!(state.revision()));
+        assert_eq!(notification["payload"]["assignments"][0]["package_id"], "p");
+        // Reading again from the returned cursor yields nothing new.
+        let cursor = result["cursor"].as_u64().unwrap();
+        let Outcome::Succeeded { result, .. } = state.read_subscription(
+            &Request::Subscribe {
+                topics: vec![Topic::Assignment],
+                since: cursor,
+            },
+            later,
+        ) else {
+            panic!("subscription failed");
+        };
+        assert_eq!(result["notifications"], json!([]));
     }
 
     #[test]

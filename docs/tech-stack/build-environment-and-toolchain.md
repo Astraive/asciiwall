@@ -67,7 +67,7 @@ Documented ways to stop, none of which may depend on the tray:
 
 1. CLI: `asciiwall wallpaper stop --display <id>` detaches the owned wallpaper and reveals the existing background (see [command reference](../cli/command-reference.md)).
 2. Launcher: the application launcher entry exposes Stop and Open Settings.
-3. Debug host: the debug build provides its own Stop control that does not route through the tray or the possibly hung native host. On Windows the `asciiwall-desktop` debug host (`apps/asciiwall/src/bin/asciiwall-desktop.rs`) ships a "Stop and exit" button in its control window (no tray exists) that requests playback stop and destroys the window, so it works with the tray absent or disabled. The Windows control is implemented but its manual run with a hung host is not yet recorded (see below); the macOS and Linux debug hosts do not exist yet, so for those targets this remains a requirement, not a shipped feature.
+3. Debug host: the debug build provides its own Stop control that does not route through the tray or the possibly hung native host. On Windows the daemon (`apps/daemon`) has no control window since APP-001: Quit is on its tray icon, `asciiwall-daemon --no-tray` runs without one, and `asciiwall` CLI commands stop or pause it over the authenticated control endpoint, none of which routes through the native host. A manual run with a hung host is not yet recorded (see below); the macOS and Linux debug hosts do not exist yet, so for those targets this remains a requirement, not a shipped feature.
 
 When verifying, disable the tray, hang the native host, and confirm Stop still restores the original background; record the environment with the result.
 
