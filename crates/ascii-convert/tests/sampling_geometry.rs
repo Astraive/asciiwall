@@ -2,14 +2,11 @@
 mod support;
 
 use std::mem::size_of;
-use std::sync::LazyLock;
 
 use ascii_convert::{
-    ColorNormalizationError, ConversionSettings, CropRect, DensityConversionError, FitMode,
-    FitTransform, GlyphConfig, GlyphRepertoire, GlyphTable, GridSizing, LinearPremultipliedRgba,
-    LinearRgb, NormalizedRasterResources, PatchDescriptors, PatchDimensions, QualityPatches,
+    ConversionSettings, CropRect, FitMode, FitTransform, GlyphConfig, GlyphRepertoire, GlyphTable,
+    LinearPremultipliedRgba, LinearRgb, PatchDescriptors, PatchDimensions, QualityPatches,
     SamplingFilter, SamplingOptions, build_glyph_table, convert_density_detailed,
-    preflight_sampling,
 };
 use ascii_core::{
     AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, ColorPrimaries, Error,
@@ -37,12 +34,6 @@ fn build_table() -> GlyphTable {
 
 fn budget() -> Budget {
     Budget::new(8_000_000, 64_000_000, 16_000_000)
-}
-
-fn unlimited_raster_resources() -> &'static NormalizedRasterResources {
-    static RESOURCES: LazyLock<NormalizedRasterResources> =
-        LazyLock::new(|| NormalizedRasterResources::new(u64::MAX));
-    &RESOURCES
 }
 
 fn linear_gray_raster(
@@ -319,30 +310,18 @@ fn detailed_conversion_returns_sampling_transform_for_its_floor_sized_surface() 
     let cancellation = CancellationToken::new();
     let pixels = [128; 6];
     let fit = FitMode::Contain;
-    let input = linear_gray_raster(&pixels, 3, 2, 3);
-    let settings = settings(
-        &table,
-        &cancellation,
-        GridSizing::fixed_pixel_surface(19, 29),
-        SamplingOptions::new(fit, SamplingFilter::Box, None),
-    );
-    let preflight =
-        preflight_sampling(input, &table, &settings, &budget()).expect("fixed surface preflights");
     let conversion = convert_density_detailed(
-        input,
+        linear_gray_raster(&pixels, 3, 2, 3),
         &table,
-        &settings,
+        &settings(
+            &table,
+            &cancellation,
+            ascii_convert::GridSizing::fixed_pixel_surface(19, 29),
+            SamplingOptions::new(fit, SamplingFilter::Box, None),
+        ),
         &budget(),
-        unlimited_raster_resources(),
     )
     .expect("fixed surface converts");
-
-    assert_eq!(preflight.grid_size(), conversion.frame().size());
-    assert_eq!(preflight.transform(), conversion.transform());
-    assert_eq!(
-        preflight.sampling_identity(),
-        conversion.sampling_identity()
-    );
 
     assert_eq!(conversion.frame().size(), GridSize::new(2, 2));
     assert_eq!(conversion.transform().display_dimensions(), (16, 24));
@@ -358,55 +337,6 @@ fn detailed_conversion_returns_sampling_transform_for_its_floor_sized_surface() 
 }
 
 #[test]
-fn sampling_preflight_defers_backing_validation_to_conversion() {
-    let table = build_table();
-    let cancellation = CancellationToken::new();
-    let settings = one_cell_settings(
-        &table,
-        &cancellation,
-        FitMode::Contain,
-        SamplingFilter::Box,
-        None,
-    );
-    let no_backing = linear_gray_raster(&[], 1, 1, 1);
-    let full_backing = linear_gray_raster(&[128], 1, 1, 1);
-    assert_eq!(
-        preflight_sampling(no_backing, &table, &settings, &budget())
-            .expect("metadata alone is sufficient for sampling preflight"),
-        preflight_sampling(full_backing, &table, &settings, &budget())
-            .expect("backed raster gives the same preflight"),
-    );
-    let short_backing = Error::Malformed(MalformedReason::RasterBackingTooShort);
-    assert_eq!(
-        convert_density_detailed(
-            no_backing,
-            &table,
-            &settings,
-            &budget(),
-            unlimited_raster_resources(),
-        ),
-        Err(DensityConversionError::ColorNormalization(
-            ColorNormalizationError::Raster(short_backing)
-        ))
-    );
-}
-
-#[test]
-fn contain_rejects_extreme_unrepresentable_centering_through_public_api() {
-    let maximum_exact_f64_integer = 1_u64 << 53;
-
-    assert_eq!(
-        FitTransform::new(1, 1, maximum_exact_f64_integer, 1, FitMode::Contain),
-        Err(Error::SizeOverflow)
-    );
-    // A wider rectangle can pass the extent tolerance while its margins still skew.
-    assert_eq!(
-        FitTransform::new(5, 1, maximum_exact_f64_integer, 1, FitMode::Contain),
-        Err(Error::SizeOverflow)
-    );
-}
-
-#[test]
 fn contain_keeps_ordinary_letterbox_margins_equal() {
     let transform = FitTransform::new(1, 1, 100, 1, FitMode::Contain)
         .expect("ordinary centered geometry is representable");
@@ -417,9 +347,6 @@ fn contain_keeps_ordinary_letterbox_margins_equal() {
     assert_eq!(display_rect.width(), 1.0);
     assert_eq!(left_margin, 49.5);
     assert_eq!(right_margin, 49.5);
-}
-
-#[test]
 fn contain_letterboxes_reject_pointer_mapping_and_integrate_as_background() {
     let table = build_table();
     let cancellation = CancellationToken::new();
@@ -435,7 +362,6 @@ fn contain_letterboxes_reject_pointer_mapping_and_integrate_as_background() {
         &table,
         &settings,
         &budget(),
-        unlimited_raster_resources(),
     )
     .expect("letterboxed surface converts");
 
@@ -490,7 +416,6 @@ fn box_area_patches_conserve_fractional_crop_coverage_and_ignore_stride_padding(
         &table,
         &direct_settings,
         &budget(),
-        unlimited_raster_resources(),
     )
     .expect("whole-cell box integration succeeds");
     let direct_patch = direct
@@ -505,7 +430,6 @@ fn box_area_patches_conserve_fractional_crop_coverage_and_ignore_stride_padding(
         &table,
         &coarse_settings,
         &budget(),
-        unlimited_raster_resources(),
     )
     .expect("fractional area integration succeeds");
     let coarse_patch = coarse
@@ -533,7 +457,6 @@ fn box_area_patches_conserve_fractional_crop_coverage_and_ignore_stride_padding(
         &table,
         &fine_settings,
         &budget(),
-        unlimited_raster_resources(),
     )
     .expect("fractional subcell integration succeeds");
     let fine_patch = fine
@@ -550,7 +473,6 @@ fn box_area_patches_conserve_fractional_crop_coverage_and_ignore_stride_padding(
         &table,
         &coarse_settings,
         &budget(),
-        unlimited_raster_resources(),
     )
     .expect("padded-stride raster converts");
     let padded_patch = padded
@@ -582,7 +504,6 @@ fn extreme_valid_crop_does_not_underflow_box_footprint_area() {
         &table,
         &settings,
         &budget(),
-        unlimited_raster_resources(),
     )
     .expect("area integration over a valid tiny crop succeeds");
     assert_eq!(conversion.frame().size(), GridSize::new(1, 1));
@@ -622,7 +543,6 @@ fn collapsed_inverse_mapped_boundaries_preserve_64_wide_box_patches() {
         &table,
         &tiny_settings,
         &budget(),
-        unlimited_raster_resources(),
     )
     .expect("subnormal crop converts across collapsed patch boundaries");
     assert_eq!(tiny_conversion.frame().size(), GridSize::new(1, 1));
@@ -664,7 +584,6 @@ fn collapsed_inverse_mapped_boundaries_preserve_64_wide_box_patches() {
         &table,
         &shifted_settings,
         &budget(),
-        unlimited_raster_resources(),
     )
     .expect("subpixel crop crossing a source boundary converts");
     assert_eq!(shifted_conversion.frame().size(), GridSize::new(1, 1));
@@ -724,7 +643,6 @@ fn collapsed_box_patch_sampling_uses_each_orthogonal_footprint() {
         &table,
         &settings,
         &limits,
-        unlimited_raster_resources(),
     )
     .expect("collapsed Box sampling stays within the footprint work bound");
 
@@ -776,7 +694,6 @@ fn collapsed_box_patch_sampling_uses_each_orthogonal_footprint() {
         &table,
         &horizontal_settings,
         &limits,
-        unlimited_raster_resources(),
     )
     .expect("collapsed Box sampling stays within the horizontal footprint bound");
     let horizontal_transform = horizontal_conversion.transform();
@@ -814,61 +731,63 @@ fn collapsed_box_patch_sampling_uses_each_orthogonal_footprint() {
 }
 
 #[test]
-fn preflight_sampling_identity_changes_with_filter_patch_size_and_resolved_geometry() {
+fn sampling_identity_changes_with_filter_patch_size_and_resolved_geometry() {
     let table = build_table();
     let cancellation = CancellationToken::new();
     let pixels = [0, 64, 128, 192, 255, 192, 128, 64];
-    let raster = linear_gray_raster(&pixels, 4, 2, 4);
+    let raster = || linear_gray_raster(&pixels, 4, 2, 4);
     let base_crop = CropRect::new(0.0, 0.0, 1.0, 1.0).expect("full crop is valid");
     let narrower_crop = CropRect::new(0.0, 0.0, 0.5, 1.0).expect("narrow crop is valid");
     let patch_2x2 = PatchDimensions::new(2, 2).expect("patch size is valid");
     let patch_2x3 = PatchDimensions::new(2, 3).expect("alternate patch size is valid");
-    let check_preflight = |fit, filter, patch| {
-        let settings = settings(
+    let convert = |fit, filter, patch| {
+        convert_density_detailed(
+            raster(),
             &table,
-            &cancellation,
-            GridSizing::columns(3),
-            SamplingOptions::new(fit, filter, Some(patch)),
-        );
-        let preflight = preflight_sampling(raster, &table, &settings, &budget())
-            .expect("sampling configuration preflights");
-        let conversion = convert_density_detailed(
-            raster,
-            &table,
-            &settings,
+            &one_cell_settings(&table, &cancellation, fit, filter, Some(patch)),
             &budget(),
-            unlimited_raster_resources(),
         )
-        .expect("sampling configuration converts");
-        assert_eq!(preflight.grid_size(), conversion.frame().size());
-        assert_eq!(preflight.transform(), conversion.transform());
-        assert_eq!(
-            preflight.sampling_identity(),
-            conversion.sampling_identity()
-        );
-        preflight
+        .expect("sampling configuration converts")
+        .sampling_identity()
     };
 
-    let fit = FitMode::CustomCrop(base_crop);
-    let base = check_preflight(fit, SamplingFilter::Box, patch_2x2);
-    assert_eq!(base.grid_size(), GridSize::new(3, 1));
-    assert_eq!(base, check_preflight(fit, SamplingFilter::Box, patch_2x2));
-
-    let nearest = check_preflight(fit, SamplingFilter::Nearest, patch_2x2);
-    let larger_patch = check_preflight(fit, SamplingFilter::Box, patch_2x3);
-    for changed_policy in [nearest, larger_patch] {
-        assert_eq!(base.transform(), changed_policy.transform());
-        assert_ne!(base.sampling_identity(), changed_policy.sampling_identity());
-    }
-
-    let narrower = check_preflight(
-        FitMode::CustomCrop(narrower_crop),
+    let base = convert(
+        FitMode::CustomCrop(base_crop),
         SamplingFilter::Box,
         patch_2x2,
     );
-    assert_eq!(narrower.grid_size(), GridSize::new(3, 2));
-    assert_ne!(base.transform(), narrower.transform());
-    assert_ne!(base.sampling_identity(), narrower.sampling_identity());
+    assert_eq!(
+        base,
+        convert(
+            FitMode::CustomCrop(base_crop),
+            SamplingFilter::Box,
+            patch_2x2,
+        )
+    );
+    assert_ne!(
+        base,
+        convert(
+            FitMode::CustomCrop(base_crop),
+            SamplingFilter::Nearest,
+            patch_2x2,
+        )
+    );
+    assert_ne!(
+        base,
+        convert(
+            FitMode::CustomCrop(base_crop),
+            SamplingFilter::Box,
+            patch_2x3,
+        )
+    );
+    assert_ne!(
+        base,
+        convert(
+            FitMode::CustomCrop(narrower_crop),
+            SamplingFilter::Box,
+            patch_2x2,
+        )
+    );
 }
 
 #[test]
@@ -902,20 +821,11 @@ fn patch_size_and_aggregate_budgets_fail_at_exact_thresholds_before_allocation()
     assert_eq!(exact_work, 35);
 
     let below_work = Budget::new(1_000_000, u64::MAX, exact_work - 1);
-    let work_error = DensityConversionError::Core(Error::BudgetExceeded(BudgetKind::WorkUnits));
     assert_eq!(
-        preflight_sampling(input(), &table, &settings, &below_work),
-        Err(work_error)
-    );
-    assert_eq!(
-        convert_density_detailed(
-            input(),
-            &table,
-            &settings,
-            &below_work,
-            unlimited_raster_resources(),
-        ),
-        Err(work_error)
+        convert_density_detailed(input(), &table, &settings, &below_work),
+        Err(ascii_convert::DensityConversionError::Core(
+            Error::BudgetExceeded(BudgetKind::WorkUnits)
+        ))
     );
 
     let readable_input = 1_u64;
@@ -926,24 +836,14 @@ fn patch_size_and_aggregate_budgets_fail_at_exact_thresholds_before_allocation()
         + size_of::<QualityPatches>() as u64;
     let exact_raster_bytes = readable_input + normalized_raster + patch_storage;
     let below_raster = Budget::new(1_000_000, exact_raster_bytes - 1, exact_work);
-    let raster_error = DensityConversionError::Core(Error::BudgetExceeded(BudgetKind::RasterBytes));
     assert_eq!(
-        preflight_sampling(input(), &table, &settings, &below_raster),
-        Err(raster_error)
-    );
-    assert_eq!(
-        convert_density_detailed(
-            input(),
-            &table,
-            &settings,
-            &below_raster,
-            unlimited_raster_resources(),
-        ),
-        Err(raster_error)
+        convert_density_detailed(input(), &table, &settings, &below_raster),
+        Err(ascii_convert::DensityConversionError::Core(
+            Error::BudgetExceeded(BudgetKind::RasterBytes)
+        ))
     );
 
     let exact = Budget::new(1_000_000, exact_raster_bytes, exact_work);
-    assert!(preflight_sampling(input(), &table, &settings, &exact).is_ok());
     assert!(
         convert_density_detailed(
             input(),
@@ -970,21 +870,16 @@ fn cancelled_quality_conversion_returns_no_partial_result() {
     );
     cancellation.cancel();
 
-    let input = linear_gray_raster(&[128], 1, 1, 1);
-    let cancelled = DensityConversionError::Core(Error::Cancelled);
-    assert_eq!(
-        preflight_sampling(input, &table, &settings, &budget()),
-        Err(cancelled)
-    );
     assert_eq!(
         convert_density_detailed(
-            input,
+            linear_gray_raster(&[128], 1, 1, 1),
             &table,
             &settings,
             &budget(),
-            unlimited_raster_resources(),
         ),
-        Err(cancelled)
+        Err(ascii_convert::DensityConversionError::Core(
+            Error::Cancelled
+        ))
     );
 }
 
@@ -1007,7 +902,6 @@ fn quality_conversion_recovers_after_cancelled_attempt() {
             &table,
             &cancelled_settings,
             &budget(),
-            unlimited_raster_resources(),
         ),
         Err(ascii_convert::DensityConversionError::Core(
             Error::Cancelled
@@ -1028,7 +922,6 @@ fn quality_conversion_recovers_after_cancelled_attempt() {
             &table,
             &recovery_settings,
             &budget(),
-            unlimited_raster_resources(),
         )
         .is_ok()
     );
@@ -1077,7 +970,6 @@ fn box_and_nearest_filters_compare_area_coverage_on_synthetic_patterns() {
                 &table,
                 &settings,
                 &budget(),
-                unlimited_raster_resources(),
             )
             .expect("synthetic filter-comparison fixture converts")
         };

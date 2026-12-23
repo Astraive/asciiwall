@@ -8,9 +8,8 @@
 use core::fmt;
 
 use ascii_core::{
-    AsciiCell, AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, GlyphTableId,
-    GridBudget, GridSize, MalformedReason, RasterFrameView, UnsupportedReason,
-    validate_grid_budget,
+    AsciiCell, AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, GlyphTableId, GridSize,
+    MalformedReason, RasterFrameView, UnsupportedReason, validate_grid_budget,
 };
 
 use crate::color::{
@@ -22,9 +21,11 @@ use crate::font::GlyphTable;
 use crate::sampling::SampleCancellationPoll;
 use crate::sampling::{
     FitMode, FitTransform, QualityPatches, SamplingError, SamplingIdentity, SamplingOptions,
-    SamplingPlan, SamplingPreflight, SamplingSource, prepare_sampling,
+    SamplingSource, prepare_sampling,
 };
 
+#[cfg(test)]
+use crate::sampling::SampleCancellationPoll;
 const CANCELLATION_CELL_INTERVAL: usize = 32;
 const CANCELLATION_GLYPH_INTERVAL: usize = 64;
 
@@ -377,24 +378,6 @@ impl DensityConversion {
     }
 }
 
-/// Preflights density sampling for a conversion cache lookup without reading raster pixels,
-/// reserving normalized-raster resources, or allocating output.
-///
-/// This performs the same early validation as [`convert_density_detailed`]: cancellation, glyph
-/// table identity, raster metadata and row-stride arithmetic, grid and fit geometry, and the
-/// per-operation frame-byte, aggregate raster-byte, and work budgets. Success does not validate
-/// backing length or sample contents, acquire shared resources, or guarantee conversion can
-/// complete. The result supplies only the sampling component of a cache key.
-pub fn preflight_sampling(
-    input: RasterFrameView<'_>,
-    glyphs: &GlyphTable,
-    settings: &ConversionSettings<'_>,
-    budget: &Budget,
-) -> Result<SamplingPreflight, DensityConversionError> {
-    let (sampling, _, _) = prepare_density_sampling(input, glyphs, settings, budget)?;
-    Ok(*sampling.preflight())
-}
-
 /// Converts a raster into the caller-owned ASCII frame without desktop or GPU dependencies.
 ///
 /// Use [`convert_density_detailed`] when the caller also needs the exact sampling transform,
@@ -438,18 +421,19 @@ pub fn convert_density_detailed(
         glyphs,
         settings,
         budget,
-        resources,
         #[cfg(test)]
         None,
     )
 }
 
-fn prepare_density_sampling(
+fn convert_density_detailed_impl(
     input: RasterFrameView<'_>,
     glyphs: &GlyphTable,
     settings: &ConversionSettings<'_>,
     budget: &Budget,
-) -> Result<(SamplingPlan, GridBudget, u32), DensityConversionError> {
+    #[cfg(test)] sample_cancel_poll: Option<&SampleCancellationPoll<'_>>,
+) -> Result<DensityConversion, DensityConversionError> {
+    let settings = *settings;
     if settings.cancellation.is_cancelled() {
         return Err(Error::Cancelled.into());
     }
@@ -457,10 +441,11 @@ fn prepare_density_sampling(
         return Err(Error::Malformed(MalformedReason::GlyphTableMismatch).into());
     }
 
-    let glyph_count = u32::try_from(glyphs.glyphs().len()).map_err(|_| Error::SizeOverflow)?;
-    if glyph_count == 0 {
+    let glyph_records = glyphs.glyphs();
+    if glyph_records.is_empty() {
         return Err(Error::Malformed(MalformedReason::InvalidConfiguration).into());
     }
+    let glyph_count = u32::try_from(glyph_records.len()).map_err(|_| Error::SizeOverflow)?;
     let crop_derived_sizing = matches!(
         (settings.sizing, settings.sampling.fit()),
         (GridSizing::Columns(_), FitMode::CustomCrop(_))
@@ -481,9 +466,10 @@ fn prepare_density_sampling(
         settings.sampling,
     )?;
     let grid_budget = validate_grid_budget(size, budget, settings.cancellation)?;
+    let glyph_count_u64 = u64::try_from(glyph_records.len()).map_err(|_| Error::SizeOverflow)?;
     let matching_work = grid_budget
         .cell_count()
-        .checked_mul(u64::from(glyph_count))
+        .checked_mul(glyph_count_u64)
         .ok_or(Error::SizeOverflow)?;
     let frame_validation_work = grid_budget.work_units();
     let source = match validated_source {
@@ -500,22 +486,6 @@ fn prepare_density_sampling(
         frame_validation_work,
         budget,
     )?;
-    Ok((sampling, grid_budget, glyph_count))
-}
-
-fn convert_density_detailed_impl(
-    input: RasterFrameView<'_>,
-    glyphs: &GlyphTable,
-    settings: &ConversionSettings<'_>,
-    budget: &Budget,
-    resources: &NormalizedRasterResources,
-    #[cfg(test)] sample_cancel_poll: Option<&SampleCancellationPoll<'_>>,
-) -> Result<DensityConversion, DensityConversionError> {
-    let (sampling, grid_budget, glyph_count) =
-        prepare_density_sampling(input, glyphs, settings, budget)?;
-    let preflight = sampling.preflight();
-    let size = preflight.grid_size();
-    let glyph_records = glyphs.glyphs();
 
     let normalized = normalize_raster(input, budget, settings.cancellation, resources)?;
     let normalization_warning = normalized.warning();
@@ -590,9 +560,9 @@ fn convert_density_detailed_impl(
     )?;
     Ok(DensityConversion {
         frame,
-        transform: preflight.transform(),
+        transform: sampling.transform(),
         patches,
-        sampling_identity: preflight.sampling_identity(),
+        sampling_identity: sampling.identity(),
         normalization_warning,
     })
 }

@@ -202,3 +202,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Add CNV-003 regressions for exact-boundary sampling geometry, sampling-configuration identity, padded strides, crop mapping, patch budgets, 64-wide extreme/collapsed crops, and public cancellation conversion ([CNV-003]).
 - Add an in-flight quality-patch cancellation regression confirming normalized-raster reservation release after sampling begins ([CNV-003]).
 - Restrict collapsed Box-sampling scans to each sample's orthogonal source footprint, preserving area coverage without traversing unrelated crop rows ([CNV-003]).
+- Add CNV-003 regressions for exact-boundary sampling geometry, sampling-configuration identity, padded strides, crop mapping, patch budgets, 64-wide extreme/collapsed crops, and public cancellation conversion ([CNV-003]).
+- Add an in-flight quality-patch cancellation regression confirming normalized-raster reservation release after sampling begins ([CNV-003]).
+- Restrict collapsed Box-sampling scans to each sample's orthogonal source footprint, preserving area coverage without traversing unrelated crop rows ([CNV-003]).
