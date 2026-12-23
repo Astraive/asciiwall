@@ -61,6 +61,8 @@ pub enum RuntimeError {
     NoFreeSlots,
     /// A bounded control queue is full.
     QueueFull,
+    /// A nonblocking control send could not acquire the ordinary queue lock.
+    QueueContended,
     /// The requested transition is not valid for the current slot or lease state.
     InvalidState,
     /// The descriptor or lease belongs to a prior pool generation.
@@ -91,6 +93,7 @@ impl core::fmt::Display for RuntimeError {
             Self::AllocationFailed => formatter.write_str("runtime allocation failed"),
             Self::NoFreeSlots => formatter.write_str("no free shared-buffer slot"),
             Self::QueueFull => formatter.write_str("bounded queue is full"),
+            Self::QueueContended => formatter.write_str("ordinary control queue is contended"),
             Self::InvalidState => formatter.write_str("invalid ownership state transition"),
             Self::StaleGeneration => formatter.write_str("stale runtime generation"),
             Self::InvalidDescriptor => formatter.write_str("invalid frame descriptor"),

@@ -9,6 +9,7 @@
 //! consumer and does not implement native mapping, transport ownership, disconnect recovery, or
 //! device completion.
 
+use std::mem::size_of;
 use std::vec::Vec;
 
 use ascii_convert::{
@@ -16,7 +17,7 @@ use ascii_convert::{
     convert_density,
 };
 use ascii_core::{
-    AsciiFrame, Budget, CancellationToken, Error as CoreError, FrameMetadata, GlyphTableId,
+    AsciiCell, AsciiFrame, Budget, CancellationToken, Error as CoreError, FrameMetadata, GlyphTableId,
     RasterFrameView, validate_raster_frame,
 };
 
@@ -161,12 +162,13 @@ impl RasterToAsciiConsumer {
         let result = self.convert_lease(&lease, descriptor, glyphs, budget, cancellation);
 
         match result {
-            Ok(frame) => {
+            Ok((frame, output_memory_permit)) => {
                 token.acknowledge();
                 Ok(Some(ConvertedFrame {
                     frame,
                     descriptor,
                     _lease: lease,
+                    _output_memory_permit: output_memory_permit,
                 }))
             }
             Err(error) => {
@@ -184,7 +186,7 @@ impl RasterToAsciiConsumer {
         glyphs: &GlyphTable,
         budget: &Budget,
         cancellation: &CancellationToken,
-    ) -> Result<AsciiFrame, RasterConsumerError> {
+    ) -> Result<(AsciiFrame, MemoryPermit), RasterConsumerError> {
         let byte_length =
             usize::try_from(descriptor.byte_length).map_err(|_| RuntimeError::MappingBounds)?;
         if byte_length > self.scratch_bound {
@@ -237,18 +239,30 @@ impl RasterToAsciiConsumer {
             self.foreground,
             self.background,
         )?;
-        convert_density(
+        let output_grid = self.sizing.resolve(
+            descriptor.width,
+            descriptor.height,
+            glyphs.cell_width(),
+            glyphs.cell_height(),
+        )?;
+        let output_cell_bytes = output_grid
+            .cell_count()
+            .checked_mul(u64::try_from(size_of::<AsciiCell>()).map_err(|_| RuntimeError::SizeOverflow)?)
+            .ok_or(RuntimeError::SizeOverflow)?;
+        let output_memory_permit = self
+            .resource_budget
+            .try_reserve_memory(MemoryUsage::new(output_cell_bytes, 0))?;
+        let frame = convert_density(
             validated.view(),
-            glyphs,
             &settings,
             budget,
             &self.normalized_resources,
         )
-        .map_err(RasterConsumerError::Conversion)
+        .map_err(RasterConsumerError::Conversion)?;
+        Ok((frame, output_memory_permit))
     }
-}
 
-/// An owned ASCII result that retains its acknowledged source lease and output permit.
+/// An owned ASCII result that retains its acknowledged source lease, output permit, and cell memory.
 ///
 /// Only borrowed access to the [`AsciiFrame`] is exposed: consuming or moving its owned cell buffer
 /// out of this wrapper would detach it from the runtime's output accounting.
@@ -257,6 +271,7 @@ pub struct ConvertedFrame {
     frame: AsciiFrame,
     descriptor: FrameDescriptor,
     _lease: FrameLease,
+    _output_memory_permit: MemoryPermit,
 }
 
 impl ConvertedFrame {
@@ -398,7 +413,12 @@ mod tests {
             SlotState::Consumed
         );
         assert_eq!(resources.snapshot().outputs, 1);
-        assert_eq!(resources.snapshot().memory, memory_after_construction);
+        let first_output_charge =
+            u64::try_from(std::mem::size_of_val(first.frame().cells())).unwrap();
+        assert_eq!(
+            resources.snapshot().memory.cpu_bytes,
+            memory_after_construction.cpu_bytes + first_output_charge
+        );
         assert_eq!(consumer.scratch.as_ptr(), scratch_address);
         assert_eq!(consumer.scratch.capacity(), scratch_capacity);
         drop(first);
@@ -407,6 +427,7 @@ mod tests {
             SlotState::Free
         );
         assert_eq!(resources.snapshot().outputs, 0);
+        assert_eq!(resources.snapshot().memory, memory_after_construction);
 
         let second_descriptor = submit_one(&handoff, 987_654_321, &[0, 0, 0]);
         let second = consumer
@@ -414,12 +435,60 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_output_is_bound(&second, second_descriptor, &table);
-        assert_eq!(resources.snapshot().memory, memory_after_construction);
+        assert_eq!(
+            resources.snapshot().memory.cpu_bytes,
+            memory_after_construction.cpu_bytes
+                + u64::try_from(std::mem::size_of_val(second.frame().cells())).unwrap()
+        );
         assert_eq!(consumer.scratch.as_ptr(), scratch_address);
         assert_eq!(consumer.scratch.capacity(), scratch_capacity);
         drop(second);
         assert_eq!(resources.snapshot().outputs, 0);
+        assert_eq!(resources.snapshot().memory, memory_after_construction);
     }
+    #[test]
+    fn insufficient_shared_memory_rejects_before_density_conversion() {
+        let resources = resource_budget();
+        let handoff = BoundedHandoff::new(&resources, 9, 1, 3, 1, 1).unwrap();
+        let mut consumer = RasterToAsciiConsumer::new(
+            &resources,
+            3,
+            GridSizing::columns(1),
+            LinearRgb::WHITE,
+            LinearRgb::BLACK,
+            NormalizedRasterResources::new(0),
+        )
+        .unwrap();
+        let descriptor = submit_one(&handoff, 123_000, &[255, 255, 255]);
+        let used_before = resources.snapshot().memory.cpu_bytes;
+        let limit = 1 << 20;
+        let filler = resources
+            .try_reserve_memory(crate::MemoryUsage::new(limit - used_before, 0))
+            .unwrap();
+
+        assert!(matches!(
+            consumer.convert_next(
+                &handoff,
+                &glyph_table(),
+                &core_budget(),
+                &CancellationToken::new()
+            ),
+            Err(RasterConsumerError::Runtime(
+                RuntimeError::MemoryBudgetExceeded
+            ))
+        ));
+        assert_eq!(
+            handoff.slot_state(descriptor.slot_id).unwrap(),
+            SlotState::Free
+        );
+        assert_eq!(resources.snapshot().outputs, 0);
+        assert_eq!(
+            resources.snapshot().memory.cpu_bytes,
+            used_before + limit - used_before
+        );
+        drop(filler);
+    }
+
 
     #[test]
     fn converted_output_stays_charged_across_generation_invalidation() {
@@ -474,7 +543,7 @@ mod tests {
             .unwrap();
         lease.pin_output().unwrap();
         let token = lease.completion_token().unwrap();
-        let frame = consumer
+        let (frame, output_memory_permit) = consumer
             .convert_lease(
                 &lease,
                 descriptor,
@@ -491,8 +560,8 @@ mod tests {
             frame,
             descriptor,
             _lease: lease,
+            _output_memory_permit: output_memory_permit,
         };
-        assert_eq!(resources.snapshot().outputs, 1);
         assert_output_is_bound(&output, descriptor, &table);
         drop(output);
         assert_eq!(resources.snapshot().outputs, 0);

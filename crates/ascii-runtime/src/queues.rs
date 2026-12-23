@@ -12,7 +12,7 @@
 
 use std::collections::VecDeque;
 use std::mem::size_of;
-use std::sync::Mutex;
+use std::sync::{Mutex, TryLockError};
 use std::sync::atomic::{AtomicU8, Ordering};
 #[cfg(test)]
 use std::sync::{Arc, Barrier};
@@ -175,15 +175,19 @@ impl ControlQueue {
                 Ok(())
             }
             ordinary => {
-                let mut queue = lock_unpoisoned(&self.ordinary);
+                let mut queue = match self.ordinary.try_lock() {
+                    Ok(queue) => queue,
+                    Err(TryLockError::WouldBlock) => return Err(RuntimeError::QueueContended),
+                    Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                };
                 if queue.items.len() == queue.capacity {
                     return Err(RuntimeError::QueueFull);
                 }
                 queue.items.push_back(ordinary);
                 Ok(())
             }
-        }
     }
+        }
 
     /// Receives urgent Stop first, then revocation, then ordinary FIFO controls.
     pub fn try_recv(&self) -> Option<ControlEvent> {
@@ -594,7 +598,7 @@ fn is_retryable_receive_error(error: RuntimeError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{BoundedHandoff, ControlEvent, ControlQueue};
+    use super::{Arc, BoundedHandoff, ControlEvent, ControlQueue};
     use crate::{
         PermitKind, RasterDescriptorMetadata, ResourceBudget, ResourceLimits, RuntimeError,
         SlotState,
@@ -794,6 +798,25 @@ mod tests {
             .unwrap();
         lease.completion_token().unwrap().acknowledge();
         lease.release().unwrap();
+    }
+
+    #[test]
+    fn ordinary_send_returns_contention_without_waiting_for_queue_lock() {
+        let controls = Arc::new(ControlQueue::new(&resource_budget(), 1).unwrap());
+        let guard = controls.ordinary.lock().unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        let sender = Arc::clone(&controls);
+        let thread = std::thread::spawn(move || {
+            sent.send(sender.try_send(ControlEvent::Refresh)).unwrap();
+        });
+
+        assert_eq!(
+            received.recv_timeout(std::time::Duration::from_secs(1)).unwrap(),
+            Err(RuntimeError::QueueContended)
+        );
+        drop(guard);
+        thread.join().unwrap();
+        assert_eq!(controls.try_recv(), None);
     }
 
     #[test]
