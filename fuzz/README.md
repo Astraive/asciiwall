@@ -63,12 +63,14 @@ fuzz coverage and says so in its output (`fuzz_iterations_executed=0`). A crash 
 becomes a minimized sample in `tests/fixtures/ascii-package/regression/` (regenerate with
 `generate.py`), keeping its reproducer, failure category, affected version and owner.
 
-## Status on this repository's Windows development host
+## Running on a Windows development host
 
-Sanitizer builds are not currently runnable here, so no fuzz run has been recorded: the pinned
-stable toolchain (1.100.0) links libFuzzer without a sanitizer only with unresolved
-`__stop___sancov_pcs` errors on MSVC, and the installed nightly (1.99) is older than the
-workspace `rust-version` (1.100) and fails to build the standard library for `-Zbuild-std`.
-All ten targets do compile with `cargo check --bins` in this directory. Run the script on a
-host with a nightly toolchain at or above 1.100 to produce fuzz evidence; until then none is
-claimed.
+The pinned stable toolchain cannot link libFuzzer on MSVC, so the script uses `cargo +nightly`.
+The nightly must be at or above the workspace `rust-version`; update an older one with
+`rustup update nightly`. The script builds the target before it enters the Job Object, because
+optimised sanitizer builds need more memory than the fuzzing cap, and finds the MSVC
+AddressSanitizer runtime DLL (Visual Studio "C++ AddressSanitizer" component) through `vswhere`.
+
+`author_pipeline` and `scene13_validate_verify` compile the scene JSON schemas while libFuzzer
+initialises. That takes up to a minute under AddressSanitizer, so doing it lazily inside the first
+input would trip the 10 s per-input limit.
