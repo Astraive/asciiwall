@@ -99,6 +99,7 @@ DEFAULT_RUNS = tuple(
         ("scene.particles", "dual"),
         ("scene.particles", "switching"),
         ("scene.particles", "resuming"),
+        ("scene.matrix", "resuming"),
         ("scene.particles", "soak"),
     ]
 )
