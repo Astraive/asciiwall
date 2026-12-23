@@ -2,6 +2,15 @@
 
 Publication audit: **2026-11-12**, after full 356-issue backlog publication and independent REST/GraphQL audit; view layout verification: **2026-11-13**, after the authorized UI save/reload and fresh GraphQL readback. The **2026-11-11** pre-publication infrastructure baseline is preserved below. This records observed setup and planning-publication state, not application readiness. Subsequent audit-only commits must pass the same protected-branch checks before merge.
 
+## Current repository merge methods (read-only observation, 2026-11-14)
+
+Read-only `gh repo view` confirmed these current remote settings. The historical 2026-11-11 baseline below retains its original squash-only observation for both repositories; that snapshot is not the live merge configuration.
+
+| Repository | `allow_squash_merge` | `allow_merge_commit` | `allow_rebase_merge` | Current method |
+|---|---:|---:|---:|---|
+| `Astraive/asciiwall` | `false` | `false` | `true` | Rebase-only |
+| `Astraive/asciiwall-library` | `true` | `false` | `false` | Squash-only |
+
 ## Current scope and full publication audit (2026-11-12)
 
 - Application: [`Astraive/asciiwall`](https://github.com/Astraive/asciiwall) (**278** published canonical issues).

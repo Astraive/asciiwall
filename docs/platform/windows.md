@@ -36,4 +36,11 @@ On normal exit, destroy only owned surfaces and restore only settings the app ac
 
 ## Acceptance gate
 
-A Windows release must survive 20 attach/detach cycles, Explorer restart, mixed-DPI monitor movement, lock/unlock, and rapid Apply changes without losing icon interaction, taking focus, leaking windows, or leaving a topmost surface. These are proposed tests, not results already measured.
+### WND-002: partial native measurements (not accepted)
+
+Evidence for code head `b443d0ef37d1780c271c4a13d0812b3b87fea4c2` is recorded in PR #371. On Windows 11 Home Single Language build 26300 (x64), one host/display completed 20/20 attach/present/detach cycles: each present returned `Skipped(Unchanged)`, each detach returned `Ok(())`, and host drop reported owned windows released. Attach #1 took 282.0724 ms; cycles 2–20 took 13.2384–16.3314 ms. No separate HWND/leak count was collected.
+
+One guarded Explorer restart was observed: the monitor reported `SurfaceRetired`/HostLost, health became Unavailable, then capability returned Available/Healthy with a replacement `SurfaceAttached` (generation 1, registry epoch 1); it remained Healthy after 150 seconds, with `WallpaperSurface` Available at Low confidence and lease_count 1. Host drop reported owned windows released.
+
+These observations are partial and do not constitute acceptance or support promotion. Win+D was inconclusive: no host events occurred and delivery/visible effect were not confirmed. Below-icon placement, focus/nonactivation, icon click/selection/menus, app typing, shell visual recovery, Task View/virtual desktops, topology/hotplug, lock/disconnect, recovery exhaustion, and controller Stop remain unverified. No user visual observation was provided. The release gate remains unmet; in particular, the 20-cycle result does not establish absence of leaks or preserve icon interaction/focus behavior.
+

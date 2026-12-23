@@ -448,12 +448,53 @@ function Get-SecurityEnabled([string] $RepositorySlug,[string] $Feature,$Reposit
         throw
     }
 }
-function Set-RepositorySettings([string] $RepositorySlug,[string] $Description,[string[]] $DesiredTopics) {
+function Get-RepositoryDefinitions([string] $Owner,[string] $Repository,[string] $LibraryRepository) {
+    @(
+        @{slug="$Owner/$Repository";name=$Repository;description='Planning repository for the proposed cross-platform AsciiWall application and Rust engine.';topics=@('ascii-art','wallpaper','rust','cross-platform');allow_squash_merge=$false;allow_merge_commit=$false;allow_rebase_merge=$true}
+        @{slug="$Owner/$LibraryRepository";name=$LibraryRepository;description='Repository foundations and planning for a curated ASCII wallpaper library for AsciiWall.';topics=@('ascii-art','wallpaper','content-library');allow_squash_merge=$true;allow_merge_commit=$false;allow_rebase_merge=$false}
+    )
+}
+function New-RepositorySettingsPayload($RepositoryDefinition,$Current = $null) {
+    $desired=@{
+        description=$RepositoryDefinition.description
+        has_discussions=$true
+        allow_squash_merge=[bool]$RepositoryDefinition.allow_squash_merge
+        allow_merge_commit=[bool]$RepositoryDefinition.allow_merge_commit
+        allow_rebase_merge=[bool]$RepositoryDefinition.allow_rebase_merge
+        delete_branch_on_merge=$true
+        web_commit_signoff_required=$false
+    }
+    $patch=@{}+$desired
+    $observed=$null
+    if($null -ne $Current){
+        $desired.allow_forking=$Current.allow_forking
+        $desired.has_issues=$Current.has_issues
+        $observed=@{
+            description=$Current.description
+            has_discussions=$Current.has_discussions
+            allow_squash_merge=$Current.allow_squash_merge
+            allow_merge_commit=$Current.allow_merge_commit
+            allow_rebase_merge=$Current.allow_rebase_merge
+            delete_branch_on_merge=$Current.delete_branch_on_merge
+            allow_forking=$Current.allow_forking
+            web_commit_signoff_required=$Current.web_commit_signoff_required
+            has_issues=$Current.has_issues
+        }
+    }
+    return [pscustomobject]@{desired=$desired;observed=$observed;patch=$patch}
+}
+function New-OfflineRepositorySettingsOperation($RepositoryDefinition) {
+    $payload=New-RepositorySettingsPayload $RepositoryDefinition
+    return [pscustomobject]@{name='repository:settings';target=$RepositoryDefinition.slug;state='planned';desired=$payload.desired}
+}
+function Set-RepositorySettings($RepositoryDefinition,[string[]] $DesiredTopics) {
+    $RepositorySlug=$RepositoryDefinition.slug
     $current=Invoke-Api 'GET' "repos/$RepositorySlug"
     Assert ($current.private -eq $false) "Repository $RepositorySlug is not public; refusing configuration."
-    $desired=@{description=$Description;has_discussions=$true;allow_squash_merge=$true;allow_merge_commit=$false;allow_rebase_merge=$false;delete_branch_on_merge=$true;allow_forking=$current.allow_forking;web_commit_signoff_required=$false;has_issues=$current.has_issues}
-    $observed=@{description=$current.description;has_discussions=$current.has_discussions;allow_squash_merge=$current.allow_squash_merge;allow_merge_commit=$current.allow_merge_commit;allow_rebase_merge=$current.allow_rebase_merge;delete_branch_on_merge=$current.delete_branch_on_merge;allow_forking=$current.allow_forking;web_commit_signoff_required=$current.web_commit_signoff_required;has_issues=$current.has_issues}
-    $patch=@{description=$Description;has_discussions=$true;allow_squash_merge=$true;allow_merge_commit=$false;allow_rebase_merge=$false;delete_branch_on_merge=$true;web_commit_signoff_required=$false}
+    $payload=New-RepositorySettingsPayload $RepositoryDefinition $current
+    $desired=$payload.desired
+    $observed=$payload.observed
+    $patch=$payload.patch
     $key="repository:settings"
     Add-Operation $key $RepositorySlug $desired $observed {Invoke-Api 'PATCH' "repos/$RepositorySlug" $patch|Out-Null}
     $operation=$script:Operations|Where-Object{$_.name -eq $key -and $_.target -eq $RepositorySlug}|Select-Object -Last 1
@@ -521,13 +562,10 @@ $script:ProjectFieldNames=@($definition.fields.name)
 $script:ProjectFieldKinds=@{};foreach($fieldDefinition in $definition.fields){$script:ProjectFieldKinds[$fieldDefinition.name]=$fieldDefinition.kind}
 $script:ProjectViewNames=@($definition.views.name)
     $report.project_id=$script:ProjectId
-    $repoDefinitions=@(
-        @{slug=$script:RepoSlug;name=$Repository;description='Planning repository for the proposed cross-platform AsciiWall application and Rust engine.';topics=@('ascii-art','wallpaper','rust','cross-platform')}
-        @{slug=$script:LibrarySlug;name=$LibraryRepository;description='Repository foundations and planning for a curated ASCII wallpaper library for AsciiWall.';topics=@('ascii-art','wallpaper','content-library')}
-    )
+    $repoDefinitions=Get-RepositoryDefinitions $Owner $Repository $LibraryRepository
     if(-not $Apply -and -not $VerifyOnly){
         foreach($repoDef in $repoDefinitions){
-            [void]$script:Operations.Add([pscustomobject]@{name='repository:settings';target=$repoDef.slug;state='planned';desired=@{description=$repoDef.description;has_discussions=$true;allow_squash_merge=$true;allow_merge_commit=$false;allow_rebase_merge=$false;delete_branch_on_merge=$true}})
+            [void]$script:Operations.Add((New-OfflineRepositorySettingsOperation $repoDef))
             [void]$script:Operations.Add([pscustomobject]@{name='repository:topics';target=$repoDef.slug;state='planned';desired=@($repoDef.topics)})
             foreach($feature in @('secret_scanning','secret_scanning_push_protection','dependabot_alerts','dependabot_security_updates','private_vulnerability_reporting')){[void]$script:Operations.Add([pscustomobject]@{name="security:$feature";target=$repoDef.slug;state='planned';desired=@{enabled=$true}})}
             [void]$script:Operations.Add([pscustomobject]@{name='actions:workflow-permissions';target=$repoDef.slug;state='planned';desired=@{default_workflow_permissions='read';can_approve_pull_request_reviews=$false}})
@@ -553,7 +591,7 @@ $script:ProjectViewNames=@($definition.views.name)
             [void]$script:RepositoryNodeIds.Add([string]$repo.node_id)
             Assert ($repo.name -ceq $repoDef.name -and $repo.owner.login -ieq $Owner) "Repository identity mismatch for $($repoDef.slug)."
             Assert ($repo.private -eq $false) "Repository $($repoDef.slug) is not public; refusing configuration."
-            Set-RepositorySettings $repoDef.slug $repoDef.description $repoDef.topics
+            Set-RepositorySettings $repoDef $repoDef.topics
             foreach($label in $labels){Set-Label $repoDef.slug $label}
         }
         foreach($milestone in $milestones){Set-Milestone $milestone}

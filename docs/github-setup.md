@@ -12,6 +12,15 @@ Observed remote settings, CI evidence, local inventory breakdowns, full-backlog 
 
 The repository remains public and MIT-licensed. The script refuses to proceed if the repository is not public. Security feature settings are requested as enabled; GitHub may reject features unavailable for the repository/plan or insufficiently authorized. Each mutation is followed by a refetch where the API supports readback, and any unsuccessful readback is recorded as a failure rather than reported as success. Mutations are paced, reads are bounded by the configured command timeout, and mutation calls are not retried blindly. A failed or interrupted apply may leave some infrastructure changes applied; inspect the JSON audit report and run verification before deciding what to do next.
 
+## Repository merge methods
+
+The current remote merge flags, observed with read-only `gh repo view`, differ by repository. `scripts/configure-github.ps1` uses the same per-repository policy in its offline plan and authorized apply:
+
+| Repository | `allow_squash_merge` | `allow_merge_commit` | `allow_rebase_merge` | Merge method |
+|---|---:|---:|---:|---|
+| `Astraive/asciiwall` | `false` | `false` | `true` | Rebase-only |
+| `Astraive/asciiwall-library` | `true` | `false` | `false` | Squash-only |
+
 ## Offline plan and audit report
 
 From the repository root, an ordinary invocation is offline: it reads only the checked-in static registries and proposes operations without contacting GitHub or writing a report inside the repository.
@@ -30,7 +39,7 @@ Apply is an explicit, separate action and requires an already authenticated GitH
 pwsh -NoProfile -File scripts/configure-github.ps1 -Apply
 ```
 
-Apply only from an authorized maintainer session after reviewing the offline plan. It requests the repository description/topics and merge defaults (squash merge, delete merged branches; no required sign-off), enables discussions and available security protections, restricts Actions workflow tokens to read-only permissions, upserts the 78 canonical labels in both repositories and the 16 milestone summaries in their designated repositories, renames and links the existing shared project, and upserts project fields/views. It does not alter project visibility. Do not add credentials to the browser or change the private project to public to make the API work. Once issues and custom milestone descriptions or manual UI view layouts are in place, avoid re-running full `-Apply` unless an infrastructure reset is explicitly intended, because full `-Apply` overwrites native milestone descriptions with static summaries; use read-only `-VerifyOnly` for ongoing infrastructure audits.
+Apply only from an authorized maintainer session after reviewing the offline plan. It requests the repository description/topics and repository-specific merge defaults (rebase-only for `Astraive/asciiwall`, squash-only for `Astraive/asciiwall-library`; delete merged branches; no required sign-off), enables discussions and available security protections, restricts Actions workflow tokens to read-only permissions, upserts the 78 canonical labels in both repositories and the 16 milestone summaries in their designated repositories, renames and links the existing shared project, and upserts project fields/views. It does not alter project visibility. Do not add credentials to the browser or change the private project to public to make the API work. Once issues and custom milestone descriptions or manual UI view layouts are in place, avoid re-running full `-Apply` unless an infrastructure reset is explicitly intended, because full `-Apply` overwrites native milestone descriptions with static summaries; use read-only `-VerifyOnly` for ongoing infrastructure audits.
 
 Branch protection is intentionally excluded unless the maintainer supplies the exact names of checks that the parent has observed green on the actual CI workflows:
 

@@ -1,6 +1,6 @@
 # Development workflow and local tooling
 
-> **Current repository state:** Today's `asciiwall` repository contains project governance files, `.github/` configuration/templates, `.githooks/`, documentation, and Python/PowerShell tooling. **There is no Rust `Cargo.toml`, application binary, or buildable installer yet.** Do not interpret future `cargo` or `asciiwall` CLI examples as currently runnable commands.
+> **Current repository state:** `asciiwall` contains governance files, `.github/` configuration/templates, `.githooks/`, documentation, Python/PowerShell tooling, and a Rust workspace with `ascii-core`, `ascii-convert`, `ascii-media`, and `ascii-runtime` crates. **No application binary, CLI, installer, or published release tag exists yet.** Workspace feature validation is in progress; future application examples are not executable.
 
 ## Current repository tooling and prerequisites
 
@@ -60,15 +60,15 @@ Repository hooks live under `.githooks/` (`pre-commit`, `commit-msg`, and `.gith
 
 - `.githooks/pre-commit` requires a working Python 3.12+ and PowerShell 7, then runs repository hygiene and PowerShell parsing. It probes `python` and `python3` rather than accepting an unusable Windows Store alias. Installation refuses to replace another custom local hook path.
 - `.githooks/commit-msg` invokes `scripts/check-conventions.py --message-file` to enforce subject format and forbid `Co-authored-by` trailers case-insensitively.
-- **Contributor identity rule:** The maintainer identity `Neeraj Sathish Kumar <neerajcodz@gmail.com>` applies **only** to this initial infrastructure setup operation. Future contributors must use their own standard Git author/committer identity (`user.name` / `user.email`); repository hooks never force or rewrite contributor identities, and no `Co-authored-by` trailers are permitted by project convention.
+- **Contributor identity rule:** Repository hooks never force or rewrite Git identities; contributors use their normal `user.name` / `user.email`. This authorized Milestone 1 implementation series uses `Neeraj Sathish Kumar <neerajcodz@gmail.com>` as requested. No `Co-authored-by` trailers are permitted by project convention.
 
-## Future Rust workspace workflows
+## Rust workspace workflows
 
-Once `PRJ-001` establishes the Cargo workspace and crates described in [architecture](architecture.md), implementation follows the test-first loop in [contributor workflow](delivery/contributor-workflow.md) and [build environment and toolchain](tech-stack/build-environment-and-toolchain.md):
+The checked-in workspace currently includes `ascii-core`, `ascii-convert`, `ascii-media`, and `ascii-runtime`; issue-scoped behavior is under active validation. No video, native-host, catalog, or profiling crate/feature subset exists yet. Add further workspace members only when their owning issue implements and tests the boundary; do not commit empty feature crates. Work follows the test-first loop in [contributor workflow](delivery/contributor-workflow.md) and [build environment and toolchain](tech-stack/build-environment-and-toolchain.md):
 
 1. Write a failing contract test for the target work unit (`E01`–`E12`, `D01`–`D12`, `P01`–`P08`, `H01`–`H08`) and verify the intended failure.
 2. Implement the minimal complete behavior inside the owning crate without leaking platform `cfg` branches into `ascii-core` or duplicating conversion/validation logic.
-3. Run scoped `cargo fmt`, `cargo clippy`, and `cargo test` commands for the touched feature subset (avoiding invalid cross-platform `--all-features` assumptions) plus manual native host verification where desktop integration is affected.
+3. Run `cargo fmt --all`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, and the core-only test below, plus manual native-host verification where desktop integration is affected.
 4. Keep an emergency Stop path (`CLI` / relaunch) reachable without depending on a system tray when testing debug desktop hosts.
 
 ## Contributor safety and workflow rules

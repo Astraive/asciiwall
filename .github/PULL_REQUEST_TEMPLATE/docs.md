@@ -1,7 +1,7 @@
 <!--
 Documentation PR template.
 PR title format: type(scope): subject [TICKET-ID], for example "docs(delivery): clarify M0 spike criteria [DOC-001]".
-No Co-authored-by trailers are permitted anywhere in commit messages or squash-merge descriptions.
+PRs into this repository use rebase-only merging; squash merging and merge commits are disabled. No `Co-authored-By` trailers are permitted in commit messages or PR descriptions.
 -->
 
 **Ticket:** <!-- Stable ticket ID (e.g. DOC-001) and `Refs #N` / `Closes #N` once published; omit `#N` if unpublished. -->
@@ -30,5 +30,5 @@ No Co-authored-by trailers are permitted anywhere in commit messages or squash-m
 ## Checklist
 
 - [ ] No secrets, tokens, personal data, or external `.issues/` artifacts included.
-- [ ] No `Co-authored-by` trailers in commits or PR description.
+- [ ] No `Co-authored-By` trailers in commit messages or PR descriptions.
 - [ ] Navigation indexes or cross-references affected by this change are updated in the same PR.

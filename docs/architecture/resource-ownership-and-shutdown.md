@@ -18,6 +18,8 @@ Native APIs have platform thread constraints, especially AppKit and shell-hosted
 
 Prefer message passing between owners. Any shared mutable cache has a documented locking order and cannot call back into UI/native code while locked. Callback handlers enqueue small messages and return quickly.
 
+In `ascii-runtime`, the `BoundedHandoff` operation lock is outermost. Queue locks are released before pool operations, and queue and pool locks are never held simultaneously. Pool pixel callbacks run under the pool lock and must be short CPU-only work. `ResourceBudget` shares CPU, decode, output, and CPU/GPU-memory permits across clones; transition reservations charge old and new resources together and release the old charge only when transition completion is recorded.
+
 ## Cancellation hierarchy
 
 Application -> assignment -> source/decode job -> frame/conversion/export job. Cancelling a parent invalidates descendant generations and prevents new work. A job may finish a small noninterruptible native operation, but its output is discarded when stale. A hung worker is terminated by the supervisor after a documented timeout.

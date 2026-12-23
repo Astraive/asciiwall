@@ -37,6 +37,8 @@ jobs:
       - name: Parse all repository PowerShell scripts without executing them
         shell: pwsh
         run: ./scripts/check-powershell.ps1
+      - name: Exercise evidence record schema, privacy, synthetic controls, and retention
+        run: python scripts/test_evidence.py
       - name: Exercise durable publication ledger creation and replacement
         shell: pwsh
         run: ./scripts/test-publisher-ledger.ps1
@@ -46,6 +48,9 @@ jobs:
       - name: Exercise project view audit layout orientation and vector canonicalization
         shell: pwsh
         run: ./scripts/test-project-view-audit.ps1
+      - name: Check repository merge method planning and apply payloads
+        shell: pwsh
+        run: ./scripts/test-repository-merge-policy.ps1
       - name: Check pull request title, body, and commit trailers
         if: github.event_name == 'pull_request'
         env:
@@ -87,5 +92,7 @@ jobs:
         run: cargo check --locked --package ascii-core --no-default-features
       - name: Run core-only tests
         run: cargo test --locked --package ascii-core --no-default-features
+      - name: Run full workspace tests
+        run: cargo test --locked --workspace
       - name: Inspect core dependency boundary
         run: cargo tree --locked --package ascii-core --edges all

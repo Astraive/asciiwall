@@ -8,8 +8,9 @@
 use core::fmt;
 
 use ascii_core::{
-    AsciiCell, AsciiFrame, Budget, CancellationToken, Error, FrameMetadata, GridSize, GlyphTableId,
-    MalformedReason, RasterFrameView, UnsupportedReason, validate_grid_budget,
+    AlphaMode, AsciiCell, AsciiFrame, Budget, CancellationToken, ColorPrimaries, Error,
+    FrameMetadata, GridSize, GlyphTableId, MalformedReason, PixelChannels, RasterFrameView,
+    RasterOrientation, TransferFunction, UnsupportedReason, validate_grid_budget,
 };
 
 use crate::color::{
@@ -23,6 +24,54 @@ use crate::sampling::{
 
 const CANCELLATION_CELL_INTERVAL: usize = 32;
 const CANCELLATION_GLYPH_INTERVAL: usize = 64;
+/// Returns the extent normalization will read for a supported, well-formed raster view.
+///
+/// If input metadata or layout is unsupported, normalization retains responsibility for its typed
+/// error; independent grid/work preflights may still fail first as before.
+fn readable_input_extent(input: RasterFrameView<'_>) -> Option<u64> {
+    if input.width() == 0
+        || input.height() == 0
+        || input.orientation() != RasterOrientation::TopDown
+    {
+        return None;
+    }
+    let channels = input.format().channels();
+    let bytes_per_pixel = match (channels, input.format().sample_depth_bits()) {
+        (PixelChannels::Gray, 8) => 1,
+        (PixelChannels::Rgb, 8) => 3,
+        (PixelChannels::Rgba, 8) => 4,
+        _ => return None,
+    };
+    match (channels, input.color().alpha_mode()) {
+        (PixelChannels::Gray | PixelChannels::Rgb, AlphaMode::Opaque)
+        | (PixelChannels::Rgba, AlphaMode::Straight | AlphaMode::Premultiplied) => {}
+        _ => return None,
+    }
+    if matches!(
+        input.color().transfer(),
+        TransferFunction::Pq | TransferFunction::Hlg
+    ) || matches!(
+        input.color().primaries(),
+        ColorPrimaries::DisplayP3 | ColorPrimaries::Rec2020
+    ) {
+        return None;
+    }
+
+    let width = usize::try_from(u64::from(input.width())).ok()?;
+    let prior_rows = usize::try_from(u64::from(input.height() - 1)).ok()?;
+    let row_bytes = width.checked_mul(bytes_per_pixel)?;
+    if input.row_stride() < row_bytes {
+        return None;
+    }
+    let required_extent = prior_rows
+        .checked_mul(input.row_stride())?
+        .checked_add(row_bytes)?;
+    if input.pixels().len() < required_extent {
+        return None;
+    }
+    u64::try_from(required_extent).ok()
+}
+
 
 /// How an output cell grid is sized before density matching.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -346,9 +395,10 @@ pub fn convert_density(
 /// alpha over the configured background, and matches the result to measured glyph mean coverage.
 /// Exact coverage-distance ties use font glyph index, Unicode scalar, then table position.
 ///
-/// Grid, work, normalized-raster, and optional whole-grid patch budgets are checked before their
-/// corresponding allocations. Fixed-surface pixels not covered by the floor-sized grid remain
-/// explicit right/bottom leftovers and are not part of the returned display transform.
+/// Input readable extent, normalized-raster storage, and optional whole-grid patch storage share
+/// the raster-byte ceiling and are checked together before allocation. Output cells are governed
+/// by their separate frame-byte ceiling. Fixed-surface pixels not covered by the floor-sized grid
+/// remain explicit right/bottom leftovers and are not part of the returned display transform.
 pub fn convert_density_detailed(
     input: RasterFrameView<'_>,
     glyphs: &GlyphTable,
@@ -387,6 +437,7 @@ pub fn convert_density_detailed(
         glyphs.cell_width(),
         glyphs.cell_height(),
         settings.sampling,
+        readable_input_extent(input).unwrap_or(0),
         matching_work,
         budget,
     )?;
@@ -516,7 +567,7 @@ mod tests {
     use crate::font::{GlyphConfig, build_glyph_table};
     use ascii_core::{Budget, CancellationToken, Error};
 
-    #[path = "../tests/support/synthetic_font.rs"]
+    #[path = "../../../tests/support/synthetic_font.rs"]
     mod synthetic_font;
 
     #[test]

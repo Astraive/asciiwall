@@ -21,6 +21,8 @@ Measure actual glyph advance and line height; do not assume characters are squar
 
 Normalize orientation, alpha interpretation, color transfer, and range first. Box sampling integrates pixel-square overlap weights over each destination-cell footprint in linear light; transparent pixels and contain letterboxes composite against the configured background. Nearest sampling chooses the pixel containing the inverse-mapped sample center using floor boundaries, with exact source right/bottom edges assigned to the final pixel. Quality modes may retain bounded sub-cell luminance patches and gradient descriptors; those dimensions belong in the cache identity.
 
+Before allocation, the raster-byte ceiling covers the readable input extent through the final pixel (including inter-row padding but excluding final-row padding), normalized raster storage, and retained quality-patch storage together. Output-cell storage remains under its separate frame-byte ceiling.
+
 A fast mode uses calibrated glyph coverage. A quality mode shortlists masks by coverage and edge orientation, then minimizes bounded reconstruction error. A contour mode emphasizes structure and intentionally discards low-contrast texture; it must not be sold as universally more faithful.
 
 ## Parallelism

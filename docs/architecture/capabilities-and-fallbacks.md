@@ -25,3 +25,7 @@ Validate required capabilities before activation. Optional capabilities use per-
 ## Regression protection
 
 Adapters can quarantine a failed feature independently. A broken window-geometry bridge should not stop image wallpapers; a missing tray should not terminate the engine; denied audio capture should not affect a non-audio scene. Keep fallback behavior covered by the same golden and integration tests as the preferred path.
+
+## WND-002 status
+
+Partial native evidence recorded in PR #371 shows 20/20 attach/present/detach cycles completed and one host-level Explorer recovery. `WallpaperSurface` remained Available at Low confidence after recovery; this is experimental evidence, not support promotion. Visual placement, focus/nonactivation, and desktop icon interactions remain unverified, so WND-002 is not accepted.

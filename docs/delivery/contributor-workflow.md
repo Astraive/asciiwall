@@ -10,13 +10,15 @@ Rust code follows standard module/type naming; documentation filenames/folders a
 
 Write a focused failing test, verify its intended failure, implement the minimal complete behavior, run the targeted and affected regressions, inspect the diff, and commit the work unit. For native behavior, include the manual reproduction and exact environment rather than a mock-only claim.
 
+For each test or manual procedure, record the exact tested commit SHA, command or procedure, observed outcome, and reviewer identity with a link to the review evidence. For native behavior, name the OS/build/session/compositor/GPU/driver/capability environment. Mark unsupported environments `not run` with the reason; mocks or results from other hosts are not passes.
+
 A new feature includes requested/effective settings behavior, capability denial, reduced-motion/power interaction, cleanup, and documentation. A bug fix includes a minimized regression fixture where possible. Never commit personal media or proprietary fonts to reproduce a failure.
 
 ## Architectural boundaries
 
 Core crates must not import UI/native/network dependencies for convenience. FFmpeg-specific ownership does not leak into `ascii-core`. Packages do not execute code. Shell bridges do not decode untrusted media. The optional downloader cannot be invoked by a scene node.
 
-Changing a shared frame/settings/package/IPC contract requires updating every consumer and the conformance fixtures. Keep format migrations separate from unrelated visual refactoring. Introduce new capability flags instead of silently changing the meaning of existing ones.
+Changing a shared frame/settings/package/IPC contract requires updating every consumer and conformance fixture, and recording the compatibility/version decision and any required migration behavior (including an explicit no-version-change decision) in line with [VERSIONING.md](../../VERSIONING.md). Update affected future-implementation documentation and [CHANGELOG.md](../../CHANGELOG.md) in the same change. Keep format migrations separate from unrelated visual refactoring. Introduce new capability flags instead of silently changing the meaning of existing ones.
 
 ## Review checklist
 

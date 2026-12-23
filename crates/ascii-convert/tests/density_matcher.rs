@@ -1,9 +1,10 @@
 mod support;
 
 use ascii_convert::{
-    ColorNormalizationError, ColorNormalizationWarning, ConversionSettings, DensityConversionError,
-    FitMode, GlyphConfig, GlyphTable, GridSizing, LinearRgb, PatchDimensions, SamplingFilter,
-    SamplingOptions, UnsupportedColorReason, build_glyph_table, convert_density,
+    ColorNormalizationError, ColorNormalizationWarning, ConversionSettings, CropRect,
+    DensityConversionError, FitMode, FitTransform, GlyphConfig, GlyphTable, GridSizing,
+    LinearPremultipliedRgba, LinearRgb, PatchDescriptors, PatchDimensions, QualityPatches,
+    SamplingFilter, SamplingOptions, UnsupportedColorReason, build_glyph_table, convert_density,
     convert_density_detailed,
 };
 use ascii_core::{
@@ -122,6 +123,33 @@ fn column_geometry_rounds_half_rows_and_accounts_for_glyph_aspect() {
         GridSizing::columns(1).resolve(1, 1, 8, 12),
         Err(Error::Malformed(MalformedReason::EmptyDimensions))
     );
+}
+
+#[test]
+fn narrow_custom_crop_preserves_source_to_display_mapping() {
+    let crop = CropRect::new(0.5, 0.0, 0.5000001, 1.0).expect("normalized crop is valid");
+    let transform = FitTransform::new(10_000_000, 1, 1, 1, FitMode::CustomCrop(crop))
+        .expect("a narrow crop remains representable at a large source origin");
+    let source_rect = transform.source_rect();
+
+    assert_eq!(source_rect.x(), 5_000_000.0);
+    assert!((source_rect.width() - 1.0).abs() <= 1.0e-8);
+    assert_eq!(
+        transform.map_source_to_display(source_rect.x(), source_rect.y()),
+        Some((0.0, 0.0))
+    );
+    assert_eq!(
+        transform.map_source_to_display(
+            source_rect.x() + source_rect.width(),
+            source_rect.y() + source_rect.height(),
+        ),
+        Some((1.0, 1.0))
+    );
+    let midpoint = transform
+        .map_display_to_source(0.5, 0.5)
+        .expect("the crop interior maps to its source midpoint");
+    assert!((midpoint.0 - 5_000_000.5).abs() <= 1.0e-8);
+    assert!((midpoint.1 - 0.5).abs() <= 1.0e-8);
 }
 
 #[test]
@@ -362,6 +390,152 @@ fn cancellation_and_output_budgets_fail_before_publishing_a_frame() {
             BudgetKind::WorkUnits
         )))
     );
+}
+
+#[test]
+fn work_preflight_includes_frame_validation_at_the_exact_boundary() {
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let conversion_settings = settings(
+        &table,
+        &cancellation,
+        GridSizing::fixed_pixel_surface(8, 12),
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .with_sampling(SamplingOptions::new(
+        FitMode::Contain,
+        SamplingFilter::Box,
+        Some(PatchDimensions::new(1, 1).expect("one-sample patch is valid")),
+    ));
+    let source = [128];
+    let raster = raster(&source, 1, 1, 1);
+
+    // Source (1) + matching (3) + box taps (4) + patch descriptors (3) +
+    // final frame validation (1) totals 12 work units.
+    let insufficient = Budget::new(8_000_000, 64_000_000, 11);
+    assert_eq!(
+        convert_density_detailed(raster, &table, &conversion_settings, &insufficient),
+        Err(DensityConversionError::Core(Error::BudgetExceeded(
+            BudgetKind::WorkUnits
+        )))
+    );
+
+    let exact_boundary = Budget::new(8_000_000, 64_000_000, 12);
+    convert_density_detailed(raster, &table, &conversion_settings, &exact_boundary)
+        .expect("the complete job fits exactly at the work-unit boundary");
+}
+
+#[test]
+fn raster_budget_preflight_counts_input_and_exact_readable_extent() {
+    let table = build_table();
+    let cancellation = CancellationToken::new();
+    let conversion_settings = settings(
+        &table,
+        &cancellation,
+        GridSizing::fixed_pixel_surface(8, 12),
+        LinearRgb::WHITE,
+        LinearRgb::BLACK,
+    )
+    .with_sampling(SamplingOptions::new(
+        FitMode::Contain,
+        SamplingFilter::Box,
+        Some(PatchDimensions::new(1, 1).expect("one-sample patch is valid")),
+    ));
+    let normalized_bytes = 64_u64
+        .checked_mul(
+            u64::try_from(std::mem::size_of::<LinearPremultipliedRgba>())
+                .expect("normalized pixel size fits u64"),
+        )
+        .expect("normalized raster size fits u64");
+    let patch_bytes = [
+        std::mem::size_of::<f32>(),
+        std::mem::size_of::<PatchDescriptors>(),
+        std::mem::size_of::<QualityPatches>(),
+    ]
+    .into_iter()
+    .try_fold(0_u64, |total, bytes| {
+        total.checked_add(u64::try_from(bytes).ok()?)
+    })
+    .expect("one-cell retained patch storage fits u64");
+    let pairwise_bytes = normalized_bytes
+        .checked_add(patch_bytes)
+        .expect("normalized and patch storage fit u64");
+    let packed_total = 192_u64
+        .checked_add(pairwise_bytes)
+        .expect("packed input and retained raster storage fit u64");
+    assert!(pairwise_bytes < packed_total - 1);
+
+    // On x64, the packed 8x8 RGB input (192) + normalized raster (2048) + patches (72)
+    // totals 2312 bytes; a 2300-byte ceiling is below the aggregate but above either pair.
+    let packed = [0_u8; 8 * 8 * 3];
+    let packed_view = RasterFrameView::new(
+        8,
+        8,
+        8 * 3,
+        PixelFormat::rgb8(),
+        ColorDescription::srgb(AlphaMode::Opaque),
+        RasterOrientation::TopDown,
+        &packed,
+    );
+    for raster_budget in [packed_total - 12, packed_total - 1] {
+        assert!(
+            raster_budget > pairwise_bytes,
+            "each pairwise footprint remains within the ceiling"
+        );
+        let budget = Budget::new(8_000_000, raster_budget, 16_000_000);
+        assert_eq!(
+            convert_density_detailed(packed_view, &table, &conversion_settings, &budget),
+            Err(DensityConversionError::Core(Error::BudgetExceeded(
+                BudgetKind::RasterBytes
+            )))
+        );
+    }
+    let exact_packed_budget = Budget::new(8_000_000, packed_total, 16_000_000);
+    convert_density_detailed(
+        packed_view,
+        &table,
+        &conversion_settings,
+        &exact_packed_budget,
+    )
+    .expect("the complete packed raster job fits at its aggregate boundary");
+
+    let padded = [0_u8; 8 * 27];
+    let padded_view = RasterFrameView::new(
+        8,
+        8,
+        27,
+        PixelFormat::rgb8(),
+        ColorDescription::srgb(AlphaMode::Opaque),
+        RasterOrientation::TopDown,
+        &padded,
+    );
+    // Seven rows include three bytes of inter-row padding each; the final row contributes pixels
+    // only, while its three trailing backing bytes are not part of the readable extent.
+    let padded_readable_extent = 7_u64 * 27 + 24;
+    let padded_total = padded_readable_extent
+        .checked_add(pairwise_bytes)
+        .expect("padded input and retained raster storage fit u64");
+    let below_padded_boundary = Budget::new(8_000_000, padded_total - 1, 16_000_000);
+    assert_eq!(
+        convert_density_detailed(
+            padded_view,
+            &table,
+            &conversion_settings,
+            &below_padded_boundary,
+        ),
+        Err(DensityConversionError::Core(Error::BudgetExceeded(
+            BudgetKind::RasterBytes
+        )))
+    );
+    let exact_padded_budget = Budget::new(8_000_000, padded_total, 16_000_000);
+    convert_density_detailed(
+        padded_view,
+        &table,
+        &conversion_settings,
+        &exact_padded_budget,
+    )
+    .expect("final-row padding is excluded from the exact readable extent");
 }
 
 #[test]

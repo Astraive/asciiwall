@@ -1,0 +1,16 @@
+[package]
+name = "ascii-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+
+[dependencies]
+ascii-core = { path = "../ascii-core" }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+mozjpeg-sys = { version = "=2.2.3", default-features = false, features = ["unwinding"] }
+
+[dev-dependencies]
+mozjpeg = { version = "=0.10.13", default-features = false }
+sha2 = "=0.10.9"
+

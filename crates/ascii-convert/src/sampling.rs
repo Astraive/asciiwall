@@ -88,12 +88,17 @@ impl SamplingRect {
     }
 
     fn edges_preserve_extent_within_f64_rounding(self) -> bool {
-        let width_error = ((self.right() - self.x) - self.width).abs();
-        let height_error = ((self.bottom() - self.y) - self.height).abs();
-        // Allow composed-operation noise, but reject cancellation that loses a meaningful extent.
-        let rounding_tolerance = 8.0 * f64::EPSILON;
-        width_error <= self.width * rounding_tolerance
-            && height_error <= self.height * rounding_tolerance
+        let right = self.right();
+        let bottom = self.bottom();
+        let width_error = ((right - self.x) - self.width).abs();
+        let height_error = ((bottom - self.y) - self.height).abs();
+        // Edge addition rounds at the absolute coordinate, not at the requested extent.
+        // Allow one local f64 precision unit, capped at one eighth of the extent so
+        // catastrophic cancellation cannot hide a meaningful loss.
+        let width_rounding = f64::EPSILON * self.x.abs().max(right.abs());
+        let height_rounding = f64::EPSILON * self.y.abs().max(bottom.abs());
+        width_error <= width_rounding.min(self.width * 0.125)
+            && height_error <= height_rounding.min(self.height * 0.125)
     }
 
     fn right(self) -> f64 {
@@ -777,6 +782,9 @@ impl SamplingPlan {
 }
 
 /// Preflights allocation, retained storage, and a conservative pixel-overlap work bound.
+///
+/// `readable_input_bytes` is the exact extent of a valid input view through its final pixel,
+/// including padding between rows but excluding trailing padding after the last row.
 pub(crate) fn prepare_sampling(
     source_width: u32,
     source_height: u32,
@@ -784,6 +792,7 @@ pub(crate) fn prepare_sampling(
     cell_width: u32,
     cell_height: u32,
     options: SamplingOptions,
+    readable_input_bytes: u64,
     matching_work: u64,
     budget: &Budget,
 ) -> Result<SamplingPlan, Error> {
@@ -841,6 +850,8 @@ pub(crate) fn prepare_sampling(
         Some(_) => sample_count.checked_mul(3).ok_or(Error::SizeOverflow)?,
         None => 0,
     };
+    // `AsciiFrame::try_new` scans every output cell for glyph bounds.
+    let frame_validation_work = cell_count;
     let source_pixel_count = u64::from(source_width)
         .checked_mul(u64::from(source_height))
         .ok_or(Error::SizeOverflow)?;
@@ -848,6 +859,7 @@ pub(crate) fn prepare_sampling(
         .checked_add(matching_work)
         .and_then(|work| work.checked_add(sample_work))
         .and_then(|work| work.checked_add(descriptor_work))
+        .and_then(|work| work.checked_add(frame_validation_work))
         .ok_or(Error::SizeOverflow)?;
     if total_work > budget.max_work_units() {
         return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
@@ -873,8 +885,9 @@ pub(crate) fn prepare_sampling(
     } else {
         0
     };
-    let whole_raster_bytes = normalized_bytes
-        .checked_add(retained_patch_bytes)
+    let whole_raster_bytes = readable_input_bytes
+        .checked_add(normalized_bytes)
+        .and_then(|bytes| bytes.checked_add(retained_patch_bytes))
         .ok_or(Error::SizeOverflow)?;
     if whole_raster_bytes > budget.max_raster_bytes() {
         return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
@@ -1064,6 +1077,15 @@ mod tests {
             Err(Error::SizeOverflow)
         );
     }
+
+    #[test]
+    fn custom_crop_rounding_accounts_for_large_edge_coordinates() {
+        let crop = CropRect::new(0.5, 0.0, 0.5000001, 1.0).unwrap();
+        let transform = FitTransform::new(10_000_000, 1, 1, 1, FitMode::CustomCrop(crop))
+            .expect("a representable narrow crop remains valid at a large source origin");
+        assert!((transform.source_rect().width() - 1.0).abs() <= 1.0e-8);
+    }
+
     #[test]
     fn rejects_contain_transforms_with_unrepresentable_centered_edges() {
         let maximum_exact = 1_u64 << 53;

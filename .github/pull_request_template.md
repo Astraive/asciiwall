@@ -5,8 +5,8 @@ PR title MUST match: type(scope): subject [TICKET-ID]
   Allowed types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert
   Scope: lowercase kebab-case (e.g. docs, engine, platform, ci, repo)
   Ticket ID: uppercase prefix and suffix (e.g. [PRJ-004], [REL-009], [ENG-001], [DOC-001])
-PRs are squash-merged into main, so the PR title becomes the commit subject.
-No Co-authored-by trailers are permitted in commit messages or PR descriptions.
+PRs into this repository use rebase-only merging; squash merging and merge commits are disabled.
+Do not include `Co-authored-By` trailers in commit messages or PR descriptions.
 Dependabot PRs have no CI title bypass: maintainers triage and rename automatic dependency PR titles to append [REL-009] (or a dedicated ticket ID) before merge, re-triggering the check on `edited`.
 Bootstrap documentation PR #1 (3801d37) and navigation repair (c321475) preceded these checks and remain in history as-is.
 Specialized templates are also available via ?template=docs.md and ?template=spike.md.
@@ -47,5 +47,5 @@ Specialized templates are also available via ?template=docs.md and ?template=spi
 - [ ] Offline core invariant, permission separation, and data-only `.asciiwall` v1 package boundaries remain intact.
 - [ ] Affected documentation (`docs/`), schemas, or fixtures are updated in this PR.
 - [ ] No secrets, tokens, personal media, proprietary fonts, unredacted local paths, or external `.issues/` backlog files/reports are included.
-- [ ] No `Co-authored-by` trailers appear in commit messages or this PR body.
+- [ ] No `Co-authored-By` trailers appear in commit messages or PR descriptions.
 - [ ] Any added third-party dependencies, fonts, codecs, or test fixtures include verified licenses and notices ([licensing policy](https://github.com/Astraive/asciiwall/blob/main/docs/library/licensing-and-attribution.md)).

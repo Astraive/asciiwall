@@ -25,7 +25,7 @@ A file path plus modification time is not a trustworthy identity for long-lived 
 
 ## Transactions
 
-Write configuration to a new file, flush according to platform guarantees, then atomically replace. Keep a last-good backup. Package imports extract into a private staging directory, validate completely, and commit an immutable directory plus registry update. A crash-recovery journal distinguishes staged, verified, committed, and abandoned work.
+Write configuration to a new file, flush according to platform guarantees, then atomically replace. Promote the prior settings file to `last-good` only when it passes both privacy checks and the caller's current schema validator; malformed or schema-invalid files never replace a known-good backup. Package imports extract into a private staging directory, validate completely, and commit an immutable directory plus registry update. A crash-recovery journal distinguishes staged, verified, committed, and abandoned work.
 
 ## Eviction
 

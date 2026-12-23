@@ -6,6 +6,22 @@ Document-schema validation proves that examples match the proposed schema; it do
 
 Tag reports as document QA, unit/property, integration, fuzz, benchmark, native manual, or release acceptance. Record exact source/binary hash and environment. Never merge these into one vague 'tested' badge.
 
+### Offline evidence tooling
+
+Use [`scripts/evidence.py`](../../scripts/evidence.py) to create reproducible records and artifacts. Evidence JSON is canonical, content-addressed, schema-versioned, bounded, and written without overwriting existing files. The archive directory must already exist. The recorder accepts at most 1 MiB of JSON, logs at most 256 KiB after sanitization, grids at most 4,096 cells, and pruning keeps at most 1,000 artifacts per type.
+
+```text
+python scripts/evidence.py record evidence-input.json --output evidence-record.json
+python scripts/evidence.py validate evidence-record.json
+python scripts/evidence.py fake-control timestamp-fault --archive tests/evidence/reports
+python scripts/evidence.py grid-diff actual-grid.json --archive tests/evidence/reports
+python scripts/evidence.py sanitize-log run.log --archive tests/evidence/reports
+python scripts/evidence.py prune tests/evidence/reports --keep 100
+python scripts/test_evidence.py
+```
+
+Evidence records require source, binary, and fixture hashes; exact environment and permission fields; result; issue; reviewer; date; and a repository-relative artifact path. Native/manual evidence on an absent host is `not-run`, never `pass`. Fake controls are explicitly synthetic and do not establish product behavior. Grid differences are exact; a changed golden requires explicit reviewer/date metadata. `tests/evidence/evidence-record.schema.json` defines the record schema; the offline tests also exercise privacy filtering, deterministic controls, and archive retention.
+
 ## Engine correctness
 
 Unit-test color transforms, alpha composition, cell aspect ratio, glyph calibration, deterministic seeds, matcher score normalization, row strides, frame dimensions, timestamp arithmetic, and cache fingerprints. Property tests enforce checked multiplication, no out-of-range glyph IDs, finite values, valid buffers, and deterministic output under identical inputs.
