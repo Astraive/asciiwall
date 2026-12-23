@@ -13,7 +13,13 @@ unloaded -> validating -> preparing -> attaching -> running
                                     stopping -> detached -> unloaded
 ```
 
-Transitions are serialized by the controller. Heavy work occurs asynchronously and reports a generation-tagged result. A stale preparation cannot replace a newer requested wallpaper. Activation is transactional: validate, prepare a safe first frame, attach a hidden/ready surface, then switch. Keep the old assignment active until the new one can be shown.
+`ascii-runtime` owns the portable, serialized assignment lifecycle. `AssignmentController` validates each request before returning a `PreparationJob`; callers run that job on their chosen worker and return its `PreparationCompletion` to the controller. Every job carries the request generation. A newer request or stop invalidates older completions, and successful stale results are dropped so their owned preparation resources are released.
+
+Activation is transactional: validate, prepare a safe first frame, attach a hidden/ready surface, then switch. The previous active resource and identity remain owned until the host's atomic `switch` succeeds. Validation, preparation, attachment, and switch failures preserve that old assignment. The `AssignmentHost::switch` contract requires implementations to leave the previous assignment visible if they return an error; this portable contract does not implement native Apply orchestration.
+
+The snapshot API exposes state, generation, active assignment identity, a fixed-size set of independent blockers, and a bounded `ReasonCode`. Reason codes contain no paths, window titles, input histories, or arbitrary host error strings. Blockers are independently cleared; session lock, display-off, and host loss suspend, resource/power pressure throttles, and user/fullscreen policy pauses. A remaining blocker prevents a return to `running`.
+
+`StopKind::User`, `Security`, and `Forced` distinguish user stop from security/forced shutdown. Stop invalidates outstanding work before detach acknowledgement; completion releases the owned active resource. No animation or native detach behavior is implemented by the portable lifecycle.
 
 ## Pause reasons are a set, not one boolean
 
