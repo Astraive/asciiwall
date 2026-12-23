@@ -44,6 +44,11 @@ full-canvas history are bounded by `DecodeLimits`, `Budget`, and `DecodeResource
 checked between frames, compressed-input refills, and composition/normalization rows.
 GIF canvas initialization is charged against the work budget before allocation and filling.
 
+Deterministic cancellation-between-frames/resource-release evidence is not yet available through
+the synchronous public API: its shared token has no frame-boundary callback or progress event, so
+a test cannot signal cancellation at an exact composition boundary without a test-only hook or
+racy timing. The decoder checks cancellation at those boundaries, but no such test is claimed.
+
 GIF still-image decoding, animated WebP, and all WebP pixel decoding remain disabled;
 WebP's pinned lossless meta-code can allocate unbounded Huffman
 groups outside the memory ledger. No CLI doctor/import surface exists yet, and the library API is
