@@ -35,7 +35,7 @@ use crate::{
     ApprovedSnapshots, CubeWireframeConfig, CubeWireframeGenerator, EventHorizonConfig,
     EventHorizonGenerator, EventHorizonV2Config, EventHorizonV2Generator, MatrixRainConfig,
     MatrixRainGenerator, NoiseFieldConfig, NoiseFieldGenerator, SceneDimensions, SceneParameters,
-    SceneResourceBudget, SceneRuntime, StarfieldConfig, StarfieldGenerator, WaveFieldConfig,
+    SceneResourceBudget, SceneRuntime, SceneViewport, StarfieldConfig, StarfieldGenerator, WaveFieldConfig,
     WaveFieldGenerator,
 };
 
@@ -559,6 +559,7 @@ struct SourceSlot<'a> {
 pub struct BundledSources<'a, A: RasterAssets = NoRasterAssets> {
     table: &'a GlyphTable,
     budget: SceneResourceBudget,
+    viewport: Option<SceneViewport>,
     slots: Vec<SourceSlot<'a>>,
     assets: A,
 }
@@ -615,9 +616,30 @@ impl<'a, A: RasterAssets> BundledSources<'a, A> {
         Ok(Self {
             table,
             budget,
+            viewport: None,
             slots,
             assets,
         })
+    }
+
+    /// Attaches the physical presentation viewport the executed grid fills (MON-004), so every
+    /// generator uses its hosted, aspect-correct layout instead of legacy cell space. A changed
+    /// viewport releases the prepared generators; they rebuild at the next execution.
+    pub fn set_viewport(&mut self, viewport: Option<SceneViewport>) {
+        if self.viewport != viewport {
+            self.viewport = viewport;
+            for slot in &mut self.slots {
+                if let SourceState::Generator { live, .. } = &mut slot.state {
+                    *live = None;
+                }
+            }
+        }
+    }
+
+    /// The attached presentation viewport, if any.
+    #[must_use]
+    pub const fn viewport(&self) -> Option<SceneViewport> {
+        self.viewport
     }
 
     /// Number of source nodes with an adapter.
@@ -665,6 +687,7 @@ impl<'a, A: RasterAssets> BundledSources<'a, A> {
     fn render_generator(
         table: &'a GlyphTable,
         budget: &SceneResourceBudget,
+        viewport: Option<SceneViewport>,
         node_id: &'a str,
         config: GeneratorConfig,
         live: &mut Option<Box<LiveGenerator<'a>>>,
@@ -694,7 +717,11 @@ impl<'a, A: RasterAssets> BundledSources<'a, A> {
                 SceneParameters::DEFAULT.simulation_hz(),
                 true,
             )?;
-            let dimensions = SceneDimensions::new(request.grid.columns(), request.grid.rows())?;
+            let mut dimensions =
+                SceneDimensions::new(request.grid.columns(), request.grid.rows())?;
+            if let Some(viewport) = viewport {
+                dimensions = dimensions.with_viewport(viewport)?;
+            }
             *live = Some(Box::new(LiveGenerator {
                 runtime: GeneratorRuntime::new(
                     config, node_id, table, parameters, dimensions, budget,
@@ -788,6 +815,7 @@ impl<A: RasterAssets> FrameSourceProvider for BundledSources<'_, A> {
         let Self {
             table,
             budget,
+            viewport,
             slots,
             assets,
         } = self;
@@ -802,7 +830,7 @@ impl<A: RasterAssets> FrameSourceProvider for BundledSources<'_, A> {
         let node_id = slot.node_id;
         match &mut slot.state {
             SourceState::Generator { config, live } => {
-                Self::render_generator(table, budget, node_id, *config, live, &request)
+                Self::render_generator(table, budget, *viewport, node_id, *config, live, &request)
             }
             SourceState::Raster { kind, pipeline } => {
                 Self::render_raster(table, assets, *kind, pipeline, &request)
