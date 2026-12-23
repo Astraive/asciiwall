@@ -8,7 +8,7 @@ using only the Python standard library and `ctypes`:
 
 Every trial runs a fresh daemon with its own temporary data root, a private controller namespace
 and `--measure-surface cloaked`: frames are rendered by the real renderer and presented through
-DXGI into cloaked top-level windows, so the harness never attaches to WorkerW, never changes the
+GDI into cloaked top-level windows, so the harness never attaches to WorkerW, never changes the
 real desktop, registry, sign-in startup or file associations, and never touches another
 AsciiWall process (such as a wallpaper running from another folder). Scene and state are chosen
 with launch flags (`--measure-scene`, `--measure-state`) instead of IPC overrides, so a measuring
@@ -18,6 +18,12 @@ The fps budgets are checked on evaluated frames (scene evaluations on a slot of 
 whose cells did not change is evaluated but deliberately not presented, so presented fps of a
 scene that changes more slowly than the cap (matrix rain steps at about 10 Hz) is reported, not
 gated.
+
+Besides the steady states, `static` keeps a still on screen (`power.on-battery = static`, E5),
+`dual` draws a second, simulated 1080p output and is compared with the same scene on one output
+(E6), `switching` applies the next built-in scene every 5 s while memory is polled every 10 ms
+(E7), `resuming` hides and shows the wallpaper every 2 s with the idle trim after 1 s, so every
+resume starts from a trimmed working set (E8), and `soak` applies 1,000 scenes (E9).
 
 Per second the harness samples `GetProcessTimes`, `GetProcessMemoryInfo` (`PrivateUsage`,
 `WorkingSetSize`, `PeakWorkingSetSize`), `GetProcessHandleCount` and the counters the daemon
@@ -54,7 +60,29 @@ MIB = 1024 * 1024
 #: Built-in scenes of budget E2 and the heaviest built-in of budget E3.
 E2_SCENES = ("scene.particles", "scene.matrix", "scene.starfield", "scene.wave", "scene.noise")
 E3_SCENE = "scene.event-horizon"
-STATES = ("animating", "paused", "covered", "battery")
+STATES = (
+    "animating",
+    "paused",
+    "covered",
+    "battery",
+    "static",
+    "dual",
+    "switching",
+    "resuming",
+    "soak",
+)
+#: Daemon flags of the states that are not simply `--measure-state <state>`.
+STATE_FLAGS = {
+    "dual": ("--measure-state", "animating", "--measure-outputs", "2"),
+    "soak": ("--measure-state", "switching", "--measure-cycle-ms", "100"),
+}
+SOAK_SWITCHES = 1000
+#: Switches before the soak baseline: every built-in scene ran several times by then.
+SOAK_WARMUP_SWITCHES = 60
+SOAK_TIMEOUT_SECONDS = 900
+MEMORY_POLL_SECONDS = 0.01
+#: E7: old scene resources are released within this time after a switch.
+RELEASE_SECONDS = 2.0
 DEFAULT_FPS = 30
 BATTERY_FPS = 10
 
@@ -67,6 +95,11 @@ DEFAULT_RUNS = tuple(
         ("scene.particles", "covered"),
         ("scene.particles", "battery"),
         ("scene.matrix", "battery"),
+        ("scene.particles", "static"),
+        ("scene.particles", "dual"),
+        ("scene.particles", "switching"),
+        ("scene.particles", "resuming"),
+        ("scene.particles", "soak"),
     ]
 )
 
@@ -82,7 +115,15 @@ E2_FPS_TOLERANCE = 0.05
 E3_CPU = 5.0
 E4_CPU = 0.8
 E4_FPS_TOLERANCE = 1.0
+E6_CPU = 1.0
+E6_PRIVATE = 12.0
+E7_PEAK_RATIO = 1.5
+#: Memory still released later than RELEASE_SECONDS after a switch (allocator noise allowance).
+E7_UNRELEASED = 1.0
 E8_FIRST_FRAME_MS = 1500.0
+E8_RESUME_MS = 100.0
+E9_PRIVATE_GROWTH = 2.0
+E9_HANDLE_SPREAD = 32  # stable within +/-16
 
 
 # --- Win32 process sampling ---------------------------------------------------------------
@@ -222,6 +263,16 @@ class Trial:
     # measure its state and is retried.
     imposed_reasons: list[str] = field(default_factory=list)
     exit_code: int | None = None
+    displays: int | None = None
+    resumes: int | None = None
+    slowest_resume_ms: float | None = None
+    scene_switches: int | None = None
+    # E7: highest working set around a switch over the steady one after it, and private bytes
+    # released only later than RELEASE_SECONDS after a switch (worst switch of the trial).
+    switch_peak_ratio: float | None = None
+    switch_unreleased_mib: float | None = None
+    # E9: private bytes at the end of the soak over those after its warm-up.
+    private_growth_mib: float | None = None
 
     def as_json(self) -> dict[str, Any]:
         return {key: _round(value) for key, value in self.__dict__.items()}
@@ -246,6 +297,7 @@ EXPECTED_REASONS = {
     "battery": set(),
     "paused": {"pause:user"},
     "covered": {"hidden:measure_override"},
+    "resuming": {"hidden:measure_override"},
 }
 
 
@@ -279,6 +331,10 @@ def summarize(scene: str, state: str, samples: list[Sample], cores: int) -> Tria
         trims = stats[-1].get("idle_trims")
         first_frame = stats[-1].get("first_frame_ms")
         cap = stats[-1].get("fps_cap")
+    growth = soak_growth(samples) if state == "soak" else None
+    # The soak's handle range starts after its warm-up; every other state uses the whole window.
+    handles = growth[1:] if growth else (min(s.handles for s in samples), max(s.handles for s in samples))
+    latest = stats[-1] if stats else {}
     return Trial(
         scene=scene,
         state=state,
@@ -289,8 +345,8 @@ def summarize(scene: str, state: str, samples: list[Sample], cores: int) -> Tria
         working_set_final_mib=last.working_set / MIB,
         peak_working_set_mib=max(s.peak_working_set for s in samples) / MIB,
         private_max_mib=max(s.private for s in samples) / MIB,
-        handles_min=min(s.handles for s in samples),
-        handles_max=max(s.handles for s in samples),
+        handles_min=handles[0],
+        handles_max=handles[1],
         fps=fps,
         evaluated_fps=evaluated,
         frames_in_window=frames,
@@ -300,6 +356,11 @@ def summarize(scene: str, state: str, samples: list[Sample], cores: int) -> Tria
         fps_cap=cap,
         samples=len(samples),
         imposed_reasons=imposed_reasons(state, stats),
+        displays=latest.get("displays"),
+        resumes=latest.get("resumes"),
+        slowest_resume_ms=latest.get("slowest_resume_ms"),
+        scene_switches=latest.get("scene_switches"),
+        private_growth_mib=growth[0] if growth else None,
         slots_skipped=(
             int(stats[-1]["slots_skipped"]) - int(stats[0]["slots_skipped"])
             if len(stats) >= 2 and "slots_skipped" in stats[0] and "slots_skipped" in stats[-1]
@@ -312,11 +373,57 @@ def summarize(scene: str, state: str, samples: list[Sample], cores: int) -> Tria
     )
 
 
+def median(values: list[float]) -> float:
+    return percentile(values, 0.5)
+
+
+def switch_figures(
+    trace: list[tuple[float, int, int]], switches: list[float]
+) -> tuple[float, float] | None:
+    """E7 from a (time, working set, private) trace and the times scenes were applied.
+
+    Returns the worst peak ratio and the worst late release in MiB. Only switches with a full
+    release window before the next one (or the end of the trace) count.
+    """
+    ratios, late = [], []
+    ends = [*switches[1:], trace[-1][0] if trace else 0.0]
+    for at, end in zip(switches, ends):
+        around = [ws for t, ws, _ in trace if at - 0.1 <= t < at + RELEASE_SECONDS]
+        steady = [(ws, private) for t, ws, private in trace if at + RELEASE_SECONDS <= t < end - 0.1]
+        if not around or len(steady) < 10:
+            continue
+        ratios.append(max(around) / median([ws for ws, _ in steady]))
+        late.append((steady[0][1] - min(private for _, private in steady)) / MIB)
+    return (max(ratios), max(late)) if ratios else None
+
+
+def soak_growth(samples: list[Sample]) -> tuple[float, int, int] | None:
+    """E9: private growth in MiB from after the warm-up to the end, and the handle range."""
+    warm = [s for s in samples if int(s.stats.get("scene_switches") or 0) >= SOAK_WARMUP_SWITCHES]
+    if len(warm) < 20:
+        return None
+    first = median([s.private for s in warm[:10]])
+    last = median([s.private for s in warm[-10:]])
+    handles = [s.handles for s in warm]
+    return (last - first) / MIB, min(handles), max(handles)
+
+
+def applied_at(stats_path: Path, stats: dict[str, Any]) -> float | None:
+    """Wall-clock time of the last scene switch the daemon reported."""
+    try:
+        age = (int(stats["uptime_ms"]) - int(stats["last_switch_uptime_ms"])) / 1000
+        return stats_path.stat().st_mtime - age
+    except (KeyError, TypeError, ValueError, OSError):
+        return None
+
+
 def run_trial(
     exe: Path, scene: str, state: str, settle: float, seconds: int, cores: int
 ) -> Trial:
     root = Path(tempfile.mkdtemp(prefix="asciiwall-measure-"))
     stats_path = root / "data" / "measure-stats.json"
+    if state == "soak":
+        seconds = SOAK_TIMEOUT_SECONDS
     lifetime = math.ceil(settle + seconds) + 4
     command = [
         str(exe),
@@ -325,8 +432,7 @@ def run_trial(
         "--no-tray",
         "--measure-surface",
         "cloaked",
-        "--measure-state",
-        state,
+        *STATE_FLAGS.get(state, ("--measure-state", state)),
         "--measure-scene",
         scene,
         "--measure-seconds",
@@ -341,12 +447,35 @@ def run_trial(
                 raise RuntimeError(f"daemon exited during settle with {popen.returncode}")
             time.sleep(0.05)
         samples = [sample(process, stats_path)]
+        trace: list[tuple[float, int, int]] = []
+        switches: list[float] = []
         for _ in range(seconds):
-            time.sleep(max(0.0, samples[0].wall + len(samples) - time.perf_counter()))
+            next_sample = samples[0].wall + len(samples)
+            while state == "switching" and time.perf_counter() < next_sample:
+                memory = process.memory()
+                trace.append((time.time(), int(memory.WorkingSetSize), int(memory.PrivateUsage)))
+                time.sleep(MEMORY_POLL_SECONDS)
+            time.sleep(max(0.0, next_sample - time.perf_counter()))
             if popen.poll() is not None:
                 raise RuntimeError(f"daemon exited while sampling with {popen.returncode}")
             samples.append(sample(process, stats_path))
+            stats = samples[-1].stats
+            if state == "switching":
+                at = applied_at(stats_path, stats)
+                if at is not None and (not switches or at - switches[-1] > 1.0):
+                    switches.append(at)
+            if state == "soak" and int(stats.get("scene_switches") or 0) >= SOAK_SWITCHES:
+                break
         trial = summarize(scene, state, samples, cores)
+        if state == "switching":
+            trial.switch_peak_ratio, trial.switch_unreleased_mib = switch_figures(
+                trace, switches
+            ) or (None, None)
+        if state == "soak":
+            # The run ends with its thousandth switch, not with the lifetime of the daemon.
+            popen.kill()
+            popen.wait()
+            return trial
         try:
             trial.exit_code = popen.wait(timeout=lifetime)
         except subprocess.TimeoutExpired:
@@ -385,7 +514,13 @@ AGGREGATED = (
     "first_frame_ms",
     "slots_skipped",
     "slowest_frame_ms",
+    "slowest_resume_ms",
+    "switch_peak_ratio",
+    "switch_unreleased_mib",
+    "private_growth_mib",
 )
+#: Counters that must reach a number in every trial: the report keeps the lowest.
+LOWEST = ("displays", "resumes", "scene_switches", "idle_trims")
 
 
 def aggregate(trials: list[Trial]) -> dict[str, dict[str, float]]:
@@ -394,6 +529,10 @@ def aggregate(trials: list[Trial]) -> dict[str, dict[str, float]]:
         values = [getattr(t, key) for t in trials if getattr(t, key) is not None]
         if values:
             result[key] = {"p50": percentile(values, 0.5), "p95": percentile(values, 0.95)}
+    for key in LOWEST:
+        counts = [getattr(t, key) for t in trials]
+        if counts and all(count is not None for count in counts):
+            result[key] = {"min": min(counts), "p50": percentile(counts, 0.5)}
     handles = [t.handles_max - t.handles_min for t in trials]
     result["handle_spread"] = {"p50": percentile(handles, 0.5), "p95": percentile(handles, 0.95)}
     frames = [t.frames_in_window for t in trials if t.frames_in_window is not None]
@@ -421,8 +560,16 @@ class Group:
     trials: list[Trial] = field(default_factory=list)
 
 
-def evaluate(scene: str, state: str, summary: dict[str, dict[str, float]]) -> list[Verdict]:
-    """The E-budget checks for one scene and state, on p95 (the worst of five trials)."""
+def evaluate(
+    scene: str,
+    state: str,
+    summary: dict[str, dict[str, float]],
+    single: dict[str, dict[str, float]] | None = None,
+) -> list[Verdict]:
+    """The E-budget checks for one scene and state, on p95 (the worst of five trials).
+
+    `single` is the summary of the same scene animating on one output, which E6 compares with.
+    """
 
     def p95(key: str) -> float | None:
         return summary.get(key, {}).get("p95")
@@ -437,7 +584,53 @@ def evaluate(scene: str, state: str, summary: dict[str, dict[str, float]]) -> li
         passed = bool(values) and all(abs(v - target) <= tolerance for v in values)
         return Verdict(budget, key, low, f"{target} +/- {round(tolerance, 3)}", passed)
 
+    def at_least(budget: str, key: str, limit: int) -> Verdict:
+        value = summary.get(key, {}).get("min")
+        return Verdict(budget, key, value, f">= {limit}", value is not None and value >= limit)
+
+    def added(key: str, limit: float) -> Verdict:
+        # The worst trial with two outputs against the typical one with a single output.
+        value, base = p95(key), (single or {}).get(key, {}).get("p50")
+        extra = None if value is None or base is None else value - base
+        return Verdict(
+            "E6", f"added {key}", extra, f"<= {limit}", extra is not None and extra <= limit
+        )
+
     verdicts: list[Verdict] = []
+    if state == "static":
+        return [
+            at_most("E5", "cpu_percent", E1_CPU),
+            at_most("E5", "wakeups_per_second", E1_WAKEUPS_PER_SECOND),
+            at_most("E5", "frames_in_window", 0),
+            at_most("E5", "private_max_mib", E2_PRIVATE),
+            at_most("E5", "working_set_max_mib", E2_WORKING_SET),
+            at_most("E8", "first_frame_ms", E8_FIRST_FRAME_MS),
+        ]
+    if state == "dual":
+        return [
+            at_least("E6", "displays", 2),
+            added("cpu_percent", E6_CPU),
+            added("private_max_mib", E6_PRIVATE),
+            within("E6", "evaluated_fps", DEFAULT_FPS, DEFAULT_FPS * E2_FPS_TOLERANCE),
+        ]
+    if state == "switching":
+        return [
+            at_least("E7", "scene_switches", 6),
+            at_most("E7", "switch_peak_ratio", E7_PEAK_RATIO),
+            at_most("E7", "switch_unreleased_mib", E7_UNRELEASED),
+        ]
+    if state == "resuming":
+        return [
+            at_least("E8", "resumes", 5),
+            at_least("E8", "idle_trims", 5),
+            at_most("E8", "slowest_resume_ms", E8_RESUME_MS),
+        ]
+    if state == "soak":
+        return [
+            at_least("E9", "scene_switches", SOAK_SWITCHES),
+            at_most("E9", "private_growth_mib", E9_PRIVATE_GROWTH),
+            at_most("E9", "handle_spread", E9_HANDLE_SPREAD),
+        ]
     if state in ("paused", "covered"):
         verdicts += [
             at_most("E1", "cpu_percent", E1_CPU),
@@ -578,7 +771,12 @@ def markdown_table(groups: list[dict[str, Any]]) -> str:
         s = group["summary"]
         verdicts = group["verdicts"]
         failed = [f"{v['budget']} {v['metric']}" for v in verdicts if not v["passed"]]
-        status = "pass" if not failed else "FAIL: " + ", ".join(failed)
+        extra = ", ".join(
+            f"{v['metric']} {_round(v['value'])}"
+            for v in verdicts
+            if v["budget"] in ("E6", "E7", "E9") or v["metric"] in ("resumes", "slowest_resume_ms")
+        )
+        status = ("pass" + (f" ({extra})" if extra else "")) if not failed else "FAIL: " + ", ".join(failed)
         lines.append(
             f"| {group['scene']} | {group['state']} | {cell(s, 'cpu_percent', 'p50', 3)} / "
             f"{cell(s, 'cpu_percent', 'p95', 3)} | {cell(s, 'single_core_percent', 'p95', 2)} | "
@@ -670,7 +868,11 @@ def main(argv: list[str] | None = None) -> int:
                 discarded.append(trial)
             trials.append(trial)
         summary = aggregate(trials)
-        verdicts = evaluate(scene, state, summary)
+        single = next(
+            (g["summary"] for g in groups if g["scene"] == scene and g["state"] == "animating"),
+            None,
+        )
+        verdicts = evaluate(scene, state, summary, single)
         disturbed = sorted({reason for t in trials for reason in t.imposed_reasons})
         if disturbed:
             verdicts.append(

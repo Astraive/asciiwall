@@ -133,6 +133,86 @@ class MeasureDaemonTests(unittest.TestCase):
             M.summarize("scene.wave", "battery", paused, 16).imposed_reasons, ["pause:user"]
         )
 
+    def test_a_still_presents_nothing_and_costs_no_more_than_a_hidden_wallpaper(self) -> None:
+        still = M.summarize("scene.particles", "static", samples(60, 0.0001, 24, 12, 0, 0, 0.4), 16)
+        verdicts = M.evaluate("scene.particles", "static", M.aggregate([still]))
+        self.assertTrue(all(v.passed for v in verdicts), verdicts)
+        moving = M.summarize("scene.particles", "static", samples(60, 0.0001, 24, 12, 1, 1, 0.4), 16)
+        failed = [v.metric for v in M.evaluate("scene.particles", "static", M.aggregate([moving])) if not v.passed]
+        self.assertEqual(failed, ["frames_in_window"])
+
+    def test_a_second_output_is_compared_with_one_output(self) -> None:
+        def group(private: float, displays: int) -> dict:
+            taken = samples(60, 0.1, 40, private, 30, 30, 31)
+            for sample in taken:
+                sample.stats["displays"] = displays
+            return M.aggregate([M.summarize("scene.particles", "dual", taken, 16)])
+
+        def failed(verdicts: list) -> list:
+            return [v.metric for v in verdicts if not v.passed]
+
+        one = group(12, 1)
+        self.assertEqual(failed(M.evaluate("scene.particles", "dual", group(23, 2), one)), [])
+        self.assertEqual(
+            failed(M.evaluate("scene.particles", "dual", group(25, 2), one)), ["added private_max_mib"]
+        )
+        self.assertIn("displays", failed(M.evaluate("scene.particles", "dual", group(23, 1), one)))
+        # Without the single-output group there is nothing to compare: not a pass.
+        self.assertIn("added cpu_percent", failed(M.evaluate("scene.particles", "dual", group(23, 2))))
+
+    def test_switch_peak_and_late_release_come_from_the_memory_trace(self) -> None:
+        def trace(late_mib: float) -> list:
+            points = []
+            for step in range(1_000):
+                at = step * 0.01
+                since = at % 5
+                working_set = 30 if since < 0.5 else 24
+                private = 12 + (late_mib if since < 3 else 0)
+                points.append((at, int(working_set * MIB), int(private * MIB)))
+            return points
+
+        ratio, late = M.switch_figures(trace(0), [0.0, 5.0])
+        self.assertAlmostEqual(ratio, 1.25, places=3)
+        self.assertAlmostEqual(late, 0.0, places=3)
+        self.assertAlmostEqual(M.switch_figures(trace(4), [0.0, 5.0])[1], 4.0, places=3)
+        self.assertIsNone(M.switch_figures(trace(0), [9.5]), "no full release window")
+        self.assertIsNone(M.switch_figures([], []))
+
+    def test_the_soak_measures_growth_after_its_warm_up(self) -> None:
+        def soak(leak_mib: float, switches: int) -> list:
+            taken = samples(100, 0.1, 30, 12, 30, 30, 31)
+            for index, sample in enumerate(taken):
+                sample.stats["scene_switches"] = switches * index // 100
+                sample.private += int(leak_mib * MIB * index / 100)
+                # Lazily opened handles before the warm-up are not a leak.
+                sample.handles = 200 if index < 3 else 300
+            return M.evaluate(
+                "scene.particles", "soak", M.aggregate([M.summarize("scene.particles", "soak", taken, 16)])
+            )
+
+        self.assertTrue(all(v.passed for v in soak(0.5, 1_000)))
+        self.assertEqual([v.metric for v in soak(10, 1_000) if not v.passed], ["private_growth_mib"])
+        self.assertEqual([v.metric for v in soak(0, 900) if not v.passed], ["scene_switches"])
+
+    def test_resumes_are_gated_on_the_slowest_and_must_start_trimmed(self) -> None:
+        def resuming(slowest: float, trims: int) -> list:
+            taken = samples(60, 0.05, 24, 12, 15, 15, 16)
+            for sample in taken:
+                sample.stats.update(
+                    resumes=14, slowest_resume_ms=slowest, idle_trims=trims, hidden_reasons=["measure_override"]
+                )
+            trial = M.summarize("scene.particles", "resuming", taken, 16)
+            self.assertEqual(trial.imposed_reasons, [])
+            return [v.metric for v in M.evaluate("scene.particles", "resuming", M.aggregate([trial])) if not v.passed]
+
+        self.assertEqual(resuming(60, 14), [])
+        self.assertEqual(resuming(140, 14), ["slowest_resume_ms"])
+        self.assertEqual(resuming(60, 0), ["idle_trims"])
+
+    def test_every_budget_is_gated_by_the_default_runs(self) -> None:
+        gated = {v.budget for scene, state in M.DEFAULT_RUNS for v in M.evaluate(scene, state, {})}
+        self.assertEqual(gated, {f"E{number}" for number in range(1, 10)})
+
     def test_runs_are_parsed_strictly(self) -> None:
         self.assertEqual(M.parse_runs(["scene.wave:battery", "scene.noise"]), [("scene.wave", "battery"), ("scene.noise", "animating")])
         for bad in ("wave:battery", "scene.wave:asleep"):
