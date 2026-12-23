@@ -19,6 +19,24 @@ This matrix defines **120 proposed scenarios** and expected outcomes. It is not 
 | EC-009 | P0 | Malformed/truncated image | Worker failure with safe UI error |
 | EC-010 | P0 | Small compressed image with huge dimensions | Reject against pixel/byte budget before full allocation |
 
+### QA-101 scenario coverage (EC-001–EC-005)
+
+`crates/ascii-convert/tests/qa_101_input_conversion.rs` defines deterministic consumer-boundary regressions using the rights-cleared generated synthetic font and in-memory pixel fixtures.
+
+| ID | Scenario regression status |
+|---|---|
+| EC-001 | Zero-width and zero-height rasters are passed through the converter with a zero frame/raster/work budget and must return `EmptyDimensions` with zero observed thread-local allocation requests. An empty-backed `u32::MAX × u32::MAX` raster with `u32::MAX` columns must return `SizeOverflow`, ahead of the zero frame-byte budget and malformed backing extent, also with zero allocation requests. A fully backed 129-byte padded 1×2 view with a 64-byte raster budget must return `BudgetExceeded(RasterBytes)` during sampling preflight, with no normalized-raster or output-cell allocation request. |
+| EC-002 | A source containing exactly two bytes (2×1, stride 2) is converted into four output cells through the bounded converter; the exact output glyph slots and four box-sampled luminances are asserted, and repeated conversion must match. |
+| EC-003 | Extreme 1×128 and 128×1 rasters with center markers are converted through both `Contain` and `Cover`. Converted patch samples and selected glyphs are asserted before checking metadata: contain retains the tiny marker area, while the aspect-preserving crop samples its complete centered marker. |
+| EC-004 | Not run. The exact open IMG-001 PR #301 head `112bd9b49fa0759c083de914a0d52ba4b95cb156` exposes `ascii-media` decoding but has no `ascii-convert/src/density.rs` consumer path; it cannot execute the required real decoder-to-converter chain. No QA-101 EXIF fixture or decoder-to-converter result is claimed. |
+| EC-005 | Two 2×1 RGBA fixtures vary fully transparent hidden RGB between saturated blue and magenta beside the same opaque yellow pixel. Both actual converter outputs must match the same expected composited luminance, select the background glyph, and be identical. |
+
+Fixtures are generated in memory from test constants and the rights-cleared synthetic-font generator; no personal or proprietary media is used. The targeted regression run and generated fixture hashes are recorded with the exact results below once executed. These tests do not create QA-004 evidence receipts. QA-004 #35 and PR #295 remain open/draft as the hard dependency; no reviewer-linked acceptance or native evidence is claimed.
+
+Raster fixture hashes use SHA-256 over the domain tag `QA-101 raster fixture v1\0`, UTF-8 format name plus NUL, little-endian `u32` width and height, little-endian `u64` row stride, and exact pixel bytes. The font fixture hash covers the generated SFNT bytes; its rights-cleared generator is `crates/ascii-convert/tests/support/synthetic_font.rs`.
+
+`ascii-core::Budget` is an immutable ceiling, not a reservation ledger. EC-001 therefore observes the zero-budget error-precedence sentinel together with scoped allocation-request counts; no separate reservation counter is claimed.
+
 ## Glyphs and rendering
 
 | ID | Priority | Condition | Required outcome |
