@@ -531,3 +531,155 @@ fn hosts_without_scene_program_v1_report_feature_unknown_and_offer_the_fallback(
         }
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// SDK-014: hand-crafted malicious scene.json fixtures through the real import
+// ---------------------------------------------------------------------------------------------
+
+/// A named whole-document edit.
+type Mutation = (&'static str, fn(&mut Value));
+
+/// A scene document with `edit` applied to the whole tree (the other helpers edit a program).
+fn tamper_document(scene: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut document: Value = serde_json::from_slice(scene).unwrap();
+    edit(&mut document);
+    let mut bytes = serde_json::to_vec_pretty(&document).unwrap();
+    bytes.push(b'\n');
+    bytes
+}
+
+/// Imports `scene` as the starfield package into a fresh library and asserts the typed
+/// rejection, that nothing was installed and that the library directory is unchanged.
+fn assert_rejected_without_partial_activation(
+    tag: &str,
+    scene: Vec<u8>,
+    archive_bytes: Option<Vec<u8>>,
+) -> ascii_package::ImportError {
+    let dir = scratch(tag);
+    let mut library = Library::open(LibraryRoot::open(&dir).unwrap()).unwrap();
+    let before = tree(&dir);
+    let bytes = archive_bytes.unwrap_or_else(|| starfield_archive(scene));
+    let error = rejected(import(&mut library, &bytes));
+    assert!(
+        library.entries().is_empty(),
+        "{tag}: a rejected import installed an entry"
+    );
+    assert_eq!(
+        tree(&dir),
+        before,
+        "{tag}: a rejected import must not change the library"
+    );
+    assert!(
+        !error.code.as_str().is_empty() && !error.message.is_empty(),
+        "{tag}: {error:?}"
+    );
+    // The clean package still imports into the same library afterwards.
+    import(&mut library, &starfield_archive(compiled_scene())).unwrap();
+    error
+}
+
+#[test]
+fn smuggled_executable_fields_are_rejected_at_import_with_typed_errors() {
+    // SEC-007: no source text, script, shader or command field may ride along, at any level.
+    let cases: [Mutation; 5] = [
+        ("script-top", |d| {
+            d["script"] = json!("fetch('http://evil')")
+        }),
+        ("js-program", |d| {
+            d["programs"][0]["js"] = json!("process.exit(1)");
+        }),
+        ("wgsl-node", |d| {
+            d["nodes"][0]["wgsl"] = json!("@compute fn main() {}");
+        }),
+        ("command-top", |d| d["command"] = json!("cmd /c calc")),
+        ("source-text", |d| {
+            d["authoring"]["source"] = json!("export default defineScene()");
+        }),
+    ];
+    for (tag, edit) in cases {
+        let tampered = tamper_document(&compiled_scene(), edit);
+        assert!(
+            validate_scene(&tampered).is_err(),
+            "{tag}: validation accepted a smuggled field"
+        );
+        let error = assert_rejected_without_partial_activation(tag, tampered, None);
+        assert!(
+            error.code.as_str().starts_with("import."),
+            "{tag}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn type_confused_and_out_of_range_documents_are_rejected_at_import() {
+    let cases: [Mutation; 6] = [
+        ("seed-string", |d| d["seed"] = json!("not a number")),
+        ("version-future", |d| d["scene_version"] = json!("9.9")),
+        ("output-wrong-type", |d| d["output"] = json!(7)),
+        ("programs-object", |d| d["programs"] = json!({ "a": 1 })),
+        ("reg-out-of-range", |d| {
+            let ops = d["programs"][1]["ops"].as_array_mut().unwrap();
+            ops.insert(1, json!(["mov", 60_000, 0]));
+        }),
+        ("const-index", |d| {
+            let ops = d["programs"][0]["ops"].as_array_mut().unwrap();
+            ops.insert(0, json!(["ld.const", 0, 4_000_000]));
+        }),
+    ];
+    for (tag, edit) in cases {
+        let tampered = tamper_document(&compiled_scene(), edit);
+        assert!(validate_scene(&tampered).is_err(), "{tag}: accepted");
+        let error = assert_rejected_without_partial_activation(tag, tampered, None);
+        assert!(
+            error.code.as_str().starts_with("import."),
+            "{tag}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_program_reading_the_pointer_without_declaring_the_capability_cannot_activate() {
+    // Capability-violating package: the scene reads the pointer but the manifest declares no
+    // pointer capability. The importer is a structural gate (see package_conformance's
+    // undeclared-observer row): it installs the package inactive, and the semantic validation
+    // that runs before activation refuses it, so the dependency cannot be hidden.
+    let files = starfield_files(compiled_scene());
+    let mut manifest_json = manifest(&files, &["scene-v1", SCENE_PROGRAM_FEATURE]);
+    manifest_json["capabilities"] = json!({ "required": [], "optional": [] });
+    let inventory = AssetInventory {
+        assets: files
+            .iter()
+            .map(|(path, _, bytes)| {
+                (
+                    path.clone(),
+                    InventoryEntry {
+                        size: bytes.len() as u64,
+                        sha256: sha(bytes),
+                    },
+                )
+            })
+            .collect(),
+        ..AssetInventory::default()
+    };
+    let manifest = validate_manifest(&serde_json::to_vec(&manifest_json).unwrap(), &inventory)
+        .unwrap()
+        .manifest;
+    let scene = validate_scene(&compiled_scene()).unwrap();
+    let error = ascii_package::validate_scene_capabilities(
+        &scene,
+        &manifest,
+        &ascii_package::SceneFeeds::default(),
+        &ascii_package::ScenePolicy::default(),
+    )
+    .expect_err("a hidden pointer dependency is refused before activation");
+    assert!(
+        matches!(
+            error,
+            ascii_package::SceneSemanticError::InvalidCapability {
+                capability: ascii_package::Capability::PointerPosition,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}

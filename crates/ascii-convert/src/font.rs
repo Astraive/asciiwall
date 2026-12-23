@@ -277,6 +277,63 @@ impl GlyphTable {
     pub fn glyphs(&self) -> &[GlyphRecord] {
         &self.glyphs
     }
+
+    /// Measures already rasterized, cell-sized masks and publishes them in table order.
+    ///
+    /// Used by glyph sources that do not go through the font parser (the built-in face). Each
+    /// entry is `(character, glyph_index, mask)`; every mask must be exactly one cell.
+    pub(crate) fn from_cell_masks(
+        fingerprint: [u8; 32],
+        config: &GlyphConfig,
+        masks: Vec<(char, u16, Vec<u8>)>,
+        cancellation: &CancellationToken,
+    ) -> Result<Self, Error> {
+        let width = usize::try_from(config.cell_width()).map_err(|_| Error::SizeOverflow)?;
+        let height = usize::try_from(config.cell_height()).map_err(|_| Error::SizeOverflow)?;
+        let mask_len = width.checked_mul(height).ok_or(Error::SizeOverflow)?;
+        let line_height = config.cell_height() as f32;
+        let advance = config.cell_width() as f32;
+        let mut glyphs = Vec::new();
+        glyphs
+            .try_reserve_exact(masks.len())
+            .map_err(|_| Error::AllocationFailed)?;
+        for (character, glyph_index, mask) in masks {
+            if cancellation.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            if mask.len() != mask_len {
+                return Err(Error::Malformed(MalformedReason::InvalidEncodedData));
+            }
+            let (bounds, centroid, mean_coverage, gradients, edges) =
+                describe(&mask, width, height, cancellation)?;
+            glyphs.push(GlyphRecord {
+                character,
+                glyph_index,
+                metrics: GlyphMetrics::new(advance, line_height, config.baseline()),
+                bounds,
+                centroid,
+                mean_coverage,
+                gradients,
+                edges,
+                mask,
+            });
+        }
+        glyphs.sort_unstable_by(|left, right| {
+            left.mean_coverage
+                .total_cmp(&right.mean_coverage)
+                .then_with(|| left.glyph_index.cmp(&right.glyph_index))
+                .then_with(|| left.character.cmp(&right.character))
+        });
+        if cancellation.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        Ok(Self {
+            fingerprint,
+            cell_width: config.cell_width(),
+            cell_height: config.cell_height(),
+            glyphs,
+        })
+    }
 }
 /// Explicit state reported by a single-glyph raster preview.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

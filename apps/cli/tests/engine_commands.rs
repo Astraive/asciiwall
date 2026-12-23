@@ -317,7 +317,8 @@ fn unsupported_encoders_and_rates_list_the_actual_inventory() {
         assert_eq!(response["result"]["recipe"]["audio"], "absent");
         assert!(!destination.exists());
     }
-    // Replay of recorded events and a missing font are explicit capability errors too.
+    // Replay of recorded events is an explicit capability error too. (Without `--font` the
+    // built-in face is used; see `bake_builtin_font.rs`.)
     let destination = fixture.path("clip.ascii-clip");
     let replay = bake(
         &fixture,
@@ -326,11 +327,6 @@ fn unsupported_encoders_and_rates_list_the_actual_inventory() {
         &["--duration", "1s", "--event-replay", "recorded"],
     );
     assert_eq!(code(&replay), 4);
-    let no_font = run(args(
-        &["bake", "--duration", "1s", "--output"],
-        &[&destination, &source],
-    ));
-    assert_eq!(code(&no_font), 4);
     assert!(!destination.exists());
 }
 

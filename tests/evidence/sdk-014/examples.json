@@ -1,0 +1,113 @@
+{
+  "environment": {
+    "arch": "x86_64",
+    "binary_sha256": "62b926f604fdc4b8ddd3db4ee841d55e741a34c7226df2251324deb6df91a343",
+    "font": "synthetic test-cell fonts only (crates/ascii-convert/tests/support/synthetic_font.rs; examples/scenes/test-cells.ttf), 8x12 cells",
+    "glyph_table_fingerprint": "c7b6139855327bf1e2312dce968726a2134093cdbf4b39bc2239a8742ace9e23",
+    "os": "windows",
+    "os_build": "Microsoft Windows [Version 10.0.26300.10251]",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)"
+  },
+  "examples": [
+    {
+      "budget_3840x2160": {
+        "activate_ms": 0,
+        "grid": "240x90 (3840x2160 at a 200% pixel ratio)",
+        "memory_budget_bytes": 536870912,
+        "profile": "release",
+        "render_ms": 0,
+        "thirty_steps_ms": 10
+      },
+      "example": "starfield-ts",
+      "pointer": {
+        "activation_refused_without_capability": true,
+        "reads_pointer": true,
+        "sample_with_consent_changes_frame": true
+      },
+      "scene_sha256": "6a950aa4ac3a8039c876e79ece91c5c81d5b4c57853675dd550156c2bece9833",
+      "viewports": [
+        {
+          "deterministic_steps": 600,
+          "normal_motion_changes": true,
+          "reduced_motion_differs_from_normal": true,
+          "reduced_motion_frame_stays_still": true,
+          "viewport": "1920x1080"
+        },
+        {
+          "deterministic_steps": 120,
+          "normal_motion_changes": true,
+          "reduced_motion_differs_from_normal": true,
+          "reduced_motion_frame_stays_still": true,
+          "viewport": "1080x1920"
+        }
+      ]
+    },
+    {
+      "budget_3840x2160": {
+        "activate_ms": 14,
+        "grid": "240x90 (3840x2160 at a 200% pixel ratio)",
+        "memory_budget_bytes": 536870912,
+        "profile": "release",
+        "render_ms": 0,
+        "thirty_steps_ms": 435
+      },
+      "example": "responsive-rings",
+      "pointer": {
+        "activation_refused_without_capability": false,
+        "reads_pointer": false,
+        "sample_with_consent_changes_frame": false
+      },
+      "scene_sha256": "134b7a88f4c6d3733689571840e92420c72d1857dac6a3726077fda5b68ff376",
+      "viewports": [
+        {
+          "deterministic_steps": 600,
+          "normal_motion_changes": true,
+          "reduced_motion_differs_from_normal": true,
+          "reduced_motion_frame_stays_still": true,
+          "viewport": "1920x1080"
+        },
+        {
+          "deterministic_steps": 120,
+          "normal_motion_changes": true,
+          "reduced_motion_differs_from_normal": true,
+          "reduced_motion_frame_stays_still": true,
+          "viewport": "1080x1920"
+        }
+      ]
+    },
+    {
+      "budget_3840x2160": {
+        "activate_ms": 0,
+        "grid": "240x90 (3840x2160 at a 200% pixel ratio)",
+        "memory_budget_bytes": 536870912,
+        "profile": "release",
+        "render_ms": 3,
+        "thirty_steps_ms": 0
+      },
+      "example": "clock-overlay",
+      "pointer": {
+        "activation_refused_without_capability": false,
+        "reads_pointer": false,
+        "sample_with_consent_changes_frame": false
+      },
+      "scene_sha256": "5523044d63c69cf0a4066f0415f77a770066d03a9d19a485f18ba109c5684139",
+      "viewports": [
+        {
+          "deterministic_steps": 600,
+          "normal_motion_changes": false,
+          "reduced_motion_differs_from_normal": false,
+          "reduced_motion_frame_stays_still": true,
+          "viewport": "1920x1080"
+        },
+        {
+          "deterministic_steps": 120,
+          "normal_motion_changes": false,
+          "reduced_motion_differs_from_normal": false,
+          "reduced_motion_frame_stays_still": true,
+          "viewport": "1080x1920"
+        }
+      ]
+    }
+  ],
+  "test": "examples_play_deterministically_with_reduced_motion_pointer_consent_and_a_4k_budget"
+}
