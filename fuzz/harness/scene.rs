@@ -108,6 +108,19 @@ pub const SCENE_DICT: &[&str] = &[
     "{\"not\": ",
 ];
 
+/// Compiles the lazily built scene schema validators. libFuzzer's per-input timeout covers
+/// whatever the first input of each scene version triggers, and under AddressSanitizer the schema
+/// compilation alone takes longer than that limit, so the targets call this while initialising.
+pub fn warm_up() {
+    for version in ["1.0", "1.1", "1.2", "1.3", "1.4"] {
+        let document = format!("{{\"scene_version\":\"{version}\"}}");
+        assert!(
+            validate_scene_document(document.as_bytes()).is_err(),
+            "a scene without nodes is rejected"
+        );
+    }
+}
+
 /// The scene oracle.
 pub fn check_scene(input: &[u8]) {
     if input.len() > MAX_INPUT_BYTES {

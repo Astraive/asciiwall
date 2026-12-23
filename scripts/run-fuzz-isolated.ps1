@@ -100,6 +100,27 @@ $args += $seedDir
 Write-Output "target=$Target sanitizer=$Sanitizer seeds=$seeds max_total_time=${MaxTotalTimeSeconds}s rss_limit=${RssLimitMb}MB per_input_timeout=${PerInputTimeoutSeconds}s max_len=${MaxInputBytes}B output_cap=${OutputCapBytes}B"
 Write-Output ("tools: " + ((cargo +nightly --version) -join ' ') + '; ' + ((cargo fuzz --version) -join ' '))
 
+# Build outside the Job Object: optimised sanitizer builds of the workspace need more memory than the
+# cap meant for the fuzzer. The capped `cargo fuzz run` below then finds everything up to date.
+$previousTargetDir = $env:CARGO_TARGET_DIR
+$env:CARGO_TARGET_DIR = Join-Path $fuzzDir 'target'
+try {
+    & cargo +nightly fuzz build $Target --fuzz-dir $fuzzDir --sanitizer $Sanitizer
+    if ($LASTEXITCODE -ne 0) { throw "building fuzz target $Target failed with exit code $LASTEXITCODE" }
+}
+finally { $env:CARGO_TARGET_DIR = $previousTargetDir }
+
+# MSVC AddressSanitizer binaries load their runtime DLL from PATH; it ships next to cl.exe.
+$asanDir = $null
+if ($Sanitizer -eq 'address') {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere) {
+        $asanDir = & $vswhere -latest -products * -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\clang_rt.asan_dynamic-x86_64.dll' |
+            Select-Object -Last 1 | Split-Path -Parent
+    }
+    if (-not $asanDir) { Write-Output 'NOTE: AddressSanitizer runtime DLL not found through vswhere; it must already be on PATH' }
+}
+
 $job = [FuzzJob]::Create([uint64]($RssLimitMb + 1024) * 1MB, 64)
 $psi = [System.Diagnostics.ProcessStartInfo]::new('cargo')
 foreach ($a in $args) { $psi.ArgumentList.Add($a) }
@@ -108,6 +129,7 @@ $psi.RedirectStandardOutput = $true
 $psi.RedirectStandardError = $true
 $psi.UseShellExecute = $false
 $psi.Environment['CARGO_TARGET_DIR'] = Join-Path $fuzzDir 'target'
+if ($asanDir) { $psi.Environment['PATH'] = $asanDir + ';' + $env:PATH }
 $process = [System.Diagnostics.Process]::new()
 $process.StartInfo = $psi
 
@@ -115,7 +137,7 @@ $process.StartInfo = $psi
 [FuzzJob]::Assign($job, $process.Handle)
 $stdout = $process.StandardOutput.ReadToEndAsync()
 $stderr = $process.StandardError.ReadToEndAsync()
-# Wall-clock cap: fuzz time plus a bounded allowance for building the sanitizer binary.
+# Wall-clock cap: fuzz time plus a bounded allowance for start-up and the final up-to-date check.
 $deadlineSeconds = $MaxTotalTimeSeconds + 900
 $finished = $process.WaitForExit($deadlineSeconds * 1000)
 $timedOut = -not $finished
