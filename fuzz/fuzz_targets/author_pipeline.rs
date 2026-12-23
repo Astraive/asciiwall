@@ -14,6 +14,6 @@ mod frontends;
 
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|data: &[u8]| {
+fuzz_target!(init: scene::warm_up(), |data: &[u8]| {
     frontends::check_pipeline(data);
 });
