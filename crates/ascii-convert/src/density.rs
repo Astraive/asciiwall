@@ -393,7 +393,8 @@ pub fn convert_density_detailed(
 
     let normalized = normalize_raster(input, budget, settings.cancellation)?;
     let normalization_warning = normalized.warning();
-    let mut patches = sampling.allocate_patches(grid_budget.cell_count_usize())?;
+    let mut patches =
+        sampling.allocate_patches(grid_budget.cell_count_usize(), settings.cancellation)?;
     let foreground_luminance = settings.foreground.luminance().value();
     let background_luminance = settings.background.luminance().value();
     let luminance_span = foreground_luminance - background_luminance;
