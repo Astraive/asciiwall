@@ -22,6 +22,22 @@ met, missed or not yet measured.
   real battery policy, `power.on-battery = reduce`, `power.battery-fps = 10`), and
   `--measure-scene <package>` picks the scene. Only a cloaked run with its own data root accepts
   these flags.
+- Five more states cover the remaining budgets:
+  - `static` (E5): battery power with `power.on-battery = static`, the daemon's still wallpaper.
+  - `dual` (E6): `--measure-outputs 2` draws a second, simulated 1920 x 1080 output with its own
+    cloaked window. Its worst trial is compared with the median of the same scene on one output.
+  - `switching` (E7): the next built-in scene every 5 s while the harness polls memory every 10 ms.
+    The peak is the highest working set from the switch to 2 s after it, over the median after
+    that; memory released only later than 2 s after a switch is reported in MiB.
+  - `resuming` (E8): hidden for 2 s, shown for 2 s, with the idle trim after 1 s instead of 30 s, so
+    every resume starts from a trimmed working set. The time runs from when the change was due to
+    the next presented frame, and the slowest resume of the trial counts.
+  - `soak` (E9): 1,000 scene switches, one every 100 ms. Growth compares private bytes after the
+    first 60 switches with those at the end.
+- The foreground, minimize and location hooks are installed as in a normal run, so what other
+  windows cost the daemon is part of the wakeup figure. Only the visibility they report is ignored,
+  because the state under test is fixed. (The run of 2026-12-22 at `c7627a1b` installed no hooks;
+  its wakeup figures are not evidence for E1.)
 - After a 5 s settle, the harness samples `GetProcessTimes`, `GetProcessMemoryInfo`
   (`PrivateUsage`, `WorkingSetSize`, `PeakWorkingSetSize`) and `GetProcessHandleCount` once a
   second for 60 s, and reads the counters the daemon writes at most once a second to
