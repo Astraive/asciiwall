@@ -13,13 +13,15 @@ Image codecs supply pixels; our code owns sampling, descriptors, matching, color
 
 ## Grid geometry
 
-Let the source aspect ratio be `W/H` and the measured character-cell aspect be `cw/ch`. For a chosen column count `C`, select `R = round-half-up(C * H/W * cw/ch)` rows using exact integer arithmetic; reject a zero-row result. For a fixed pixel surface, floor width and height by the measured cell dimensions; unused right/bottom pixels stay outside the output grid. A 1920x1080 source, 240 columns and 8x16 cells produce exactly 68 rows.
+For the full source aspect `W/H` and measured cell aspect `cw/ch`, choose `R = round-half-up(C * H/W * cw/ch)` rows for `C` columns using exact integer arithmetic; reject a zero-row result. With `CustomCrop`, use the effective crop extents `Wc = W * (right-left)` and `Hc = H * (bottom-top)` in that formula and round the positive floating-point result half-up. For a fixed pixel surface, floor width and height by the measured cell dimensions; unused right/bottom pixels stay outside the output grid. A 1920x1080 source, 240 columns and 8x16 cells produce exactly 68 rows.
 
-Measure actual glyph advance and line height; do not assume characters are square. Font changes can alter grid geometry and invalidate descriptor/cache data. Crop and fit transformations used by conversion must be the same transforms used for pointer mapping and previews.
+Measure actual glyph advance and line height; do not assume characters are square. Font changes can alter grid geometry and invalidate descriptor/cache data. Custom-crop column sizing uses the cropped aspect before creating the shared fit transform, so conversion, pointer mapping, and previews use the same source/display geometry.
 
 ## Analysis stages
 
 Normalize orientation, alpha interpretation, color transfer, and range first. Box sampling integrates pixel-square overlap weights over each destination-cell footprint in linear light; transparent pixels and contain letterboxes composite against the configured background. Nearest sampling chooses the pixel containing the inverse-mapped sample center using floor boundaries, with exact source right/bottom edges assigned to the final pixel. Quality modes may retain bounded sub-cell luminance patches and gradient descriptors; those dimensions belong in the cache identity.
+
+Before allocation, the raster-byte ceiling covers the readable input extent through the final pixel (including inter-row padding but excluding final-row padding), normalized raster storage, and retained quality-patch storage together. Output-cell storage remains under its separate frame-byte ceiling. Work preflight includes one additional per-pixel validation pass for premultiplied input and initialization of retained patch values.
 
 A fast mode uses calibrated glyph coverage. A quality mode shortlists masks by coverage and edge orientation, then minimizes bounded reconstruction error. A contour mode emphasizes structure and intentionally discards low-contrast texture; it must not be sold as universally more faithful.
 
@@ -27,7 +29,7 @@ A fast mode uses calibrated glyph coverage. A quality mode shortlists masks by c
 
 Independent cell descriptors and candidate evaluation can be split across rows/tiles using a bounded pool. Error-diffusion dithering introduces order dependencies; do not parallelize it as though each pixel/cell were independent. Ordered dithering is a simpler deterministic parallel alternative.
 
-The density path checks cancellation every 32 output cells, every 64 glyph candidates, and every 256 sampling/patch operations. Results carry the caller's original generation, frame and timing identity so stale conversions can be discarded after settings change.
+The density path checks cancellation every 32 output cells, every 64 glyph candidates, and every 256 sampling, patch-initialization, and premultiplied-validation operations. Unknown-profile sRGB assumptions are recorded as a typed warning in `FrameMetadata`, including on frames returned by the required frame-only API. Results retain the caller's frame, generation, and timing identity so stale conversions can be discarded after settings change.
 
 ## Numerical behavior
 

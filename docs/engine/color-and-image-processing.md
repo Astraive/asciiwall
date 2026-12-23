@@ -13,16 +13,29 @@ gamma is a separate later effect and must not be folded into transfer decoding o
 The current explicit output encoding is SDR sRGB at 8 bits per channel.
 
 Unknown source profile fields may use an sRGB assumption for SDR input, but normalization returns
-a material `AssumedSrgbForUnknownProfile` warning. This is not HDR detection or full color
-management: explicit PQ/HLG input returns a typed unsupported-HDR failure, and explicit Display-P3
-or Rec. 2020 primaries return a typed unsupported-wide-gamut failure. There is no implicit tone map,
-wide-gamut conversion, clipping, or complete ICC-profile claim.
+a material `AssumedSrgbForUnknownProfile` warning. Density conversion stores that warning in the
+core `FrameMetadata`, so callers of both the detailed conversion and the required frame-only API
+can inspect it without losing the source frame/generation/timing identity. This is not HDR detection
+or full color management: explicit PQ/HLG input returns a typed unsupported-HDR failure, and
+explicit Display-P3 or Rec. 2020 primaries return a typed unsupported-wide-gamut failure. There is
+no implicit tone map, wide-gamut conversion, clipping, or complete ICC-profile claim.
 
 ## Image preprocessing order
 
 Decode within limits and apply display orientation once in the decoder; then interpret source color metadata, decide alpha compositing background, select crop/contain/cover, resample, and apply artistic adjustments such as exposure, contrast, gamma, saturation, and edge emphasis. Distinguish physical color conversion from user-selected artistic distortion.
 
-The `ascii-media` decoder applies display orientation exactly once and returns top-down pixels. The `ascii-convert` color normalizer requires top-down raster input and never transforms orientation. Interpret supported source color metadata after decoding and before fit, crop, or resampling. A normalized raster is owned linear-premultiplied RGBA, and raster size, stride, input extent, output allocation size, work, and cancellation are checked before and during normalization.
+The `ascii-media` decoder applies display orientation exactly once and returns top-down pixels. The `ascii-convert` color normalizer requires top-down raster input and never transforms orientation. Interpret supported source color metadata after decoding and before fit, crop, or resampling. A normalized raster is owned linear-premultiplied RGBA, and raster size, stride, input extent, output allocation size, work, and cancellation are checked before and during normalization. Premultiplied channels are validated in a cancellable pre-allocation pass, then normalized in a second pass.
+
+The normalizer's raster-byte ceiling covers the checked sum of the borrowed input's minimum
+readable extent, `(height - 1) * row_stride + row_bytes`, and its requested owned normalized pixel
+storage, `width * height * size_of::<LinearPremultipliedRgba>()`. It includes padding between rows
+but excludes trailing bytes after the last pixel. The view is not a second allocation: its extent
+is counted once alongside the distinct output. This is an operation-local ceiling check, not a
+shared reservation or a process-wide memory cap. Pipeline callers must account for any additional
+concurrently live storage, but must not subtract this input extent from the budget passed to the
+normalizer. Unused backing capacity and allocator overhead or over-allocation are outside this
+extent/request-based check. Work limits charge one unit per pixel for each actual normalization
+pass, including premultiplied-input validation before the owned output allocation.
 
 ## Alpha
 
@@ -30,9 +43,9 @@ The `ascii-media` decoder applies display orientation exactly once and returns t
 transfer decoding, then multiplies linear RGB by alpha. Premultiplied sRGB input is interpreted as
 associated in the encoded sRGB domain: for nonzero alpha, unassociate there, decode to linear, and
 premultiply in linear light. Premultiplied linear input is already associated in linear light.
-Alpha-zero pixels always normalize to transparent black without division, so invisible RGB cannot
-affect averages. Nonfinite, out-of-range, and invalid premultiplied samples are rejected rather
-than clipped.
+Valid alpha-zero pixels normalize to transparent black without division, so invisible RGB cannot
+affect averages; nonzero premultiplied channels at alpha zero remain invalid. Nonfinite,
+out-of-range, and invalid premultiplied samples are rejected rather than clipped.
 
 Ordinary opaque wallpaper must be composited over its chosen opaque `LinearRgb` background in
 linear light before matching. `NormalizedRaster::composited_over` provides those colors without an

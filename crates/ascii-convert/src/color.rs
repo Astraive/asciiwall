@@ -11,9 +11,9 @@ use std::mem::size_of;
 use std::vec::Vec;
 
 use ascii_core::{
-    AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, ColorPrimaries, Error,
-    MalformedReason, PixelChannels, RasterFrameView, RasterOrientation, TransferFunction,
-    UnsupportedReason,
+    AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, ColorNormalizationWarning,
+    ColorPrimaries, Error, MalformedReason, PixelChannels, RasterFrameView, RasterOrientation,
+    TransferFunction, UnsupportedReason,
 };
 
 /// The exact sRGB encoded-channel breakpoint used for decoding.
@@ -234,12 +234,6 @@ impl EncodedOutputColor {
     }
 }
 
-/// Material color-policy warning attached to a normalized raster.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ColorNormalizationWarning {
-    /// One or both source profile fields were unknown and treated as sRGB.
-    AssumedSrgbForUnknownProfile,
-}
 
 /// Typed reason that a source color description cannot be normalized by this SDR implementation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -398,6 +392,16 @@ pub fn encode_output(linear: LinearRgb, encoding: OutputEncoding) -> EncodedOutp
 /// fields are assumed to be sRGB and return [`ColorNormalizationWarning::AssumedSrgbForUnknownProfile`].
 /// Display-P3/Rec. 2020 and PQ/HLG are rejected; this function performs no clipping, tone mapping,
 /// wide-gamut conversion, or ICC profile interpretation.
+/// Premultiplied RGBA channels are checked against alpha in a cancellable full-raster pass before
+/// normalized output allocation; the work budget charges both this pass and normalization.
+///
+/// The raster-byte ceiling covers the checked sum of the borrowed input's minimum readable extent
+/// (`(height - 1) * row_stride + row_bytes`) and the requested owned output pixel storage
+/// (`width * height * size_of::<LinearPremultipliedRgba>()`). Inter-row padding is included;
+/// trailing input bytes beyond the final pixel are not. This is an operation-local ceiling check,
+/// not a reservation or process-wide memory limit; unused backing capacity and allocator overhead
+/// or over-allocation are not covered. Callers must account for other concurrently live storage,
+/// but must not subtract this input extent from the budget passed here.
 pub fn normalize_raster(
     view: RasterFrameView<'_>,
     budget: &Budget,
@@ -450,16 +454,23 @@ fn normalize_raster_with_cancel_check(
         .and_then(|prior_rows| prior_rows.checked_add(row_bytes))
         .ok_or(Error::SizeOverflow)?;
     let input_bytes = u64::try_from(required_extent).map_err(|_| Error::SizeOverflow)?;
-    let pixel_count = u64::from(view.width()) * u64::from(view.height());
+    let pixel_count = u64::from(view.width())
+        .checked_mul(u64::from(view.height()))
+        .ok_or(Error::SizeOverflow)?;
+    let normalization_passes = if view.color().alpha_mode() == AlphaMode::Premultiplied {
+        2
+    } else {
+        1
+    };
+    let normalization_work = pixel_count
+        .checked_mul(normalization_passes)
+        .ok_or(Error::SizeOverflow)?;
 
     if input_bytes > budget.max_raster_bytes() {
         return Err(Error::BudgetExceeded(BudgetKind::RasterBytes).into());
     }
-    if pixel_count > budget.max_work_units() {
+    if normalization_work > budget.max_work_units() {
         return Err(Error::BudgetExceeded(BudgetKind::WorkUnits).into());
-    }
-    if view.pixels().len() < required_extent {
-        return Err(Error::Malformed(MalformedReason::RasterBackingTooShort).into());
     }
 
     let pixel_capacity = usize::try_from(pixel_count).map_err(|_| Error::SizeOverflow)?;
@@ -470,11 +481,20 @@ fn normalize_raster_with_cancel_check(
         return Err(Error::SizeOverflow.into());
     }
     let output_bytes = u64::try_from(output_bytes).map_err(|_| Error::SizeOverflow)?;
-    if output_bytes > budget.max_raster_bytes() {
+    let total_raster_bytes = input_bytes
+        .checked_add(output_bytes)
+        .ok_or(Error::SizeOverflow)?;
+    if total_raster_bytes > budget.max_raster_bytes() {
         return Err(Error::BudgetExceeded(BudgetKind::RasterBytes).into());
+    }
+    if view.pixels().len() < required_extent {
+        return Err(Error::Malformed(MalformedReason::RasterBackingTooShort).into());
     }
     if is_cancelled() {
         return Err(Error::Cancelled.into());
+    }
+    if view.color().alpha_mode() == AlphaMode::Premultiplied {
+        validate_premultiplied_pixels(view, width, height, row_bytes, &mut is_cancelled)?;
     }
 
     let mut pixels = Vec::new();
@@ -494,7 +514,9 @@ fn normalize_raster_with_cancel_check(
             .ok_or(Error::SizeOverflow)?;
         let row = &view.pixels()[row_start..row_end];
         for x in 0..width {
-            if pixels.len() % NORMALIZATION_CANCELLATION_INTERVAL == 0 && is_cancelled() {
+            if pixels.len().is_multiple_of(NORMALIZATION_CANCELLATION_INTERVAL)
+                && is_cancelled()
+            {
                 return Err(Error::Cancelled.into());
             }
             let offset = x.checked_mul(bytes_per_pixel).ok_or(Error::SizeOverflow)?;
@@ -520,6 +542,55 @@ fn normalize_raster_with_cancel_check(
         pixels,
         warning,
     })
+}
+
+fn validate_premultiplied_pixels(
+    view: RasterFrameView<'_>,
+    width: usize,
+    height: usize,
+    row_bytes: usize,
+    mut is_cancelled: impl FnMut() -> bool,
+) -> Result<(), ColorNormalizationError> {
+    let mut pixel_index = 0_usize;
+    for y in 0..height {
+        if is_cancelled() {
+            return Err(Error::Cancelled.into());
+        }
+        let row_start = y
+            .checked_mul(view.row_stride())
+            .ok_or(Error::SizeOverflow)?;
+        let row_end = row_start
+            .checked_add(row_bytes)
+            .ok_or(Error::SizeOverflow)?;
+        let row = &view.pixels()[row_start..row_end];
+        for x in 0..width {
+            if pixel_index.is_multiple_of(NORMALIZATION_CANCELLATION_INTERVAL)
+                && is_cancelled()
+            {
+                return Err(Error::Cancelled.into());
+            }
+            let offset = x.checked_mul(4).ok_or(Error::SizeOverflow)?;
+            let end = offset.checked_add(4).ok_or(Error::SizeOverflow)?;
+            let sample = row
+                .get(offset..end)
+                .ok_or(Error::Malformed(MalformedReason::RasterBackingTooShort))?;
+            validate_premultiplied_pixel([sample[0], sample[1], sample[2], sample[3]])?;
+            pixel_index = pixel_index.checked_add(1).ok_or(Error::SizeOverflow)?;
+        }
+    }
+    if is_cancelled() {
+        return Err(Error::Cancelled.into());
+    }
+    Ok(())
+}
+
+fn validate_premultiplied_pixel(rgba: [u8; 4]) -> Result<(), ColorNormalizationError> {
+    if rgba[0] > rgba[3] || rgba[1] > rgba[3] || rgba[2] > rgba[3] {
+        return Err(ColorNormalizationError::InvalidSample(
+            InvalidColorSample::PremultipliedChannelExceedsAlpha,
+        ));
+    }
+    Ok(())
 }
 
 fn validate_alpha_layout(
@@ -589,11 +660,6 @@ fn normalize_pixel(
     let blue = f64::from(rgba[2]) / f64::from(u8::MAX);
     let (red, green, blue) = match alpha_mode {
         AlphaMode::Premultiplied => {
-            if red > alpha.value() || green > alpha.value() || blue > alpha.value() {
-                return Err(ColorNormalizationError::InvalidSample(
-                    InvalidColorSample::PremultipliedChannelExceedsAlpha,
-                ));
-            }
             match transfer {
                 TransferFunction::Linear => (red, green, blue),
                 TransferFunction::Srgb => {
@@ -687,8 +753,7 @@ impl From<Error> for ColorNormalizationError {
 mod tests {
     use super::{ColorNormalizationError, normalize_raster_with_cancel_check};
     use ascii_core::{
-        AlphaMode, Budget, ColorDescription, Error, PixelFormat, RasterFrameView,
-        RasterOrientation,
+        AlphaMode, Budget, ColorDescription, Error, PixelFormat, RasterFrameView, RasterOrientation,
     };
 
     #[test]
@@ -714,7 +779,10 @@ mod tests {
             },
         );
 
-        assert_eq!(result, Err(ColorNormalizationError::Raster(Error::Cancelled)));
+        assert_eq!(
+            result,
+            Err(ColorNormalizationError::Raster(Error::Cancelled))
+        );
         assert_eq!(polls, 5);
     }
 }

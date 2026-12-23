@@ -88,12 +88,17 @@ impl SamplingRect {
     }
 
     fn edges_preserve_extent_within_f64_rounding(self) -> bool {
-        let width_error = ((self.right() - self.x) - self.width).abs();
-        let height_error = ((self.bottom() - self.y) - self.height).abs();
-        // Allow composed-operation noise, but reject cancellation that loses a meaningful extent.
-        let rounding_tolerance = 8.0 * f64::EPSILON;
-        width_error <= self.width * rounding_tolerance
-            && height_error <= self.height * rounding_tolerance
+        let right = self.right();
+        let bottom = self.bottom();
+        let width_error = ((right - self.x) - self.width).abs();
+        let height_error = ((bottom - self.y) - self.height).abs();
+        // Edge addition rounds at the absolute coordinate, not at the requested extent.
+        // Allow one local f64 precision unit, capped at one eighth of the extent so
+        // catastrophic cancellation cannot hide a meaningful loss.
+        let width_rounding = f64::EPSILON * self.x.abs().max(right.abs());
+        let height_rounding = f64::EPSILON * self.y.abs().max(bottom.abs());
+        width_error <= width_rounding.min(self.width * 0.125)
+            && height_error <= height_rounding.min(self.height * 0.125)
     }
 
     fn right(self) -> f64 {
@@ -536,12 +541,25 @@ impl QualityPatches {
         dimensions: PatchDimensions,
         cell_count: usize,
         patch_value_count: usize,
+        cancellation: &CancellationToken,
     ) -> Result<Self, Error> {
+        if cancellation.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let mut luminance = Vec::new();
         luminance
             .try_reserve_exact(patch_value_count)
             .map_err(|_| Error::AllocationFailed)?;
-        luminance.resize(patch_value_count, 0.0);
+        for index in 0..patch_value_count {
+            if index.is_multiple_of(SAMPLER_CANCEL_INTERVAL as usize) && cancellation.is_cancelled()
+            {
+                return Err(Error::Cancelled);
+            }
+            luminance.push(0.0);
+        }
+        if cancellation.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let mut descriptors = Vec::new();
         descriptors
             .try_reserve_exact(cell_count)
@@ -553,10 +571,15 @@ impl QualityPatches {
         })
     }
 
-    pub(crate) fn luminance_for_cell_mut(&mut self, cell_index: usize) -> Result<&mut [f32], Error> {
+    pub(crate) fn luminance_for_cell_mut(
+        &mut self,
+        cell_index: usize,
+    ) -> Result<&mut [f32], Error> {
         let patch_len =
             usize::try_from(self.dimensions.sample_count()).map_err(|_| Error::SizeOverflow)?;
-        let start = cell_index.checked_mul(patch_len).ok_or(Error::SizeOverflow)?;
+        let start = cell_index
+            .checked_mul(patch_len)
+            .ok_or(Error::SizeOverflow)?;
         let end = start.checked_add(patch_len).ok_or(Error::SizeOverflow)?;
         self.luminance
             .get_mut(start..end)
@@ -576,6 +599,22 @@ pub(crate) struct SamplingPlan {
     identity: SamplingIdentity,
 }
 
+pub(crate) struct SamplingContext<'a> {
+    pub(crate) raster: &'a NormalizedRaster,
+    pub(crate) cell_width: u32,
+    pub(crate) cell_height: u32,
+    pub(crate) background: LinearRgb,
+    pub(crate) cancellation: &'a CancellationToken,
+}
+
+#[derive(Clone, Copy)]
+struct DisplayFootprint {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
+
 impl SamplingPlan {
     pub(crate) const fn transform(self) -> FitTransform {
         self.transform
@@ -585,15 +624,16 @@ impl SamplingPlan {
         self.identity
     }
 
-
     pub(crate) fn allocate_patches(
         self,
         cell_count: usize,
+        cancellation: &CancellationToken,
     ) -> Result<Option<QualityPatches>, Error> {
         let Some(dimensions) = self.options.patch else {
             return Ok(None);
         };
-        let patch_len = usize::try_from(dimensions.sample_count()).map_err(|_| Error::SizeOverflow)?;
+        let patch_len =
+            usize::try_from(dimensions.sample_count()).map_err(|_| Error::SizeOverflow)?;
         let value_count = cell_count
             .checked_mul(patch_len)
             .ok_or(Error::SizeOverflow)?;
@@ -601,31 +641,29 @@ impl SamplingPlan {
             dimensions,
             cell_count,
             value_count,
+            cancellation,
         )?))
     }
 
-
     pub(crate) fn sample_cell(
         self,
-        raster: &NormalizedRaster,
+        context: &SamplingContext<'_>,
         column: u32,
         row: u32,
-        cell_width: u32,
-        cell_height: u32,
-        background: LinearRgb,
-        cancellation: &CancellationToken,
         patch_output: Option<&mut [f32]>,
     ) -> Result<(f64, Option<PatchDescriptors>), Error> {
-        if cancellation.is_cancelled() {
+        if context.cancellation.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let display_x = f64::from(column) * f64::from(cell_width);
-        let display_y = f64::from(row) * f64::from(cell_height);
-        let display_width = f64::from(cell_width);
-        let display_height = f64::from(cell_height);
+        let display_x = f64::from(column) * f64::from(context.cell_width);
+        let display_y = f64::from(row) * f64::from(context.cell_height);
+        let display_width = f64::from(context.cell_width);
+        let display_height = f64::from(context.cell_height);
         if let Some(dimensions) = self.options.patch {
-            let patch_len = usize::try_from(dimensions.sample_count()).map_err(|_| Error::SizeOverflow)?;
-            let output = patch_output.ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
+            let patch_len =
+                usize::try_from(dimensions.sample_count()).map_err(|_| Error::SizeOverflow)?;
+            let output =
+                patch_output.ok_or(Error::Malformed(MalformedReason::InvalidConfiguration))?;
             if output.len() != patch_len {
                 return Err(Error::Malformed(MalformedReason::InvalidConfiguration));
             }
@@ -641,8 +679,8 @@ impl SamplingPlan {
                         .checked_mul(patch_width)
                         .and_then(|start| start.checked_add(patch_x))
                         .ok_or(Error::SizeOverflow)?;
-                    if index as u64 % SAMPLER_CANCEL_INTERVAL == 0
-                        && cancellation.is_cancelled()
+                    if index.is_multiple_of(SAMPLER_CANCEL_INTERVAL as usize)
+                        && context.cancellation.is_cancelled()
                     {
                         return Err(Error::Cancelled);
                     }
@@ -651,13 +689,8 @@ impl SamplingPlan {
                     let y0 = display_y + display_height * patch_y as f64 / patch_height_f64;
                     let y1 = display_y + display_height * (patch_y + 1) as f64 / patch_height_f64;
                     let value = self.sample_rect(
-                        raster,
-                        x0,
-                        y0,
-                        x1,
-                        y1,
-                        background,
-                        cancellation,
+                        context,
+                        DisplayFootprint { x0, y0, x1, y1 },
                         &mut work,
                     )?;
                     output[index] = value as f32;
@@ -665,22 +698,18 @@ impl SamplingPlan {
                 }
             }
             let mean = total / patch_len as f64;
-            let descriptors = patch_descriptors(output, dimensions, cancellation)?;
+            let descriptors = patch_descriptors(output, dimensions, context.cancellation)?;
             Ok((mean, Some(descriptors)))
         } else {
-            let x0 = display_x;
-            let y0 = display_y;
-            let x1 = display_x + display_width;
-            let y1 = display_y + display_height;
             let mut work = 0_u64;
             let mean = self.sample_rect(
-                raster,
-                x0,
-                y0,
-                x1,
-                y1,
-                background,
-                cancellation,
+                context,
+                DisplayFootprint {
+                    x0: display_x,
+                    y0: display_y,
+                    x1: display_x + display_width,
+                    y1: display_y + display_height,
+                },
                 &mut work,
             )?;
             Ok((mean, None))
@@ -689,20 +718,24 @@ impl SamplingPlan {
 
     fn sample_rect(
         self,
-        raster: &NormalizedRaster,
-        display_x0: f64,
-        display_y0: f64,
-        display_x1: f64,
-        display_y1: f64,
-        background: LinearRgb,
-        cancellation: &CancellationToken,
+        context: &SamplingContext<'_>,
+        display_rect: DisplayFootprint,
         work: &mut u64,
     ) -> Result<f64, Error> {
+        let raster = context.raster;
+        let cancellation = context.cancellation;
+        let background = context.background;
+        let display_x0 = display_rect.x0;
+        let display_y0 = display_rect.y0;
+        let display_x1 = display_rect.x1;
+        let display_y1 = display_rect.y1;
         match self.options.filter {
             SamplingFilter::Nearest => {
                 let display_x = (display_x0 + display_x1) * 0.5;
                 let display_y = (display_y0 + display_y1) * 0.5;
-                let (source_x, source_y) = self.transform.source_point_for_display(display_x, display_y);
+                let (source_x, source_y) = self
+                    .transform
+                    .source_point_for_display(display_x, display_y);
                 if source_x < self.transform.source_rect.x
                     || source_y < self.transform.source_rect.y
                     || source_x > self.transform.source_rect.right()
@@ -726,24 +759,30 @@ impl SamplingPlan {
                 };
                 let index = pixel_index(x, y, raster.width())?;
                 *work = work.checked_add(1).ok_or(Error::SizeOverflow)?;
-                if *work % SAMPLER_CANCEL_INTERVAL == 0 && cancellation.is_cancelled() {
+                if (*work).is_multiple_of(SAMPLER_CANCEL_INTERVAL) && cancellation.is_cancelled() {
                     return Err(Error::Cancelled);
                 }
                 Ok(pixel_luminance(raster.pixels()[index], background))
             }
             SamplingFilter::Box => {
-                let (source_x0, source_y0) =
-                    self.transform.source_point_for_display(display_x0, display_y0);
-                let (source_x1, source_y1) =
-                    self.transform.source_point_for_display(display_x1, display_y1);
+                let (source_x0, source_y0) = self
+                    .transform
+                    .source_point_for_display(display_x0, display_y0);
+                let (source_x1, source_y1) = self
+                    .transform
+                    .source_point_for_display(display_x1, display_y1);
                 let full_area = (source_x1 - source_x0) * (source_y1 - source_y0);
                 if !full_area.is_finite() || full_area <= 0.0 {
                     return Err(Error::SizeOverflow);
                 }
                 let clipped_x0 = source_x0.max(self.transform.source_rect.x).max(0.0);
                 let clipped_y0 = source_y0.max(self.transform.source_rect.y).max(0.0);
-                let clipped_x1 = source_x1.min(self.transform.source_rect.right()).min(f64::from(raster.width()));
-                let clipped_y1 = source_y1.min(self.transform.source_rect.bottom()).min(f64::from(raster.height()));
+                let clipped_x1 = source_x1
+                    .min(self.transform.source_rect.right())
+                    .min(f64::from(raster.width()));
+                let clipped_y1 = source_y1
+                    .min(self.transform.source_rect.bottom())
+                    .min(f64::from(raster.height()));
                 let mut covered_area = 0.0;
                 let mut weighted_luminance = 0.0;
                 if clipped_x1 > clipped_x0 && clipped_y1 > clipped_y0 {
@@ -752,41 +791,70 @@ impl SamplingPlan {
                     let end_x = clipped_x1.ceil().min(f64::from(raster.width())) as u32;
                     let end_y = clipped_y1.ceil().min(f64::from(raster.height())) as u32;
                     for y in first_y..end_y {
-                        let overlap_y = clipped_y1.min(f64::from(y + 1)) - clipped_y0.max(f64::from(y));
+                        let overlap_y =
+                            clipped_y1.min(f64::from(y + 1)) - clipped_y0.max(f64::from(y));
                         for x in first_x..end_x {
-                            let overlap_x = clipped_x1.min(f64::from(x + 1)) - clipped_x0.max(f64::from(x));
+                            let overlap_x =
+                                clipped_x1.min(f64::from(x + 1)) - clipped_x0.max(f64::from(x));
                             let area = overlap_x * overlap_y;
                             if area <= 0.0 {
                                 continue;
                             }
                             *work = work.checked_add(1).ok_or(Error::SizeOverflow)?;
-                            if *work % SAMPLER_CANCEL_INTERVAL == 0 && cancellation.is_cancelled() {
+                            if (*work).is_multiple_of(SAMPLER_CANCEL_INTERVAL)
+                                && cancellation.is_cancelled()
+                            {
                                 return Err(Error::Cancelled);
                             }
                             let index = pixel_index(x, y, raster.width())?;
-                            weighted_luminance += pixel_luminance(raster.pixels()[index], background) * area;
+                            weighted_luminance +=
+                                pixel_luminance(raster.pixels()[index], background) * area;
                             covered_area += area;
                         }
                     }
                 }
                 let uncovered_area = (full_area - covered_area).max(0.0);
-                Ok((weighted_luminance + background.luminance().value() * uncovered_area) / full_area)
+                Ok(
+                    (weighted_luminance + background.luminance().value() * uncovered_area)
+                        / full_area,
+                )
             }
         }
     }
 }
 
+/// Inputs to checked geometry, work, and aggregate raster-byte preflight.
+pub(crate) struct SamplingRequest {
+    pub(crate) source_width: u32,
+    pub(crate) source_height: u32,
+    pub(crate) grid: GridSize,
+    pub(crate) cell_width: u32,
+    pub(crate) cell_height: u32,
+    pub(crate) options: SamplingOptions,
+    pub(crate) readable_input_bytes: u64,
+    pub(crate) normalization_work: u64,
+    pub(crate) matching_work: u64,
+}
 /// Preflights allocation, retained storage, and a conservative pixel-overlap work bound.
+///
+/// `readable_input_bytes` is the exact extent of a valid input view through its final pixel,
+/// including padding between rows but excluding trailing padding after the last row.
+
 pub(crate) fn prepare_sampling(
-    source_width: u32,
-    source_height: u32,
-    grid: GridSize,
-    cell_width: u32,
-    cell_height: u32,
-    options: SamplingOptions,
-    matching_work: u64,
+    request: SamplingRequest,
     budget: &Budget,
 ) -> Result<SamplingPlan, Error> {
+    let SamplingRequest {
+        source_width,
+        source_height,
+        grid,
+        cell_width,
+        cell_height,
+        options,
+        readable_input_bytes,
+        normalization_work,
+        matching_work,
+    } = request;
     let display_width = u64::from(grid.columns())
         .checked_mul(u64::from(cell_width))
         .ok_or(Error::SizeOverflow)?;
@@ -841,20 +909,31 @@ pub(crate) fn prepare_sampling(
         Some(_) => sample_count.checked_mul(3).ok_or(Error::SizeOverflow)?,
         None => 0,
     };
+    // `AsciiFrame::try_new` scans every output cell for glyph bounds.
+    let frame_validation_work = cell_count;
     let source_pixel_count = u64::from(source_width)
         .checked_mul(u64::from(source_height))
         .ok_or(Error::SizeOverflow)?;
-    let total_work = source_pixel_count
+    let patch_initialization_work = if patch_dimensions.is_some() {
+        sample_count
+    } else {
+        0
+    };
+    let total_work = normalization_work
         .checked_add(matching_work)
         .and_then(|work| work.checked_add(sample_work))
         .and_then(|work| work.checked_add(descriptor_work))
+        .and_then(|work| work.checked_add(patch_initialization_work))
+        .and_then(|work| work.checked_add(frame_validation_work))
         .ok_or(Error::SizeOverflow)?;
     if total_work > budget.max_work_units() {
         return Err(Error::BudgetExceeded(BudgetKind::WorkUnits));
     }
 
     let normalized_bytes = source_pixel_count
-        .checked_mul(u64::try_from(size_of::<LinearPremultipliedRgba>()).map_err(|_| Error::SizeOverflow)?)
+        .checked_mul(
+            u64::try_from(size_of::<LinearPremultipliedRgba>()).map_err(|_| Error::SizeOverflow)?,
+        )
         .ok_or(Error::SizeOverflow)?;
     let retained_patch_bytes = if patch_dimensions.is_some() {
         let values = sample_count
@@ -862,7 +941,9 @@ pub(crate) fn prepare_sampling(
             .ok_or(Error::SizeOverflow)?;
         let _values_allocation_layout = isize::try_from(values).map_err(|_| Error::SizeOverflow)?;
         let descriptors = cell_count
-            .checked_mul(u64::try_from(size_of::<PatchDescriptors>()).map_err(|_| Error::SizeOverflow)?)
+            .checked_mul(
+                u64::try_from(size_of::<PatchDescriptors>()).map_err(|_| Error::SizeOverflow)?,
+            )
             .ok_or(Error::SizeOverflow)?;
         let _descriptor_allocation_layout =
             isize::try_from(descriptors).map_err(|_| Error::SizeOverflow)?;
@@ -873,20 +954,15 @@ pub(crate) fn prepare_sampling(
     } else {
         0
     };
-    let whole_raster_bytes = normalized_bytes
-        .checked_add(retained_patch_bytes)
+    let whole_raster_bytes = readable_input_bytes
+        .checked_add(normalized_bytes)
+        .and_then(|bytes| bytes.checked_add(retained_patch_bytes))
         .ok_or(Error::SizeOverflow)?;
     if whole_raster_bytes > budget.max_raster_bytes() {
         return Err(Error::BudgetExceeded(BudgetKind::RasterBytes));
     }
 
-    let identity = sampling_identity(
-        transform,
-        grid,
-        cell_width,
-        cell_height,
-        options,
-    );
+    let identity = sampling_identity(transform, grid, cell_width, cell_height, options);
     Ok(SamplingPlan {
         transform,
         options,
@@ -978,7 +1054,7 @@ fn patch_descriptors(
     }
     let mut mean = 0.0_f64;
     for (index, value) in values.iter().enumerate() {
-        if index as u64 % SAMPLER_CANCEL_INTERVAL == 0 && cancellation.is_cancelled() {
+        if index.is_multiple_of(SAMPLER_CANCEL_INTERVAL as usize) && cancellation.is_cancelled() {
             return Err(Error::Cancelled);
         }
         mean += f64::from(*value);
@@ -996,7 +1072,9 @@ fn patch_descriptors(
                 .and_then(|start| start.checked_add(x))
                 .ok_or(Error::SizeOverflow)?;
             derivative_work = derivative_work.checked_add(1).ok_or(Error::SizeOverflow)?;
-            if derivative_work % SAMPLER_CANCEL_INTERVAL == 0 && cancellation.is_cancelled() {
+            if derivative_work.is_multiple_of(SAMPLER_CANCEL_INTERVAL)
+                && cancellation.is_cancelled()
+            {
                 return Err(Error::Cancelled);
             }
             dx += f64::from((values[index + 1] - values[index]).abs());
@@ -1013,7 +1091,9 @@ fn patch_descriptors(
                 .ok_or(Error::SizeOverflow)?;
             let below = index.checked_add(width).ok_or(Error::SizeOverflow)?;
             derivative_work = derivative_work.checked_add(1).ok_or(Error::SizeOverflow)?;
-            if derivative_work % SAMPLER_CANCEL_INTERVAL == 0 && cancellation.is_cancelled() {
+            if derivative_work.is_multiple_of(SAMPLER_CANCEL_INTERVAL)
+                && cancellation.is_cancelled()
+            {
                 return Err(Error::Cancelled);
             }
             dy += f64::from((values[below] - values[index]).abs());
@@ -1022,15 +1102,39 @@ fn patch_descriptors(
     }
     Ok(PatchDescriptors {
         mean_luminance: (mean / expected as f64) as f32,
-        mean_absolute_dx: if dx_count == 0 { 0.0 } else { (dx / dx_count as f64) as f32 },
-        mean_absolute_dy: if dy_count == 0 { 0.0 } else { (dy / dy_count as f64) as f32 },
+        mean_absolute_dx: if dx_count == 0 {
+            0.0
+        } else {
+            (dx / dx_count as f64) as f32
+        },
+        mean_absolute_dy: if dy_count == 0 {
+            0.0
+        } else {
+            (dy / dy_count as f64) as f32
+        },
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CropRect, FitMode, FitTransform};
-    use ascii_core::{Error, MalformedReason};
+    use super::{CropRect, FitMode, FitTransform, PatchDimensions, QualityPatches};
+    use ascii_core::{CancellationToken, Error, MalformedReason};
+
+    #[test]
+    fn patch_initialization_checks_cancellation() {
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+
+        assert_eq!(
+            QualityPatches::allocate(
+                PatchDimensions::new(64, 64).unwrap(),
+                1,
+                4096,
+                &cancellation,
+            ),
+            Err(Error::Cancelled)
+        );
+    }
 
     #[test]
     fn invalid_normalized_crop_and_empty_transform_are_rejected() {
@@ -1046,14 +1150,8 @@ mod tests {
     #[test]
     fn rejects_destination_edges_outside_exact_f64_integer_range() {
         let maximum_exact = 1_u64 << 53;
-        let valid = FitTransform::new(
-            1,
-            1,
-            maximum_exact,
-            maximum_exact,
-            FitMode::Contain,
-        )
-        .unwrap();
+        let valid =
+            FitTransform::new(1, 1, maximum_exact, maximum_exact, FitMode::Contain).unwrap();
         assert_eq!(valid.display_dimensions(), (maximum_exact, maximum_exact));
         assert_eq!(
             FitTransform::new(1, 1, maximum_exact + 1, 1, FitMode::Contain),
@@ -1064,6 +1162,15 @@ mod tests {
             Err(Error::SizeOverflow)
         );
     }
+
+    #[test]
+    fn custom_crop_rounding_accounts_for_large_edge_coordinates() {
+        let crop = CropRect::new(0.5, 0.0, 0.5000001, 1.0).unwrap();
+        let transform = FitTransform::new(10_000_000, 1, 1, 1, FitMode::CustomCrop(crop))
+            .expect("a representable narrow crop remains valid at a large source origin");
+        assert!((transform.source_rect().width() - 1.0).abs() <= 1.0e-8);
+    }
+
     #[test]
     fn rejects_contain_transforms_with_unrepresentable_centered_edges() {
         let maximum_exact = 1_u64 << 53;
@@ -1076,5 +1183,4 @@ mod tests {
             Err(Error::SizeOverflow)
         );
     }
-
 }

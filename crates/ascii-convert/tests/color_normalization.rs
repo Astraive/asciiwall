@@ -1,12 +1,12 @@
 use ascii_convert::{
-    Alpha, ColorNormalizationError, ColorNormalizationWarning, EncodedSrgb, InvalidColorSample,
-    LinearRgb, OutputEncoding, SRGB_DECODE_BREAKPOINT, SRGB_ENCODE_BREAKPOINT,
-    SRGB_TRANSFER_CONTINUITY_TOLERANCE, UnsupportedColorReason, decode_srgb, encode_output,
-    encode_srgb, normalize_raster,
+    Alpha, ColorNormalizationError, EncodedSrgb, InvalidColorSample, LinearRgb, OutputEncoding,
+    SRGB_DECODE_BREAKPOINT, SRGB_ENCODE_BREAKPOINT, SRGB_TRANSFER_CONTINUITY_TOLERANCE,
+    UnsupportedColorReason, decode_srgb, encode_output, encode_srgb, normalize_raster,
 };
 use ascii_core::{
-    AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, ColorPrimaries, Error,
-    MalformedReason, PixelFormat, RasterFrameView, RasterOrientation, TransferFunction,
+    AlphaMode, Budget, BudgetKind, CancellationToken, ColorDescription, ColorNormalizationWarning,
+    ColorPrimaries, Error, MalformedReason, PixelFormat, RasterFrameView, RasterOrientation,
+    TransferFunction,
 };
 
 fn budget(max_raster_bytes: u64, max_work_units: u64) -> Budget {
@@ -349,9 +349,36 @@ fn nonfinite_and_out_of_range_color_samples_are_rejected() {
 }
 
 #[test]
-fn premultiplied_channels_greater_than_alpha_are_rejected() {
+fn premultiplied_channels_greater_than_alpha_are_rejected_before_normalization() {
+    let bad_pixels: [(&[u8], u32); 2] = [
+        (&[0, 0, 0, 0, 129, 0, 0, 128], 2),
+        (&[1, 0, 0, 0], 1),
+    ];
+    for (pixels, width) in bad_pixels {
+        let view = raster(
+            pixels,
+            width,
+            1,
+            usize::try_from(width).unwrap() * 4,
+            PixelFormat::rgba8(),
+            ColorDescription::srgb(AlphaMode::Premultiplied),
+            RasterOrientation::TopDown,
+        );
+        let error = normalize_raster(view, &budget(1024, 100), &CancellationToken::new())
+            .expect_err("premultiplied color channels cannot exceed alpha, including at alpha 0");
+        assert_eq!(
+            error,
+            ColorNormalizationError::InvalidSample(
+                InvalidColorSample::PremultipliedChannelExceedsAlpha
+            )
+        );
+    }
+}
+
+#[test]
+fn premultiplied_validation_work_is_counted() {
     let view = raster(
-        &[129, 0, 0, 128],
+        &[0, 0, 0, 0],
         1,
         1,
         4,
@@ -359,14 +386,14 @@ fn premultiplied_channels_greater_than_alpha_are_rejected() {
         ColorDescription::srgb(AlphaMode::Premultiplied),
         RasterOrientation::TopDown,
     );
-    let error = normalize_raster(view, &budget(1024, 100), &CancellationToken::new())
-        .expect_err("a premultiplied channel cannot exceed alpha");
     assert_eq!(
-        error,
-        ColorNormalizationError::InvalidSample(
-            InvalidColorSample::PremultipliedChannelExceedsAlpha
-        )
+        normalize_raster(view, &budget(1024, 1), &CancellationToken::new()),
+        Err(ColorNormalizationError::Raster(Error::BudgetExceeded(
+            BudgetKind::WorkUnits
+        )))
     );
+    normalize_raster(view, &budget(1024, 2), &CancellationToken::new())
+        .expect("validation and normalization each consume one work unit");
 }
 
 #[test]
@@ -374,6 +401,120 @@ fn output_encoding_is_explicit_srgb8() {
     let output = encode_output(LinearRgb::WHITE, OutputEncoding::Srgb8);
     assert_eq!(output.encoding(), OutputEncoding::Srgb8);
     assert_eq!(output.channels(), [255, 255, 255]);
+}
+
+#[test]
+fn raster_budget_counts_input_and_normalized_output_together() {
+    let view = raster(
+        &[0, 0, 0],
+        1,
+        1,
+        3,
+        PixelFormat::rgb8(),
+        ColorDescription::srgb(AlphaMode::Opaque),
+        RasterOrientation::TopDown,
+    );
+    let cancellation = CancellationToken::new();
+
+    // The 3-byte input and 32-byte normalized pixel coexist.
+    for max_bytes in [32, 34] {
+        assert_eq!(
+            normalize_raster(view, &budget(max_bytes, 1), &cancellation),
+            Err(ColorNormalizationError::Raster(Error::BudgetExceeded(
+                BudgetKind::RasterBytes
+            )))
+        );
+    }
+    let normalized = normalize_raster(view, &budget(35, 1), &cancellation)
+        .expect("the exact combined raster budget must suffice");
+    assert_eq!(normalized.pixels().len(), 1);
+    assert_eq!(normalized.pixels()[0].straight_rgb(), LinearRgb::BLACK);
+}
+
+#[test]
+fn raster_budget_counts_inter_row_padding_but_not_trailing_backing() {
+    let pixels = [0, 0, 0, 7, 7, 7, 7, 7, 255, 255, 255, 7, 7, 7, 7, 7];
+    let color = ColorDescription::srgb(AlphaMode::Opaque);
+    let view = raster(
+        &pixels,
+        1,
+        2,
+        8,
+        PixelFormat::rgb8(),
+        color,
+        RasterOrientation::TopDown,
+    );
+    let cancellation = CancellationToken::new();
+
+    // The required input extent is 8 + 3 = 11, plus two 32-byte output pixels.
+    assert_eq!(
+        normalize_raster(view, &budget(74, 2), &cancellation),
+        Err(ColorNormalizationError::Raster(Error::BudgetExceeded(
+            BudgetKind::RasterBytes
+        )))
+    );
+    let normalized = normalize_raster(view, &budget(75, 2), &cancellation)
+        .expect("the exact extent plus output budget must suffice");
+    assert_eq!(normalized.pixels().len(), 2);
+    assert_eq!(normalized.pixels()[0].straight_rgb(), LinearRgb::BLACK);
+    assert_eq!(normalized.pixels()[1].straight_rgb(), LinearRgb::WHITE);
+
+    let short_backing = raster(
+        &pixels[..10],
+        1,
+        2,
+        8,
+        PixelFormat::rgb8(),
+        color,
+        RasterOrientation::TopDown,
+    );
+    assert_eq!(
+        normalize_raster(short_backing, &budget(75, 2), &cancellation),
+        Err(ColorNormalizationError::Raster(Error::Malformed(
+            MalformedReason::RasterBackingTooShort
+        )))
+    );
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn raster_budget_rejects_overflow_in_combined_input_and_output_size() {
+    // The extent fits usize and u64, but adding two output pixels overflows u64.
+    let view = raster(
+        &[],
+        1,
+        2,
+        usize::MAX - 3,
+        PixelFormat::rgb8(),
+        ColorDescription::srgb(AlphaMode::Opaque),
+        RasterOrientation::TopDown,
+    );
+    assert_eq!(
+        normalize_raster(view, &budget(u64::MAX, u64::MAX), &CancellationToken::new()),
+        Err(ColorNormalizationError::Raster(Error::SizeOverflow))
+    );
+}
+
+#[cfg(any(target_pointer_width = "32", target_pointer_width = "64"))]
+#[test]
+fn raster_budget_rejects_overflow_in_output_size() {
+    #[cfg(target_pointer_width = "32")]
+    let (width, height, stride) = (1, 1 << 27, 1);
+    #[cfg(target_pointer_width = "64")]
+    let (width, height, stride) = (u32::MAX, u32::MAX, usize::try_from(u32::MAX).unwrap());
+    let view = raster(
+        &[],
+        width,
+        height,
+        stride,
+        PixelFormat::gray8(),
+        ColorDescription::srgb(AlphaMode::Opaque),
+        RasterOrientation::TopDown,
+    );
+    assert_eq!(
+        normalize_raster(view, &budget(u64::MAX, u64::MAX), &CancellationToken::new()),
+        Err(ColorNormalizationError::Raster(Error::SizeOverflow))
+    );
 }
 
 #[test]
