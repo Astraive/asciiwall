@@ -206,7 +206,6 @@ fn matched_source_comparison_measures_silhouette_tone_loss_and_work() {
         texture_suppressed.work_units_bound()
     );
 }
-
 #[test]
 fn oriented_edge_matches_independent_horizontal_vertical_and_diagonal_shapes() {
     for (font, kind) in [
