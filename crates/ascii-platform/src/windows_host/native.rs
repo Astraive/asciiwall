@@ -189,6 +189,37 @@ impl NativeMonitorSnapshot {
     pub fn iter(&self) -> impl Iterator<Item = &NativeMonitor> {
         self.records[..self.len].iter()
     }
+
+    /// Appends simulated 1920 x 1080 monitors, to the right of the real ones, until there are
+    /// `outputs` (capped at the fixed capacity). Only a cloaked measurement host asks for them.
+    pub fn with_simulated(mut self, outputs: usize) -> Self {
+        const WIDTH: u32 = 1920;
+        const HEIGHT: u32 = 1080;
+        let mut left = self
+            .iter()
+            .map(|monitor| monitor.left.saturating_add_unsigned(monitor.width))
+            .max()
+            .unwrap_or(0);
+        while self.len < outputs.min(MAX_NATIVE_DISPLAYS) {
+            let mut device_name = [0_u16; 32];
+            for (unit, value) in device_name
+                .iter_mut()
+                .zip(format!("AsciiWall.Measure{}", self.len).encode_utf16())
+            {
+                *unit = value;
+            }
+            self.records[self.len] = NativeMonitor {
+                device_name,
+                left,
+                top: 0,
+                width: WIDTH,
+                height: HEIGHT,
+            };
+            left = left.saturating_add_unsigned(WIDTH);
+            self.len += 1;
+        }
+        self
+    }
 }
 
 struct MonitorScan {
@@ -2887,6 +2918,34 @@ mod tests {
             decide_progman_callback(false, false, 0),
             ProgmanCallbackDecision::DeadlineExceeded,
         );
+    }
+
+    #[test]
+    fn simulated_measurement_monitors_extend_the_real_ones_up_to_capacity() {
+        let mut records = [NativeMonitor::EMPTY; MAX_NATIVE_DISPLAYS];
+        records[0] = NativeMonitor {
+            device_name: [1; 32],
+            left: -100,
+            top: 0,
+            width: 2560,
+            height: 1440,
+        };
+        let real = NativeMonitorSnapshot { records, len: 1 };
+        // Zero or fewer than the real displays changes nothing.
+        assert_eq!(real.with_simulated(0).len, 1);
+        assert_eq!(real.with_simulated(1).len, 1);
+        let three = real.with_simulated(3);
+        assert_eq!(three.len, 3);
+        assert_eq!(three.records[0], real.records[0]);
+        assert_eq!((three.records[1].left, three.records[2].left), (2460, 4380));
+        assert_eq!(
+            (three.records[2].width, three.records[2].height),
+            (1920, 1080)
+        );
+        // Stable, distinct names: a later enumeration matches the same outputs.
+        assert_ne!(three.records[1].device_name, three.records[2].device_name);
+        assert_eq!(three.records[1], real.with_simulated(3).records[1]);
+        assert_eq!(real.with_simulated(usize::MAX).len, MAX_NATIVE_DISPLAYS);
     }
 
     #[test]

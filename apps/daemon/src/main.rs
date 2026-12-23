@@ -34,6 +34,9 @@ mod startup;
 mod pacing;
 
 #[cfg(windows)]
+mod measure;
+
+#[cfg(windows)]
 mod visibility;
 
 #[cfg(windows)]
@@ -381,6 +384,8 @@ mod desktop {
         pause: std::collections::BTreeSet<&'static str>,
         /// Frame slots skipped because a frame came more than one period late.
         slots_skipped: u64,
+        /// Displays with a live surface.
+        displays: usize,
         /// The longest single loop pass that produced a frame, from its slot to housekeeping.
         slowest_frame: Duration,
     }
@@ -521,6 +526,11 @@ mod desktop {
         } else {
             ascii_platform::SurfacePlacement::Wallpaper
         };
+        let measurement_outputs = launch
+            .measure
+            .as_ref()
+            .and_then(|measure| measure.outputs)
+            .unwrap_or(0);
         let host_config = || {
             WindowsHostConfig::new(
                 Arc::clone(&glyph_table),
@@ -529,6 +539,7 @@ mod desktop {
                 Arc::clone(&cancellation),
             )
             .with_placement(placement)
+            .with_measurement_outputs(measurement_outputs)
             // APP-001: the resident wallpaper draws on the CPU into GDI surfaces; a GPU
             // swapchain alone exceeds the daemon's memory budget (daemon-efficiency.md).
             .with_presentation(ascii_platform::WallpaperPresentation::Software)
@@ -549,6 +560,10 @@ mod desktop {
             super::daemon_settings::Reload::Applied(settings) => settings,
             _ => super::daemon_settings::DaemonSettings::default(),
         };
+        let measure_state = launch.measure.as_ref().map(|measure| measure.state);
+        if measure_state == Some(super::startup::MeasureState::Static) {
+            settings.on_battery = super::daemon_settings::BatteryPolicy::Static;
+        }
         control.settings_reloaded(settings.revision, true, None, settings.summary());
         control.publish_scenes(scene_catalogue());
         // UIX-001: the notification-area icon with the brand icon.
@@ -569,11 +584,10 @@ mod desktop {
         }
         let startup_commands =
             daemon_shell.startup_commands(launch.autostart, settings.open_settings);
-        // A measurement run fixes visibility at launch (see `refresh_visibility`), so it installs
-        // no foreground hooks: other windows on the measuring machine must not wake it.
-        let foreground = launch.measure.is_none().then(|| {
-            super::visibility::ForegroundWatch::install(window.hwnd(), VISIBILITY_MESSAGE)
-        });
+        // A measurement run installs the same hooks: what they cost is part of what E1 measures,
+        // although the visibility they report is not applied (see `refresh_visibility`).
+        let foreground =
+            super::visibility::ForegroundWatch::install(window.hwnd(), VISIBILITY_MESSAGE);
         let mut shell = ShellRuntime {
             desktop: daemon_shell,
             tray,
@@ -582,10 +596,7 @@ mod desktop {
             pending: startup_commands,
             foreground,
             visibility: super::visibility::VisibilityInputs {
-                force_hidden: launch
-                    .measure
-                    .as_ref()
-                    .is_some_and(|measure| measure.state == super::startup::MeasureState::Covered),
+                force_hidden: measure_state == Some(super::startup::MeasureState::Covered),
                 ..super::visibility::VisibilityInputs::default()
             },
             settings_reader,
@@ -598,14 +609,19 @@ mod desktop {
             frames_presented: 0,
             frames_evaluated: 0,
             first_frame: None,
-            idle_trim: super::pacing::IdleTrim::default(),
+            idle_trim: if measure_state == Some(super::startup::MeasureState::Resuming) {
+                super::pacing::IdleTrim::after(super::measure::RESUMING_TRIM_AFTER)
+            } else {
+                super::pacing::IdleTrim::default()
+            },
+            driver: launch
+                .measure
+                .as_ref()
+                .map(|measure| super::measure::MeasureDriver::new(measure.state, measure.cycle)),
+            animating: false,
             visibility_debounce: super::visibility::VisibilityDebounce::default(),
         };
-        if launch
-            .measure
-            .as_ref()
-            .is_some_and(|measure| measure.state == super::startup::MeasureState::Paused)
-        {
+        if measure_state == Some(super::startup::MeasureState::Paused) {
             window.set_paused(true);
             control.set_user_paused(true);
         }
@@ -1613,8 +1629,8 @@ mod desktop {
         install_directory: PathBuf,
         /// Commands queued for the next iteration (startup `open-settings`).
         pending: Vec<super::desktop_shell::DaemonCommand>,
-        /// Foreground and minimize hooks; `None` in a measurement run.
-        foreground: Option<super::visibility::ForegroundWatch>,
+        /// Foreground, minimize and location hooks.
+        foreground: super::visibility::ForegroundWatch,
         visibility: super::visibility::VisibilityInputs,
         settings_reader: super::daemon_settings::SettingsReader,
         settings_watch: Option<super::daemon_settings::SettingsWatch>,
@@ -1631,6 +1647,10 @@ mod desktop {
         /// E8: time from process start to the first presented frame.
         first_frame: Option<Duration>,
         idle_trim: super::pacing::IdleTrim,
+        /// Steps of a measurement run whose state changes while it runs.
+        driver: Option<super::measure::MeasureDriver>,
+        /// The last iteration animated at least one visible display.
+        animating: bool,
         /// CFG-011 `visibility.pause-delay-ms` / `resume-delay-ms` per display.
         visibility_debounce: super::visibility::VisibilityDebounce<MonitorId>,
     }
@@ -1643,10 +1663,10 @@ mod desktop {
         /// fullscreen app, the display timing out) must not change the state being measured.
         /// Session lock still pauses it through the controller, and the stats say so.
         fn refresh_visibility(&mut self, window: &DaemonWindow) {
-            let Some(foreground) = self.foreground.as_mut() else {
+            self.foreground.follow_foreground();
+            if self.measure.is_some() {
                 return;
-            };
-            foreground.follow_foreground();
+            }
             self.visibility.foreground = super::visibility::read_foreground();
             self.visibility.fullscreen_app = super::visibility::fullscreen_app_running();
             self.visibility.display_on = window.power().display_on;
@@ -1661,7 +1681,10 @@ mod desktop {
         /// test. The harness records the real power source with the machine facts.
         fn on_battery(&self, window: &DaemonWindow) -> bool {
             match self.measure.as_ref() {
-                Some(measure) => measure.state == super::startup::MeasureState::Battery,
+                Some(measure) => matches!(
+                    measure.state,
+                    super::startup::MeasureState::Battery | super::startup::MeasureState::Static
+                ),
                 None => window.power().on_battery || window.power().battery_saver,
             }
         }
@@ -1692,6 +1715,21 @@ mod desktop {
                 "hidden_reasons": reasons.hidden,
                 "pause_reasons": reasons.pause,
                 "slots_skipped": reasons.slots_skipped,
+                "displays": reasons.displays,
+                "resumes": self.driver.as_ref().map(super::measure::MeasureDriver::resumes),
+                "slowest_resume_ms": self
+                    .driver
+                    .as_ref()
+                    .map(|driver| driver.slowest_resume().as_secs_f64() * 1000.0),
+                "scene_switches": self.driver.as_ref().map(super::measure::MeasureDriver::switches),
+                "last_switch_uptime_ms": self
+                    .driver
+                    .as_ref()
+                    .and_then(super::measure::MeasureDriver::last_switch)
+                    .map(|at| {
+                        u64::try_from(at.saturating_duration_since(self.started).as_millis())
+                            .unwrap_or(u64::MAX)
+                    }),
                 "slowest_frame_ms": u64::try_from(reasons.slowest_frame.as_millis())
                     .unwrap_or(u64::MAX),
             });
@@ -1732,7 +1770,14 @@ mod desktop {
         {
             tray.readd();
         }
-        if events.foreground_changed || events.power_changed {
+        // APP-001: a busy foreground app must not keep waking the loop through its location events.
+        let rest = if shell.animating {
+            super::visibility::LOCATION_REST_ANIMATING
+        } else {
+            super::visibility::LOCATION_REST_IDLE
+        };
+        let listening_again = shell.foreground.settle(Instant::now(), rest);
+        if events.foreground_changed || events.power_changed || listening_again {
             shell.refresh_visibility(window);
         }
         if events.show_requested {
@@ -2092,6 +2137,20 @@ mod desktop {
                         );
                     }
                 }
+            }
+            // APP-001 measurement states that change while they run (E7 to E9).
+            let first_frame_presented = shell.first_frame.is_some();
+            match shell
+                .driver
+                .as_mut()
+                .and_then(|driver| driver.step(Instant::now(), first_frame_presented))
+            {
+                Some(super::measure::MeasureStep::Hide) => shell.visibility.force_hidden = true,
+                Some(super::measure::MeasureStep::Show) => shell.visibility.force_hidden = false,
+                Some(super::measure::MeasureStep::SwitchScene) => {
+                    window.request_scene(next_built_in_scene(current_choice));
+                }
+                None => {}
             }
             // UIX-001: tray menu, relaunch requests, power and foreground notifications.
             let shell_outcome = handle_shell_events(window, shell, &host_status);
@@ -2480,6 +2539,9 @@ mod desktop {
                         // A host rebuild re-enters this loop with the scene on screen.
                         shell.initial = choice;
                         control.scene_applied(scene_package(choice));
+                        if let Some(driver) = shell.driver.as_mut() {
+                            driver.switched(Instant::now());
+                        }
                         window.scene_selection_result(choice, true);
                         // UIX-001: the next launch restores the scene the user applied.
                         if shell.desktop.scene_applied(scene_package(choice)).is_err() {
@@ -2555,6 +2617,7 @@ mod desktop {
             }
             if wallpaper_available {
                 if base_changed || leases_changed || presentation_pending {
+                    let presented_before = shell.frames_presented;
                     presentation_pending = match present_frame(
                         host,
                         leases,
@@ -2578,6 +2641,11 @@ mod desktop {
                             true
                         }
                     };
+                    if shell.frames_presented > presented_before
+                        && let Some(driver) = shell.driver.as_mut()
+                    {
+                        driver.presented(Instant::now());
+                    }
                 }
             } else {
                 presentation_pending = true;
@@ -2653,6 +2721,7 @@ mod desktop {
                     hidden: hidden.iter().map(|(_, reason)| reason.name()).collect(),
                     pause: control.pause_reasons(),
                     slots_skipped: pacer.skipped(),
+                    displays: leases.len(),
                     slowest_frame: std::mem::take(&mut slowest_frame),
                 };
                 shell.write_stats(
@@ -2682,20 +2751,27 @@ mod desktop {
             } else {
                 super::pacing::LoopState::Animating
             };
-            // Wake for the idle trim or a delayed visibility change, whichever is first.
-            let deadline = match (
+            shell.animating = state == super::pacing::LoopState::Animating;
+            // Wake for the idle trim, a delayed visibility change, the end of the location
+            // hook's rest or a measurement step, whichever is first.
+            let deadline = [
                 shell.idle_trim.deadline(),
                 shell.visibility_debounce.deadline(),
-            ) {
-                (Some(trim), Some(visibility)) => Some(trim.min(visibility)),
-                (trim, visibility) => trim.or(visibility),
-            };
+                shell.foreground.deadline(),
+                shell
+                    .driver
+                    .as_ref()
+                    .and_then(super::measure::MeasureDriver::deadline),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             let timeout = super::pacing::wait_timeout(state, &pacer, now, deadline);
             let frame = (state == super::pacing::LoopState::Animating)
                 .then(|| pacer.until_next(now))
                 .flatten();
             window.pump_messages();
-            if window.is_stopped() || window.has_pending_events() {
+            if window.is_stopped() || window.has_pending_events() || shell.foreground.unsettled() {
                 continue;
             }
             let handles: Vec<HANDLE> = shell
@@ -3010,6 +3086,15 @@ mod desktop {
                     .map(SceneChoice::Library),
             )
             .collect()
+    }
+
+    /// The built-in scene after `choice`, in tray order (E7 and E9 measurement).
+    fn next_built_in_scene(choice: SceneChoice) -> SceneChoice {
+        let next = SCENE_PACKAGES
+            .iter()
+            .position(|(built_in, _)| *built_in == choice)
+            .map_or(0, |index| (index + 1) % SCENE_PACKAGES.len());
+        SCENE_PACKAGES[next].0
     }
 
     fn scene_name(choice: SceneChoice) -> &'static str {

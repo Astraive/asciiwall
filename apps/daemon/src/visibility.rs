@@ -10,6 +10,9 @@
 //   location changes of the foreground process only, so cursor moves elsewhere never wake the
 //   daemon). On each change the daemon reads the foreground window's placement once and asks
 //   the shell whether a fullscreen or presentation app runs (`SHQueryUserNotificationState`).
+//   Windows wakes this thread for every location change of that process, carets and child
+//   controls included, before the callback can discard it. So the location hook rests after each
+//   delivery ([`LocationRest`]): a busy app cannot wake a hidden daemon more than once a second.
 //
 // The pure part decides which displays are covered; the run loop then presents only to visible
 // displays and stops advancing the scene (and arms no frame timer) once none is visible.
@@ -344,12 +347,68 @@ impl<K: Copy + Eq> VisibilityDebounce<K> {
     }
 }
 
+/// Rest of the location hook while the wallpaper animates (the loop wakes for frames anyway).
+pub(crate) const LOCATION_REST_ANIMATING: Duration = Duration::from_millis(500);
+/// Rest of the location hook while nothing animates: one housekeeping period, so the wake that
+/// ends the rest is the housekeeping wake and a busy foreground app adds at most one wake per
+/// period (E1). It bounds how late a restored window is noticed, and only when that app sent
+/// another location change just before; foreground and minimize events are never delayed.
+pub(crate) const LOCATION_REST_IDLE: Duration = super::pacing::HOUSEKEEPING;
+
+/// When the location hook may listen again after it delivered an event.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LocationRest {
+    until: Option<Instant>,
+}
+
+/// What to do with the location hook in this iteration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LocationStep {
+    /// Keep it as it is.
+    Keep,
+    /// It delivered something: remove it until the rest is over.
+    Remove,
+    /// The rest is over: listen again and re-read the foreground window once, because a change
+    /// during the rest was not delivered.
+    Listen,
+}
+
+impl LocationRest {
+    pub(crate) fn step(&mut self, delivered: bool, now: Instant, rest: Duration) -> LocationStep {
+        match self.until {
+            None if delivered => {
+                self.until = Some(now + rest);
+                LocationStep::Remove
+            }
+            Some(until) if now >= until => {
+                self.until = None;
+                LocationStep::Listen
+            }
+            _ => LocationStep::Keep,
+        }
+    }
+
+    /// Another process came to the foreground: listen to it at once.
+    pub(crate) fn cancel(&mut self) {
+        self.until = None;
+    }
+
+    pub(crate) fn resting(&self) -> bool {
+        self.until.is_some()
+    }
+
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.until
+    }
+}
+
 #[cfg(windows)]
 pub(crate) use native::{ForegroundWatch, fullscreen_app_running, read_foreground};
 
 #[cfg(windows)]
 mod native {
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
@@ -368,13 +427,13 @@ mod native {
         WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
     };
 
-    use super::{ForegroundWindow, ScreenRect};
+    use super::{ForegroundWindow, LocationRest, LocationStep, ScreenRect};
 
     /// The daemon window that receives the coalesced visibility wake message.
     static TARGET: AtomicIsize = AtomicIsize::new(0);
     static MESSAGE: AtomicIsize = AtomicIsize::new(0);
-    /// The process whose window is in the foreground; only its location changes matter.
-    static FOREGROUND_PROCESS: AtomicIsize = AtomicIsize::new(0);
+    /// The location hook delivered an event (of any object) since the loop last looked.
+    static LOCATION_DELIVERED: AtomicBool = AtomicBool::new(false);
 
     unsafe extern "system" fn on_event(
         _hook: HWINEVENTHOOK,
@@ -385,6 +444,9 @@ mod native {
         _thread: u32,
         _time: u32,
     ) {
+        if event == EVENT_OBJECT_LOCATIONCHANGE {
+            LOCATION_DELIVERED.store(true, Ordering::Release);
+        }
         // Location changes: only the top-level window itself, never carets, cursors or children.
         if event == EVENT_OBJECT_LOCATIONCHANGE && (object != OBJID_WINDOW || child != 0) {
             return;
@@ -405,6 +467,7 @@ mod native {
         system: [HWINEVENTHOOK; 2],
         location: HWINEVENTHOOK,
         location_process: u32,
+        rest: LocationRest,
     }
 
     impl ForegroundWatch {
@@ -430,6 +493,7 @@ mod native {
                 ],
                 location: std::ptr::null_mut(),
                 location_process: 0,
+                rest: LocationRest::default(),
             };
             watch.follow_foreground();
             watch
@@ -443,16 +507,57 @@ mod native {
             if !foreground.is_null() {
                 unsafe { GetWindowThreadProcessId(foreground, &mut process) };
             }
-            FOREGROUND_PROCESS.store(process as isize, Ordering::Release);
-            if process == self.location_process && !self.location.is_null() {
+            if process == self.location_process && (!self.location.is_null() || self.rest.resting())
+            {
                 return;
             }
+            self.rest.cancel();
+            self.listen_to(if process == std::process::id() {
+                0
+            } else {
+                process
+            });
+            self.location_process = process;
+        }
+
+        /// Lets the location hook rest after it delivered something, and listens again once the
+        /// rest is over. Returns true when the foreground window must be read again.
+        pub(crate) fn settle(&mut self, now: Instant, rest: Duration) -> bool {
+            let delivered = LOCATION_DELIVERED.swap(false, Ordering::AcqRel);
+            match self.rest.step(delivered, now, rest) {
+                LocationStep::Keep => false,
+                LocationStep::Remove => {
+                    self.unhook_location();
+                    false
+                }
+                LocationStep::Listen => {
+                    self.listen_to(self.location_process);
+                    true
+                }
+            }
+        }
+
+        /// Whether the location hook delivered something the loop has not settled yet.
+        pub(crate) fn unsettled(&self) -> bool {
+            LOCATION_DELIVERED.load(Ordering::Acquire) && !self.rest.resting()
+        }
+
+        /// When the location hook must listen again.
+        pub(crate) fn deadline(&self) -> Option<Instant> {
+            self.rest.deadline()
+        }
+
+        fn unhook_location(&mut self) {
             if !self.location.is_null() {
                 unsafe { UnhookWinEvent(self.location) };
                 self.location = std::ptr::null_mut();
             }
-            self.location_process = process;
-            if process != 0 && process != std::process::id() {
+        }
+
+        /// Hooks location changes of `process` (none for zero).
+        fn listen_to(&mut self, process: u32) {
+            self.unhook_location();
+            if process != 0 {
                 self.location = unsafe {
                     SetWinEventHook(
                         EVENT_OBJECT_LOCATIONCHANGE,
@@ -551,6 +656,109 @@ mod native {
                 state,
                 QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
             )
+    }
+
+    #[cfg(test)]
+    mod native_tests {
+        use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, MWMO_INPUTAVAILABLE,
+            MsgWaitForMultipleObjectsEx, OBJID_CARET, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+            WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+
+        use super::*;
+
+        /// A busy process (caret location changes every few milliseconds) must not keep waking a
+        /// daemon whose wallpaper is hidden. The storm comes from this test process only.
+        #[test]
+        fn a_location_storm_wakes_a_resting_watch_at_most_twice_per_rest() {
+            let mut watch = ForegroundWatch {
+                system: [std::ptr::null_mut(); 2],
+                location: std::ptr::null_mut(),
+                location_process: std::process::id(),
+                rest: LocationRest::default(),
+            };
+            watch.listen_to(std::process::id());
+            assert!(!watch.location.is_null());
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let storm = std::thread::spawn({
+                let stop = std::sync::Arc::clone(&stop);
+                move || {
+                    // Windows attributes an object event to the process that owns its window: a
+                    // hidden window of this thread, never shown.
+                    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+                    let window = unsafe {
+                        CreateWindowExW(
+                            WS_EX_TOOLWINDOW,
+                            class.as_ptr(),
+                            std::ptr::null(),
+                            WS_POPUP,
+                            0,
+                            0,
+                            0,
+                            0,
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                            std::ptr::null(),
+                        )
+                    };
+                    assert!(!window.is_null());
+                    let mut sent = 0_u32;
+                    while !stop.load(Ordering::Acquire) {
+                        unsafe {
+                            NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, window, OBJID_CARET, 0)
+                        };
+                        sent += 1;
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    unsafe { DestroyWindow(window) };
+                    sent
+                }
+            });
+            let rest = Duration::from_millis(400);
+            let start = Instant::now();
+            let end = start + Duration::from_secs(2);
+            let (mut wakes, mut listened) = (0_u32, 0_u32);
+            loop {
+                let mut message = MSG::default();
+                while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) }
+                    != 0
+                {
+                    unsafe { DispatchMessageW(&message) };
+                }
+                let now = Instant::now();
+                if now >= end {
+                    break;
+                }
+                listened += u32::from(watch.settle(now, rest));
+                if watch.unsettled() {
+                    continue;
+                }
+                let until = watch.deadline().map_or(end, |deadline| deadline.min(end));
+                let wait = until.saturating_duration_since(now).as_millis() as u32 + 1;
+                unsafe {
+                    MsgWaitForMultipleObjectsEx(
+                        0,
+                        std::ptr::null(),
+                        wait,
+                        QS_ALLINPUT,
+                        MWMO_INPUTAVAILABLE,
+                    )
+                };
+                wakes += 1;
+            }
+            stop.store(true, Ordering::Release);
+            let sent = storm.join().unwrap();
+            drop(watch);
+            assert!(sent > 100, "the storm sent only {sent} events");
+            assert!(listened >= 2, "the hook listened again {listened} times");
+            // Two seconds hold five rests: one delivery and one end of rest each, plus slack for
+            // a wake the system adds on its own.
+            eprintln!("{sent} events, {wakes} wakes, {listened} rests");
+            assert!(wakes <= 14, "{sent} events woke the loop {wakes} times");
+        }
     }
 }
 
@@ -736,6 +944,29 @@ mod visibility_tests {
         // Uncovered for the full resume delay: resumes.
         debounce.update(&[(1, None)], &rules, ms(3000));
         assert!(debounce.update(&[(1, None)], &rules, ms(3300)).is_empty());
+    }
+
+    #[test]
+    fn the_location_hook_rests_after_a_delivery_and_reads_again_afterwards() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let rest = LOCATION_REST_IDLE;
+        let over = u64::try_from(rest.as_millis()).unwrap();
+        let mut hook = LocationRest::default();
+        assert_eq!(hook.step(false, at(0), rest), LocationStep::Keep);
+        assert_eq!(hook.step(true, at(0), rest), LocationStep::Remove);
+        assert!(hook.resting());
+        assert_eq!(hook.deadline(), Some(at(over)));
+        // Late deliveries that were already queued change nothing.
+        assert_eq!(hook.step(true, at(10), rest), LocationStep::Keep);
+        assert_eq!(hook.step(false, at(over), rest), LocationStep::Listen);
+        assert!(!hook.resting());
+        // Another foreground process is listened to at once.
+        assert_eq!(hook.step(true, at(over), rest), LocationStep::Remove);
+        hook.cancel();
+        assert_eq!(hook.deadline(), None);
+        // A delivery and an end of rest per period stay within E1's one wakeup per second.
+        assert!(2.0 / LOCATION_REST_IDLE.as_secs_f64() <= 1.0);
     }
 
     #[test]

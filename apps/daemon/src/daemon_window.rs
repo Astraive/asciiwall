@@ -464,7 +464,8 @@ impl DaemonWindow {
             (_, _, timeout) => timeout,
         };
         let milliseconds = effective.map_or(u32::MAX, |duration| {
-            u32::try_from(duration.as_millis()).unwrap_or(u32::MAX - 1)
+            // Rounded up: a wait that ends within the last millisecond would only wait again.
+            u32::try_from(duration.as_nanos().div_ceil(1_000_000)).unwrap_or(u32::MAX - 1)
         });
         let result = unsafe {
             MsgWaitForMultipleObjectsEx(

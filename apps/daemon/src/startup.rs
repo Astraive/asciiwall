@@ -65,13 +65,18 @@ const INSPECT_PACKAGE_FLAG: &str = ascii_runtime::install::surfaces::INSPECT_ARG
 const NO_TRAY_FLAG: &str = "--no-tray";
 /// APP-001 measurement harness: render into the daemon's own cloaked windows.
 const MEASURE_SURFACE_FLAG: &str = "--measure-surface";
-/// Measurement state: `animating`, `paused`, `covered` or `battery`.
+/// Measurement state: `animating`, `paused`, `covered`, `battery`, `static`, `resuming` or
+/// `switching`.
 const MEASURE_STATE_FLAG: &str = "--measure-state";
 /// Scene package a measurement run plays.
 const MEASURE_SCENE_FLAG: &str = "--measure-scene";
 /// A measurement run exits gracefully after this many seconds.
 const MEASURE_SECONDS_FLAG: &str = "--measure-seconds";
-const USAGE: &str = "usage: asciiwall-daemon [--data-root <folder>] [--safe-mode] [--autostart] [--restore-static-wallpaper] [--no-tray] [licensed-font-file.ttf]\n       asciiwall-daemon --data-root <folder> --measure-surface cloaked [--measure-state animating|paused|covered|battery] [--measure-scene <package>] [--measure-seconds <n>]\n       asciiwall-daemon [--data-root <folder>] --inspect-package <package.asciiwall>\n       asciiwall-daemon --enable-autostart | --disable-autostart | --remove-autostart";
+/// Time between hide/show changes (`resuming`) or scene switches (`switching`).
+const MEASURE_CYCLE_FLAG: &str = "--measure-cycle-ms";
+/// Outputs a measurement run draws; ones the machine does not have are simulated.
+const MEASURE_OUTPUTS_FLAG: &str = "--measure-outputs";
+const USAGE: &str = "usage: asciiwall-daemon [--data-root <folder>] [--safe-mode] [--autostart] [--restore-static-wallpaper] [--no-tray] [licensed-font-file.ttf]\n       asciiwall-daemon --data-root <folder> --measure-surface cloaked [--measure-state animating|paused|covered|battery|static|resuming|switching] [--measure-scene <package>] [--measure-seconds <n>] [--measure-cycle-ms <n>] [--measure-outputs <n>]\n       asciiwall-daemon [--data-root <folder>] --inspect-package <package.asciiwall>\n       asciiwall-daemon --enable-autostart | --disable-autostart | --remove-autostart";
 
 /// This app has one shared scene and no persisted per-monitor assignment, so the "last wallpaper"
 /// is the built-in default scene.
@@ -100,6 +105,12 @@ pub(crate) enum MeasureState {
     Covered,
     /// The power source is reported as battery.
     Battery,
+    /// Battery power with `power.on-battery = static`: the wallpaper stays visible as a still.
+    Static,
+    /// Every display is hidden and shown again, once per cycle.
+    Resuming,
+    /// The next built-in scene is applied once per cycle.
+    Switching,
 }
 
 /// A measurement run: isolated data root, cloaked surfaces, no tray, private controller name.
@@ -108,7 +119,12 @@ pub(crate) struct MeasureOptions {
     pub(crate) state: MeasureState,
     pub(crate) scene: Option<String>,
     pub(crate) seconds: Option<u64>,
+    pub(crate) cycle: Option<Duration>,
+    pub(crate) outputs: Option<usize>,
 }
+
+/// Most outputs a measurement run may ask for.
+const MAX_MEASURE_OUTPUTS: usize = 4;
 
 /// Parsed `asciiwall-daemon` arguments.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -178,6 +194,9 @@ impl LaunchOptions {
                         Some("paused") => MeasureState::Paused,
                         Some("covered") => MeasureState::Covered,
                         Some("battery") => MeasureState::Battery,
+                        Some("static") => MeasureState::Static,
+                        Some("resuming") => MeasureState::Resuming,
+                        Some("switching") => MeasureState::Switching,
                         _ => return Err(usage()),
                     });
                     None
@@ -206,6 +225,24 @@ impl LaunchOptions {
                     measure.seconds = Some(seconds);
                     None
                 }
+                Some(MEASURE_CYCLE_FLAG) if measure.cycle.is_none() => {
+                    let cycle = args
+                        .next()
+                        .and_then(|value| value.to_str()?.parse::<u64>().ok())
+                        .filter(|cycle| (50..=600_000).contains(cycle))
+                        .ok_or_else(usage)?;
+                    measure.cycle = Some(Duration::from_millis(cycle));
+                    None
+                }
+                Some(MEASURE_OUTPUTS_FLAG) if measure.outputs.is_none() => {
+                    let outputs = args
+                        .next()
+                        .and_then(|value| value.to_str()?.parse::<usize>().ok())
+                        .filter(|outputs| (1..=MAX_MEASURE_OUTPUTS).contains(outputs))
+                        .ok_or_else(usage)?;
+                    measure.outputs = Some(outputs);
+                    None
+                }
                 Some(flag) if flag.starts_with("--") => return Err(usage()),
                 _ if options.font.is_none() => {
                     options.font = Some(PathBuf::from(arg));
@@ -231,8 +268,11 @@ impl LaunchOptions {
         if options.inspect_package.is_some() && launch_flags {
             return Err(usage());
         }
-        let measure_flags =
-            measure.state.is_some() || measure.scene.is_some() || measure.seconds.is_some();
+        let measure_flags = measure.state.is_some()
+            || measure.scene.is_some()
+            || measure.seconds.is_some()
+            || measure.cycle.is_some()
+            || measure.outputs.is_some();
         if measure_flags && !measure_surface {
             return Err(usage());
         }
@@ -249,10 +289,19 @@ impl LaunchOptions {
             {
                 return Err(usage());
             }
+            let state = measure.state.unwrap_or_default();
+            // Only a state that changes while it runs has a cycle.
+            if measure.cycle.is_some()
+                && !matches!(state, MeasureState::Resuming | MeasureState::Switching)
+            {
+                return Err(usage());
+            }
             options.measure = Some(MeasureOptions {
-                state: measure.state.unwrap_or_default(),
+                state,
                 scene: measure.scene,
                 seconds: measure.seconds,
+                cycle: measure.cycle,
+                outputs: measure.outputs,
             });
         }
         Ok(options)
@@ -264,6 +313,8 @@ struct PartialMeasure {
     state: Option<MeasureState>,
     scene: Option<String>,
     seconds: Option<u64>,
+    cycle: Option<Duration>,
+    outputs: Option<usize>,
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -729,6 +780,8 @@ mod startup_tests {
             "scene.event-horizon",
             "--measure-seconds",
             "65",
+            "--measure-outputs",
+            "2",
         ]))
         .unwrap();
         assert!(options.no_tray);
@@ -738,8 +791,30 @@ mod startup_tests {
                 state: MeasureState::Covered,
                 scene: Some("scene.event-horizon".into()),
                 seconds: Some(65),
+                outputs: Some(2),
+                ..MeasureOptions::default()
             })
         );
+        let parse = |rest: &[&str]| {
+            let mut all = vec!["--data-root", "m", "--measure-surface", "cloaked"];
+            all.extend_from_slice(rest);
+            LaunchOptions::parse(args(&all)).map(|options| options.measure.unwrap())
+        };
+        let cycling =
+            parse(&["--measure-state", "switching", "--measure-cycle-ms", "100"]).unwrap();
+        assert_eq!(cycling.state, MeasureState::Switching);
+        assert_eq!(cycling.cycle, Some(Duration::from_millis(100)));
+        for refused in [
+            // Only a changing state has a cycle.
+            &["--measure-cycle-ms", "100"][..],
+            &["--measure-state", "covered", "--measure-cycle-ms", "100"],
+            &["--measure-state", "resuming", "--measure-cycle-ms", "49"],
+            &["--measure-outputs", "0"],
+            &["--measure-outputs", "5"],
+            &["--measure-outputs", "2", "--measure-outputs", "2"],
+        ] {
+            assert!(parse(refused).is_err(), "{refused:?}");
+        }
         let defaults =
             LaunchOptions::parse(args(&["--data-root", "m", "--measure-surface", "cloaked"]))
                 .unwrap();
@@ -747,8 +822,7 @@ mod startup_tests {
             defaults.measure,
             Some(MeasureOptions {
                 state: MeasureState::Animating,
-                scene: None,
-                seconds: None,
+                ..MeasureOptions::default()
             })
         );
         // A plain launch is not a measurement and may run without a tray.
@@ -762,6 +836,7 @@ mod startup_tests {
             // State, scene and duration only with a measurement surface.
             &["--data-root", "m", "--measure-state", "paused"],
             &["--data-root", "m", "--measure-seconds", "5"],
+            &["--data-root", "m", "--measure-outputs", "2"],
             // Isolation: no autostart, restore, safe mode, inspection or startup command.
             &[
                 "--data-root",

@@ -17,8 +17,9 @@
 
 use std::time::{Duration, Instant};
 
-/// Coalesced housekeeping while nothing animates (E1: at most one wakeup per second).
-pub(crate) const HOUSEKEEPING: Duration = Duration::from_secs(2);
+/// Coalesced housekeeping while nothing animates (E1: at most one wakeup per second, with room
+/// for one wake by the foreground app per period, see `visibility::LOCATION_REST_IDLE`).
+pub(crate) const HOUSEKEEPING: Duration = Duration::from_millis(2500);
 /// Cadence while the host recovers or a display waits for its first surface.
 pub(crate) const RECOVERY_CADENCE: Duration = Duration::from_millis(500);
 /// Continuous hidden time before caches and the working set are trimmed (E1).
@@ -138,16 +139,34 @@ pub(crate) fn wait_timeout(
 }
 
 /// Tracks continuous hidden time and fires the idle trim once per hidden stretch.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct IdleTrim {
+    after: Duration,
     hidden_since: Option<Instant>,
     trimmed: bool,
     trims: u64,
 }
 
+impl Default for IdleTrim {
+    fn default() -> Self {
+        Self::after(TRIM_AFTER_HIDDEN)
+    }
+}
+
 impl IdleTrim {
+    /// Trims after `after` hidden instead of [`TRIM_AFTER_HIDDEN`]; only the `resuming`
+    /// measurement state shortens it.
+    pub(crate) fn after(after: Duration) -> Self {
+        Self {
+            after,
+            hidden_since: None,
+            trimmed: false,
+            trims: 0,
+        }
+    }
+
     /// Feeds the current state. Returns true exactly once, when the wallpaper has been hidden
-    /// (or paused) without interruption for [`TRIM_AFTER_HIDDEN`].
+    /// (or paused) without interruption for the trim delay.
     pub(crate) fn observe(&mut self, hidden: bool, now: Instant) -> bool {
         if !hidden {
             self.hidden_since = None;
@@ -155,7 +174,7 @@ impl IdleTrim {
             return false;
         }
         let since = *self.hidden_since.get_or_insert(now);
-        if !self.trimmed && now.duration_since(since) >= TRIM_AFTER_HIDDEN {
+        if !self.trimmed && now.duration_since(since) >= self.after {
             self.trimmed = true;
             self.trims += 1;
             return true;
@@ -167,7 +186,7 @@ impl IdleTrim {
     pub(crate) fn deadline(&self) -> Option<Instant> {
         (!self.trimmed)
             .then_some(self.hidden_since?)
-            .map(|since| since + TRIM_AFTER_HIDDEN)
+            .map(|since| since + self.after)
     }
 
     /// How many trims ran.

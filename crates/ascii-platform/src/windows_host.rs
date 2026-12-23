@@ -159,6 +159,7 @@ pub struct WindowsHostConfig {
     cancellation: Arc<CancellationToken>,
     placement: SurfacePlacement,
     presentation: WallpaperPresentation,
+    measurement_outputs: usize,
     _not_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -205,6 +206,7 @@ impl WindowsHostConfig {
             cancellation,
             placement: SurfacePlacement::Wallpaper,
             presentation: WallpaperPresentation::Gpu,
+            measurement_outputs: 0,
             _not_send_or_sync: PhantomData,
         }
     }
@@ -220,6 +222,15 @@ impl WindowsHostConfig {
     #[must_use]
     pub const fn with_presentation(mut self, presentation: WallpaperPresentation) -> Self {
         self.presentation = presentation;
+        self
+    }
+
+    /// APP-001 budget E6: at least `outputs` displays in a [`SurfacePlacement::CloakedMeasurement`]
+    /// host. Missing ones are simulated as 1920 x 1080 outputs to the right of the real desktop,
+    /// each with its own cloaked window and canvas. Ignored for the real wallpaper placement.
+    #[must_use]
+    pub const fn with_measurement_outputs(mut self, outputs: usize) -> Self {
+        self.measurement_outputs = outputs;
         self
     }
 }
@@ -769,6 +780,7 @@ pub struct WindowsHost {
     recovery_circuit: RecoveryCircuit,
     last_half_open_probe: Instant,
     placement: SurfacePlacement,
+    measurement_outputs: usize,
     _not_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -862,6 +874,7 @@ impl WindowsHost {
             recovery_circuit: RecoveryCircuit::Closed,
             last_half_open_probe: now,
             placement: config.placement,
+            measurement_outputs: config.measurement_outputs,
             _not_send_or_sync: PhantomData,
         };
         host.set_health(HostHealth::Starting);
@@ -1677,7 +1690,14 @@ impl WindowsHost {
     }
 
     fn refresh_topology(&mut self, recover: bool) -> Result<bool, WindowsHostError> {
-        self.refresh_topology_with(recover, native::enumerate_monitors)
+        let simulated = if self.placement == SurfacePlacement::CloakedMeasurement {
+            self.measurement_outputs
+        } else {
+            0
+        };
+        self.refresh_topology_with(recover, || {
+            native::enumerate_monitors().map(|monitors| monitors.with_simulated(simulated))
+        })
     }
 
     fn refresh_topology_with(
