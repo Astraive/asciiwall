@@ -608,6 +608,19 @@ fn rejects_ty002_literal_range() {
 // Other codes.
 
 #[test]
+fn sdk_strings_require_unicode_scalars() {
+    for value in [r#""\uD800""#, r"`\uDC00`"] {
+        let source = scene("const fx = (_c: Cell): CellOut => ({ intensity: 1 });")
+            .replace(r#""Speed""#, value);
+        reject(&source, "SDK-TS013", value);
+    }
+
+    let source = scene("const fx = (_c: Cell): CellOut => ({ intensity: 1 });")
+        .replace(r#""Speed""#, r#""\uD83D\uDE00""#);
+    accept(&source);
+}
+
+#[test]
 fn rejects_other_codes() {
     // SDK-TS000: syntax errors from oxc.
     reject(&field_body("return { intensity: };"), "SDK-TS000", "}");

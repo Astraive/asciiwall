@@ -79,7 +79,7 @@ pub fn with_parsed<R>(
         .with_options(options)
         .parse();
     let shift = |span: oxc_span::Span| Span::new(span.start + base as u32, span.end + base as u32);
-    let mut failed = parsed.panicked;
+    let mut failed = parsed.fatal_error;
     for error in parsed.diagnostics.iter() {
         failed = true;
         diagnostics.push(convert(error, &shift));

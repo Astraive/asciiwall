@@ -2,8 +2,8 @@
   "schema_version": 1,
   "ticket": "REL-002",
   "source": {
-    "git_revision": "68eb404e770492512fc1e6292d242dee491fe296",
-    "cargo_lock_sha256": "425b0d7433b13a37b2bfce46e775d16ae480d2b5e47d07c3cb38dfec7d4b3f00",
+    "git_revision": "81a4b2ea96086d42402a6846e9082ea81491a96f",
+    "cargo_lock_sha256": "380b39371bc599cc3f0760f55e19f68cfe32ba86ae6865bd2aa60e1a4faa3d5b",
     "target": "x86_64-pc-windows-msvc",
     "features": "all-features",
     "note": "git_revision is informational; `check` compares Cargo.lock hash and content, not the revision"
@@ -1030,22 +1030,6 @@
         "carry NOTICE content if the package provides one"
       ],
       "enabled_features": []
-    },
-    {
-      "name": "dragonbox_ecma",
-      "version": "0.1.12",
-      "scope": "runtime",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "license": "Apache-2.0 WITH LLVM-exception OR BSL-1.0",
-      "policy": "ok",
-      "obligations": [
-        "retain copyright and licence notice in third-party notices",
-        "carry NOTICE content if the package provides one"
-      ],
-      "enabled_features": [
-        "default",
-        "ecma"
-      ]
     },
     {
       "name": "dunce",
@@ -2374,20 +2358,8 @@
       "enabled_features": []
     },
     {
-      "name": "owo-colors",
-      "version": "4.4.2",
-      "scope": "runtime",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "license": "MIT",
-      "policy": "ok",
-      "obligations": [
-        "retain copyright and licence notice in third-party notices"
-      ],
-      "enabled_features": []
-    },
-    {
       "name": "oxc_allocator",
-      "version": "0.146.0",
+      "version": "0.157.0",
       "scope": "runtime",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
@@ -2401,7 +2373,7 @@
     },
     {
       "name": "oxc_ast",
-      "version": "0.146.0",
+      "version": "0.157.0",
       "scope": "runtime",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
@@ -2415,7 +2387,7 @@
     },
     {
       "name": "oxc_ast_macros",
-      "version": "0.146.0",
+      "version": "0.157.0",
       "scope": "runtime",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
@@ -2427,7 +2399,7 @@
     },
     {
       "name": "oxc_ast_visit",
-      "version": "0.146.0",
+      "version": "0.157.0",
       "scope": "runtime",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
@@ -2441,7 +2413,7 @@
     },
     {
       "name": "oxc_data_structures",
-      "version": "0.146.0",
+      "version": "0.157.0",
       "scope": "runtime",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
@@ -2460,7 +2432,7 @@
     },
     {
       "name": "oxc_diagnostics",
-      "version": "0.146.0",
+      "version": "0.157.0",
       "scope": "runtime",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
@@ -2472,7 +2444,7 @@
     },
     {
       "name": "oxc_ecmascript",
-      "version": "0.146.0",
+      "version": "0.157.0",
       "scope": "runtime",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
@@ -2484,7 +2456,7 @@
     },
     {
       "name": "oxc_estree",
-      "version": "0.146.0",
+      "version": "0.157.0",
       "scope": "runtime",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
@@ -2513,7 +2485,7 @@
     },
     {
       "name": "oxc_parser",
-      "version": "0.146.0",
+      "version": "0.157.0",
       "scope": "runtime",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
@@ -2525,7 +2497,7 @@
     },
     {
       "name": "oxc_regular_expression",
-      "version": "0.146.0",
+      "version": "0.157.0",
       "scope": "runtime",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
@@ -2537,7 +2509,7 @@
     },
     {
       "name": "oxc_semantic",
-      "version": "0.146.0",
+      "version": "0.157.0",
       "scope": "runtime",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
@@ -2549,7 +2521,7 @@
     },
     {
       "name": "oxc_span",
-      "version": "0.146.0",
+      "version": "0.157.0",
       "scope": "runtime",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
@@ -2563,7 +2535,7 @@
     },
     {
       "name": "oxc_str",
-      "version": "0.146.0",
+      "version": "0.157.0",
       "scope": "runtime",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
@@ -2577,7 +2549,7 @@
     },
     {
       "name": "oxc_syntax",
-      "version": "0.146.0",
+      "version": "0.157.0",
       "scope": "runtime",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT",
@@ -4611,6 +4583,21 @@
       "enabled_features": []
     },
     {
+      "name": "zmij_ecma",
+      "version": "1.0.23",
+      "scope": "runtime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "policy": "ok",
+      "obligations": [
+        "retain copyright and licence notice in third-party notices"
+      ],
+      "enabled_features": [
+        "default",
+        "ecma"
+      ]
+    },
+    {
       "name": "zune-core",
       "version": "0.5.0",
       "scope": "runtime",
@@ -5592,7 +5579,7 @@
     },
     {
       "path": "Cargo.lock",
-      "sha256": "425b0d7433b13a37b2bfce46e775d16ae480d2b5e47d07c3cb38dfec7d4b3f00"
+      "sha256": "380b39371bc599cc3f0760f55e19f68cfe32ba86ae6865bd2aa60e1a4faa3d5b"
     },
     {
       "path": "rust-toolchain.toml",

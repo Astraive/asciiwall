@@ -599,6 +599,14 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
                     "",
                 );
             };
+            let Some(name) = name.into_cow_str() else {
+                return self.fail(
+                    Code::Ts009,
+                    property.key.span(),
+                    "field names cannot contain lone UTF-16 surrogates",
+                    "",
+                );
+            };
             let Some(annotation) = &property.type_annotation else {
                 return self.fail(
                     Code::Ty006,
@@ -616,7 +624,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
                     "",
                 );
             }
-            record.fields.push((name.to_string(), ty));
+            record.fields.push((name.into_owned(), ty));
         }
         Some(record)
     }
@@ -2327,19 +2335,19 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
                 "only `choice` parameters compare with string literals",
             ));
         };
-        let Some(index) = choice
-            .options
-            .iter()
-            .position(|option| option == literal.value.as_str())
-        else {
+        let Some(text) = literal.value.as_str() else {
+            return Some(self.fail(
+                Code::Ty004,
+                literal.span,
+                "choice options cannot contain lone UTF-16 surrogates",
+                "",
+            ));
+        };
+        let Some(index) = choice.options.iter().position(|option| option == text) else {
             let diagnostic = self.err(
                 Code::Ty004,
                 literal.span,
-                format!(
-                    "\"{}\" is not an option of `{}`",
-                    literal.value.as_str(),
-                    choice.param
-                ),
+                format!("\"{text}\" is not an option of `{}`", choice.param),
             );
             diagnostic.help = Some(format!(
                 "options are {}",
@@ -2618,15 +2626,16 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
         for property in &object.properties {
             match property {
                 ObjectPropertyKind::ObjectProperty(property) => {
-                    let name = property.key.static_name()?.to_string();
+                    let name = property.key.static_name()?.into_cow_str()?;
                     let expected =
                         hint.and_then(|record| record.field(&name).map(|(_, ty)| ty.clone()));
                     let value = self.value(&property.value, expected.as_ref())?;
-                    if let Some((_, existing)) = fields.iter_mut().find(|(field, _)| *field == name)
+                    if let Some((_, existing)) =
+                        fields.iter_mut().find(|(field, _)| field == name.as_ref())
                     {
                         *existing = value;
                     } else {
-                        fields.push((name, value));
+                        fields.push((name.into_owned(), value));
                     }
                 }
                 ObjectPropertyKind::SpreadProperty(spread) => {
@@ -2657,14 +2666,8 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
                 }
             }
         }
-        let record = RecordTy {
-            fields: fields
-                .iter()
-                .map(|(name, value)| (name.clone(), value.ty.clone()))
-                .collect(),
-        };
-        for (name, ty) in &record.fields {
-            if matches!(ty, Ty::Null | Ty::Nullable(_)) {
+        for (name, value) in &fields {
+            if matches!(value.ty, Ty::Null | Ty::Nullable(_)) {
                 return self.fail(
                     Code::Ty003,
                     object.span,
@@ -2673,8 +2676,15 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
                 );
             }
         }
-        let values = fields.into_iter().map(|(_, value)| value).collect();
-        self.mk(ExprKind::Record(values), Ty::Record(record), object.span)
+        let (fields, values) = fields
+            .into_iter()
+            .map(|(name, value)| ((name, value.ty.clone()), value))
+            .unzip();
+        self.mk(
+            ExprKind::Record(values),
+            Ty::Record(RecordTy { fields }),
+            object.span,
+        )
     }
 
     fn tuple(&mut self, array: &'p ArrayExpression<'a>, hint: Option<&[Ty]>) -> Option<Expr> {
@@ -2848,7 +2858,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
     ) -> Option<Thing<'p, 'a>> {
         if let Expression::StringLiteral(literal) = member.expression.without_parentheses() {
             let object = self.thing(&member.object, None)?;
-            return self.member(object, literal.value.as_str(), literal.span, member.span);
+            return self.member(object, literal.value.as_str()?, literal.span, member.span);
         }
         let object = match self.thing(&member.object, None)? {
             Thing::Value(value) => value,
@@ -3037,7 +3047,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
         match function.lowering {
             Lowering::Builtin(Builtin::ColorHex) => {
                 let (text, at) = self.string_arg(args[0], "a colour literal")?;
-                let Some(rgba) = parse_hex_color(&text) else {
+                let Some(rgba) = parse_hex_color(text) else {
                     return self.fail(
                         Code::Ty003,
                         at,
@@ -3049,7 +3059,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
             }
             Lowering::Builtin(Builtin::CssRead(kind)) => {
                 let (text, at) = self.string_arg(args[0], "a custom property name")?;
-                let Some(name) = CustomName::new(&text) else {
+                let Some(name) = CustomName::new(text) else {
                     return self.fail(
                         Code::Ty003,
                         at,
@@ -3450,23 +3460,35 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
         &mut self,
         argument: &'p Expression<'a>,
         what: &str,
-    ) -> Option<(String, oxc_span::Span)> {
-        match argument.without_parentheses() {
-            Expression::StringLiteral(literal) => Some((literal.value.to_string(), literal.span)),
+    ) -> Option<(&'a str, oxc_span::Span)> {
+        let (text, at) = match argument.without_parentheses() {
+            Expression::StringLiteral(literal) => (literal.value.as_str(), literal.span),
             Expression::TemplateLiteral(template)
                 if template.expressions.is_empty() && template.quasis.len() == 1 =>
             {
-                let text = template.quasis[0]
-                    .value
-                    .cooked
-                    .as_ref()
-                    .map(|cooked| cooked.to_string())?;
-                Some((text, template.span))
+                (
+                    template.quasis[0]
+                        .value
+                        .cooked
+                        .and_then(|cooked| cooked.as_str()),
+                    template.span,
+                )
             }
-            other => self.fail(
+            other => {
+                return self.fail(
+                    Code::Ty007,
+                    other.span(),
+                    format!("{what} must be a string literal"),
+                    "",
+                );
+            }
+        };
+        match text {
+            Some(text) => Some((text, at)),
+            None => self.fail(
                 Code::Ty007,
-                other.span(),
-                format!("{what} must be a string literal"),
+                at,
+                format!("{what} must be a valid UTF-8 string literal"),
                 "",
             ),
         }

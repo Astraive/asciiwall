@@ -182,7 +182,7 @@ impl<'w, 'a> Walker<'w, 'a> {
         }
     }
 
-    fn string_len(&mut self, literal: &StringLiteral<'_>) {
+    fn string_literal(&mut self, literal: &StringLiteral<'_>) {
         let len = literal.span.size() as usize;
         if len > self.limits.max_string_bytes {
             let limit = self.limits.max_string_bytes;
@@ -192,7 +192,18 @@ impl<'w, 'a> Walker<'w, 'a> {
                 &format!("string literal is {len} bytes; the limit is {limit}"),
                 "strings are only labels, ids and colour or property names",
             );
+        } else if literal.value.as_str().is_none() {
+            self.reject_non_unicode(literal.span);
         }
+    }
+
+    fn reject_non_unicode(&mut self, at: oxc_span::Span) {
+        self.reject(
+            Code::Ts013,
+            at,
+            "strings cannot contain lone UTF-16 surrogates",
+            "use a Unicode character or a valid surrogate pair",
+        );
     }
 
     fn sdk_name(&self, ident: &IdentifierReference<'_>) -> Option<&str> {
@@ -409,13 +420,13 @@ impl<'w, 'a> Walker<'w, 'a> {
     }
 
     fn import(&mut self, import: &ImportDeclaration<'a>) {
-        if import.source.value.as_str() != SDK_MODULE {
+        if import.source.value.as_str() != Some(SDK_MODULE) {
             self.reject(
                 Code::Ts001,
                 import.source.span,
                 &format!(
                     "imports from \"{}\" are not allowed",
-                    import.source.value.as_str()
+                    import.source.value.display()
                 ),
                 "import only from \"@asciiwall/sdk\"; programs have no I/O or module loading",
             );
@@ -1341,7 +1352,7 @@ impl<'w, 'a> Walker<'w, 'a> {
                     );
                 }
             }
-            Expression::StringLiteral(literal) => self.string_len(literal),
+            Expression::StringLiteral(literal) => self.string_literal(literal),
             Expression::BigIntLiteral(literal) => {
                 self.reject(
                     Code::Ts013,
@@ -1368,6 +1379,13 @@ impl<'w, 'a> Walker<'w, 'a> {
                             "template literal is too long",
                             "",
                         );
+                    } else if template.quasis.iter().any(|quasi| {
+                        quasi
+                            .value
+                            .cooked
+                            .is_some_and(|text| text.as_str().is_none())
+                    }) {
+                        self.reject_non_unicode(template.span);
                     }
                 } else {
                     self.reject(
@@ -1622,7 +1640,11 @@ impl<'w, 'a> Walker<'w, 'a> {
                             "write the field name",
                         );
                     } else if let Some(name) = property.key.static_name() {
-                        self.property_name(&name, property.key.span());
+                        if let Some(name) = name.as_str() {
+                            self.property_name(name, property.key.span());
+                        } else {
+                            self.reject_non_unicode(property.key.span());
+                        }
                     }
                     if callbacks {
                         self.expr_fn_ok(&property.value);
@@ -1650,7 +1672,7 @@ impl<'w, 'a> Walker<'w, 'a> {
     fn computed_key(&mut self, key: &Expression<'a>) {
         match key.without_parentheses() {
             Expression::NumericLiteral(_) => {}
-            Expression::StringLiteral(literal) => self.string_len(literal),
+            Expression::StringLiteral(literal) => self.string_literal(literal),
             Expression::Identifier(ident) => self.read(ident),
             other => {
                 self.reject(
