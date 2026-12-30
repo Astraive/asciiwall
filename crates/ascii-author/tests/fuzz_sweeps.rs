@@ -141,6 +141,24 @@ const REGRESS_TS_INFINITE_BUILTIN_NUMBER: &[u8] = b"import{defineScene,param,bui
 /// schema rejects compiled to a `scene.json` that import then refused.
 const REGRESS_PIPELINE_BUILTIN_SCHEMA: &[u8] = b"import{defineScene,field,overlay,builtin,group,math,type Cell,type Time,type Params,type CellOut}from\"@asciiwall/sdk\";const params={};const glow=(c:Cell,e,p:Params<s>):CellOut=>{return{intensity:math.clamp(math.length(c.pos),0,1)}};export default defineScene({id:\"h\",params,layers:[group(\"p\",[builtin(\"s\",\"o\",{e:4,r:\"\"}),field(\"g\",glow,{class:[\"s\"]})]),overlay(\"h\",(o)=>o.box({class:[\"c\"]},[o.clock({format:\"HH:mm\"}),o.text(\"a\")]))]})\x00.n{display:flex;justify-content:space-between}";
 
+/// #673: a particle update returning a conditional used to fail during IR lowering.
+const REGRESS_PIPELINE_PARTICLE_CONDITIONAL_RETURN: &[u8] =
+    br#"import { defineScene, particles, vec2, type StepCtx } from "@asciiwall/sdk";
+interface M { x: number; y: number }
+function update(m: M, ctx: StepCtx): M | null {
+  return m.y > 1 ? null : { x: m.x, y: m.y + ctx.dt };
+}
+export default defineScene({
+  id: "particles",
+  layers: [particles<M>("m", {
+    capacity: 1,
+    spawn: () => ({ x: 0, y: 0 }),
+    update,
+    draw: (m) => ({ pos: vec2(m.x, m.y), intensity: 1 }),
+  })],
+});
+"#;
+
 fn ts_codes(source: &[u8]) -> Vec<(ascii_author::Code, String)> {
     ascii_author::check_module(source)
         .diagnostics
@@ -213,10 +231,32 @@ fn regress_pipeline_builtin_schema() {
 }
 
 #[test]
+fn regress_pipeline_particle_conditional_return() {
+    let script = REGRESS_PIPELINE_PARTICLE_CONDITIONAL_RETURN;
+    mutate::guarded("regress", script, &frontends::check_pipeline);
+    let input = ascii_author::BuildInput {
+        script,
+        script_name: "src/scene.ts",
+        stylesheet: None,
+        stylesheet_name: "src/style.css",
+    };
+    let output = frontends::build_engine(&input);
+    assert!(
+        output.build.is_some(),
+        "{}",
+        output.render_diagnostics(&input)
+    );
+}
+
+#[test]
 fn regression_samples_are_in_the_corpus() {
     for (target, sample) in [
         ("author_ts", REGRESS_TS_INFINITE_BUILTIN_NUMBER),
         ("author_pipeline", REGRESS_PIPELINE_BUILTIN_SCHEMA),
+        (
+            "author_pipeline",
+            REGRESS_PIPELINE_PARTICLE_CONDITIONAL_RETURN,
+        ),
     ] {
         assert!(
             corpus::load_named(MANIFEST, target)
