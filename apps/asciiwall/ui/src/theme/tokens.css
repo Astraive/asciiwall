@@ -1,0 +1,163 @@
+:root {
+    color-scheme: dark;
+    --color-bg: #0c0c0c;
+    --color-surface: #181818;
+    --color-raised: #303030;
+    --color-border-strong: #6b6b6b;
+    --color-accent: #ffb547;
+    --color-accent-soft: rgb(255 181 71 / 0.14);
+    --color-on-accent: #0c0c0c;
+    --color-text: #f5efe6;
+    --color-text-secondary: #b9b2a8;
+    --color-text-muted: #8a847b;
+    --color-text-disabled: #7d776e;
+    --color-success: #6bd99b;
+    --color-warning: #ffd84d;
+    --color-danger: #ff7a6e;
+    --color-info: #7cc4ff;
+    --border-width: 1px;
+    --focus-width: 2px;
+    --focus-offset: 2px;
+
+    --radius-xs: 6px;
+    --radius-sm: 10px;
+    --radius-md: 14px;
+    --radius-lg: 20px;
+    --radius-xl: 28px;
+    --radius-pill: 999px;
+
+    --space-1: 4px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-5: 20px;
+    --space-6: 24px;
+    --space-8: 32px;
+    --space-10: 40px;
+    --space-12: 48px;
+    --space-16: 64px;
+    --page-gutter: var(--space-8);
+    --grid-gap: var(--space-4);
+
+    --font-sans: Inter, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Mono", monospace;
+    --text-xs: 0.75rem;
+    --leading-xs: 1rem;
+    --text-sm: 0.8125rem;
+    --leading-sm: 1.25rem;
+    --text-md: 0.875rem;
+    --leading-md: 1.375rem;
+    --text-lg: 1rem;
+    --leading-lg: 1.5rem;
+    --text-xl: 1.25rem;
+    --leading-xl: 1.75rem;
+    --text-2xl: 1.5rem;
+    --leading-2xl: 2rem;
+    --text-3xl: 2rem;
+    --leading-3xl: 2.5rem;
+    --weight-regular: 400;
+    --weight-medium: 500;
+    --weight-semibold: 600;
+    --weight-bold: 700;
+
+    --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-2: 0 6px 16px rgb(0 0 0 / 0.45);
+    --shadow-3: 0 18px 48px rgb(0 0 0 / 0.55);
+    --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+    --dur-1: 90ms;
+    --dur-2: 160ms;
+    --dur-3: 240ms;
+    --dur-4: 360ms;
+    --page-travel: 8px;
+    --press-scale: 0.98;
+}
+
+[data-theme="high-contrast"] {
+    --color-bg: #000000;
+    --color-surface: #000000;
+    --color-raised: #ffffff;
+    --color-border-strong: #ffffff;
+    --color-accent: #ffd23f;
+    --color-accent-soft: #000000;
+    --color-on-accent: #000000;
+    --color-text: #ffffff;
+    --color-text-secondary: #ffffff;
+    --color-text-muted: #ffffff;
+    --color-text-disabled: #ffffff;
+    --border-width: 2px;
+    --focus-width: 3px;
+    --shadow-1: none;
+    --shadow-2: none;
+    --shadow-3: none;
+}
+
+@media (min-width: 1440px) {
+    :root {
+        --grid-gap: var(--space-5);
+    }
+}
+
+[data-reduced-motion="true"] {
+    --dur-2: var(--dur-1);
+    --dur-3: var(--dur-1);
+    --dur-4: var(--dur-1);
+    --page-travel: 0px;
+    --press-scale: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    :root {
+        --dur-2: var(--dur-1);
+        --dur-3: var(--dur-1);
+        --dur-4: var(--dur-1);
+        --page-travel: 0px;
+        --press-scale: 1;
+    }
+}
+
+@media (forced-colors: active) {
+    :root,
+    [data-theme="high-contrast"] {
+        forced-color-adjust: auto;
+        --color-bg: Canvas;
+        --color-surface: Canvas;
+        --color-raised: CanvasText;
+        --color-border-strong: ButtonText;
+        --color-accent: Highlight;
+        --color-accent-soft: Canvas;
+        --color-on-accent: HighlightText;
+        --color-text: CanvasText;
+        --color-text-secondary: CanvasText;
+        --color-text-muted: CanvasText;
+        --color-text-disabled: GrayText;
+        --color-success: CanvasText;
+        --color-warning: CanvasText;
+        --color-danger: CanvasText;
+        --color-info: CanvasText;
+        --border-width: 2px;
+        --focus-width: 3px;
+        --shadow-1: none;
+        --shadow-2: none;
+        --shadow-3: none;
+    }
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    background: var(--color-bg);
+    color: var(--color-text);
+    font: var(--weight-regular) var(--text-md) / var(--leading-md)
+        var(--font-sans);
+}
+
+button,
+input {
+    font: inherit;
+}

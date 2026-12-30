@@ -80,15 +80,17 @@ CPU contract tests therefore need neither GPU drivers nor FFmpeg. The native vid
 
 ## Settings app frontend build
 
-Planned by [ADR 0005](decisions/0005-daemon-and-tauri-settings-app.md) and delivered by APP-002; until that ticket lands these commands do not exist yet. The settings app lives in `apps/asciiwall` (`src-tauri` Rust backend, `ui` frontend). Expected workflow on Windows with Node 24 and pnpm:
+The settings shell frontend lives in `apps/asciiwall/ui`. The mock server and snapshots do not start or contact the wallpaper daemon. Use Node 24, pnpm 9.15.4, and Microsoft Edge on Windows:
 
 | Task | Command |
 |---|---|
 | Install frontend dependencies | `pnpm --dir apps/asciiwall/ui install --frozen-lockfile` |
-| Typecheck, lint and unit tests | `pnpm --dir apps/asciiwall/ui typecheck`, `pnpm --dir apps/asciiwall/ui lint`, `pnpm --dir apps/asciiwall/ui test` |
+| Typecheck, lint, formatting and unit tests | `pnpm --dir apps/asciiwall/ui typecheck`, `pnpm --dir apps/asciiwall/ui lint`, `pnpm --dir apps/asciiwall/ui format:check`, `pnpm --dir apps/asciiwall/ui test` |
 | Frontend with mocked Tauri IPC | `pnpm --dir apps/asciiwall/ui dev:mock` |
 | Headless Edge UI snapshots | `pnpm --dir apps/asciiwall/ui snapshots` |
-| Production frontend bundle | `pnpm --dir apps/asciiwall/ui build` (Cargo builds of `asciiwall-app` embed `ui/dist`) |
+| Frontend assets for the native host | `pnpm --dir apps/asciiwall/ui build` (writes `ui/dist`; does not build an executable) |
 | npm production licence gate | `python scripts/npm_license_check.py apps/asciiwall/ui` |
+
+Snapshots cover nine routes in both Amber and high contrast and are saved under the frontend's ignored `snapshots/` directory. Set `EDGE_BIN` if Edge is installed outside the standard Windows locations. The production bundle never substitutes mock IPC for a missing native host.
 
 The always-on daemon (`apps/daemon`, `asciiwall-daemon`) builds with Cargo alone; its efficiency harness is `python scripts/measure-daemon.py` (APP-001). See [app design](ui/app-design.md) for the snapshot harness and the daemon budgets.

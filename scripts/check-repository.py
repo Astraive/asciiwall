@@ -12,6 +12,8 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 EXCLUDED_DIRS = {".git", ".issues", "__pycache__", "target"}
+SETTINGS_UI = Path("apps/asciiwall/ui")
+SETTINGS_UI_OUTPUTS = {"dist", "node_modules", "snapshots"}
 FORBIDDEN_FILES = {"publication-ledger.json", "publication-ledger.lock", "backlog-audit.json",
                    "backlog-creation-ledger.json", "backlog-dependency-graph.md",
                    "backlog-inventory.md", "backlog-requirement-traceability.md", "issue.json"}
@@ -27,6 +29,8 @@ def repository_files() -> tuple[list[Path], list[str]]:
     errors: list[str] = []
     for directory, dirs, names in os.walk(ROOT, followlinks=False):
         current = Path(directory)
+        if current.relative_to(ROOT) == SETTINGS_UI:
+            dirs[:] = [name for name in dirs if name not in SETTINGS_UI_OUTPUTS]
         for name in dirs:
             path = current / name
             if name == ".issues":
