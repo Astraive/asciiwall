@@ -2,7 +2,7 @@
   "schema_version": 1,
   "ticket": "REL-002",
   "source": {
-    "git_revision": "9eb3ab35b99d29becefa3e1067eb1bd0bb6a4a6a",
+    "git_revision": "68eb404e770492512fc1e6292d242dee491fe296",
     "cargo_lock_sha256": "425b0d7433b13a37b2bfce46e775d16ae480d2b5e47d07c3cb38dfec7d4b3f00",
     "target": "x86_64-pc-windows-msvc",
     "features": "all-features",
