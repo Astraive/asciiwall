@@ -263,11 +263,12 @@ fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return true;
-        }
+        meta.file_attributes() & 0x400 != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 /// Packs with default controls (no overwrite, no cancellation).
