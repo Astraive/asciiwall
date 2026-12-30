@@ -5035,6 +5035,13 @@
       "shipped": false
     },
     {
+      "path": "fuzz/corpus/author_pipeline/regress-particle-conditional-return",
+      "sha256": "3f56de5acf741fd94a077f417d0ede778633fa026ee70433f797beb8f4802690",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
       "path": "fuzz/corpus/author_ts/codegen-aurora",
       "sha256": "b12c19d6a02c6956d2c05dbfc906fd59aa2c24e9fbcaf8850b69ec23cc76db8c",
       "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
