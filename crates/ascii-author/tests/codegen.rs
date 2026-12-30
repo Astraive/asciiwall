@@ -15,7 +15,10 @@ use ascii_author::{BuildInput, SourceKind, build};
 use ascii_program::ir::SceneProgram;
 use ascii_program::limits::{MAX_REGISTERS, MAX_STATIC_COST};
 use ascii_program::opcodes::Opcode;
-use ascii_program::{NodeBinding, NodeRef, VerifiedLayer, decode_sections, verify_scene};
+use ascii_program::{
+    NodeBinding, NodeRef, Uniforms, VerifiedLayer, VerifiedProgram, Vm, decode_sections,
+    verify_scene,
+};
 use serde_json::Value;
 
 const CORPUS: &[&str] = &["pulse", "sparks", "hud", "starfield", "aurora", "rings"];
@@ -435,6 +438,132 @@ fn particle_layers_become_one_system_with_three_programs() {
     assert_eq!(build.capabilities, ["pointer"]);
     assert_eq!(build.presets.len(), 3);
     assert_eq!(build.features, [ascii_program::SCENE_PROGRAM_FEATURE]);
+}
+
+const PARTICLE_CONDITIONAL_SCENE: &str =
+    include_str!("../../../fuzz/corpus/author_pipeline/regress-particle-conditional-return");
+const PARTICLE_CONDITIONAL_EXPR: &str = "m.y > 1 ? null : { x: m.x, y: m.y + ctx.dt }";
+
+fn particle_update_source(body: &str) -> String {
+    PARTICLE_CONDITIONAL_SCENE.replace(&format!("return {PARTICLE_CONDITIONAL_EXPR};"), body)
+}
+
+fn verified_particle_update(source: &str) -> VerifiedProgram {
+    let build = Sources::inline(source, None).accept();
+    let document: Value = serde_json::from_str(&build.scene_json).unwrap();
+    let (program, nodes) = decode(&document);
+    let [(id, params)] = nodes.as_slice() else {
+        panic!("expected one particle system");
+    };
+    let system = ascii_program::decode_particle_system_at(params, None).unwrap();
+    let verified = verify_scene(
+        &program,
+        &[NodeRef {
+            id,
+            binding: NodeBinding::ParticleSystem(&system),
+        }],
+        false,
+    )
+    .unwrap();
+    let Some(VerifiedLayer::Particles { update, .. }) = verified.into_layers().pop() else {
+        panic!("expected a verified particle system");
+    };
+    update
+}
+
+#[test]
+fn particle_conditional_return_matches_imperative() {
+    use ascii_program::fixed::ONE;
+
+    let simple = format!("return {PARTICLE_CONDITIONAL_EXPR};");
+    let cases = [
+        (
+            simple.as_str(),
+            "if (m.y > 1) return null; return { x: m.x, y: m.y + ctx.dt };",
+        ),
+        (
+            r#"for (let i = 0; i < 2; i++) {
+    if (m.x < 0) return m.y <= 1 ? { y: m.y + ctx.dt, x: m.x }
+                                : m.y <= 2 ? { y: m.y - ctx.dt, x: m.x * 2 } : null;
+  }
+  return { x: m.x + 4, y: m.y };"#,
+            r#"for (let i = 0; i < 2; i++) {
+    if (m.x < 0) {
+      if (m.y <= 1) return { x: m.x, y: m.y + ctx.dt };
+      if (m.y <= 2) return { x: m.x * 2, y: m.y - ctx.dt };
+      return null;
+    }
+  }
+  return { x: m.x + 4, y: m.y };"#,
+        ),
+        ("return m.y > 1 ? null : null;", "return null;"),
+        (
+            "return false ? null : { x: m.x, y: m.y + ctx.dt };",
+            "return { x: m.x, y: m.y + ctx.dt };",
+        ),
+    ];
+    let mut vm = Vm::new();
+    let uniforms = Uniforms::new(7, 60);
+    for (conditional, imperative) in cases {
+        let candidate = verified_particle_update(&particle_update_source(conditional));
+        let reference = verified_particle_update(&particle_update_source(imperative));
+        for x in [-ONE, ONE] {
+            for y in [0, ONE, 2 * ONE, 3 * ONE] {
+                let mut run = |program: &VerifiedProgram| {
+                    let mut state = [x, y];
+                    let mut rng = 5;
+                    let result = vm
+                        .run_update(program, &uniforms, 0, &mut rng, &mut state)
+                        .unwrap();
+                    (result.recycle, state)
+                };
+                assert_eq!(run(&candidate), run(&reference), "{conditional}, {x}, {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn particle_conditional_return_preserves_branch_spans() {
+    let source = PARTICLE_CONDITIONAL_SCENE;
+    let build = Sources::inline(source, None).accept();
+    let document: Value = serde_json::from_str(&build.scene_json).unwrap();
+    let map: Value = serde_json::from_str(&build.source_map_json).unwrap();
+    let index = document["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|program| program["id"] == "m-update")
+        .unwrap();
+    let ops = document["programs"][index]["ops"].as_array().unwrap();
+    let spans = map["programs"][index]["ops"].as_array().unwrap();
+    let find = |opcode: &str, text: &str| {
+        ops.iter()
+            .zip(spans)
+            .position(|(op, span)| {
+                let start = span[2].as_u64().unwrap() as usize;
+                let end = span[3].as_u64().unwrap() as usize;
+                op[0] == opcode && &source[start..end] == text
+            })
+            .unwrap_or_else(|| panic!("missing `{opcode}` at `{text}`"))
+    };
+    let branch = find("if", PARTICLE_CONDITIONAL_EXPR);
+    let alternative = find("else", PARTICLE_CONDITIONAL_EXPR);
+    let advance = find("add.fx", "m.y + ctx.dt");
+    let end = find("end", PARTICLE_CONDITIONAL_EXPR);
+    assert!(branch < alternative && alternative < advance && advance < end);
+}
+
+#[test]
+fn particle_conditional_return_rejects_nullable_helper_result() {
+    let source = particle_update_source("return next(m);").replace(
+        "function update(",
+        "function next(m: M) { return m.y > 1 ? null : m; }\nfunction update(",
+    );
+    let (found, _) = Sources::inline(&source, None).reject(Code::Ty003);
+    let span = found.diagnostic.primary.span;
+    assert_eq!(&source[span.start as usize..span.end as usize], "next(m)");
+    assert!(found.diagnostic.message.contains("nullable"));
 }
 
 /// Requirement 3: a TS read of a CSS variable is a uniform load, never per-cell CSS work, and

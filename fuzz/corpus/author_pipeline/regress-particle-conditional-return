@@ -1,0 +1,14 @@
+import { defineScene, particles, vec2, type StepCtx } from "@asciiwall/sdk";
+interface M { x: number; y: number }
+function update(m: M, ctx: StepCtx): M | null {
+  return m.y > 1 ? null : { x: m.x, y: m.y + ctx.dt };
+}
+export default defineScene({
+  id: "particles",
+  layers: [particles<M>("m", {
+    capacity: 1,
+    spawn: () => ({ x: 0, y: 0 }),
+    update,
+    draw: (m) => ({ pos: vec2(m.x, m.y), intensity: 1 }),
+  })],
+});

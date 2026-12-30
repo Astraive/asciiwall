@@ -2,7 +2,7 @@
   "schema_version": 1,
   "ticket": "REL-002",
   "source": {
-    "git_revision": "1c0cb3f92cad9ee44ee4a7e1232a3c6b2e420e02",
+    "git_revision": "d8fb368173b0d744e108369c1f93d01c042537c2",
     "cargo_lock_sha256": "bdbe076f14137211944ff52dac7f25748cf7415c66473615ed078d694295f6a4",
     "target": "x86_64-pc-windows-msvc",
     "features": "all-features",
@@ -5030,6 +5030,13 @@
     {
       "path": "fuzz/corpus/author_pipeline/regress-builtin-schema",
       "sha256": "d2d5ebfad5af41b78338dfb6e4b45795199dd8b7c322eda433da6ec944d87d63",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_pipeline/regress-particle-conditional-return",
+      "sha256": "3f56de5acf741fd94a077f417d0ede778633fa026ee70433f797beb8f4802690",
       "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
       "license": "repository LICENSE (MIT), unaudited",
       "shipped": false
