@@ -10,7 +10,7 @@
 //! | `doctest:edit=<path>` | replace the first occurrence of the `from:` line with the `to:` line |
 //! | `doctest:copy` | each line `SRC => DST` copies a repository file into the sandbox |
 //! | `doctest:run` | each line is an `asciiwall` command run in the sandbox; `# exit=N` states the expected exit code (default 0) |
-//! | `doctest:output` | the block must appear verbatim in the output of the last command |
+//! | `doctest:output` | the block must appear in the output of the last command; build destinations use `/` in examples |
 //! | `doctest:ok`, `doctest:error=CODE[,CODE]` | a whole module (`ts`) or stylesheet (`css`) built alone |
 //! | `doctest:stmt-ok`, `doctest:stmt-error=CODE` | statements placed in the body of a field program |
 //! | `doctest:pair` | a stylesheet checked together with the `ts` block just before it |
@@ -433,8 +433,18 @@ impl Walkthrough {
                     .unwrap_or_else(|| panic!("{}: no command ran before this output", block.at()));
                 let text = combined(output);
                 let want = block.body.trim_end();
+                // A successful build prints a native destination path. Keep the documented
+                // path exact apart from separators, and never normalize diagnostics or JSON.
+                let windows_build_path_matches = cfg!(windows)
+                    && command.starts_with("asciiwall build ")
+                    && output.status.success()
+                    && (want.starts_with("built `")
+                        || want.contains(" matches a fresh build of `"))
+                    && String::from_utf8_lossy(&output.stdout)
+                        .replace('\\', "/")
+                        .contains(want);
                 assert!(
-                    text.contains(want),
+                    text.contains(want) || windows_build_path_matches,
                     "{}: the output of `{command}` does not contain the documented text.\n--- documented\n{want}\n--- actual\n{text}",
                     block.at()
                 );
