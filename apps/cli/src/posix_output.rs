@@ -194,11 +194,12 @@ fn verify_safe_parent(parent: &File) -> io::Result<()> {
 fn create_staging(parent: &File) -> io::Result<StagingFile<'_>> {
     for _ in 0..STAGING_ATTEMPTS {
         let name = staging_name()?;
+        // Export transactions read back this same file to hash and validate it before publication.
         let fd = unsafe {
             libc::openat(
                 parent.as_raw_fd(),
                 name.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
                 0o600,
             )
         };
