@@ -18,7 +18,7 @@ Application crates share workspace dependencies. Use explicit feature flags and 
 
 ## Current executable dependency pins
 
-`ascii-convert` pins `fontdue = "=0.9.3"` with default features disabled and only `hashbrown` enabled; the default SIMD and parallel features are not active. It pins `sha2 = "=0.10.9"` for glyph-table identity. `ascii-author` pins the oxc TypeScript parser family at `=0.146.0` (see the [SDK-006 record](#sdk-006-oxc-typescript-parser-compatibility-record)). The workspace `Cargo.lock` records the resolved transitive graph. These pins describe the current glyph-rasterization boundary, not a complete application dependency set or a cross-platform support claim.
+`ascii-convert` pins `fontdue = "=0.9.3"` with default features disabled and only `hashbrown` enabled; the default SIMD and parallel features are not active. It pins `sha2 = "=0.10.9"` for glyph-table identity. `ascii-author` pins the oxc TypeScript parser family at `=0.157.0`, the first release to replace `dragonbox_ecma` with `zmij_ecma`. The workspace `Cargo.lock` records the resolved transitive graph. These pins are not a complete application dependency set or a cross-platform support claim.
 
 Maintain an SBOM and third-party notices for each distributed artifact. Scan Rust and native dependencies; an absence of Rust advisories does not establish FFmpeg or system-library safety. An urgent security update can override normal release cadence, but must still run package parsing and platform smoke tests.
 
@@ -67,7 +67,7 @@ Resolved crate counts (normal edges, unique): about 142 on Windows and 171 on Li
 
 Status: adopted in the workspace on 2026-12-15 by SDK-006 ([#624](https://github.com/Astraive/asciiwall/issues/624)). The record follows the PRJ-002 format: versions resolved together, features, licences of the resolved graph, compile evidence and what was not verified. The design rationale (oxc instead of a Node-based compiler) is in [TypeScript and CSS scene authoring](../engine/ts-css-authoring.md#toolchain-and-dependency-choice).
 
-**Pins and features.** `crates/ascii-author/Cargo.toml` is the only manifest that names oxc. Every pin is exact `=0.146.0` with `default-features = false`, and no optional feature is enabled:
+**Original pins and features.** At adoption `crates/ascii-author/Cargo.toml` named the following exact `=0.146.0` pins with `default-features = false` and no optional features. The adoption evidence below describes that revision; see [current pins](#current-executable-dependency-pins) for the maintained graph:
 
 | Crate | Resolved | Use |
 | --- | --- | --- |

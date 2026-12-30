@@ -225,6 +225,16 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
                 ok = false;
                 continue;
             };
+            let Some(name) = name.into_cow_str() else {
+                self.fail::<()>(
+                    Code::Ty007,
+                    property.key.span(),
+                    "declaration keys cannot contain lone UTF-16 surrogates",
+                    "",
+                );
+                ok = false;
+                continue;
+            };
             if let Some(allowed) = allowed
                 && !allowed.contains(&name.as_ref())
             {
@@ -233,7 +243,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
                     property.key.span(),
                     format!("`{owner}` has no option `{name}`"),
                 );
-                diagnostic.help = suggest(&name, allowed.iter().copied())
+                diagnostic.help = suggest(name.as_ref(), allowed.iter().copied())
                     .map(|best| format!("did you mean `{best}`?"))
                     .or_else(|| Some(format!("options are {}", allowed.join(", "))));
                 ok = false;
@@ -242,7 +252,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
             if entries
                 .entries
                 .iter()
-                .any(|(existing, _, _)| *existing == name)
+                .any(|(existing, _, _)| existing.as_str() == name.as_ref())
             {
                 self.fail::<()>(
                     Code::Ty003,
@@ -255,7 +265,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
             }
             entries
                 .entries
-                .push((name.to_string(), &property.value, property.key.span()));
+                .push((name.into_owned(), &property.value, property.key.span()));
         }
         ok.then_some(entries)
     }
@@ -264,22 +274,33 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
         &mut self,
         expression: &'p Expression<'a>,
         what: &str,
-    ) -> Option<(String, oxc_span::Span)> {
+    ) -> Option<(&'a str, oxc_span::Span)> {
         let data = self.data(expression);
-        match data {
-            Expression::StringLiteral(literal) => Some((literal.value.to_string(), literal.span)),
+        let text = match data {
+            Expression::StringLiteral(literal) => literal.value.as_str(),
             Expression::TemplateLiteral(template)
                 if template.expressions.is_empty() && template.quasis.len() == 1 =>
             {
-                Some((
-                    template.quasis[0].value.cooked.as_ref()?.to_string(),
-                    template.span,
-                ))
+                template.quasis[0]
+                    .value
+                    .cooked
+                    .and_then(|cooked| cooked.as_str())
             }
-            other => self.fail(
+            other => {
+                return self.fail(
+                    Code::Ty007,
+                    other.span(),
+                    format!("{what} must be a string literal"),
+                    "",
+                );
+            }
+        };
+        match text {
+            Some(text) => Some((text, data.span())),
+            None => self.fail(
                 Code::Ty007,
-                other.span(),
-                format!("{what} must be a string literal"),
+                data.span(),
+                format!("{what} must be a valid Unicode string"),
                 "",
             ),
         }
@@ -287,7 +308,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
 
     fn ident_option(&mut self, expression: &'p Expression<'a>, what: &str) -> Option<Ident> {
         let (text, at) = self.string_option(expression, what)?;
-        match Ident::new(&text) {
+        match Ident::new(text) {
             Some(ident) => Some(ident),
             None => self.fail(
                 Code::Ty003,
@@ -305,7 +326,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
         max: usize,
     ) -> Option<Text> {
         let (text, at) = self.string_option(expression, what)?;
-        match Text::new(&text, max) {
+        match Text::new(text, max) {
             Some(text) => Some(text),
             None => self.fail(
                 Code::Ty003,
@@ -611,7 +632,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
             Declaration::ParamColor => {
                 let value = need(self, "default")?;
                 let (text, at) = self.string_option(value, "`default`")?;
-                let Some(rgba) = parse_hex_color(&text) else {
+                let Some(rgba) = parse_hex_color(text) else {
                     return self.fail(
                         Code::Ty003,
                         at,
@@ -755,7 +776,7 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
                     }
                     ParamKind::Color { .. } => {
                         let (text, at) = self.string_option(param_value, "a preset colour")?;
-                        match parse_hex_color(&text) {
+                        match parse_hex_color(text) {
                             Some(rgba) => PresetValue::Color(rgba),
                             None => {
                                 return self.fail(
@@ -1526,9 +1547,15 @@ impl<'l, 'p, 'a> Lowerer<'l, 'p, 'a> {
         let data = self.data(expression);
         match data {
             Expression::BooleanLiteral(literal) => Some(serde_json::Value::Bool(literal.value)),
-            Expression::StringLiteral(literal) => {
-                Some(serde_json::Value::String(literal.value.to_string()))
-            }
+            Expression::StringLiteral(literal) => match literal.value.as_str() {
+                Some(text) => Some(serde_json::Value::String(text.to_owned())),
+                None => self.fail(
+                    Code::Ty007,
+                    literal.span,
+                    "built-in parameter strings cannot contain lone UTF-16 surrogates",
+                    "",
+                ),
+            },
             Expression::NumericLiteral(literal) => self.json_number(literal.value, literal.span),
             Expression::UnaryExpression(unary)
                 if unary.operator == UnaryOperator::UnaryNegation =>
