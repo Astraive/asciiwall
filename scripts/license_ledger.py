@@ -183,7 +183,7 @@ FIXTURE_CLASSES = (
 def fixture_inventory() -> list[dict]:
     entries = []
     for pattern, provenance, licence in FIXTURE_CLASSES:
-        for path in sorted(ROOT.glob(pattern)):
+        for path in sorted(ROOT.glob(pattern), key=lambda path: path.as_posix()):
             if path.is_file() and path.name != "README.md":
                 entries.append({"path": path.relative_to(ROOT).as_posix(), "sha256": sha256_repo_file(path),
                                 "provenance": provenance, "license": licence, "shipped": False})
@@ -194,7 +194,7 @@ def font_inventory() -> list[dict]:
     """Fonts bundled in the repository; each needs a manifest in assets/bundled-font-manifests/."""
     manifests = {p.stem for p in (ROOT / "assets" / "bundled-font-manifests").glob("*.json")}
     entries = []
-    for path in sorted((ROOT / "assets").rglob("*")):
+    for path in sorted((ROOT / "assets").rglob("*"), key=lambda path: path.as_posix()):
         if path.is_file() and path.suffix.lower() in FONT_SUFFIXES:
             entries.append({"path": path.relative_to(ROOT).as_posix(), "sha256": sha256_file(path),
                             "manifest": path.stem in manifests})

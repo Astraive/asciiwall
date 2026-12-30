@@ -2,7 +2,7 @@
   "schema_version": 1,
   "ticket": "REL-002",
   "source": {
-    "git_revision": "085b0b74e5379d2e6c1a81ea46b3cadf952907c5",
+    "git_revision": "1c0cb3f92cad9ee44ee4a7e1232a3c6b2e420e02",
     "cargo_lock_sha256": "bdbe076f14137211944ff52dac7f25748cf7415c66473615ed078d694295f6a4",
     "target": "x86_64-pc-windows-msvc",
     "features": "all-features",
@@ -5147,6 +5147,13 @@
       "shipped": false
     },
     {
+      "path": "fuzz/corpus/image_decode/MANIFEST.json",
+      "sha256": "b73b50e1e45ccd1b87c06e2f850a1793a2337d430c2112f0d9dea7f329c94ec8",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
       "path": "fuzz/corpus/image_decode/apng-declared-16m-frames",
       "sha256": "f8895ea0b3f2aacec718c23142df993f05d2c1c570085c629ce7bddae1cb910c",
       "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
@@ -5184,13 +5191,6 @@
     {
       "path": "fuzz/corpus/image_decode/jpeg-markers",
       "sha256": "32461d5bd1773012acef0ba15636752949bd7c2ce50f9172159d9f56cf0dd9af",
-      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
-      "license": "repository LICENSE (MIT), unaudited",
-      "shipped": false
-    },
-    {
-      "path": "fuzz/corpus/image_decode/MANIFEST.json",
-      "sha256": "b73b50e1e45ccd1b87c06e2f850a1793a2337d430c2112f0d9dea7f329c94ec8",
       "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
       "license": "repository LICENSE (MIT), unaudited",
       "shipped": false

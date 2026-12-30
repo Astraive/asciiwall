@@ -105,17 +105,14 @@ pub(crate) fn is_disk_full(error: &io::Error) -> bool {
 }
 
 fn is_link(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 != 0
+        meta.file_type().is_symlink() || meta.file_attributes() & 0x400 != 0
     }
     #[cfg(not(windows))]
     {
-        false
+        meta.file_type().is_symlink()
     }
 }
 
