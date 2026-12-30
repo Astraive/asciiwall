@@ -11,30 +11,8 @@ const desktopDaemon: DaemonClient = {
     setPaused: (paused) => invoke<void>("set_wallpaper_paused", { paused }),
 };
 
-function createMockDaemon(): DaemonClient {
-    let state: DaemonStatus["state"] = "live";
-    return {
-        status: async () => ({
-            state,
-            detail: "Mock wallpaper service for visual testing.",
-        }),
-        start: async () => {
-            state = "live";
-        },
-        setPaused: async (paused) => {
-            state = paused ? "paused" : "live";
-        },
-    };
-}
-
-const mockMode =
-    import.meta.env.DEV &&
-    import.meta.env.MODE === "mock" &&
-    import.meta.env.VITE_IPC === "mock";
-const daemon = mockMode ? createMockDaemon() : desktopDaemon;
-
 createRoot(document.getElementById("root")!).render(
     <StrictMode>
-        <App daemon={daemon} allowThemeOverride={mockMode} />
+        <App daemon={desktopDaemon} />
     </StrictMode>,
 );

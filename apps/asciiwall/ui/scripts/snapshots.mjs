@@ -18,6 +18,7 @@ const routes = [
     "displays",
     "settings",
     "about",
+    "gallery",
 ];
 const themes = ["amber", "high-contrast"];
 

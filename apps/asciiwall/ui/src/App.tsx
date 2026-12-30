@@ -4,6 +4,7 @@ import {
     useRef,
     useState,
     useSyncExternalStore,
+    type ReactNode,
 } from "react";
 import asciiwallMark from "../../../../assets/branding/asciiwall-mark.png";
 import styles from "./App.module.css";
@@ -286,12 +287,18 @@ function WallpaperButton({ action, pending, onAction }: WallpaperButtonProps) {
     );
 }
 
-type AppProps = { daemon: DaemonClient; allowThemeOverride?: boolean };
+type AppProps = {
+    daemon: DaemonClient;
+    allowThemeOverride?: boolean;
+    gallery?: ReactNode;
+};
 
-export function App({ daemon, allowThemeOverride = false }: AppProps) {
+export function App({ daemon, allowThemeOverride = false, gallery }: AppProps) {
     const hash = useSyncExternalStore(subscribeToHashChange, readHash);
     const [path, query] = hash.slice(1).split("?", 2);
     const route = routes.find(({ id }) => path === `/${id}`) ?? homeRoute;
+    const showGallery = path === "/gallery" && gallery != null;
+    const pageId = showGallery ? "gallery" : route.id;
     const theme = allowThemeOverride
         ? new URLSearchParams(query).get("theme")
         : null;
@@ -300,7 +307,7 @@ export function App({ daemon, allowThemeOverride = false }: AppProps) {
     const [search, setSearch] = useState("");
     const searchRef = useRef<HTMLInputElement>(null);
     const mainRef = useRef<HTMLElement>(null);
-    const previousRoute = useRef(route.id);
+    const previousRoute = useRef(pageId);
     const { status, pending, actionError, refresh, act } = useWallpaper(daemon);
     const statusUI = statusPresentation[status.state];
     const action =
@@ -319,11 +326,11 @@ export function App({ daemon, allowThemeOverride = false }: AppProps) {
         : [];
 
     useEffect(() => {
-        if (previousRoute.current !== route.id) {
-            previousRoute.current = route.id;
+        if (previousRoute.current !== pageId) {
+            previousRoute.current = pageId;
             mainRef.current?.focus();
         }
-    }, [route.id]);
+    }, [pageId]);
 
     useEffect(() => {
         const onShortcut = (event: KeyboardEvent) => {
@@ -344,13 +351,13 @@ export function App({ daemon, allowThemeOverride = false }: AppProps) {
                 const next = routes[Number(event.key) - 1];
                 if (!next) return;
                 event.preventDefault();
-                if (next.id === route.id) mainRef.current?.focus();
+                if (next.id === pageId) mainRef.current?.focus();
                 else window.location.hash = `/${next.id}${suffix}`;
             }
         };
         window.addEventListener("keydown", onShortcut);
         return () => window.removeEventListener("keydown", onShortcut);
-    }, [route.id, suffix]);
+    }, [pageId, suffix]);
 
     return (
         <div
@@ -500,7 +507,7 @@ export function App({ daemon, allowThemeOverride = false }: AppProps) {
                                                         event.preventDefault();
                                                         setSearch("");
                                                         if (
-                                                            route.id === item.id
+                                                            pageId === item.id
                                                         ) {
                                                             mainRef.current?.focus();
                                                         } else {
@@ -535,12 +542,20 @@ export function App({ daemon, allowThemeOverride = false }: AppProps) {
                     tabIndex={-1}
                     aria-labelledby="page-title"
                 >
-                    <div className={styles.content} key={route.id}>
+                    <div className={styles.content} key={pageId}>
                         <div className={styles.pageHeader}>
-                            <p className={styles.eyebrow}>{route.group}</p>
-                            <h1 id="page-title">{route.title}</h1>
+                            <p className={styles.eyebrow}>
+                                {showGallery ? "Visual testing" : route.group}
+                            </p>
+                            <h1 id="page-title">
+                                {showGallery
+                                    ? "Component gallery"
+                                    : route.title}
+                            </h1>
                             <p className={styles.subtitle}>
-                                {route.description}
+                                {showGallery
+                                    ? "Interactive samples using mock settings and a real engine frame. No wallpaper changes."
+                                    : route.description}
                             </p>
                         </div>
 
@@ -601,7 +616,9 @@ export function App({ daemon, allowThemeOverride = false }: AppProps) {
                             </section>
                         ) : null}
 
-                        {route.id === "home" ? (
+                        {showGallery ? (
+                            gallery
+                        ) : route.id === "home" ? (
                             <section
                                 className={styles.card}
                                 aria-labelledby="wallpaper-overview"

@@ -7,6 +7,7 @@ import {
     waitFor,
     within,
 } from "@testing-library/react";
+import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { DaemonClient, DaemonStatus } from "./App";
@@ -32,6 +33,51 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("AsciiWall shell", () => {
+    it.each([
+        ["home", "Home"],
+        ["library", "Library"],
+        ["scenes", "Scenes"],
+        ["customize", "Customize"],
+        ["transitions", "Transitions & Playlists"],
+        ["templates", "Templates / Create"],
+        ["displays", "Displays"],
+        ["settings", "Settings"],
+        ["about", "About"],
+    ])("has no shell accessibility violations on %s", async (route, title) => {
+        window.history.replaceState(null, "", `/#/${route}`);
+        const { container } = render(<App daemon={mockDaemon("paused")} />);
+        await screen.findByRole("heading", { level: 1, name: title });
+        await screen.findByRole("button", { name: "Resume wallpaper" });
+        const { violations } = await axe.run(container, {
+            // jsdom does not render text and cannot measure contrast.
+            rules: { "color-contrast": { enabled: false } },
+        });
+        expect(
+            violations.map(({ id, nodes }) => ({
+                id,
+                targets: nodes.map(({ target }) => target),
+            })),
+        ).toEqual([]);
+    });
+
+    it("only opens the gallery if the mock entry supplied it", () => {
+        window.history.replaceState(null, "", "/#/gallery");
+        const { rerender } = render(<App daemon={mockDaemon("live")} />);
+        expect(
+            screen.getByRole("heading", { level: 1, name: "Home" }),
+        ).toBeTruthy();
+        rerender(
+            <App daemon={mockDaemon("live")} gallery={<p>Gallery sample</p>} />,
+        );
+        expect(
+            screen.getByRole("heading", {
+                level: 1,
+                name: "Component gallery",
+            }),
+        ).toBeTruthy();
+        expect(screen.getByText("Gallery sample")).toBeTruthy();
+    });
+
     it("shows all nine sections and restores the current route on back and forward", async () => {
         render(<App daemon={mockDaemon("live")} />);
         const nav = screen.getByRole("navigation", { name: "Main navigation" });

@@ -1,0 +1,45 @@
+.map {
+    display: block;
+    width: 100%;
+    max-height: 18rem;
+    color: var(--color-text);
+}
+
+.display {
+    cursor: pointer;
+    outline: none;
+}
+
+.display rect {
+    fill: var(--color-surface);
+    stroke: var(--color-border-strong);
+    stroke-width: var(--border-width);
+}
+
+.display text {
+    fill: currentColor;
+    font-weight: var(--weight-semibold);
+}
+
+.display[aria-checked="true"] rect {
+    fill: var(--color-accent-soft);
+    stroke: var(--color-accent);
+}
+
+.display:focus-visible rect {
+    stroke: var(--color-accent);
+    stroke-width: calc(var(--focus-width) * 2);
+    paint-order: stroke;
+}
+
+@media (forced-colors: active) {
+    .display rect {
+        fill: Canvas;
+        stroke: CanvasText;
+    }
+
+    .display[aria-checked="true"] rect,
+    .display:focus-visible rect {
+        stroke: Highlight;
+    }
+}
