@@ -69,7 +69,7 @@ asciiwall build star
 ```
 
 ```text doctest:output
-built `starfield-ts` into star\out/scene.json
+built `starfield-ts` into star/out/scene.json
 ```
 
 - [ ] The build succeeds with no warnings, using the CLI version the library pins.
