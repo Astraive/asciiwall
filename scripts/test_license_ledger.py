@@ -5,11 +5,12 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import runpy
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 L = runpy.run_path(str(ROOT / "scripts" / "license_ledger.py"))
@@ -93,6 +94,28 @@ class ArtifactInventory(unittest.TestCase):
     def test_unknown_distribution(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertTrue(L["verify_artifact"](Path(tmp), LEDGER, "nope"))
+
+
+class FixtureInventory(unittest.TestCase):
+    def test_mixed_case_fixtures_sort_by_posix_path(self):
+        class WindowsFixturePath(PureWindowsPath):
+            def glob(self, pattern):
+                if pattern == "fuzz/corpus/*/*":
+                    return [self / "fuzz/corpus/image_decode" / name for name in ("alpha", "MANIFEST.json")]
+                return []
+
+            def is_file(self):
+                return True
+
+            def read_bytes(self):
+                return b"{}"
+
+        inventory = L["fixture_inventory"]
+        with patch.dict(inventory.__globals__, ROOT=WindowsFixturePath("repo")):
+            self.assertEqual(
+                [entry["path"] for entry in inventory()],
+                ["fuzz/corpus/image_decode/MANIFEST.json", "fuzz/corpus/image_decode/alpha"],
+            )
 
 
 class LedgerPolicy(unittest.TestCase):

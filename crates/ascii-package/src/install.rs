@@ -363,17 +363,15 @@ impl LibraryRoot {
 }
 
 fn is_link(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return true;
-        }
+        meta.file_type().is_symlink() || meta.file_attributes() & 0x400 != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 /// Trust label of an imported package. Import can never establish verified authorship:
@@ -862,68 +860,90 @@ fn load_scene(
     Ok(scene)
 }
 
-/// OS-backed mutual exclusion for the commit critical section. On Windows the lock file is
-/// opened exclusively with delete-on-close so a crashed process cannot leave it behind.
-struct CommitLock {
-    file: Option<fs::File>,
-    path: PathBuf,
+#[cfg(windows)]
+fn lock_contended(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied
+    ) || matches!(error.raw_os_error(), Some(5 | 32 | 80))
 }
 
-impl CommitLock {
-    fn acquire(target: &LibraryRoot, run: &Run<'_>) -> Result<Self, ImportError> {
-        let dir = target.path().join(LOCKS_DIR);
-        match fs::create_dir(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+/// The returned file keeps the commit lock until close, even on process abort.
+fn acquire_commit_lock(target: &LibraryRoot, run: &Run<'_>) -> Result<fs::File, ImportError> {
+    let dir = target.path().join(LOCKS_DIR);
+    match fs::create_dir(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(io_err(&e, "lock")),
+    }
+    let meta = fs::symlink_metadata(&dir).map_err(|e| io_err(&e, "lock"))?;
+    if is_link(&meta) || !meta.is_dir() {
+        return Err(err(
+            ImportErrorCode::Confinement,
+            "lock",
+            "lock folder is not a plain directory",
+        ));
+    }
+
+    let path = dir.join(LOCK_FILE);
+    let started = Instant::now();
+    run.check()?;
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if !is_link(&meta) && meta.is_file() => {}
+        Ok(_) => {
+            return Err(err(
+                ImportErrorCode::Confinement,
+                "lock",
+                "commit lock is not a regular file",
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        // An exclusive Windows handle can prevent inspecting the file. The
+        // create-new open below still cannot open an existing file or link.
+        #[cfg(windows)]
+        Err(e) if lock_contended(&e) => {}
+        Err(e) => return Err(io_err(&e, "lock")),
+    }
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // GENERIC_WRITE | DELETE, no sharing, FILE_FLAG_DELETE_ON_CLOSE.
+        options
+            .create_new(true)
+            .access_mode(0x4000_0000 | 0x0001_0000)
+            .share_mode(0)
+            .custom_flags(0x0400_0000);
+    }
+    #[cfg(not(windows))]
+    let file = options
+        // Keep the inode: unlinking would let callers lock different files.
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| io_err(&e, "lock"))?;
+
+    loop {
+        #[cfg(windows)]
+        match options.open(&path) {
+            Ok(file) => return Ok(file),
+            Err(e) if lock_contended(&e) => {}
             Err(e) => return Err(io_err(&e, "lock")),
         }
-        let path = dir.join(LOCK_FILE);
-        let started = Instant::now();
-        loop {
-            run.check()?;
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::OpenOptionsExt;
-                // GENERIC_WRITE | DELETE, no sharing, FILE_FLAG_DELETE_ON_CLOSE.
-                options
-                    .access_mode(0x4000_0000 | 0x0001_0000)
-                    .share_mode(0)
-                    .custom_flags(0x0400_0000);
-            }
-            match options.open(&path) {
-                Ok(file) => {
-                    return Ok(Self {
-                        file: Some(file),
-                        path,
-                    });
-                }
-                Err(e) => {
-                    let contended = matches!(
-                        e.kind(),
-                        io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied
-                    ) || matches!(e.raw_os_error(), Some(5 | 32 | 80));
-                    if !contended {
-                        return Err(io_err(&e, "lock"));
-                    }
-                    if started.elapsed() >= run.options.lock_timeout {
-                        return Err(err(ImportErrorCode::Locked, "lock", "commit lock busy"));
-                    }
-                    thread::sleep(Duration::from_millis(5));
-                }
-            }
-        }
-    }
-}
-
-impl Drop for CommitLock {
-    fn drop(&mut self) {
-        drop(self.file.take());
         #[cfg(not(windows))]
-        let _ = fs::remove_file(&self.path);
-        #[cfg(windows)]
-        let _ = &self.path;
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) => {}
+            Err(fs::TryLockError::Error(e)) => return Err(io_err(&e, "lock")),
+        }
+
+        if started.elapsed() >= run.options.lock_timeout {
+            return Err(err(ImportErrorCode::Locked, "lock", "commit lock busy"));
+        }
+        thread::sleep(Duration::from_millis(5));
+        run.check()?;
     }
 }
 
@@ -1276,7 +1296,7 @@ fn commit_inner(
             .map_err(|e| io_err(&e, "receipt"))?;
     }
     ensure_packages_dir(target)?;
-    let _lock = CommitLock::acquire(target, run)?;
+    let _lock = acquire_commit_lock(target, run)?;
     run.phase(ImportPhase::BeforeCommit)?;
     run.check()?;
 

@@ -476,8 +476,8 @@ impl<'a, 'h> Lowerer<'a, 'h> {
     /// Lowers the program.
     ///
     /// # Errors
-    /// Linking diagnostics (`SDK-LK*`), constant-pool overflow (`SDK-CG002`) or an internal
-    /// error (`SDK-IR001`).
+    /// Linking diagnostics (`SDK-LK*`), unsupported nullable returns (`SDK-TY003`),
+    /// constant-pool overflow (`SDK-CG002`) or an internal error (`SDK-IR001`).
     pub fn lower(mut self) -> Result<VProgram, Vec<Diagnostic>> {
         let program = self.program;
         self.frames.push(Frame {
@@ -841,15 +841,15 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                     self.result.state.push(reg);
                 }
                 for stmt in &returns {
-                    match &stmt.kind {
-                        StmtKind::Return(Some(value)) if value.ty == Ty::Null => {
-                            if self.result.recycle.is_none() {
-                                self.result.recycle = Some(self.reg_zeroed(RegType::Bool));
-                            }
-                        }
-                        StmtKind::Return(Some(_)) => self.result.has_record_return = true,
-                        _ => return fail(internal(stmt.span, "a value-less program return")),
+                    let StmtKind::Return(Some(value)) = &stmt.kind else {
+                        return fail(internal(stmt.span, "a value-less program return"));
+                    };
+                    if matches!(value.ty, Ty::Null | Ty::Nullable(_))
+                        && self.result.recycle.is_none()
+                    {
+                        self.result.recycle = Some(self.reg_zeroed(RegType::Bool));
                     }
+                    self.result.has_record_return |= value.ty != Ty::Null;
                 }
             }
         }
@@ -981,8 +981,34 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                     self.mov(shape, k, span);
                 }
             }
-            Role::ParticleSpawn | Role::ParticleUpdate => {
-                if value.ty == Ty::Null {
+            Role::ParticleSpawn | Role::ParticleUpdate => self.particle_return(value, span)?,
+        }
+        Ok(())
+    }
+
+    /// A nullable update result is control flow, not a register value: each selected arm
+    /// writes directly to the deferred recycle/state result of the surrounding return.
+    fn particle_return(&mut self, value: &'h Expr, span: Span) -> Lowered<()> {
+        if matches!(value.ty, Ty::Null | Ty::Nullable(_)) {
+            match &value.kind {
+                ExprKind::Cond(cond, then_value, else_value) => {
+                    if let Some(test) = self.fold(cond) {
+                        let arm = if test.reg[0] != 0 {
+                            then_value
+                        } else {
+                            else_value
+                        };
+                        return self.particle_return(arm, arm.span);
+                    }
+                    let test = self.scalar(cond)?;
+                    return self.lower_branches(
+                        test,
+                        |this| this.particle_return(then_value, then_value.span),
+                        |this| this.particle_return(else_value, else_value.span),
+                        value.span,
+                    );
+                }
+                ExprKind::Null => {
                     let recycle = self
                         .result
                         .recycle
@@ -991,28 +1017,37 @@ impl<'a, 'h> Lowerer<'a, 'h> {
                     self.mov(recycle, yes, span);
                     return Ok(());
                 }
-                let Ty::Record(record) = &value.ty else {
-                    return fail(internal(span, "state record"));
-                };
-                let names: Vec<String> = record.fields.iter().map(|(n, _)| n.clone()).collect();
-                let lowered = self.expr(value)?;
-                let Val::Agg(parts) = lowered else {
-                    return fail(internal(span, "state record"));
-                };
-                for (name, part) in names.iter().zip(parts) {
-                    let index = self
-                        .ctx
-                        .state
-                        .iter()
-                        .position(|field| field.as_str() == name)
-                        .ok_or_else(|| internal(span, "state field"))?;
-                    let Val::Reg(src) = part else {
-                        return fail(internal(span, "state value"));
-                    };
-                    let dst = self.result.state[index];
-                    self.mov(dst, src, span);
+                _ => {
+                    return fail(
+                        Diagnostic::error(
+                            Code::Ty003,
+                            value.span,
+                            "a particle update cannot return this nullable expression",
+                        )
+                        .with_label("nullable values cannot be returned from helpers")
+                        .with_help("return `null` or a state record directly, or use `?:`"),
+                    );
                 }
             }
+        }
+        let Ty::Record(record) = &value.ty else {
+            return fail(internal(span, "state record"));
+        };
+        let Val::Agg(parts) = self.expr(value)? else {
+            return fail(internal(span, "state record"));
+        };
+        for ((name, _), part) in record.fields.iter().zip(parts) {
+            let index = self
+                .ctx
+                .state
+                .iter()
+                .position(|field| field.as_str() == name)
+                .ok_or_else(|| internal(span, "state field"))?;
+            let Val::Reg(src) = part else {
+                return fail(internal(span, "state value"));
+            };
+            let dst = self.result.state[index];
+            self.mov(dst, src, span);
         }
         Ok(())
     }
@@ -1323,12 +1358,27 @@ impl<'a, 'h> Lowerer<'a, 'h> {
             _ => (cond, then_chain, else_chain),
         };
         let c = self.scalar(test)?;
-        let then_ops = self.scoped(|this| this.lower_chain(then_chain))?;
-        let else_ops = self.scoped(|this| this.lower_chain(else_chain))?;
+        self.lower_branches(
+            c,
+            |this| this.lower_chain(then_chain),
+            |this| this.lower_chain(else_chain),
+            span,
+        )
+    }
+
+    fn lower_branches(
+        &mut self,
+        test: VReg,
+        then_branch: impl FnOnce(&mut Self) -> Lowered<()>,
+        else_branch: impl FnOnce(&mut Self) -> Lowered<()>,
+        span: Span,
+    ) -> Lowered<()> {
+        let then_ops = self.scoped(then_branch)?;
+        let else_ops = self.scoped(else_branch)?;
         if then_ops.is_empty() && else_ops.is_empty() {
             return Ok(());
         }
-        self.emit(Opcode::If, vec![VOperand::Reg(c)], span);
+        self.emit(Opcode::If, vec![VOperand::Reg(test)], span);
         self.extend(then_ops);
         if !else_ops.is_empty() {
             self.emit(Opcode::Else, Vec::new(), span);
