@@ -35,6 +35,9 @@ jobs:
           fetch-depth: 1
       - name: Install pinned Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          # The evidence runner requires an initially empty Cargo target directory.
+          cache: false
       - name: Set up Python for the QA-004 recorder
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
