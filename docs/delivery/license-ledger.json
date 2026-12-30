@@ -2,8 +2,8 @@
   "schema_version": 1,
   "ticket": "REL-002",
   "source": {
-    "git_revision": "d42af00fbd2a245f0cca369c7068888b325e9f9f",
-    "cargo_lock_sha256": "d15296ea94cbd90bec487d3cfc542c5f026a648b09c0d4b9622c8f6120d02a83",
+    "git_revision": "1c0cb3f92cad9ee44ee4a7e1232a3c6b2e420e02",
+    "cargo_lock_sha256": "bdbe076f14137211944ff52dac7f25748cf7415c66473615ed078d694295f6a4",
     "target": "x86_64-pc-windows-msvc",
     "features": "all-features",
     "note": "git_revision is informational; `check` compares Cargo.lock hash and content, not the revision"
@@ -4846,6 +4846,286 @@
       "shipped": false
     },
     {
+      "path": "fuzz/corpus/author_css/codegen-aurora",
+      "sha256": "59a7e458fd46c9bfcfeb8e9eab39fde2439e399d9c7cc585d08f05f6b6b6e584",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/codegen-hud",
+      "sha256": "2b4ed9f6cd9b4ee87aeddb849d073ae1373bb1ae5efafbd1fa9f6aac6e47bb39",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/codegen-pulse",
+      "sha256": "e0e2d5e2f50885e887779393895d1b45965db6360cab16b5f4ec751d4f07c849",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/codegen-rings",
+      "sha256": "920cb98a1ea5d048c75d5fcfa11003b8b07317a223ed5f171b368990b578d791",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/codegen-starfield",
+      "sha256": "1ec14d191f42be11ce8b959f09151f5fc3f1384ecc092e1e284525d1def4b843",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/comments-escapes",
+      "sha256": "ab02d7cda56b7965f4860404aef9235502c15e7f8a743bdfd0de2ff7db6256b6",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/deep-calc",
+      "sha256": "0bc84a1af5e1bb1081d5cc44dac3004899cf984eb5a7443c16a500692cd65b86",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/deep-var",
+      "sha256": "ffbe09011deba6c73c2c9efac52285d7979bc9c248d1e1b1545d1e27bfa25dc5",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/empty",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/every-feature",
+      "sha256": "64f5cd11da0cbf5a5f6c920c1b031fa0ccf4959cedac92f102598bb77f0334df",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/example-clock-overlay",
+      "sha256": "6f3312b26fb86c51d970907daac72526729101bac49e191afac0f3842f993d34",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/example-responsive-rings",
+      "sha256": "0ecab75953fecb09803a5a5a60409c1163b1664f0d66abde0677e9bd801e79e8",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/example-starfield-ts",
+      "sha256": "f083700c2c5a99a03a2f9376186db7bb70ae47981abd8d48d0cb9633f0f78886",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/keyframes-anim",
+      "sha256": "2512c8b624b0472199b6b88010b5f740eeda7fd759353ebf6db7b63e783f4920",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/nested-media",
+      "sha256": "4d7e716fbf3aa9ee31061516e6696bae2b6cea2d95970c89a287af0757c311c4",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/params",
+      "sha256": "ff2205ccdf0cec2095d91db3177f9f514278b99a981b28a2d6baa27408d5c54f",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_css/property-rule",
+      "sha256": "3168fc5ead213562559f2e1aa9133997906c797bcd803e916ade5d441768cfc7",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_pipeline/codegen-aurora",
+      "sha256": "679d38829d97a5f3b574da04900fb64089cb740172bb2091119bfd12f09495df",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_pipeline/codegen-hud",
+      "sha256": "9e261a660723e4ec63848e4776699dfc83487cb931451dafee91033fa404f7fb",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_pipeline/codegen-pulse",
+      "sha256": "3eb64b6f6287dd757ad0dfd7e7eebeb88840998d37eda35a7e51e8c66264fac8",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_pipeline/codegen-rings",
+      "sha256": "21b2a51a51d7a45c28707a9dd270a216e11d5905c402b8ef1cb6256c681ff936",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_pipeline/codegen-sparks",
+      "sha256": "0c89e89bf917c609b515543de77f67d47565d5d86aad229e0becf5b80a06c5fc",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_pipeline/codegen-starfield",
+      "sha256": "039904ba9f80fba5520a70bc650792b2ac40a02594b406759fca4b87be6f1e1f",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_pipeline/example-clock-overlay",
+      "sha256": "eeb6542e96a60fe74226584515e05946540e5e5f7504f695b9f4dc7c2f7d0b74",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_pipeline/example-responsive-rings",
+      "sha256": "0fda4b3cf734d67093244d292203b0d04a3294f836bc32df0821500cf72c780c",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_pipeline/example-starfield-ts",
+      "sha256": "b57423b4d3bafac32ee5cbf6fbdb9a7399e4067755e607178c4189e59c24f5f6",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_pipeline/regress-builtin-schema",
+      "sha256": "d2d5ebfad5af41b78338dfb6e4b45795199dd8b7c322eda433da6ec944d87d63",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_ts/codegen-aurora",
+      "sha256": "b12c19d6a02c6956d2c05dbfc906fd59aa2c24e9fbcaf8850b69ec23cc76db8c",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_ts/codegen-hud",
+      "sha256": "b05fed42b6b97db16bf0fdeaee7f83f3cdafcd718b6155113cfc2e0e20a28e96",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_ts/codegen-pulse",
+      "sha256": "04ab0ee3cb08899b4cc2e2f2c64e374ab2b2f49a42effb605a45469c3b498817",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_ts/codegen-rings",
+      "sha256": "a1fa055364b7d522bc9c3daf5ea04bd4c89ebddff45c2e011360d192538638cb",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_ts/codegen-sparks",
+      "sha256": "0c89e89bf917c609b515543de77f67d47565d5d86aad229e0becf5b80a06c5fc",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_ts/codegen-starfield",
+      "sha256": "74ecaee76169f8e1342d6da4ed7908f2c9e895f17a6e8be142933ea02d598c4a",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_ts/empty",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_ts/example-clock-overlay",
+      "sha256": "ead1c10dd07aec2799d4a937efb6072055f75a0e113695f47cbde5ac22646f7e",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_ts/example-responsive-rings",
+      "sha256": "26b81a5c862bcef8a2895c27d2757e2703d2df7e0e4f2e44c2df436f18526ba2",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_ts/example-starfield-ts",
+      "sha256": "e4d9a606d3dd7d9631e500c81028078bad0904cab583925b68ec97af0c7b4abe",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_ts/forbidden-eval",
+      "sha256": "81413263d54f4d6797d52eb650445a3e52019a4e2b163deef11d53a244b65574",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_ts/minimal",
+      "sha256": "bdc17d0432f20453304fc0156d28e4800d294a19c6b4ac45f0e795836d788654",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/author_ts/regress-infinite-builtin-number",
+      "sha256": "ccffd0fb233888b48e18d3473ff351d2e2f68c2f213f31a8a0aecadd461fbc8f",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
       "path": "fuzz/corpus/clip_reader/mixed-2x2",
       "sha256": "0b08700e39c19061ab29e81a5943eff2d01efc5b9ae3c380f34ca199ab6bba9f",
       "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
@@ -4862,6 +5142,13 @@
     {
       "path": "fuzz/corpus/clip_reader/zstd-2x2-two-frames",
       "sha256": "d793c4027de490c3ec0c14286113458b297879caa9d565ae399ce7fdfe300356",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/image_decode/MANIFEST.json",
+      "sha256": "b73b50e1e45ccd1b87c06e2f850a1793a2337d430c2112f0d9dea7f329c94ec8",
       "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
       "license": "repository LICENSE (MIT), unaudited",
       "shipped": false
@@ -4904,13 +5191,6 @@
     {
       "path": "fuzz/corpus/image_decode/jpeg-markers",
       "sha256": "32461d5bd1773012acef0ba15636752949bd7c2ce50f9172159d9f56cf0dd9af",
-      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
-      "license": "repository LICENSE (MIT), unaudited",
-      "shipped": false
-    },
-    {
-      "path": "fuzz/corpus/image_decode/MANIFEST.json",
-      "sha256": "b73b50e1e45ccd1b87c06e2f850a1793a2337d430c2112f0d9dea7f329c94ec8",
       "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
       "license": "repository LICENSE (MIT), unaudited",
       "shipped": false
@@ -5026,6 +5306,272 @@
       "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
       "license": "repository LICENSE (MIT), unaudited",
       "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role0-flags00",
+      "sha256": "a70156ee210538d20a387811ff313f5d547c2a051f72c0d2444b477f1a4dd864",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role0-flags01",
+      "sha256": "45d59a05255eeafed77991fb325998f09eeec58efaf48351c2e77a7958aad91a",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role0-flags02",
+      "sha256": "3154639b12a08f3d3530c70450e3fd7630778e0848bc7cdad12a24201019ce9e",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role0-flags04",
+      "sha256": "ada5166aa48123eb0749bc67b8873d1eef2bf68ee32d1026311f2ae6f8d8431c",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role0-flags10",
+      "sha256": "c7f811bc778b45c19953b86af642fc7a272eb7bfce7009e78517f56efd8ed831",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role0-flags20",
+      "sha256": "0b1c035e7165f973c6129913b41c13af00bd585245c2d6b3beca3474e9e2a686",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role0-flags40",
+      "sha256": "add09515c56cf3f659fb1de74cf9e98435cd6f3cd6f092cc8ab1303e6ecaf2ec",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role0-flags7f",
+      "sha256": "65757d8e8daa60a8186e934541d4e4904c08bcf4c89e0f387f997e6fa5c90c35",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role1-flags00",
+      "sha256": "ff47ca4bcb5ded99ad5dbd13e85bdb038df3a13fc7e1231bb493eb4e4e2c8ead",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role1-flags01",
+      "sha256": "af18c70e2538ba55cc0b3eb35f0f6363b2be9f31f351641f917ee103548a11ff",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role1-flags02",
+      "sha256": "2c27fc33c88fd2a6280b6c501a9685d0dc6fb07d3af462f2a314eff7c215c673",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role1-flags04",
+      "sha256": "6be2dd86ec75ebc5dd062af3df005f06de95a7810636ad5f47ff5b9bd890f46f",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role1-flags10",
+      "sha256": "6e6fdfa0ba24d814a0b48bbeff8f28580a2285eb54c7e80f8b65d45b835ec63b",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role1-flags20",
+      "sha256": "b86b7e412a9c146cffbbeb690eafaa4a1bac9a366d948e4948c3d204438e2c85",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role1-flags40",
+      "sha256": "a6286f0dedaaf7607a4582a4d4fb9f549ebdc9ab68206cb053bf155b7a68f295",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role1-flags7f",
+      "sha256": "2644800255cece8ea5a235324e9674711966da688045a4a27e49cf51e4cf7dae",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role2-flags00",
+      "sha256": "5e00d7f6629772d8fa4c068ac24cfae43833815d460cf44e7943de929430aab5",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role2-flags01",
+      "sha256": "edfebc427f21388f5cecdd0c3f1debc78e9639cf263509390111d9d32a068111",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role2-flags02",
+      "sha256": "0568bbebe3f32d4f03552504cb52a8aa14695f615ebf4ae2fe5f2217fcfda690",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role2-flags04",
+      "sha256": "69c0831ca7cd4240b4e4991ae53f917c35210c3bb7519e9d68ff1ba2936a5665",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role2-flags10",
+      "sha256": "3dc96f6d9ceabf22ccaee62cd86cc026035d4415a13a760186b266155f656ed9",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role2-flags20",
+      "sha256": "e2abd3802fd3e753c130e374360fe5221f87ba7f951c9bc52e79d10d60b52f8e",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role2-flags40",
+      "sha256": "a706985b413ee0dfac58c934d4530ac83e3918cfb2d48928540da47c7f2bd604",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role2-flags7f",
+      "sha256": "99ae7fc2f5b84bf2fdf861bbd90fa1f6d26d5342b69bed1c7ac1b9ceeec24d2f",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role3-flags00",
+      "sha256": "adae1ab53bd50f7ab30bd8a2e4f22a985a83a4037300b1526023c6995fd483bc",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role3-flags01",
+      "sha256": "be843a4e1d0a14674aa9763f8a9eda8e48ed52d179c06a0dd6974e028e65e89d",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role3-flags02",
+      "sha256": "aae3b533a4720bdd5a4ac686822151d3aea46f6c7816cf1d04c2c1b150e9c45e",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role3-flags04",
+      "sha256": "6825bcb60e15d5a680f8b9a33d75598816fc1073bfa8ad405d62e3cade709802",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role3-flags10",
+      "sha256": "400adf8debc91539c35ede3f42a79dc114985db9519808820e3781e19aad50a5",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role3-flags20",
+      "sha256": "a6cb629d7b2c37d280b46af34dc07802b2e77df020122b165c37605fa3d0dbb9",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role3-flags40",
+      "sha256": "4b626fc3603da7a2452ba5b6fcd8e9ebf44d0f8d64f83be7c10db909f4e2728c",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/program_vm/role3-flags7f",
+      "sha256": "506b7d3e5f0f6ad469c418555bdb2402dc3efd07a6757767a4e19333ec4e514c",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/scene13_validate_verify/example-clock-overlay",
+      "sha256": "5523044d63c69cf0a4066f0415f77a770066d03a9d19a485f18ba109c5684139",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/scene13_validate_verify/example-responsive-rings",
+      "sha256": "134b7a88f4c6d3733689571840e92420c72d1857dac6a3726077fda5b68ff376",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/scene13_validate_verify/example-starfield-ts",
+      "sha256": "6a950aa4ac3a8039c876e79ece91c5c81d5b4c57853675dd550156c2bece9833",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/scene13_validate_verify/package-scene",
+      "sha256": "b4a12184e6f52544f13d48abe6cce3347b35f027375fa24a6856e0c0196937d3",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/scene13_validate_verify/scene-1.3-layout",
+      "sha256": "fed8244cb56129aae46d647828ee08e640471ef649ba97721352e92aad352302",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
+    },
+    {
+      "path": "fuzz/corpus/scene13_validate_verify/scene-1.4-full",
+      "sha256": "2edc9f82f0ada5e47177ed146eedd32041cb242b510a1e6460d59621b1379d7b",
+      "provenance": "tiny fuzz seed; origin documented only as repository-local, not independently audited",
+      "license": "repository LICENSE (MIT), unaudited",
+      "shipped": false
     }
   ],
   "scenes_and_artwork": {
@@ -5039,7 +5585,7 @@
     },
     {
       "path": "Cargo.lock",
-      "sha256": "d15296ea94cbd90bec487d3cfc542c5f026a648b09c0d4b9622c8f6120d02a83"
+      "sha256": "bdbe076f14137211944ff52dac7f25748cf7415c66473615ed078d694295f6a4"
     },
     {
       "path": "rust-toolchain.toml",
