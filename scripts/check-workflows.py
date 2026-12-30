@@ -37,13 +37,15 @@ def check(path: Path) -> list[str]:
             errors.append(f"{name}: pull-request workflow references a non-default secret")
         if "upload-artifact" in text and "release" in name:
             errors.append(f"{name}: pull-request workflow must not feed the release artifact channel")
-    if name in PROTECTED_RELEASES or name == INTEGRATION:
+    protected_release = name in PROTECTED_RELEASES
+    if protected_release or name == INTEGRATION:
+        kind = "privileged workflow" if protected_release else "integration CI"
         if PR_TRIGGER.search(text):
-            errors.append(f"{name}: reviewed workflow must not run on pull_request")
+            errors.append(f"{name}: {kind} must not run on pull_request")
         if re.search(r"^\s{2}workflow_run:", text, re.M):
-            errors.append(f"{name}: reviewed workflow must not be chained from untrusted workflow_run")
-    if name in PROTECTED_RELEASES and "environment:" not in text:
-        errors.append(f"{name}: release workflow must name a protected environment")
+            errors.append(f"{name}: {kind} must not be chained from untrusted workflow_run")
+    if protected_release and "environment:" not in text:
+        errors.append(f"{name}: privileged workflow must name a protected environment")
     if name == INTEGRATION:
         if re.search(r"^\s+environment:", text, re.M):
             errors.append(f"{name}: integration CI must not create deployments")
