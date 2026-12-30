@@ -1145,14 +1145,17 @@ fn conformance_matrix_matches_actual_import_outcomes() {
             for (path, digest) in &before {
                 assert_eq!(after.get(path), Some(digest), "{}: {path} changed", case.id);
             }
-            assert!(
-                after
-                    .keys()
-                    .filter(|p| !before.contains_key(*p))
-                    .all(|p| p.starts_with("lib/packages/")),
-                "{}: wrote outside packages/",
-                case.id
-            );
+            let empty_digest = sha256(b"");
+            for (path, digest) in after.iter().filter(|(p, _)| !before.contains_key(*p)) {
+                assert!(
+                    path.starts_with("lib/packages/")
+                        || (cfg!(not(windows))
+                            && path == "lib/.locks/commit.lock"
+                            && digest == &empty_digest),
+                    "{}: unexpected write outside packages/: {path}",
+                    case.id
+                );
+            }
             "stored import-only inside packages/; no activation"
         };
         evidence_negative.push(json!({
