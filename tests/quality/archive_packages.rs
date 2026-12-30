@@ -22,7 +22,7 @@ mod zipbuild;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -894,6 +894,7 @@ fn ec_069_same_id_and_version_different_hash_is_a_conflict_in_the_store() {
 
 const CRASH_DIR_ENV: &str = "QA114_CRASH_LIBRARY";
 const CRASH_PHASE_ENV: &str = "QA114_CRASH_PHASE";
+const CRASH_MARKER: &str = "QA-114 crash hook reached:";
 
 fn phase_named(name: &str) -> ImportPhase {
     match name {
@@ -923,6 +924,9 @@ fn ec_070_crash_child() {
     let options = ImportOptions {
         hook: Some(Arc::new(move |current| {
             if current == crash_at {
+                let mut stderr = std::io::stderr().lock();
+                writeln!(stderr, "{CRASH_MARKER} {phase}").unwrap();
+                stderr.flush().unwrap();
                 // A real crash: no destructors, no unwinding, no cleanup.
                 std::process::abort();
             }
@@ -1030,7 +1034,7 @@ fn ec_070_cancel_crash_or_disk_full_during_import_leave_packages_and_assignments
     // 4. A real crash (process abort) at each phase, then recovery.
     let exe = std::env::current_exe().unwrap();
     for phase in ["stage", "validate", "before-commit", "commit"] {
-        let status = std::process::Command::new(&exe)
+        let output = std::process::Command::new(&exe)
             .args([
                 "ec_070_crash_child",
                 "--exact",
@@ -1040,10 +1044,16 @@ fn ec_070_cancel_crash_or_disk_full_during_import_leave_packages_and_assignments
             .env(CRASH_DIR_ENV, &fixture.dir)
             .env(CRASH_PHASE_ENV, phase)
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
+            .output()
             .unwrap();
-        assert!(!status.success(), "{phase}: child did not crash");
+        assert!(!output.status.success(), "{phase}: child did not crash");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let marker = format!("{CRASH_MARKER} {phase}");
+        assert!(
+            stderr.lines().any(|line| line == marker),
+            "{phase}: child exited with {} without reaching its crash hook: {stderr}",
+            output.status
+        );
 
         // Immediately after the crash, before any recovery: existing packages, index
         // entries and assignments are unchanged on disk.
@@ -1152,14 +1162,21 @@ fn ec_070_cancel_crash_or_disk_full_during_import_leave_packages_and_assignments
         "index-write-failure-after-commit=index-pending,previous-index-kept,recovered".to_owned(),
     );
 
-    // 6. After every interruption the same import still succeeds normally.
+    // 6. The recovered import still succeeds, and a new package can take the commit lock.
     let done = fixture.import(&bytes, &ImportOptions::default()).unwrap();
     assert_eq!(done.entry.archive_sha256, sha(&bytes));
+    let fresh = valid("qa114.fresh", "1.0.0", "ordinary commit after recovery");
+    let done = fixture
+        .import(&fresh, &ImportOptions::default())
+        .expect("new package commits after recovery");
+    assert_eq!(done.disposition, ImportDisposition::Installed);
+    assert_eq!(done.entry.archive_sha256, sha(&fresh));
     fixture.assert_baseline_intact();
+    outcomes.push("new-package-after-recovery=installed".to_owned());
 
     receipt(
         "EC-070",
-        &fixture_hash(&[&bytes, &late]),
+        &fixture_hash(&[&bytes, &late, &fresh]),
         "pass",
         &outcomes.join(";"),
     );
