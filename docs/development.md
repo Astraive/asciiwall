@@ -84,7 +84,7 @@ The settings shell frontend lives in `apps/asciiwall/ui`. The mock server and sn
 
 | Task | Command |
 |---|---|
-| Install frontend dependencies | `pnpm --dir apps/asciiwall/ui install --frozen-lockfile` |
+| Install frontend dependencies | `pnpm --dir apps/asciiwall/ui install --frozen-lockfile --ignore-scripts` |
 | Typecheck, lint, formatting and unit tests | `pnpm --dir apps/asciiwall/ui typecheck`, `pnpm --dir apps/asciiwall/ui lint`, `pnpm --dir apps/asciiwall/ui format:check`, `pnpm --dir apps/asciiwall/ui test` |
 | Frontend with mocked Tauri IPC | `pnpm --dir apps/asciiwall/ui dev:mock` |
 | Headless Edge UI snapshots | `pnpm --dir apps/asciiwall/ui snapshots` |
