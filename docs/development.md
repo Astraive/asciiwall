@@ -93,6 +93,8 @@ The settings shell frontend lives in `apps/asciiwall/ui`. The mock server and sn
 
 The component gallery uses a frame from the packaged Pulse program fixture. Check it against the engine with `cargo test --locked -p ascii-scene --test scene_player settings_preview_fixture_matches_engine_output`. To regenerate it after an intentional renderer change, set `ASCIIWALL_UPDATE_UI_FIXTURES=1` for that command and review the updated `apps/asciiwall/ui/src/components/fixtures/pulse-grid.json`.
 
-Snapshots cover the nine settings routes and mock-only component gallery in both Amber and high contrast. They are saved under the frontend's ignored `snapshots/` directory. Set `EDGE_BIN` if Edge is installed outside the standard Windows locations. The production bundle never imports the mock entry.
+Snapshots cover the nine settings routes and mock-only component gallery in both Amber and high contrast. Home scenarios include a live service, paused, preview-only, static fallback, disconnected, stopped and two displays. In `dev:mock`, set the hash query `state` to select one of these fixtures, for example `#/home?theme=high-contrast&state=two-displays`. Only the main mock output has a presented frame. These fixtures don't contact a daemon.
+
+Screenshots are saved under the frontend's ignored `snapshots/` directory. Set `EDGE_BIN` if Edge is installed outside the standard Windows locations. The production bundle never imports the mock entry.
 
 The always-on daemon (`apps/daemon`, `asciiwall-daemon`) builds with Cargo alone; its efficiency harness is `python scripts/measure-daemon.py` (APP-001). See [app design](ui/app-design.md) for the snapshot harness and the daemon budgets.
