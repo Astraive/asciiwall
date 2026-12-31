@@ -4,19 +4,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { createServer } from "vite";
-import { edgeExecutable, root, routes, themes } from "./browser-fixtures.mjs";
+import {
+    edgeExecutable,
+    homeFixtures,
+    root,
+    routes,
+    themes,
+} from "./browser-fixtures.mjs";
 
 const run = promisify(execFile);
 const cases = [
     ...routes.map(([route]) => ({ route, name: route })),
-    ...[
-        "paused",
-        "preview-only",
-        "static-fallback",
-        "disconnected",
-        "stopped",
-        "two-displays",
-    ].map((state) => ({ route: "home", name: `home-${state}`, state })),
+    ...homeFixtures.map(([state]) => ({
+        route: "home",
+        name: `home-${state}`,
+        state,
+    })),
 ];
 
 const edge = await edgeExecutable();
