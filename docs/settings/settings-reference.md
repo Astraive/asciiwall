@@ -224,7 +224,7 @@ Change classes describe invalidation: uniform, scene/runtime, conversion, atlas,
 | `ui.theme` | `"system"` | string; system, dark, light | A / ui / v1 | Editor chrome only. Capability: none. |
 | `ui.language` | `"system"` | string; <= 40 characters; semantic checks | A / ui / v1 | Validate supported locale; fallback is visible. Capability: none. |
 | `ui.advanced-settings` | `false` | boolean; true / false | A / ui / v1 | Controls discoverability, not capability. Capability: none. |
-| `ui.close-behavior` | `"background"` | string; background, quit | A / ui / v1 | Explain tray-less desktop recovery path. Capability: none. |
+| `ui.close-behavior` | `"background"` | string; background, quit | A / ui / v1 | In the daemon-based desktop app, closing Settings exits the app. `background` leaves the daemon and wallpaper running; `quit` asks the daemon to stop the wallpaper and exit after confirmation. Capability: none. |
 | `ui.preview-fps` | `20` | integer; 1 to 60 | A / scheduler / v1 | Separate preview budget from desktop renderer. Capability: none. |
 | `ui.preview-auto-update` | `true` | boolean; true / false | A / ui / v1 | Expensive updates are debounced and cancellable. Capability: none. |
 | `ui.preview-debounce-ms` | `120` | integer; 0 to 1000 | A / ui / v1 | Avoid rebuilding atlas on every intermediate slider tick. Capability: none. |
