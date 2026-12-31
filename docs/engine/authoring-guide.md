@@ -45,7 +45,7 @@ asciiwall build ripple
 ```
 
 ```text doctest:output
-built `ripple` into ripple\out/scene.json
+built `ripple` into ripple/out/scene.json
 ```
 
 `--check` compiles again, writes nothing and fails with exit 3 if the existing output differs from a clean build. That is the command CI and library reviewers use.
@@ -55,7 +55,7 @@ asciiwall build ripple --check
 ```
 
 ```text doctest:output
-ripple\out matches a fresh build of `ripple`
+ripple/out matches a fresh build of `ripple`
 ```
  `scene test` renders the cases in `tests/scene.tests.json` with the same player the preview uses and compares every cell's glyph and colour exactly. The first run records the goldens with `--update`; later runs must match them.
 
@@ -916,7 +916,7 @@ asciiwall build stars
 ```
 
 ```text doctest:output
-built `stars` into stars\out/scene.json
+built `stars` into stars/out/scene.json
 ```
 
 ```powershell doctest:run
@@ -924,7 +924,7 @@ asciiwall build stars --check
 ```
 
 ```text doctest:output
-stars\out matches a fresh build of `stars`
+stars/out matches a fresh build of `stars`
 ```
 
 Golden cases pin the frames. Each case names a viewport, the scene ticks to record (the clock runs at 60 ticks per second), and optional seed, parameters, pointer track and `reduced_motion`. A viewport maps to a grid of 8 x 12 pixel cells at 100 percent scale.

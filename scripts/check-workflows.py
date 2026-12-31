@@ -8,7 +8,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
-PRIVILEGED = {"release-prepare.yml", "release-sign-publish.yml", "library-release.yml", "protected-integration.yml"}
+PROTECTED_RELEASES = {"release-prepare.yml", "release-sign-publish.yml", "library-release.yml"}
+INTEGRATION = "integration.yml"
 USES = re.compile(r"^\s*(?:-\s*)?uses:\s*(\S+)")
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 PR_TRIGGER = re.compile(r"^\s{2}pull_request(?:_target)?:|^on:\s*\[?.*pull_request|^\s{2}pull_request_target\b", re.M)
@@ -36,13 +37,20 @@ def check(path: Path) -> list[str]:
             errors.append(f"{name}: pull-request workflow references a non-default secret")
         if "upload-artifact" in text and "release" in name:
             errors.append(f"{name}: pull-request workflow must not feed the release artifact channel")
-    if name in PRIVILEGED:
-        if pr_triggered:
-            errors.append(f"{name}: privileged workflow must not run on pull_request")
+    protected_release = name in PROTECTED_RELEASES
+    if protected_release or name == INTEGRATION:
+        kind = "privileged workflow" if protected_release else "integration CI"
+        if PR_TRIGGER.search(text):
+            errors.append(f"{name}: {kind} must not run on pull_request")
         if re.search(r"^\s{2}workflow_run:", text, re.M):
-            errors.append(f"{name}: privileged workflow must not be chained from untrusted workflow_run")
-        if "environment:" not in text:
-            errors.append(f"{name}: privileged workflow must name a protected environment")
+            errors.append(f"{name}: {kind} must not be chained from untrusted workflow_run")
+    if protected_release and "environment:" not in text:
+        errors.append(f"{name}: privileged workflow must name a protected environment")
+    if name == INTEGRATION:
+        if re.search(r"^\s+environment:", text, re.M):
+            errors.append(f"{name}: integration CI must not create deployments")
+        if WRITE.search(text) or SECRET.search(text):
+            errors.append(f"{name}: integration CI must not use write permissions or custom secrets")
     if re.search(r"^permissions:", text, re.M) is None:
         errors.append(f"{name}: missing top-level permissions block (default token must be explicit)")
     if "persist-credentials: false" not in text and "actions/checkout" in text:
