@@ -187,6 +187,40 @@ fn two_entries_alternate_and_duplicate_seed_is_stable() {
 }
 
 #[test]
+fn duplicate_entries_do_not_repeat_while_a_different_scene_is_available() {
+    let lib = Library::new(&[("a", EntryStatus::Valid), ("b", EntryStatus::Valid)]);
+    let mut playlist = Playlist::new(names(&["a", "a", "b", "b"]), 42, 8);
+    let mut previous = None;
+    for _ in 0..40 {
+        let Selection::Entry(scene) = playlist.next(&lib) else {
+            panic!("each selection has a playable alternative");
+        };
+        assert_ne!(Some(&scene), previous.as_ref());
+        previous = Some(scene);
+    }
+
+    lib.set("b", EntryStatus::Missing);
+    for _ in 0..3 {
+        assert_eq!(playlist.next(&lib), Selection::Entry("a".into()));
+    }
+}
+
+#[test]
+fn a_playable_candidate_does_not_probe_unvisited_entries() {
+    let lib = Library::new(&[
+        ("a", EntryStatus::Valid),
+        ("b", EntryStatus::Valid),
+        ("c", EntryStatus::Valid),
+    ]);
+    let mut playlist = Playlist::new(names(&["a", "b", "c"]), 42, 1);
+    for _ in 0..6 {
+        let before = lib.probes();
+        assert!(matches!(playlist.next(&lib), Selection::Entry(_)));
+        assert_eq!(lib.probes() - before, 1);
+    }
+}
+
+#[test]
 fn single_valid_entry_repeats_by_necessity() {
     let lib = Library::new(&[("only", EntryStatus::Valid)]);
     let mut pl = Playlist::new(names(&["only"]), 1, 3);

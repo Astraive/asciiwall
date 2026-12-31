@@ -12,14 +12,14 @@ use std::sync::Arc;
 
 use ascii_config::{
     ConfigError, ConstraintReason, ControlKind, ExportJobSnapshot, ExportLimits, Registry,
-    ResetTarget, SettingKey, SettingScope, SettingValue, SettingsController, standard_registry,
+    ResetTarget, SettingKey, SettingValue, SettingsController, standard_registry,
 };
 use ascii_ui::capability::{
     CapabilityConfidence, CapabilityFact, CapabilityScope, CapabilityState, HostCapabilities,
 };
 use ascii_ui::controls::SliderKey;
 use ascii_ui::editor::{ConflictChoice, SeparateAction};
-use ascii_ui::settings::{ControlState, ValueSource};
+use ascii_ui::settings::{ControlState, SettingsGroup, ValueSource};
 use ascii_ui::settings_page::{
     CommitError, FieldError, PageContext, PageStatus, PendingChange, Persistence, SettingsFamily,
     SettingsField, SettingsPage, label_for,
@@ -298,6 +298,39 @@ fn every_owned_key_has_a_typed_control_with_default_bounds_unit_and_provenance()
 }
 
 #[test]
+fn settings_inventory_includes_each_composed_descriptor_once() {
+    let fixture = Fixture::new();
+    let page = fixture.page(all_capabilities());
+    let fields = page.fields();
+    assert_eq!(
+        fields.iter().map(|field| &field.key).collect::<Vec<_>>(),
+        fixture
+            .registry
+            .descriptors()
+            .map(|descriptor| descriptor.key())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        fields
+            .iter()
+            .find(|field| field.key.as_str() == "privacy.pointer-observation")
+            .map(|field| (field.group, field.family)),
+        Some((SettingsGroup::Permissions, None))
+    );
+}
+
+#[test]
+fn settings_search_matches_key_words_and_section_names() {
+    let page = Fixture::new().page(all_capabilities());
+    let fields = page.search("Permissions POINTER observation");
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0].key.as_str(), "privacy.pointer-observation");
+    assert_eq!(fields[0].access_nodes(1)[0].name, fields[0].label);
+    assert!(page.search("permissions resume").is_empty());
+    assert!(page.search(" \t").is_empty());
+}
+
+#[test]
 fn accessibility_metadata_is_complete_for_every_key_in_every_capability_state() {
     let fixture = Fixture::new();
     let mut denied = HostCapabilities::default();
@@ -317,10 +350,17 @@ fn accessibility_metadata_is_complete_for_every_key_in_every_capability_state() 
         ("denied", denied),
     ] {
         let page = fixture.page(capabilities);
-        let model = page.accessibility_model(&SettingsFamily::ALL, 1);
+        let fields = page.fields();
+        let mut order = 1_u32;
+        let mut model = ascii_ui::accessibility::model::UiAccessibilityModel::default();
+        for field in &fields {
+            let nodes = field.access_nodes(order);
+            order += u32::try_from(nodes.len()).unwrap();
+            model.nodes.extend(nodes);
+        }
         let issues = model.validate();
         assert!(issues.is_empty(), "{label}: {issues:?}");
-        for field in page.fields() {
+        for field in fields {
             let name = field.key.as_str();
             let node = model
                 .nodes
@@ -1001,6 +1041,55 @@ fn cfg_016_later_controls_never_appear_operational() {
 }
 
 #[test]
+fn an_external_edit_at_the_same_revision_conflicts_without_overwriting() {
+    let fixture = Fixture::new();
+    let mut observed = fixture.page(all_capabilities());
+    let mut saving = fixture.page(all_capabilities());
+    let mut clean = fixture.page(all_capabilities());
+    for draft in [&mut observed, &mut saving] {
+        draft
+            .set("startup.delay-ms", SettingValue::Integer(2000))
+            .unwrap();
+    }
+
+    // A manual edit need not increment the revision.
+    let replacement =
+        b"schema_version = 2\nrevision = 0\n\n[settings]\n\"startup.delay-ms\" = 9000\n";
+    fs::write(&fixture.path, replacement).unwrap();
+    let reopened = SettingsController::open(&fixture.path, fixture.registry.clone()).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    clean.external_change(snapshot.clone());
+    observed.external_change(snapshot);
+    assert_eq!(
+        field(&clean, "startup.delay-ms").saved,
+        SettingValue::Integer(9000)
+    );
+    assert_eq!(
+        observed.commit(&reopened),
+        Err(CommitError::ConflictPending {
+            current_revision: 0,
+        })
+    );
+    assert_eq!(
+        saving.commit(&fixture.controller),
+        Err(CommitError::Conflict {
+            expected: 0,
+            current: 0,
+        })
+    );
+    assert_eq!(fs::read(&fixture.path).unwrap(), replacement);
+    assert!(saving.is_dirty());
+    saving
+        .resolve_conflict(&reopened, ConflictChoice::KeepEditsOnCurrent)
+        .unwrap();
+    let delay = field(&saving, "startup.delay-ms");
+    assert_eq!(delay.saved, SettingValue::Integer(9000));
+    assert_eq!(delay.requested, SettingValue::Integer(2000));
+    assert_eq!(fs::read(&fixture.path).unwrap(), replacement);
+    assert_eq!(saving.commit(&reopened).unwrap().revision, 1);
+}
+
+#[test]
 fn stale_revision_conflict_changes_nothing_until_explicitly_resolved() {
     let fixture = Fixture::new();
     let mut first = fixture.page(all_capabilities());
@@ -1201,9 +1290,8 @@ fn labels_are_human_and_units_are_separate() {
         if field.key.as_str().ends_with("-ms") {
             assert_eq!(field.unit, Some("ms"), "{}", field.key);
         }
-        // Scopes in these families never include P.
         let descriptor = fixture.registry.get(&field.key).unwrap();
-        assert_ne!(descriptor.scope(), SettingScope::P);
+        assert_eq!(field.persistence, Persistence::of(descriptor.scope()));
     }
 }
 

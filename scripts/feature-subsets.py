@@ -49,8 +49,8 @@ NATIVE_UI = frozenset(
         "wayland-client", "wayland-sys", "gtk", "egui", "iced", "rfd", "tray-icon", "muda",
     }
 )
-# Raw OS API bindings. Settings storage may use them behind cfg for file ACLs; decoding,
-# conversion and profiling subsets must not.
+# Raw OS API bindings. CPU media subsets forbid them; profiling additionally checks
+# the narrowly scoped Windows storage and restricted-worker adapter paths.
 OS_BINDINGS = frozenset({"windows", "windows-sys", "winapi", "objc", "objc2", "core-foundation"})
 # Media codecs; core stays codec-free.
 CODECS = frozenset({"image", "png", "gif", "jpeg-decoder", "zune-jpeg", "ruzstd", "zstd", "flate2"})
@@ -155,6 +155,10 @@ SUBSETS: tuple[Subset, ...] = (
             ("test", "-p", "ascii-runtime", "--test", "benchmark_report", "--test", "benchmark_runner"),
         ),
         forbidden=GPU | FFMPEG | NETWORK | NATIVE_UI | OS_BINDINGS,
+        notes=(
+            "Only the Windows-only settings ACL/file lock and restricted resource-worker "
+            "bindings reached through ascii-scene are exempt from the OS API ban.",
+        ),
     ),
 )
 
@@ -162,7 +166,20 @@ SUBSETS: tuple[Subset, ...] = (
 COMBINED = ("check", "--workspace", "--all-targets", "--features",
             "ascii-runtime/catalog,ascii-media/clip-zstd")
 
-TREE_LINE = re.compile(r"^(?P<name>[A-Za-z0-9_.-]+) v\S+")
+TREE_LINE = re.compile(r"^(?:(?P<depth>\d+) +)?(?P<name>[A-Za-z0-9_.-]+) v(?P<version>\S+)")
+
+# Only these complete paths may reach OS bindings in profiling. In particular, another
+# path to either of the same adapter crates must not inherit the exemption.
+PROFILING_SCENE = ("ascii-runtime", "ascii-scene")
+PROFILING_STORAGE = (
+    (*PROFILING_SCENE, "ascii-config"),
+    (*PROFILING_SCENE, "ascii-package", "ascii-config"),
+)
+PROFILING_OS_PATHS = frozenset({
+    (*PROFILING_SCENE, "ascii-package", "windows-sys@0.61.2"),
+    *(path + ("winapi@0.3.9",) for path in PROFILING_STORAGE),
+    *(path + ("fs2@0.4.3", "winapi@0.3.9") for path in PROFILING_STORAGE),
+})
 
 
 def parse_tree(text: str) -> set[str]:
@@ -175,14 +192,50 @@ def parse_tree(text: str) -> set[str]:
     return names
 
 
-def workspace_members(text: str) -> set[str]:
-    """Workspace package names from ``cargo metadata --no-deps`` JSON."""
-    return {package["name"] for package in json.loads(text)["packages"]}
+def workspace_packages(text: str) -> dict[str, dict]:
+    """Workspace package declarations from ``cargo metadata --no-deps`` JSON."""
+    return {package["name"]: package for package in json.loads(text)["packages"]}
 
 
-def violations(subset: Subset, crates: set[str], members: set[str]) -> list[str]:
+def profiling_tree(text: str, workspace: dict[str, dict]) -> tuple[set[str], list[str]]:
+    """Check every OS binding occurrence in the expanded all-target profiling tree."""
+    crates = set()
+    path: list[str] = []
+    problems = set()
+    for line in text.splitlines():
+        line = line.strip()
+        match = TREE_LINE.match(line)
+        if not match:
+            continue
+        name = match["name"]
+        crates.add(name)
+        del path[int(match["depth"]):]
+        # Cargo appends the source for non-crates.io packages. Keep it for the pinned
+        # crates so patches or alternate sources cannot inherit the reviewed identity.
+        path.append(f"{name}@{match['version']}{line[match.end():]}"
+                    if name in OS_BINDINGS or name == "fs2" else name)
+        if name not in OS_BINDINGS:
+            continue
+        if tuple(path) not in PROFILING_OS_PATHS:
+            problems.add(f"profiling: forbidden crate `{name}` on normal dependency path {' -> '.join(path)}")
+            continue
+
+        parent = path[-2]
+        # The locked fs2 0.4.3 release declares winapi under cfg(windows).
+        # For workspace adapters, also reject moving the approved edge out of cfg(windows).
+        if parent != "fs2@0.4.3" and {
+            dep["target"] for dep in workspace[parent]["dependencies"]
+            if dep["kind"] is None and dep["name"] == name
+        } != {"cfg(windows)"}:
+            problems.add(f"profiling: normal dependency path {' -> '.join(path)} must end in a cfg(windows) edge")
+    return crates, sorted(problems)
+
+
+def violations(
+    subset: Subset, crates: set[str], members: set[str], *, path_checked: frozenset[str] = frozenset()
+) -> list[str]:
     found = [f"{subset.name}: forbidden crate `{name}` in normal dependency tree"
-             for name in sorted(crates & subset.forbidden)]
+             for name in sorted((crates & subset.forbidden) - path_checked)]
     if subset.no_external:
         found += [f"{subset.name}: external crate `{name}` crosses the dependency-free boundary"
                   for name in sorted(crates - members)]
@@ -224,22 +277,35 @@ def cargo(args: list[str]) -> str:
 
 
 def audit(selected: list[Subset]) -> int:
-    members = workspace_members(cargo(["metadata", "--locked", "--no-deps", "--format-version", "1"]))
+    workspace = workspace_packages(cargo(["metadata", "--locked", "--no-deps", "--format-version", "1"]))
+    members = set(workspace)
     failures = 0
     for subset in selected:
         if not subset.applies_to(HOST_OS):
             print(f"SKIP {subset.name}: limited to {', '.join(subset.platforms)}")
             continue
         crates: set[str] = set()
+        problems: list[str] = []
+        profiling = subset.name == "profiling"
+        # Cargo normally elides already-shown subtrees. Expand profiling so an approved
+        # first occurrence cannot conceal the same bindings on an unapproved path.
+        tree_format = (["--no-dedupe", "--prefix", "depth", "--format", " {p}"] if profiling
+                       else ["--prefix", "none", "--format", "{p}"])
         for package in subset.packages:
-            crates |= parse_tree(cargo(["tree", "--locked", *package.tree_args(), "-e", "normal",
-                                        *subset.tree_target_args(), "--prefix", "none", "--format", "{p}"]))
-        problems = violations(subset, crates, members)
+            tree = cargo(["tree", "--locked", *package.tree_args(), "-e", "normal",
+                          *subset.tree_target_args(), *tree_format])
+            if profiling:
+                names, path_problems = profiling_tree(tree, workspace)
+                crates |= names
+                problems += path_problems
+            else:
+                crates |= parse_tree(tree)
+        problems += violations(subset, crates, members, path_checked=OS_BINDINGS if profiling else frozenset())
         failures += len(problems)
         for problem in problems:
             print(f"FAIL {problem}")
         if not problems:
-            print(f"OK   {subset.name}: {len(crates)} crates, none forbidden")
+            print(f"OK   {subset.name}: {len(crates)} crates, dependency boundaries satisfied")
     return failures
 
 
@@ -275,7 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("subsets", nargs="*")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)
 
     errors = validate_matrix()
     if errors:
