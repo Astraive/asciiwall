@@ -3,10 +3,10 @@
 //! Shuffle is seeded (SplitMix64 + Fisher-Yates), so a seed reproduces the exact order. A new
 //! shuffle cycle never starts with the entry that just played when more than one *valid* entry
 //! exists. Missing or incompatible entries are skipped; each selection examines at most
-//! `max_attempts` entries. When every entry is invalid the selector reports the retained scene
-//! (or static fallback) and makes no further attempts until [`Playlist::library_changed`]: it
-//! never loops and never imports or downloads anything, because it only asks a local
-//! [`EntryResolver`] about already-validated entry ids.
+//! `max_attempts` shuffled candidates. If none can replace the current scene, one local scan
+//! distinguishes a single playable scene from exhaustion. When every entry is invalid the
+//! selector retains the last scene (or uses static fallback) and makes no further attempts until
+//! [`Playlist::library_changed`]. The resolver never imports or downloads anything.
 
 /// Local availability of one playlist entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,7 +65,7 @@ pub struct Playlist {
 }
 
 impl Playlist {
-    /// Creates a playlist. `max_attempts` bounds entries examined per selection (minimum 1).
+    /// Creates a playlist. `max_attempts` bounds the shuffled candidate attempts (minimum 1).
     #[must_use]
     pub fn new(entries: Vec<String>, seed: u64, max_attempts: usize) -> Self {
         Self {
@@ -85,7 +85,7 @@ impl Playlist {
         self.last_valid.as_deref()
     }
 
-    /// Returns whether the playlist stopped attempting because every examined entry was invalid.
+    /// Returns whether all entries were unavailable at the last failed selection.
     #[must_use]
     pub const fn is_exhausted(&self) -> bool {
         self.exhausted
@@ -96,62 +96,59 @@ impl Playlist {
         self.exhausted = false;
     }
 
-    fn reshuffle(&mut self, avoid_first: Option<usize>) {
-        self.order = (0..self.entries.len()).collect();
+    fn reshuffle(&mut self) {
+        self.order.clear();
+        self.order.extend(0..self.entries.len());
         for i in (1..self.order.len()).rev() {
             let j = self.rng.below(i + 1);
             self.order.swap(i, j);
         }
         self.cursor = 0;
-        if let Some(avoid) = avoid_first
-            && self.order.len() > 1
-            && self.order[0] == avoid
+        if let Some(last) = self.last_valid.as_deref()
+            && self.entries[self.order[0]] == last
+            && let Some(other) = self
+                .order
+                .iter()
+                .position(|&index| self.entries[index] != last)
         {
-            self.order.swap(0, 1);
+            self.order.swap(0, other);
         }
     }
 
-    /// Selects the next entry, examining at most `max_attempts` entries.
+    /// Tries at most `max_attempts` shuffled candidates, then checks local availability
+    /// if necessary to distinguish retaining, repeating the only playable scene, and exhaustion.
     pub fn next(&mut self, resolver: &dyn EntryResolver) -> Selection {
         if self.entries.is_empty() || self.exhausted {
             return self.fallback();
         }
-        let last_index = self
-            .last_valid
-            .as_ref()
-            .and_then(|name| self.entries.iter().position(|entry| entry == name));
-        let valid_count = self
-            .entries
-            .iter()
-            .filter(|entry| resolver.status(entry) == EntryStatus::Valid)
-            .count();
         for _ in 0..self.max_attempts {
             if self.cursor >= self.order.len() {
-                self.reshuffle(last_index);
+                self.reshuffle();
             }
-            let index = self.order[self.cursor];
+            let name = &self.entries[self.order[self.cursor]];
             self.cursor += 1;
-            if resolver.status(&self.entries[index]) != EntryStatus::Valid {
+            if Some(name.as_str()) == self.last_valid.as_deref()
+                || resolver.status(name) != EntryStatus::Valid
+            {
                 continue;
             }
-            // Never repeat the entry that just played when another valid one exists.
-            if valid_count > 1 && Some(index) == last_index {
-                continue;
-            }
-            let name = self.entries[index].clone();
             self.last_valid = Some(name.clone());
-            return Selection::Entry(name);
+            return Selection::Entry(name.clone());
         }
-        // Bound reached. If a single valid entry exists it may only be the current one.
-        if valid_count == 1
-            && let Some(name) = self.last_valid.clone()
-            && resolver.status(&name) == EntryStatus::Valid
+        // Only inspect the rest of the library on a miss. Repeating the current
+        // scene is valid only if there is no *different* playable scene.
+        if self.entries.iter().any(|name| {
+            Some(name.as_str()) != self.last_valid.as_deref()
+                && resolver.status(name) == EntryStatus::Valid
+        }) {
+            return self.fallback();
+        }
+        if let Some(current) = &self.last_valid
+            && resolver.status(current) == EntryStatus::Valid
         {
-            return Selection::Entry(name);
+            return Selection::Entry(current.clone());
         }
-        if valid_count == 0 {
-            self.exhausted = true;
-        }
+        self.exhausted = true;
         self.fallback()
     }
 
