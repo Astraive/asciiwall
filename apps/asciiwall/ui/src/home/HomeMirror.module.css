@@ -1,0 +1,43 @@
+.mirror {
+    display: grid;
+    gap: var(--grid-gap);
+    min-inline-size: 0;
+    border: var(--border-width) solid var(--color-raised);
+    border-radius: var(--radius-lg);
+    padding: var(--space-5);
+    background: var(--color-surface);
+}
+
+.mirror h2 {
+    margin: 0;
+    font-size: var(--text-xl);
+    line-height: var(--leading-xl);
+}
+
+.preview canvas {
+    inline-size: auto;
+    max-inline-size: 100%;
+    max-block-size: min(48vh, 26rem);
+    block-size: auto;
+}
+
+.status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+}
+
+.detail,
+.empty {
+    margin: 0;
+    color: var(--color-text-secondary);
+    font-size: var(--text-md);
+    line-height: var(--leading-md);
+}
+
+.empty {
+    border: var(--border-width) dashed var(--color-border-strong);
+    border-radius: var(--radius-sm);
+    padding: var(--space-4);
+}

@@ -16,6 +16,14 @@ export const routes = [
     ["gallery", "Component gallery"],
 ];
 export const themes = ["amber", "high-contrast"];
+export const homeFixtures = [
+    ["paused", "Paused"],
+    ["preview-only", "Preview only"],
+    ["static-fallback", "Static fallback"],
+    ["disconnected", "Disconnected"],
+    ["stopped", "Stopped"],
+    ["two-displays", "Live"],
+];
 
 export async function edgeExecutable() {
     for (const path of [

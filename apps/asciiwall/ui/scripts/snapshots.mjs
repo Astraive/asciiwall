@@ -4,9 +4,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { createServer } from "vite";
-import { edgeExecutable, root, routes, themes } from "./browser-fixtures.mjs";
+import {
+    edgeExecutable,
+    homeFixtures,
+    root,
+    routes,
+    themes,
+} from "./browser-fixtures.mjs";
 
 const run = promisify(execFile);
+const cases = [
+    ...routes.map(([route]) => ({ route, name: route })),
+    ...homeFixtures.map(([state]) => ({
+        route: "home",
+        name: `home-${state}`,
+        state,
+    })),
+];
+
 const edge = await edgeExecutable();
 const output = join(root, "snapshots");
 await mkdir(output, { recursive: true });
@@ -20,10 +35,12 @@ try {
     const address = server.httpServer?.address();
     if (!address || typeof address === "string")
         throw new Error("Vite did not start on loopback.");
-    for (const [route] of routes) {
+    for (const { route, name, state } of cases) {
         for (const theme of themes) {
             const profile = await mkdtemp(join(tmpdir(), "asciiwall-edge-"));
-            const screenshot = join(output, `${route}-${theme}.png`);
+            const screenshot = join(output, `${name}-${theme}.png`);
+            const params = new URLSearchParams({ theme });
+            if (state) params.set("state", state);
             try {
                 await rm(screenshot, { force: true });
                 await run(
@@ -37,13 +54,13 @@ try {
                         "--virtual-time-budget=1500",
                         `--user-data-dir=${profile}`,
                         `--screenshot=${screenshot}`,
-                        `http://127.0.0.1:${address.port}/#/${route}?theme=${theme}`,
+                        `http://127.0.0.1:${address.port}/#/${route}?${params}`,
                     ],
                     { timeout: 20000, windowsHide: true },
                 );
                 if ((await stat(screenshot)).size === 0)
                     throw new Error(`Empty screenshot: ${screenshot}`);
-                console.log(`${route} ${theme}: ${screenshot}`);
+                console.log(`${name} ${theme}: ${screenshot}`);
             } finally {
                 await rm(profile, {
                     recursive: true,

@@ -96,6 +96,8 @@ The component gallery uses a frame from the packaged Pulse program fixture. Chec
 
 The browser accessibility check and snapshots cover all nine settings routes and the mock-only component gallery in both Amber and high contrast. Set `EDGE_BIN` if Edge is installed outside the standard Windows locations. Snapshots are saved under the frontend's ignored `snapshots/` directory.
 
+Home browser checks and snapshots also cover paused, preview-only, static fallback, disconnected, stopped and two-display states. In `dev:mock`, set the hash query `state` to select a fixture, for example `#/home?theme=high-contrast&state=two-displays`. Only the main mock output has a presented frame.
+
 The accessibility check runs axe-core, including color contrast, after each page settles. In the gallery it uses browser keyboard input to check that Tab cannot focus controls behind the modal and that Escape closes it and returns focus to its opener. It exits nonzero on a failure and uses a disposable Edge profile and loopback mock server without writing reports or snapshots. These checks do not replace manual accessibility testing or exercise native Tauri IPC. The production bundle never imports the mock entry.
 
 The always-on daemon (`apps/daemon`, `asciiwall-daemon`) builds with Cargo alone; its efficiency harness is `python scripts/measure-daemon.py` (APP-001). See [app design](ui/app-design.md) for the snapshot harness and the daemon budgets.

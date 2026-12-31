@@ -6,7 +6,13 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import axe from "axe-core";
 import { createServer } from "vite";
-import { edgeExecutable, root, routes, themes } from "./browser-fixtures.mjs";
+import {
+    edgeExecutable,
+    homeFixtures,
+    root,
+    routes,
+    themes,
+} from "./browser-fixtures.mjs";
 
 const loopback = "127.0.0.1";
 const timeout = 10_000;
@@ -108,7 +114,12 @@ function devTools(socket) {
         await send("Input.dispatchKeyEvent", { ...params, type: "keyUp" });
     }
 
-    return { evaluate, pressKey };
+    async function navigate(url) {
+        const { errorText } = await send("Page.navigate", { url });
+        if (errorText) throw new Error(`Edge could not navigate: ${errorText}`);
+    }
+
+    return { evaluate, navigate, pressKey };
 }
 
 async function checkDialog({ evaluate, pressKey }, label) {
@@ -154,30 +165,49 @@ async function checkDialog({ evaluate, pressKey }, label) {
     console.log(`${label}: native dialog keyboard checks passed.`);
 }
 
-async function audit({ evaluate, pressKey }, origin, initialUrl) {
+async function audit({ evaluate, navigate, pressKey }, origin, initialUrl) {
     let failed = false;
-    let axeLoaded = false;
+    let previous = new URL(initialUrl);
+    const cases = [
+        ...routes.map(([route, title]) => ({ route, title, status: "Live" })),
+        ...homeFixtures.map(([fixture, status]) => ({
+            route: "home",
+            title: "Home",
+            fixture,
+            status,
+        })),
+    ];
+
     for (const theme of themes) {
-        for (const [route, title] of routes) {
-            const url = `${origin}/#/${route}?theme=${theme}`;
-            if (url !== initialUrl) {
-                // Navigate the fixture's hash without reloading the mock entry.
-                await evaluate(
-                    `location.hash = ${JSON.stringify(new URL(url).hash)}`,
-                );
+        for (const { route, title, fixture, status } of cases) {
+            const url = new URL("/", origin);
+            const params = new URLSearchParams({ theme });
+            if (fixture) {
+                // The mock entry chooses its service fixture at startup.
+                // A distinct document URL reloads it without mutating app state.
+                url.searchParams.set("fixture", fixture);
+                params.set("state", fixture);
             }
-            const label = `${theme}/${route}`;
+            url.hash = `/${route}?${params}`;
+            if (url.search !== previous.search) {
+                await navigate(url.href);
+            } else if (url.hash !== previous.hash) {
+                await evaluate(`location.hash = ${JSON.stringify(url.hash)}`);
+            }
+            previous = url;
+            const label = `${theme}/${route}${fixture ? `/${fixture}` : ""}`;
             await waitFor(`${label} to render and settle`, () =>
                 evaluate(`
                 (() => {
                     const heading = document.querySelector('main h1');
                     const shell = heading?.closest('#root > *');
                     const current = document.querySelector('nav [aria-current="page"]');
-                    const activeLink = ${route === "gallery"} ? current == null : current?.href === location.href;
+                    const activeLink = ${route === "gallery"} ? current == null :
+                        current?.hash.split('?')[0] === ${JSON.stringify(`#/${route}`)};
                     const shellBackground = shell && getComputedStyle(shell).getPropertyValue('--color-bg');
                     const baseBackground = document.documentElement &&
                         getComputedStyle(document.documentElement).getPropertyValue('--color-bg');
-                    return location.href === ${JSON.stringify(url)} &&
+                    return location.href === ${JSON.stringify(url.href)} &&
                         document.readyState === 'complete' &&
                         document.fonts.status === 'loaded' &&
                         heading?.textContent === ${JSON.stringify(title)} &&
@@ -185,7 +215,9 @@ async function audit({ evaluate, pressKey }, origin, initialUrl) {
                         (shell?.getAttribute('data-theme') ?? 'amber') === ${JSON.stringify(theme)} &&
                         !!baseBackground && !!shellBackground &&
                         (shellBackground === baseBackground) === ${theme === "amber"} &&
-                        document.querySelector('[role="status"][aria-label="Wallpaper status"]')?.textContent.trim() === 'Live' &&
+                        document.querySelector('[role="status"][aria-label="Wallpaper status"]')?.textContent.trim() === ${JSON.stringify(status)} &&
+                        (!${fixture === "two-displays"} ||
+                            !!document.querySelector('main input[type="radio"][value="mock-portrait"]')) &&
                         !document.getAnimations().some(animation =>
                             Number.isFinite(animation.effect?.getComputedTiming().endTime) &&
                             (animation.pending || !['finished', 'idle'].includes(animation.playState))
@@ -193,9 +225,8 @@ async function audit({ evaluate, pressKey }, origin, initialUrl) {
                 })()
             `),
             );
-            if (!axeLoaded) {
+            if (!(await evaluate(`typeof axe !== 'undefined'`))) {
                 await evaluate(`${axe.source}\n;true`);
-                axeLoaded = true;
             }
             // Run axe's full document scan with the default rules, including
             // color-contrast. Only send the actionable findings back over CDP.

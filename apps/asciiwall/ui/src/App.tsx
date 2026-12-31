@@ -4,6 +4,7 @@ import {
     useRef,
     useState,
     useSyncExternalStore,
+    type ComponentType,
     type ReactNode,
 } from "react";
 import asciiwallMark from "../../../../assets/branding/asciiwall-mark.png";
@@ -291,9 +292,15 @@ type AppProps = {
     daemon: DaemonClient;
     allowThemeOverride?: boolean;
     gallery?: ReactNode;
+    HomePreview?: ComponentType<{ state: DaemonStatus["state"] }>;
 };
 
-export function App({ daemon, allowThemeOverride = false, gallery }: AppProps) {
+export function App({
+    daemon,
+    allowThemeOverride = false,
+    gallery,
+    HomePreview,
+}: AppProps) {
     const hash = useSyncExternalStore(subscribeToHashChange, readHash);
     const [path, query] = hash.slice(1).split("?", 2);
     const route = routes.find(({ id }) => path === `/${id}`) ?? homeRoute;
@@ -619,6 +626,15 @@ export function App({ daemon, allowThemeOverride = false, gallery }: AppProps) {
 
                         {showGallery ? (
                             gallery
+                        ) : route.id === "home" && HomePreview ? (
+                            <HomePreview
+                                state={
+                                    status.state === "checking" ||
+                                    status.state === "failure"
+                                        ? "unavailable"
+                                        : status.state
+                                }
+                            />
                         ) : route.id === "home" ? (
                             <section
                                 className={styles.card}
