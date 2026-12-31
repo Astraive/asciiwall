@@ -57,4 +57,20 @@ met, missed or not yet measured.
 Real-desktop numbers (WorkerW attach, Task Manager) are recorded once by a person on their own
 desktop; an agent never starts the daemon on the user's desktop.
 
-RESULTS_PLACEHOLDER
+## Recorded results
+
+The December 22 runs used Windows 11 build 26300, a Core i7-13650HX (20 logical cores),
+Intel UHD Graphics driver `32.0.101.7026` and NVIDIA RTX 3050 Laptop driver `32.0.16.2124`,
+with one 1920 × 1080 display. These were cloaked-surface runs, not WorkerW measurements.
+Memory columns show the largest case-level p95 in each receipt.
+
+| Receipt | Peak working set (MiB) | Peak private bytes (MiB) | Budget result |
+| --- | ---: | ---: | --- |
+| [`d26375cb`](../../tests/evidence/daemon-efficiency/2026-12-22-d26375cb0f72.json) | 24.64 | 13.32 | E2: Wave reached 18.93% of one core (limit 16%). |
+| [`f0fbd607`](../../tests/evidence/daemon-efficiency/2026-12-22-f0fbd6072d29.json) | 25.55 | 14.33 | E1: Particles woke 11.89 times/s paused and 20.11 times/s covered (limit 1/s). |
+| [`c7627a1b`](../../tests/evidence/daemon-efficiency/2026-12-22-c7627a1b2f2d.json) | 25.46 | 14.67 | No failing verdicts in this subset; its E1 wakeup figures are not qualifying because the foreground hooks were absent. |
+
+The earlier desktop build's roughly 720 MB working set is a historical baseline, not a
+matched comparison with these daemon trials. The receipts do not cover E5–E7, E8 resume
+latency or E9. The full current-revision budget run and the manual desktop validation
+are still required for APP-001 acceptance.
