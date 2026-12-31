@@ -1,55 +1,12 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createServer } from "vite";
+import { edgeExecutable, root, routes, themes } from "./browser-fixtures.mjs";
 
 const run = promisify(execFile);
-const root = fileURLToPath(new URL("../", import.meta.url));
-const routes = [
-    "home",
-    "library",
-    "scenes",
-    "customize",
-    "transitions",
-    "templates",
-    "displays",
-    "settings",
-    "about",
-    "gallery",
-];
-const themes = ["amber", "high-contrast"];
-
-async function edgeExecutable() {
-    for (const path of [
-        process.env.EDGE_BIN,
-        ...[process.env["ProgramFiles(x86)"], process.env.ProgramFiles]
-            .filter(Boolean)
-            .map((directory) =>
-                join(
-                    directory,
-                    "Microsoft",
-                    "Edge",
-                    "Application",
-                    "msedge.exe",
-                ),
-            ),
-    ]) {
-        if (!path) continue;
-        try {
-            await access(path);
-            return path;
-        } catch {
-            // Try the other standard location.
-        }
-    }
-    throw new Error(
-        "Microsoft Edge was not found; set EDGE_BIN to its executable path.",
-    );
-}
-
 const edge = await edgeExecutable();
 const output = join(root, "snapshots");
 await mkdir(output, { recursive: true });
@@ -63,7 +20,7 @@ try {
     const address = server.httpServer?.address();
     if (!address || typeof address === "string")
         throw new Error("Vite did not start on loopback.");
-    for (const route of routes) {
+    for (const [route] of routes) {
         for (const theme of themes) {
             const profile = await mkdtemp(join(tmpdir(), "asciiwall-edge-"));
             const screenshot = join(output, `${route}-${theme}.png`);
