@@ -14,9 +14,9 @@
 //   copies refuse them: a portable launch never changes sign-in startup.
 // - `--inspect-package <file>` (the `.asciiwall` association) inspects and optionally imports a
 //   package; it never applies or activates it and never runs package hooks.
-// - `HostCrashRecord` (QA-001) persists `ascii_runtime::recovery::CrashHistory` with a run marker,
-//   so a desktop process that dies after attaching counts as a host crash on the next launch and
-//   repeated crashes suppress autoload through `decide_startup` until the user repairs.
+// - `HostCrashRecord` (QA-001) persists `ascii_runtime::recovery::CrashHistory` with a run marker.
+//   It records fatal errors after attach as they happen and accounts for abandoned markers on the
+//   next launch. Repeated crashes suppress autoload through `decide_startup` until the user repairs.
 // - `wait_for_desktop_ready` holds an autostart launch until the shell's taskbar and desktop
 //   windows exist, with a bounded backoff, and gives up quietly instead of retrying forever.
 
@@ -592,12 +592,13 @@ pub(crate) fn default_assignment() -> AssignmentId {
 }
 
 /// QA-001: the desktop's runtime crash history. [`GuardFile`] counts restores that never attach;
-/// this counts host processes that attached and then died without a clean exit.
+/// this counts fatal errors and abandoned runs after attach.
 #[derive(Debug)]
 pub(crate) struct HostCrashRecord {
     store: Option<CrashHistoryStore>,
     history: CrashHistory,
-    /// Whether the previous run ended without a clean exit.
+    policy: CrashPolicy,
+    /// Whether this launch recovered an abandoned run marker.
     previous_run_crashed: bool,
 }
 
@@ -613,6 +614,7 @@ impl HostCrashRecord {
         let mut record = Self {
             store,
             history,
+            policy,
             previous_run_crashed,
         };
         record.save();
@@ -639,16 +641,24 @@ impl HostCrashRecord {
         self.save();
     }
 
-    /// Persists the run marker before the wallpaper loads.
+    /// Persists the run marker once the wallpaper host has attached.
     pub(crate) fn begin_run(&mut self, now_ms: u64) {
         self.history.begin_run(now_ms);
         self.save();
     }
 
-    /// The desktop exited through its own shutdown path.
-    pub(crate) fn end_run(&mut self) {
+    /// Finalizes an attached run. A fatal error and the cleared marker are saved together so
+    /// reopening the record cannot count the same crash again. Returns false if no host attached.
+    pub(crate) fn finish_run(&mut self, failed_at_ms: Option<u64>) -> bool {
+        if self.history.running_since_ms().is_none() {
+            return false;
+        }
+        if let Some(now_ms) = failed_at_ms {
+            self.history.record_crash(now_ms, self.policy);
+        }
         self.history.end_run();
         self.save();
+        true
     }
 
     fn save(&mut self) {
@@ -1035,20 +1045,65 @@ mod startup_tests {
     }
 
     #[test]
-    fn host_crashes_persist_across_launches_and_suppress_autoload_until_repair() {
-        use ascii_runtime::recovery::SafeModeReason as CrashReason;
-        let dir = std::env::temp_dir().join(format!(
-            "asciiwall-host-crash-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
+    fn clean_and_pre_attach_exits_do_not_add_host_crashes() {
+        let dir = scratch("host-nonfatal");
         let policy = CrashPolicy::default();
-        // A clean run is not a crash.
+
         let mut record = HostCrashRecord::open(Some(&dir), 1_000, policy);
+        assert!(!record.finish_run(Some(1_020)));
+
+        let mut record = HostCrashRecord::open(Some(&dir), 1_100, policy);
         assert!(!record.previous_run_crashed());
-        record.begin_run(1_000);
-        record.end_run();
+        assert_eq!(record.recent_crashes(), 0);
+        record.begin_run(1_110);
+        assert!(record.finish_run(None));
+
+        let record = HostCrashRecord::open(Some(&dir), 1_200, policy);
+        assert!(!record.previous_run_crashed());
+        assert_eq!(record.recent_crashes(), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fatal_host_exits_use_failure_times_and_suppress_autoload_until_repair() {
+        use ascii_runtime::recovery::SafeModeReason as CrashReason;
+        let dir = scratch("host-fatal");
+        let policy = CrashPolicy {
+            max_crashes: 3,
+            window_ms: 100,
+        };
+        // All three failures fall within the window, but the first attach does not.
+        for (attempt, (opened_at, failed_at)) in [(1_000, 1_100), (1_110, 1_140), (1_150, 1_190)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut record = HostCrashRecord::open(Some(&dir), opened_at, policy);
+            assert!(!record.previous_run_crashed());
+            assert_eq!(record.recent_crashes(), attempt);
+            assert!(record.decision(false).safe_mode.is_none());
+            record.begin_run(opened_at + 1);
+            assert!(record.finish_run(Some(failed_at)));
+        }
+
+        let mut record = HostCrashRecord::open(Some(&dir), 5_000, policy);
+        assert!(!record.previous_run_crashed());
+        assert_eq!(record.history.crashes_ms(), &[1_100, 1_140, 1_190]);
+        let decision = record.decision(false);
+        assert_eq!(decision.safe_mode, Some(CrashReason::CrashLoop));
+        assert!(!decision.plan.load_last_wallpaper);
+
+        record.repair();
+        let record = HostCrashRecord::open(Some(&dir), 5_010, policy);
+        assert_eq!(record.recent_crashes(), 0);
+        assert!(record.decision(false).plan.load_last_wallpaper);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn abandoned_host_runs_persist_and_suppress_autoload_until_repair() {
+        use ascii_runtime::recovery::SafeModeReason as CrashReason;
+        let dir = scratch("host-abandoned");
+        let policy = CrashPolicy::default();
         // Three runs killed after attach (the marker stays), then the fourth launch decides.
         for launch in 0..3_u64 {
             let mut record = HostCrashRecord::open(Some(&dir), 2_000 + launch, policy);
@@ -1065,6 +1120,8 @@ mod startup_tests {
         // Relaunching does not bypass the suppression; repair does.
         drop(record);
         let mut record = HostCrashRecord::open(Some(&dir), 2_020, policy);
+        assert!(!record.previous_run_crashed());
+        assert_eq!(record.recent_crashes(), 3);
         assert_eq!(
             record.decision(false).safe_mode,
             Some(CrashReason::CrashLoop)
