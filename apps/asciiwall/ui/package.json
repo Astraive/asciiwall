@@ -16,6 +16,7 @@
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "format:check": "prettier --check src scripts index.html package.json tsconfig.json vite.config.ts eslint.config.js",
+    "check:browser": "node scripts/check-browser-accessibility.mjs",
     "snapshots": "node scripts/snapshots.mjs"
   },
   "dependencies": {

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ascii_config::{Registry, SettingValue, read_only_snapshot, standard_registry};
+use ascii_config::{ConfigError, Registry, SettingValue, read_only_snapshot, standard_registry};
 
 use crate::visibility::VisibilityRules;
 
@@ -198,8 +198,17 @@ impl SettingsReader {
         let snapshot = match read_only_snapshot(registry, &bytes) {
             Ok(snapshot) => snapshot,
             Err(error) => {
+                // The reason is published over IPC. Parser and registry errors may
+                // contain names or values from the local settings file.
+                let reason = match error {
+                    ConfigError::ReadOnlyFutureSchema { .. } => {
+                        "the settings file requires a newer AsciiWall version"
+                    }
+                    ConfigError::Document(_) => "the settings file format is invalid",
+                    _ => "the settings file contains invalid settings",
+                };
                 return Reload::Rejected {
-                    reason: error.to_string(),
+                    reason: reason.to_owned(),
                 };
             }
         };
@@ -425,6 +434,34 @@ mod settings_tests {
             "schema_version = 2\nrevision = 8\n\n[settings]\n\"playback.fps\" = 0\n",
         );
         assert!(matches!(reader.reload(Some(7)), Reload::Rejected { .. }));
+    }
+
+    #[test]
+    fn reload_failures_only_publish_safe_reasons() {
+        let dir = tempfile::tempdir().unwrap();
+        let reader = SettingsReader::new(dir.path().join("settings.toml"));
+        for (contents, expected) in [
+            (
+                "schema_version = 2\nrevision = 8\nprivate-fixture-entry = 1\n",
+                "the settings file format is invalid",
+            ),
+            (
+                "schema_version = 2\nrevision = 8\n[settings]\n\"private.fixture.entry\" = 1\n",
+                "the settings file contains invalid settings",
+            ),
+            (
+                "schema_version = 999\nrevision = 8\n",
+                "the settings file requires a newer AsciiWall version",
+            ),
+        ] {
+            write(dir.path(), contents);
+            assert_eq!(
+                reader.reload(Some(7)),
+                Reload::Rejected {
+                    reason: expected.to_owned(),
+                }
+            );
+        }
     }
 
     #[test]
