@@ -82,11 +82,13 @@ fn probe(spec: &str) -> String {
     let cmd = std::env::var("SystemRoot")
         .map(|root| format!("{root}\\System32\\cmd.exe"))
         .unwrap_or_else(|_| "cmd.exe".into());
+    // Stdio::null opens the NUL device before spawn, which can be denied independently
+    // of child creation. Use private pipes rather than inherit the worker protocol handles.
     let child = std::process::Command::new(cmd)
         .args(["/c", "exit", "0"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .map(|mut child| {
             let _ = child.kill();

@@ -1049,6 +1049,34 @@ mod process_worker {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn invalid_worker_executable_reports_native_launch_failure() {
+        let worker = ProcessResourceWorker::new(ProcessWorkerConfig {
+            sandbox: WorkerSandbox::ChildProcess,
+            ..ProcessWorkerConfig::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
+        });
+        let result = worker.run(&[], &CancelToken::new());
+        assert!(
+            matches!(
+                result,
+                Err(RunError::WindowsLaunch {
+                    operation: "CreateProcessW",
+                    code,
+                }) if code != 0
+            ),
+            "expected an error from CreateProcessW, got {result:?}"
+        );
+        assert_eq!(
+            worker.validate(&request(
+                ContentKind::Png,
+                vec![ResourceRole::Source],
+                png()
+            )),
+            Err(WorkerFailure::Unavailable)
+        );
+    }
+
     /// Cancelling the request terminates a running worker promptly.
     #[test]
     fn cancelling_a_request_terminates_the_worker() {

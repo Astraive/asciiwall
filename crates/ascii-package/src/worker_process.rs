@@ -201,8 +201,10 @@ pub struct RunOutput {
 /// Why a worker run did not finish normally.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunError {
-    /// The executable is missing, is not a regular file, or the restricted launch failed.
+    /// The executable is missing, is not a regular file, or the worker could not run.
     Launch,
+    /// The restricted Windows launch failed. The operation and code are path-free.
+    WindowsLaunch { operation: &'static str, code: i32 },
     /// The wall-clock limit expired; the worker was terminated.
     TimedOut,
     /// The caller cancelled; the worker was terminated.
@@ -254,7 +256,9 @@ impl ResourceWorker for ProcessResourceWorker {
             }
             Err(RunError::TimedOut | RunError::Cancelled) => Err(WorkerFailure::TimedOut),
             Err(RunError::OutputTooLarge) => Err(WorkerFailure::MalformedReply),
-            Err(RunError::Launch) => Err(WorkerFailure::Unavailable),
+            Err(RunError::Launch | RunError::WindowsLaunch { .. }) => {
+                Err(WorkerFailure::Unavailable)
+            }
         }
     }
 }
@@ -391,6 +395,14 @@ mod windows {
         text.encode_wide().chain(std::iter::once(0)).collect()
     }
 
+    fn launch_error(operation: &'static str) -> RunError {
+        // Capture the error before closing handles, restoring flags, or terminating the child.
+        RunError::WindowsLaunch {
+            operation,
+            code: std::io::Error::last_os_error().raw_os_error().unwrap_or(0),
+        }
+    }
+
     fn owned(handle: HANDLE) -> Result<OwnedHandle, RunError> {
         if handle.is_null() || handle as isize == -1 {
             return Err(RunError::Launch);
@@ -410,7 +422,10 @@ mod windows {
             let result =
                 unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
             if result < 0 || sid.is_null() {
-                return Err(RunError::Launch);
+                return Err(RunError::WindowsLaunch {
+                    operation: "DeriveAppContainerSidFromAppContainerName",
+                    code: result,
+                });
             }
             Ok(Self(sid))
         }
@@ -442,7 +457,10 @@ mod windows {
             unsafe { FreeSid(sid) };
         }
         if result < 0 && result != HRESULT_ALREADY_EXISTS {
-            return Err(RunError::Launch);
+            return Err(RunError::WindowsLaunch {
+                operation: "CreateAppContainerProfile",
+                code: result,
+            });
         }
         Ok(())
     }
@@ -462,7 +480,7 @@ mod windows {
             // SAFETY: the documented size query with a null list.
             unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
             if size == 0 {
-                return Err(RunError::Launch);
+                return Err(launch_error("InitializeProcThreadAttributeList(size)"));
             }
             let mut storage = vec![0_usize; size.div_ceil(size_of::<usize>())];
             // SAFETY: the buffer is at least `size` bytes and pointer-aligned.
@@ -470,7 +488,7 @@ mod windows {
                 InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), count, 0, &mut size)
             } == 0
             {
-                return Err(RunError::Launch);
+                return Err(launch_error("InitializeProcThreadAttributeList(list)"));
             }
             Ok(Self(storage))
         }
@@ -501,7 +519,7 @@ mod windows {
                 )
             } == 0
             {
-                return Err(RunError::Launch);
+                return Err(launch_error("UpdateProcThreadAttribute"));
             }
             Ok(())
         }
@@ -523,7 +541,7 @@ mod windows {
         let (mut read, mut write): (HANDLE, HANDLE) = (null_mut(), null_mut());
         // SAFETY: outputs are writable; the handles are not inheritable until marked so.
         if unsafe { CreatePipe(&mut read, &mut write, &attributes, 0) } == 0 {
-            return Err(RunError::Launch);
+            return Err(launch_error("CreatePipe"));
         }
         Ok((owned(read)?, owned(write)?))
     }
@@ -533,14 +551,15 @@ mod windows {
         // SAFETY: a live handle owned by this process.
         if unsafe { SetHandleInformation(handle.as_raw_handle(), HANDLE_FLAG_INHERIT, flags) } == 0
         {
-            return Err(RunError::Launch);
+            return Err(launch_error("SetHandleInformation"));
         }
         Ok(())
     }
 
     fn job(config: &ProcessWorkerConfig) -> Result<OwnedHandle, RunError> {
         // SAFETY: an anonymous job with default security.
-        let job = owned(unsafe { CreateJobObjectW(null(), null()) })?;
+        let job = owned(unsafe { CreateJobObjectW(null(), null()) })
+            .map_err(|_| launch_error("CreateJobObjectW"))?;
         // SAFETY: plain-old-data structure; zero is a valid starting value.
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
         let memory = usize::try_from(config.memory_limit_bytes).unwrap_or(usize::MAX);
@@ -565,7 +584,7 @@ mod windows {
             )
         } == 0
         {
-            return Err(RunError::Launch);
+            return Err(launch_error("SetInformationJobObject(limits)"));
         }
         let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
             UIRestrictionsClass: JOB_OBJECT_UILIMIT_DESKTOP
@@ -587,7 +606,7 @@ mod windows {
             )
         } == 0
         {
-            return Err(RunError::Launch);
+            return Err(launch_error("SetInformationJobObject(ui)"));
         }
         Ok(job)
     }
@@ -596,7 +615,10 @@ mod windows {
         let mut buffer = vec![0_u16; 260];
         // SAFETY: the buffer length is passed.
         let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
-        if len == 0 || len >= buffer.len() {
+        if len == 0 {
+            return Err(launch_error("GetSystemDirectoryW"));
+        }
+        if len >= buffer.len() {
             return Err(RunError::Launch);
         }
         buffer.truncate(len);
@@ -692,13 +714,7 @@ mod windows {
         // SAFETY: zero is valid for the output structure.
         let mut information: PROCESS_INFORMATION = unsafe { zeroed() };
 
-        #[derive(PartialEq)]
-        enum Created {
-            Yes,
-            No,
-            MissingProfile,
-        }
-        let mut create = || -> Result<Created, RunError> {
+        let mut create = || -> Result<(), RunError> {
             let _launch = LAUNCH.lock().unwrap_or_else(PoisonError::into_inner);
             set_inherit(&stdin_read, true)?;
             set_inherit(&stdout_write, true)?;
@@ -721,48 +737,46 @@ mod windows {
                     &mut information,
                 )
             } != 0;
-            let missing_profile = !created
-                && std::io::Error::last_os_error().raw_os_error()
-                    == Some(ERROR_FILE_NOT_FOUND as i32);
+            let result = if created {
+                Ok(())
+            } else {
+                Err(launch_error("CreateProcessW"))
+            };
             set_inherit(&stdin_read, false)?;
             set_inherit(&stdout_write, false)?;
-            Ok(if created {
-                Created::Yes
-            } else if missing_profile && app_container {
-                Created::MissingProfile
-            } else {
-                Created::No
-            })
+            result
         };
-        let created = match create()? {
+        match create() {
             // An AppContainer launch reports a missing profile as "file not found": provision
             // the capability-free profile once and retry.
-            Created::MissingProfile => {
+            Err(RunError::WindowsLaunch {
+                operation: "CreateProcessW",
+                code,
+            }) if app_container && code == ERROR_FILE_NOT_FOUND as i32 => {
                 provision_profile()?;
-                create()? == Created::Yes
+                create()?;
             }
-            other => other == Created::Yes,
-        };
-        drop(attributes);
-        if !created {
-            return Err(RunError::Launch);
+            result => result?,
         }
+        drop(attributes);
         let process = owned(information.hProcess)?;
         let thread = owned(information.hThread)?;
         // SAFETY: live handles; the suspended process has run no code yet.
         if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) } == 0 {
+            let error = launch_error("AssignProcessToJobObject");
             // SAFETY: terminating our own suspended child.
             unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
             unsafe {
                 windows_sys::Win32::System::Threading::TerminateProcess(process.as_raw_handle(), 1)
             };
-            return Err(RunError::Launch);
+            return Err(error);
         }
         // SAFETY: the primary thread of our suspended child.
         if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+            let error = launch_error("ResumeThread");
             // SAFETY: our job.
             unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
-            return Err(RunError::Launch);
+            return Err(error);
         }
         drop(thread);
         // The child holds its own copies; close ours so EOF and broken-pipe propagate.
