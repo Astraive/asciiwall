@@ -6,7 +6,7 @@
 |---|---|---|
 | Pull request | Untrusted | Formatting, lints, portable tests, schema/fixture checks, license/advisory scan, bounded fuzz smoke |
 | Native build matrix | Untrusted or isolated reviewed code | Windows/macOS/Linux compile, codec linkage, feature combinations |
-| Protected integration | Reviewed | Host smoke scripts and broader GPU/media tests on controlled machines |
+| Integration CI | Read-only | Windows, Linux and macOS workspace tests; native GPU/media smoke tests require separately qualified hosts |
 | Release preparation | Trusted protected commit | Reproducible builds, SBOM/notices, artifact inventory, clean-machine install tests |
 | Signing/publication | Restricted trusted job | Verify artifact hashes/provenance, sign, publish, attest |
 | Library release | Separate trusted workflow | Pinned packer, rights-approved assets, package validation, signed static catalog |
@@ -19,7 +19,7 @@ Untrusted PRs never receive signing keys or release-write credentials. Do not ex
 |---|---|---|
 | Pull request | `repository-checks.yml`, `security-analysis.yml` | `contents: read`, no secrets, no caches shared with privileged jobs. `scripts/check-workflows.py` lints trust rules. The settings frontend job installs the pinned pnpm lockfile without lifecycle scripts or shared caches, checks the production npm licenses, and runs formatting, lint, types, tests and a frontend build. It does not build a native app or produce release artifacts. |
 | Native build matrix | `native-build-matrix.yml` | Compile/link of the default feature set per target triple; caches disabled. |
-| Protected integration | `protected-integration.yml` | Push to `main`/dispatch only, `protected-integration` environment. |
+| Integration CI | `integration.yml` | Push to `main` or manual dispatch; runs `cargo test --locked --workspace` on Windows, Linux and macOS. Results appear in Actions and Checks, without deployment records. |
 | Release preparation | `release-prepare.yml` | Protected ref only; locked build, `--remap-path-prefix`, fixed `SOURCE_DATE_EPOCH`, `scripts/release_manifest.py generate`. |
 | Signing/publication | `release-sign-publish.yml` | Manual, `release-signing` environment; re-verifies the manifest digest and every artifact hash (`release_manifest.py verify`) before attesting. Key operations are not implemented yet (REL-003 to REL-006). |
 | Library release | `library-release.yml` | Separate workflow and environment; fails until the library tickets implement it. |
@@ -28,7 +28,7 @@ Feature jobs: only the default feature set is compiled per target. Backends such
 
 The reproducibility figure is measured by diffing manifests from independent builds; the manifest records toolchain, `Cargo.lock` hash, features, targets and per-file SHA-256.
 
-Environments (`protected-integration`, `release-preparation`, `release-signing`, `library-release`) and their required reviewers must be configured in repository settings by a maintainer; the workflows name them but do not create them. Not yet done: the sandbox fork-PR exercise.
+A maintainer must configure reviewer protection for the release environments (`release-preparation`, `release-signing`, `library-release`). The integration workflow uses no environment or release credentials. Not yet done: the sandbox fork-PR exercise.
 
 Rust advisory and license gate (REL-001, REL-002, REL-009). The untrusted `security-analysis.yml` job `rust-advisories-and-licenses` installs exactly `cargo-deny 0.20.2` and `cargo-audit 0.22.2` (`cargo install --locked --version`). It then runs `scripts/advisory_receipt.py --fetch` and uploads `advisory-receipt.json`. The policy is in `deny.toml`:
 

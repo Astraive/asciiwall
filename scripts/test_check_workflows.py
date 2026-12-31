@@ -31,8 +31,20 @@ class PolicyTests(unittest.TestCase):
         found = errors_for("a.yml", body)
         self.assertTrue(any("write" in e for e in found) and any("secret" in e for e in found))
 
-    def test_privileged_on_pr(self):
-        self.assertTrue(any("privileged" in e for e in errors_for("release-prepare.yml", "on:\n  pull_request:\n")))
+    def test_release_workflow_rejects_pr_and_requires_an_environment(self):
+        found = errors_for("release-prepare.yml", "on:\n  pull_request:\n")
+        self.assertTrue(any("must not run on pull_request" in e for e in found))
+        self.assertTrue(any("must name a protected environment" in e for e in found))
+
+    def test_integration_cannot_create_deployments(self):
+        found = errors_for("integration.yml", "on:\n  push:\njobs:\n  test:\n    environment: production\n")
+        self.assertTrue(any("must not create deployments" in e for e in found))
+
+    def test_integration_rejects_pr_and_release_credentials(self):
+        body = "on:\n  pull_request:\njobs:\n  test:\n    permissions:\n      id-token: write\n"
+        found = errors_for("integration.yml", body)
+        self.assertTrue(any("must not run on pull_request" in e for e in found))
+        self.assertTrue(any("must not use write permissions" in e for e in found))
 
     def test_all_features(self):
         self.assertTrue(any("all-features" in e for e in errors_for("a.yml", "on:\n  push:\njobs:\n  j:\n    steps:\n      - run: cargo test --all-features\n")))

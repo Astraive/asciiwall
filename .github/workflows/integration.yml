@@ -1,8 +1,7 @@
-name: Protected integration
+name: Integration CI
 
-# Layer 3 (reviewed): host smoke scripts and broader GPU/media tests on controlled machines.
-# Runs only reviewed code from main or an explicit dispatch; never from pull_request or
-# pull_request_target.
+# Cross-platform workspace tests, separate from release and deployment jobs.
+# Runs on main pushes or explicit dispatches, not pull requests.
 on:
   push:
     branches: [main]
@@ -19,7 +18,6 @@ jobs:
   host-integration:
     name: Host integration (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    environment: protected-integration
     timeout-minutes: 45
     strategy:
       fail-fast: false

@@ -314,16 +314,12 @@ mod desktop {
         // counts as a failure on the next launch.
         save_guard(guard_file.as_ref(), &guard);
         let font_path = options.font.clone().unwrap_or_else(default_font_path);
-        let mut attached = false;
         let restore = if options.restore_static_wallpaper {
             StaticWallpaperConsent::Granted
         } else {
             StaticWallpaperConsent::Denied
         };
         control.set_static_wallpaper_restore(restore == StaticWallpaperConsent::Granted);
-        // The run marker stays on disk until the shutdown path below, so a crash or forced kill
-        // after attaching counts against the crash history on the next launch.
-        crashes.begin_run(super::desktop_control::unix_ms());
         control.record(
             ascii_runtime::diagnostics::EventId::HostStarted,
             ascii_runtime::diagnostics::ErrorCategory::None,
@@ -349,12 +345,14 @@ mod desktop {
             &mut daemon_shell,
             initial_scene,
             &mut || {
-                attached = true;
+                // Hand off from the restore guard to the attached host's run marker.
                 guard.record_success();
                 save_guard(guard_file.as_ref(), &guard);
+                crashes.begin_run(super::desktop_control::unix_ms());
             },
         );
-        if !attached {
+        let failed_at_ms = result.is_err().then(super::desktop_control::unix_ms);
+        if !crashes.finish_run(failed_at_ms) {
             guard.record_failure(policy);
             save_guard(guard_file.as_ref(), &guard);
         }
@@ -368,7 +366,6 @@ mod desktop {
             None,
         );
         control.flush_events();
-        crashes.end_run();
         result
     }
 

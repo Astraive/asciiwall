@@ -51,6 +51,8 @@ Status of each command (unavailable means the tool or crate it needs does not ex
 
 These unavailable commands describe intended repository tooling only. Run platform-specific feature subsets (for example `cargo check --package ascii-core --no-default-features`) rather than an impossible cross-platform `--all-features` combination when features are mutually exclusive; add a subset only alongside the interface it exercises.
 
+The [named feature subset audit](../development.md#named-feature-subsets) checks profiling across all targets. Only the Windows-only settings ACL, file-locking, and restricted resource-worker bindings reached through scene storage and loading are allowed; other OS API dependencies are rejected.
+
 ## Development safety
 
 ### Fixtures, packages, and secrets
