@@ -633,7 +633,7 @@ pub enum CommitError {
     },
     /// The draft fails cross-field validation; nothing was sent.
     Invalid(FieldIssue),
-    /// Another writer saved a newer revision first. Nothing was overwritten.
+    /// Another writer changed the settings file first. Nothing was overwritten.
     Conflict {
         expected: u64,
         current: u64,
@@ -976,7 +976,10 @@ impl SettingsPage {
         } else {
             match store.apply_batch(expected, &persistent) {
                 Ok(snapshot) => snapshot,
-                Err(ConfigError::Conflict { current, .. }) => {
+                Err(
+                    ConfigError::Conflict { current, .. }
+                    | ConfigError::ExternalModification { current },
+                ) => {
                     self.conflict = Some(current);
                     return Err(CommitError::Conflict { expected, current });
                 }
@@ -1028,7 +1031,7 @@ impl SettingsPage {
     /// Notes that another writer published `snapshot`. A clean page follows it; a dirty page
     /// raises a conflict instead of silently rebasing the draft.
     pub fn external_change(&mut self, snapshot: Arc<SettingsSnapshot>) {
-        if snapshot.revision() == self.base.revision() {
+        if snapshot == self.base {
             return;
         }
         if self.draft.is_empty() {

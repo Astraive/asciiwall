@@ -1041,6 +1041,55 @@ fn cfg_016_later_controls_never_appear_operational() {
 }
 
 #[test]
+fn an_external_edit_at_the_same_revision_conflicts_without_overwriting() {
+    let fixture = Fixture::new();
+    let mut observed = fixture.page(all_capabilities());
+    let mut saving = fixture.page(all_capabilities());
+    let mut clean = fixture.page(all_capabilities());
+    for draft in [&mut observed, &mut saving] {
+        draft
+            .set("startup.delay-ms", SettingValue::Integer(2000))
+            .unwrap();
+    }
+
+    // A manual edit need not increment the revision.
+    let replacement =
+        b"schema_version = 2\nrevision = 0\n\n[settings]\n\"startup.delay-ms\" = 9000\n";
+    fs::write(&fixture.path, replacement).unwrap();
+    let reopened = SettingsController::open(&fixture.path, fixture.registry.clone()).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    clean.external_change(snapshot.clone());
+    observed.external_change(snapshot);
+    assert_eq!(
+        field(&clean, "startup.delay-ms").saved,
+        SettingValue::Integer(9000)
+    );
+    assert_eq!(
+        observed.commit(&reopened),
+        Err(CommitError::ConflictPending {
+            current_revision: 0,
+        })
+    );
+    assert_eq!(
+        saving.commit(&fixture.controller),
+        Err(CommitError::Conflict {
+            expected: 0,
+            current: 0,
+        })
+    );
+    assert_eq!(fs::read(&fixture.path).unwrap(), replacement);
+    assert!(saving.is_dirty());
+    saving
+        .resolve_conflict(&reopened, ConflictChoice::KeepEditsOnCurrent)
+        .unwrap();
+    let delay = field(&saving, "startup.delay-ms");
+    assert_eq!(delay.saved, SettingValue::Integer(9000));
+    assert_eq!(delay.requested, SettingValue::Integer(2000));
+    assert_eq!(fs::read(&fixture.path).unwrap(), replacement);
+    assert_eq!(saving.commit(&reopened).unwrap().revision, 1);
+}
+
+#[test]
 fn stale_revision_conflict_changes_nothing_until_explicitly_resolved() {
     let fixture = Fixture::new();
     let mut first = fixture.page(all_capabilities());
