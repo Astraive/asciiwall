@@ -4,7 +4,7 @@
 // the CLI through `asciiwall config`; both replace the same `settings.toml`. The daemon watches
 // the config directory with one change notification handle (no polling) and, on a change, reads
 // the file once with `read_only_snapshot` (bounded, validated, never migrated on disk). A write
-// storm collapses into one reload per new revision: an unchanged revision is not re-applied.
+// storm does not re-apply identical settings; manual edits can change values at the same revision.
 // A file that does not validate keeps the last good settings, and the rejection is reported to
 // clients as `SettingsReloaded { applied: false, reason }`.
 
@@ -160,12 +160,22 @@ pub(crate) struct SettingsReader {
 /// Result of one reload.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Reload {
-    /// The file holds the revision already applied: nothing to do.
+    /// The file holds the same revision and daemon settings already applied.
     Unchanged,
     /// New effective settings to apply.
     Applied(DaemonSettings),
     /// The file did not validate; the last good settings stay in effect.
     Rejected { reason: String },
+}
+
+impl Reload {
+    fn compare(current: Option<&DaemonSettings>, candidate: DaemonSettings) -> Self {
+        if current == Some(&candidate) {
+            Self::Unchanged
+        } else {
+            Self::Applied(candidate)
+        }
+    }
 }
 
 impl SettingsReader {
@@ -176,8 +186,8 @@ impl SettingsReader {
         }
     }
 
-    /// Reads the current file. `current` is the revision already applied.
-    pub(crate) fn reload(&self, current: Option<u64>) -> Reload {
+    /// Reads the current file. `current` is the settings snapshot already applied.
+    pub(crate) fn reload(&self, current: Option<&DaemonSettings>) -> Reload {
         let Some(registry) = self.registry.as_deref() else {
             return Reload::Rejected {
                 reason: "the settings registry is unavailable".to_owned(),
@@ -186,13 +196,7 @@ impl SettingsReader {
         let bytes = match read_bounded(&self.path) {
             Ok(Some(bytes)) => bytes,
             // No file yet: the registry defaults (revision zero) apply.
-            Ok(None) => {
-                return if current == Some(0) {
-                    Reload::Unchanged
-                } else {
-                    Reload::Applied(DaemonSettings::default())
-                };
-            }
+            Ok(None) => return Reload::compare(current, DaemonSettings::default()),
             Err(reason) => return Reload::Rejected { reason },
         };
         let snapshot = match read_only_snapshot(registry, &bytes) {
@@ -212,9 +216,6 @@ impl SettingsReader {
                 };
             }
         };
-        if current == Some(snapshot.revision()) {
-            return Reload::Unchanged;
-        }
         let effective = snapshot.effective();
         let value = |key: &str| {
             effective
@@ -251,7 +252,7 @@ impl SettingsReader {
         } else {
             (rules.covered_threshold, rules.resume_threshold)
         };
-        Reload::Applied(DaemonSettings {
+        let candidate = DaemonSettings {
             revision: snapshot.revision(),
             fps: integer("playback.fps", defaults.fps),
             battery_fps: integer("power.battery-fps", defaults.battery_fps),
@@ -291,7 +292,8 @@ impl SettingsReader {
                     .unwrap_or(defaults.recovery_window),
                 _ => defaults.recovery_window,
             },
-        })
+        };
+        Reload::compare(current, candidate)
     }
 }
 
@@ -400,7 +402,10 @@ mod settings_tests {
             reader.reload(None),
             Reload::Applied(DaemonSettings::default())
         );
-        assert_eq!(reader.reload(Some(0)), Reload::Unchanged);
+        assert_eq!(
+            reader.reload(Some(&DaemonSettings::default())),
+            Reload::Unchanged
+        );
         assert_eq!(DaemonSettings::default().fps_cap(false), 30);
         assert_eq!(DaemonSettings::default().fps_cap(true), 10);
     }
@@ -427,13 +432,36 @@ mod settings_tests {
             "static on battery presents no animation"
         );
         assert_eq!(settings.summary()["playback.fps"], 24);
-        // The same revision again (a write storm of identical content) is not re-applied.
-        assert_eq!(reader.reload(Some(7)), Reload::Unchanged);
+        // A write storm of identical content does not re-apply the settings.
+        assert_eq!(reader.reload(Some(&settings)), Reload::Unchanged);
         write(
             dir.path(),
             "schema_version = 2\nrevision = 8\n\n[settings]\n\"playback.fps\" = 0\n",
         );
-        assert!(matches!(reader.reload(Some(7)), Reload::Rejected { .. }));
+        assert!(matches!(
+            reader.reload(Some(&settings)),
+            Reload::Rejected { .. }
+        ));
+    }
+
+    #[test]
+    fn same_revision_edits_and_removing_a_revision_zero_file_apply_new_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let default = DaemonSettings::default();
+        let path = write(
+            dir.path(),
+            "schema_version = 2\nrevision = 0\n\n[settings]\n\"playback.fps\" = 24\n",
+        );
+        let reader = SettingsReader::new(path.clone());
+        let Reload::Applied(settings) = reader.reload(Some(&default)) else {
+            panic!("manual edits must apply without needing a revision change");
+        };
+        assert_eq!(settings.revision, default.revision);
+        assert_eq!(settings.fps_cap(false), 24);
+        assert_eq!(reader.reload(Some(&settings)), Reload::Unchanged);
+
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(reader.reload(Some(&settings)), Reload::Applied(default));
     }
 
     #[test]
@@ -456,7 +484,7 @@ mod settings_tests {
         ] {
             write(dir.path(), contents);
             assert_eq!(
-                reader.reload(Some(7)),
+                reader.reload(Some(&DaemonSettings::default())),
                 Reload::Rejected {
                     reason: expected.to_owned(),
                 }

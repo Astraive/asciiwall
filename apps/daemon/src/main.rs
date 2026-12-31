@@ -2114,13 +2114,13 @@ mod desktop {
             if window.is_stopped() {
                 break;
             }
-            // APP-001: the settings directory changed. One reload per new revision; a file that
-            // does not validate keeps the last good settings and is reported to clients.
+            // APP-001: validate the changed settings; re-apply only on a revision or value
+            // change. An invalid document keeps the last good settings and notifies clients.
             if std::mem::take(&mut shell.settings_signalled) {
                 if let Some(watch) = shell.settings_watch.as_ref() {
                     watch.rearm();
                 }
-                match shell.settings_reader.reload(Some(settings.revision)) {
+                match shell.settings_reader.reload(Some(settings)) {
                     super::daemon_settings::Reload::Unchanged => {}
                     super::daemon_settings::Reload::Applied(applied) => {
                         if applied.pointer_observation != settings.pointer_observation {
