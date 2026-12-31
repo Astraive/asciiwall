@@ -1,0 +1,56 @@
+name: Settings browser
+
+on:
+  pull_request:
+    paths:
+      - 'apps/asciiwall/ui/**'
+      - '.github/workflows/settings-browser.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/asciiwall/ui/**'
+      - '.github/workflows/settings-browser.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  edge:
+    name: Settings accessibility in Edge
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/asciiwall/ui
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24.16.0'
+          package-manager-cache: false
+      - name: Install pinned pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          package_json_file: apps/asciiwall/ui/package.json
+      - name: Install locked frontend dependencies without lifecycle scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Check the mock UI in Edge
+        run: pnpm check:browser
+      - name: Capture mock screenshots
+        run: pnpm snapshots
+      - name: Upload mock screenshot evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: settings-browser-snapshots
+          path: apps/asciiwall/ui/snapshots/*.png
+          if-no-files-found: error
+          retention-days: 7
