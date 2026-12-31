@@ -340,7 +340,8 @@ export function App({ daemon, allowThemeOverride = false, gallery }: AppProps) {
                 event.metaKey ||
                 event.shiftKey ||
                 event.isComposing ||
-                event.defaultPrevented
+                event.defaultPrevented ||
+                document.activeElement?.closest("dialog[open]")
             ) {
                 return;
             }
@@ -396,7 +397,7 @@ export function App({ daemon, allowThemeOverride = false, gallery }: AppProps) {
                                             className={styles.navLink}
                                             href={`#/${item.id}${suffix}`}
                                             aria-current={
-                                                item.id === route.id
+                                                item.id === pageId
                                                     ? "page"
                                                     : undefined
                                             }

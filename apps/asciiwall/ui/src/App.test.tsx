@@ -76,6 +76,31 @@ describe("AsciiWall shell", () => {
             }),
         ).toBeTruthy();
         expect(screen.getByText("Gallery sample")).toBeTruthy();
+        expect(
+            screen
+                .getByRole("link", { name: "Home" })
+                .hasAttribute("aria-current"),
+        ).toBe(false);
+    });
+
+    it("does not direct shell shortcuts outside an open dialog", () => {
+        window.history.replaceState(null, "", "/#/gallery");
+        render(
+            <App
+                daemon={mockDaemon("live")}
+                gallery={
+                    <dialog open aria-label="Edit scene">
+                        <input aria-label="Scene name" />
+                    </dialog>
+                }
+            />,
+        );
+        const name = screen.getByRole("textbox", { name: "Scene name" });
+        name.focus();
+        fireEvent.keyDown(name, { key: "f", ctrlKey: true });
+        expect(document.activeElement).toBe(name);
+        fireEvent.keyDown(name, { key: "2", ctrlKey: true });
+        expect(window.location.hash).toBe("#/gallery");
     });
 
     it("shows all nine sections and restores the current route on back and forward", async () => {
