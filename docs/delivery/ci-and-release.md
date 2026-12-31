@@ -20,8 +20,8 @@ Untrusted PRs never receive signing keys or release-write credentials. Do not ex
 | Pull request | `repository-checks.yml`, `security-analysis.yml` | `contents: read`, no secrets, no caches shared with privileged jobs. `scripts/check-workflows.py` lints trust rules. |
 | Native build matrix | `native-build-matrix.yml` | Compile/link of the default feature set per target triple; caches disabled. |
 | Integration CI | `integration.yml` | Push to `main` or manual dispatch; runs `cargo test --locked --workspace` on Windows, Linux and macOS. Results appear in Actions and Checks, without deployment records. |
-| Release preparation | `release-prepare.yml` | Protected ref only; locked build, `--remap-path-prefix`, fixed `SOURCE_DATE_EPOCH`, `scripts/release_manifest.py generate`. |
-| Signing/publication | `release-sign-publish.yml` | Manual, `release-signing` environment; re-verifies the manifest digest and every artifact hash (`release_manifest.py verify`) before attesting. Key operations are not implemented yet (REL-003 to REL-006). |
+| Release preparation | `release-prepare.yml` | Protected ref only; locked build, `--remap-path-prefix`, fixed `SOURCE_DATE_EPOCH`. The uploaded bundle contains the manifest and every file it lists. |
+| Signing/publication | `release-sign-publish.yml` | Manual, `release-signing` environment. Requires a successful preparation run from the same repository and commit; verifies the manifest digest and every artifact hash before attesting. Key operations are not implemented yet (REL-003 to REL-006). |
 | Library release | `library-release.yml` | Separate workflow and environment; fails until the library tickets implement it. |
 
 Feature jobs: only the default feature set is compiled per target. Backends such as `ascii-media/video-ffmpeg` need the pinned native worker package and get dedicated jobs when it exists; `--all-features` is rejected by the lint. The `wgpu` and `raw-window-handle` versions (the daemon graphics family; `egui` is superseded by ADR 0005) are exact-pinned in Cargo.toml and must be bumped together in one reviewed change; git/branch dependencies are not allowed.
