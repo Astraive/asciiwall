@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ascii_config::{
-    ConfigError, ControlKind, Registry, SettingChange, SettingKey, SettingValue,
+    ConfigError, ControlKind, ControllerStatus, Registry, SettingChange, SettingKey, SettingValue,
     SettingsController, SettingsSnapshot,
 };
 use ascii_ui::access_policy::AccessibilityPolicy;
@@ -61,6 +61,25 @@ impl SettingsFile {
     /// The published snapshot of the open controller.
     pub fn snapshot(&self) -> Result<Arc<SettingsSnapshot>, ConfigError> {
         self.controller.borrow().snapshot()
+    }
+
+    fn save_blocked(&self) -> Option<&'static str> {
+        match self.controller.borrow().status() {
+            Ok(ControllerStatus::Ready) => None,
+            Ok(ControllerStatus::ReadOnlyFutureSchema { .. }) => {
+                Some("This settings file requires a newer version of AsciiWall.")
+            }
+            Ok(ControllerStatus::RepairRequired(_)) => {
+                Some("Repair the settings file before saving.")
+            }
+            Ok(ControllerStatus::ReadOnlyUnclassifiableDocument(_)) => {
+                Some("AsciiWall cannot safely write this settings file.")
+            }
+            Ok(ControllerStatus::ReadOnlyRevisionOverflow) => {
+                Some("The settings file has reached its maximum revision.")
+            }
+            Err(_) => Some("The settings file is unavailable."),
+        }
     }
 
     /// Reopens the controller from disk.
@@ -198,7 +217,8 @@ impl SettingsHost {
 
     /// The native plan for the current section.
     #[must_use]
-    pub fn plan(&self, policy: Option<&AccessibilityPolicy>) -> PagePlan {
+    pub fn plan(&self, store: &SettingsFile, policy: Option<&AccessibilityPolicy>) -> PagePlan {
+        let blocked = store.save_blocked();
         let mut controls = Vec::new();
         controls.push(PlannedControl::heading("settings.title", "Settings"));
         controls.push(PlannedControl::text(
@@ -226,11 +246,12 @@ impl SettingsHost {
         );
         section.focus_order = Some(0);
         controls.push(section);
-        controls.push(PlannedControl::status(
-            STATUS_ID,
-            "Status",
-            &self.status_text(),
-        ));
+        let status = if let Some(reason) = blocked {
+            format!("Read-only. {reason}")
+        } else {
+            self.status_text()
+        };
+        controls.push(PlannedControl::status(STATUS_ID, "Status", &status));
         if self.family == SettingsFamily::AccessibilityInterface
             && let Some(policy) = policy
         {
@@ -267,7 +288,12 @@ impl SettingsHost {
         } else {
             let nothing = (!dirty).then(|| "There are no changes to save.".to_owned());
             vec![
-                PlannedControl::button(SAVE_ID, "Save", 0, nothing.clone()),
+                PlannedControl::button(
+                    SAVE_ID,
+                    "Save",
+                    0,
+                    blocked.map(str::to_owned).or_else(|| nothing.clone()),
+                ),
                 PlannedControl::button(DISCARD_ID, "Discard changes", 0, nothing),
                 PlannedControl::button(
                     RESET_SECTION_ID,
@@ -511,6 +537,9 @@ impl SettingsHost {
     }
 
     fn save(&mut self, store: &SettingsFile) -> SettingsOutcome {
+        if store.save_blocked().is_some() {
+            return SettingsOutcome::Unchanged;
+        }
         match self.page.commit(store) {
             Ok(receipt) => {
                 let mut message = format!(
@@ -630,11 +659,11 @@ mod tests {
     #[test]
     fn every_section_plans_a_valid_native_page_with_focus_in_model_order() {
         let dir = tempfile::tempdir().unwrap();
-        let (_store, mut host) = host(&dir.path().join("config").join("settings.toml"));
+        let (store, mut host) = host(&dir.path().join("config").join("settings.toml"));
         let mut keys = 0;
         for family in SettingsFamily::ALL {
             host.set_family(family);
-            let plan = host.plan(None);
+            let plan = host.plan(&store, None);
             plan.validate()
                 .unwrap_or_else(|error| panic!("{family:?}: {error:?}"));
             let fields = host.page().fields_in(family);
@@ -713,7 +742,7 @@ mod tests {
         );
         assert_eq!(get("ui.preview-fps"), SettingValue::Integer(30));
         assert!(
-            host.plan(None)
+            host.plan(&store, None)
                 .find(STATUS_ID)
                 .unwrap()
                 .value
@@ -733,7 +762,7 @@ mod tests {
             );
             assert!(host.page().pending().is_empty(), "{text} refused");
             let help = host
-                .plan(None)
+                .plan(&store, None)
                 .find("ui.preview-fps")
                 .unwrap()
                 .help
@@ -769,7 +798,7 @@ mod tests {
         .unwrap();
         let snapshot = store.poll_external().expect("external write noticed");
         host.external_change(snapshot);
-        let plan = host.plan(None);
+        let plan = host.plan(&store, None);
         assert!(plan.find(RELOAD_ID).is_some() && plan.find(KEEP_ID).is_some());
         assert!(plan.find(STATUS_ID).unwrap().value.contains("Conflict"));
         // Keep my edits rebases on revision 1, then Save writes revision 2 with both changes.
@@ -840,11 +869,47 @@ mod tests {
     }
 
     #[test]
+    fn a_future_schema_file_disables_save_and_preserves_the_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let (store, mut host) = host(&path);
+        host.handle(
+            &UiEvent::Toggle("accessibility.preview-motion".into(), true),
+            &store,
+        );
+        assert!(host.plan(&store, None).find(SAVE_ID).unwrap().enabled);
+        let future = b"schema_version = 999\nrevision = 0\n[new_settings]\nsample = true\n";
+        fs::write(&path, future).unwrap();
+        host.external_change(store.poll_external().unwrap());
+        let plan = host.plan(&store, None);
+        let save = plan.find(SAVE_ID).unwrap();
+        assert!(!save.enabled);
+        assert!(
+            save.help
+                .as_ref()
+                .unwrap()
+                .contains("requires a newer version")
+        );
+        assert!(
+            plan.find(STATUS_ID)
+                .unwrap()
+                .value
+                .starts_with("Read-only.")
+        );
+        assert_eq!(
+            host.handle(&UiEvent::Activate(SAVE_ID.into()), &store),
+            SettingsOutcome::Unchanged
+        );
+        assert_eq!(fs::read(&path).unwrap(), future);
+        assert!(host.page().is_dirty(), "the draft was not lost");
+    }
+
+    #[test]
     fn planned_and_enforced_controls_are_disabled_with_reasons_and_refuse_edits() {
         let dir = tempfile::tempdir().unwrap();
         let (store, mut host) = host(&dir.path().join("settings.toml"));
         host.set_family(SettingsFamily::Later);
-        let plan = host.plan(None);
+        let plan = host.plan(&store, None);
         let fields = host.page().fields_in(SettingsFamily::Later);
         assert!(!fields.is_empty());
         for field in fields {

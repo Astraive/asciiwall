@@ -400,8 +400,8 @@ impl UiPages {
     fn unchecked_plan(&self, kind: PageKind) -> PagePlan {
         match kind {
             PageKind::Settings => match (&self.settings, &self.store) {
-                (Some(settings), _) => settings.plan(self.policy.as_ref()),
-                (None, Err(error)) => error_plan("AsciiWall Settings", error),
+                (Some(settings), Ok(store)) => settings.plan(store, self.policy.as_ref()),
+                (_, Err(error)) => error_plan("AsciiWall Settings", error),
                 (None, Ok(_)) => error_plan("AsciiWall Settings", "Settings are unavailable."),
             },
             PageKind::Editor => self.editor.plan(&self.capabilities),
