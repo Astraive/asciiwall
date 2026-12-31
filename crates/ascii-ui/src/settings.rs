@@ -289,26 +289,13 @@ impl Inspector {
     /// spaces). An empty query matches nothing, so the page shows its sections instead.
     #[must_use]
     pub fn search(&self, query: &str) -> Vec<&ControlView> {
-        let terms: Vec<String> = query
-            .split_whitespace()
-            .take(8)
-            .map(str::to_lowercase)
-            .collect();
+        let terms = search_terms(query);
         if terms.is_empty() {
             return Vec::new();
         }
         self.controls
             .iter()
-            .filter(|control| {
-                let key = control.key.as_str().to_lowercase();
-                let words = key.replace(['.', '-', '_'], " ");
-                let group = control.group.title().to_lowercase();
-                terms.iter().all(|term| {
-                    key.contains(term.as_str())
-                        || words.contains(term.as_str())
-                        || group.contains(term.as_str())
-                })
-            })
+            .filter(|control| matches_search(control.key.as_str(), control.group, &terms))
             .collect()
     }
 
@@ -318,6 +305,25 @@ impl Inspector {
             .iter()
             .filter(|control| control.override_rule.is_some())
     }
+}
+
+pub(crate) fn search_terms(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .take(8)
+        .map(str::to_lowercase)
+        .collect()
+}
+
+pub(crate) fn matches_search(key: &str, group: SettingsGroup, terms: &[String]) -> bool {
+    let key = key.to_lowercase();
+    let words = key.replace(['.', '-', '_'], " ");
+    let group = group.title().to_lowercase();
+    terms.iter().all(|term| {
+        key.contains(term.as_str())
+            || words.contains(term.as_str())
+            || group.contains(term.as_str())
+    })
 }
 
 /// The state a descriptor's control is shown in.

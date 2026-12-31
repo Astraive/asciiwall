@@ -1,4 +1,4 @@
-//! Registry-driven typed Settings page controls (CFG-010 to CFG-016).
+//! Registry-driven typed controls for the composed Settings page.
 //!
 //! [`SettingsPage`] turns the authoritative registry, the controller's published
 //! [`SettingsSnapshot`], this session's `S`-scope values and the host capability facts into one
@@ -46,7 +46,8 @@ use crate::controls::{
 };
 use crate::editor::{ConflictChoice, SeparateAction};
 use crate::settings::{
-    ControlState, Override, SettingsGroup, ValueSource, control_state, format_value, reason_label,
+    ControlState, Override, SettingsGroup, ValueSource, control_state, format_value,
+    matches_search, reason_label, search_terms,
 };
 
 /// Maximum staged edits in one Settings page draft (more than every registered key).
@@ -813,10 +814,28 @@ impl SettingsPage {
         self.build(|descriptor| SettingsFamily::of_key(descriptor.key().as_str()) == Some(family))
     }
 
-    /// Every field of every family this page owns.
+    /// One field per registered descriptor, in registry order, including fields outside
+    /// the CFG-010 through CFG-016 families.
     #[must_use]
     pub fn fields(&self) -> Vec<SettingsField> {
-        self.build(|descriptor| SettingsFamily::of_key(descriptor.key().as_str()).is_some())
+        self.build(|_| true)
+    }
+
+    /// Projects matching fields using the same key and section matching as the Inspector.
+    /// An empty query matches nothing; use [`Self::fields`] to show all sections.
+    #[must_use]
+    pub fn search(&self, query: &str) -> Vec<SettingsField> {
+        let terms = search_terms(query);
+        if terms.is_empty() {
+            return Vec::new();
+        }
+        self.build(|descriptor| {
+            matches_search(
+                descriptor.key().as_str(),
+                SettingsGroup::of(descriptor),
+                &terms,
+            )
+        })
     }
 
     /// One field, for any registered key.
@@ -1660,12 +1679,7 @@ pub fn settings_unit(key: &str) -> Option<&'static str> {
         "power.low-battery-percent" => "%",
         "power.low-battery-hysteresis" => "percentage points",
         "visibility.covered-threshold" | "visibility.resume-threshold" => "of the display",
-        "visibility.pause-delay-ms"
-        | "visibility.resume-delay-ms"
-        | "storage.watch-debounce-ms"
-        | "startup.delay-ms"
-        | "audio.smoothing-ms"
-        | "signals.cpu.interval-ms" => "ms",
+        key if key.ends_with("-ms") => "ms",
         "storage.cache-max-age-days" | "storage.log-retention-days" => "days",
         "recovery.max-retries" => "retries",
         "recovery.window-seconds" | "playlist.entry-seconds" => "s",
