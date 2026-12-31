@@ -523,3 +523,31 @@ fn the_event_log_persists_to_bounded_rotating_files() {
     assert!(recent[3].contains("id=host.started rev=59") || recent[3].contains("rev=59"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn rotating_log_clips_before_a_partial_unicode_character_and_stays_within_budget() {
+    let dir = scratch("events-unicode");
+    let file = RotatingLogFile::new(&dir, 512, 1);
+    let prefix = "x".repeat(510);
+    file.append(&[format!("{prefix}é afterward")]).unwrap();
+    let raw = std::fs::read(dir.join("events.log")).unwrap();
+    assert_eq!(raw.len(), 511);
+    assert_eq!(file.read_recent(1).unwrap(), [prefix]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn oversized_diagnostic_files_do_not_hide_valid_rotations() {
+    let dir = scratch("events-oversize");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("events.log"), b"x".repeat(513)).unwrap();
+    std::fs::write(dir.join("events.1.log"), b"first event\nsecond event\n").unwrap();
+    let file = RotatingLogFile::new(&dir, 512, 1);
+    assert!(file.read_recent(0).unwrap().is_empty());
+    assert_eq!(file.read_recent(1).unwrap(), ["second event"]);
+    assert_eq!(
+        file.read_recent(2).unwrap(),
+        ["first event", "second event"]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

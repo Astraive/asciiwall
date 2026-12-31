@@ -660,7 +660,7 @@ pub const EVENT_LOG_FILE: &str = "events.log";
 
 /// Bounded, rotating on-disk event log. Only export-form lines are written (structured fields,
 /// native paths already redacted), so the files can be attached to a bug report as they are.
-/// Disk use is at most `max_file_bytes * (max_rotations + 1)` plus one line.
+/// Files written by this sink use at most `max_file_bytes * (max_rotations + 1)` bytes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RotatingLogFile {
     directory: std::path::PathBuf,
@@ -673,6 +673,7 @@ impl RotatingLogFile {
     pub const DEFAULT_FILE_BYTES: u64 = 256 * 1024;
     pub const DEFAULT_ROTATIONS: u32 = 3;
     const MAX_ROTATIONS: u32 = 16;
+    const MAX_LINE_BYTES: u64 = 512;
 
     #[must_use]
     pub fn new(directory: &std::path::Path, max_file_bytes: u64, max_rotations: u32) -> Self {
@@ -691,6 +692,10 @@ impl RotatingLogFile {
         }
     }
 
+    fn max_line_bytes(&self) -> usize {
+        Self::MAX_LINE_BYTES.min(self.max_file_bytes - 1) as usize
+    }
+
     /// Appends `lines`, rotating `events.log` -> `events.1.log` -> ... before a write would
     /// exceed the per-file bound. The oldest rotation is deleted.
     pub fn append(&self, lines: &[String]) -> std::io::Result<()> {
@@ -700,11 +705,15 @@ impl RotatingLogFile {
         }
         std::fs::create_dir_all(&self.directory)?;
         for line in lines {
-            let mut bounded = line.replace(['\r', '\n'], " ");
-            bounded.truncate(512);
+            let line = &line[..line.floor_char_boundary(self.max_line_bytes())];
+            let mut bounded = String::with_capacity(line.len() + 1);
+            bounded.extend(line.chars().map(|ch| match ch {
+                '\r' | '\n' => ' ',
+                ch => ch,
+            }));
             bounded.push('\n');
             let current = std::fs::metadata(self.file(0)).map_or(0, |m| m.len());
-            if current > 0 && current + bounded.len() as u64 > self.max_file_bytes {
+            if current > self.max_file_bytes - bounded.len() as u64 {
                 self.rotate()?;
             }
             std::fs::OpenOptions::new()
@@ -734,22 +743,41 @@ impl RotatingLogFile {
     }
 
     /// Up to `max_lines` most recent lines across the rotation set, oldest first.
+    /// Files and records beyond the configured log bounds are skipped.
     pub fn read_recent(&self, max_lines: usize) -> std::io::Result<Vec<String>> {
-        let mut recent: VecDeque<String> = VecDeque::new();
-        for rotation in (0..=self.max_rotations).rev() {
-            let text = match std::fs::read(self.file(rotation)) {
-                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        use std::io::Read;
+        let mut recent = Vec::new();
+        let mut bytes = Vec::new();
+        for rotation in 0..=self.max_rotations {
+            if recent.len() == max_lines {
+                break;
+            }
+            let file = match std::fs::File::open(self.file(rotation)) {
+                Ok(file) => file,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
-            for line in text.lines() {
-                recent.push_back(line.to_owned());
-                if recent.len() > max_lines {
-                    recent.pop_front();
-                }
+            if file.metadata()?.len() > self.max_file_bytes {
+                continue;
             }
+            bytes.clear();
+            // The file can grow after metadata was read.
+            file.take(self.max_file_bytes.saturating_add(1))
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > self.max_file_bytes {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            recent.extend(
+                text.lines()
+                    .rev()
+                    .filter(|line| line.len() <= self.max_line_bytes())
+                    .take(max_lines - recent.len())
+                    .map(str::to_owned),
+            );
         }
-        Ok(recent.into_iter().collect())
+        recent.reverse();
+        Ok(recent)
     }
 }
 
