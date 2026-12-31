@@ -60,7 +60,7 @@ The workspace uses the toolchain pinned in `rust-toolchain.toml`. Run scoped che
 | `video` | `ascii-media --features clip-zstd` | GPU, FFmpeg, networking, windowing, OS API bindings |
 | `native-host` | `ascii-platform` (Windows only) | FFmpeg, networking |
 | `catalog` | `ascii-runtime --features catalog`, `ascii-library` | GPU, FFmpeg, networking, windowing |
-| `profiling` | `ascii-runtime` metrics and benchmark reports | GPU, FFmpeg, networking, windowing, OS API bindings |
+| `profiling` | `ascii-runtime` metrics and benchmark reports | GPU, FFmpeg, networking and windowing; Windows API bindings are limited to the existing configuration storage and restricted package worker paths |
 
 ```bash
 python scripts/feature-subsets.py list            # matrix and test commands
