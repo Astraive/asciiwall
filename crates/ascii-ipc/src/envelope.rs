@@ -5,11 +5,20 @@ use serde_json::Value;
 
 use crate::Error;
 
-pub const PROTOCOL_VERSION: u16 = 4;
+/// Version 5 (APP-001) adds `playlist.next`, `scenes.list`, `wallpaper.snapshot`,
+/// `events.subscribe` and the `unsupported` and `rate_limited` failures.
+pub const PROTOCOL_VERSION: u16 = 5;
 pub const MAX_CONTROL_BYTES: usize = 1 << 20;
 pub const MAX_JSON_DEPTH: usize = 32;
 #[cfg(windows)]
 pub(crate) const MAX_RESULT_BYTES: usize = 16 << 10;
+/// Result bound of `wallpaper.snapshot`: a 240 x 80 grid with its colours, well under the 1 MiB
+/// frame cap.
+#[cfg(windows)]
+pub(crate) const MAX_SNAPSHOT_RESULT_BYTES: usize = 512 << 10;
+/// Result bound of `scenes.list`: one page of at most 512 entries.
+#[cfg(windows)]
+pub(crate) const MAX_SCENES_RESULT_BYTES: usize = 192 << 10;
 
 /// First control message. There is deliberately no peer ID, role, or session ID in the hello.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -80,6 +89,14 @@ pub enum Operation {
     DesktopRefresh,
     ControllerQuit,
     JobCancel,
+    /// APP-001: advance the active playlist (also the tray's Next).
+    PlaylistNext,
+    /// APP-001: one page of the scenes the controller can apply.
+    ScenesList,
+    /// APP-001: the last presented frame of one display as a bounded cell grid.
+    WallpaperSnapshot,
+    /// APP-001: coalesced status, display, assignment, settings and library notifications.
+    EventsSubscribe,
 }
 
 impl Operation {
@@ -96,6 +113,10 @@ impl Operation {
             Self::DesktopRefresh => "desktop.refresh",
             Self::ControllerQuit => "controller.quit",
             Self::JobCancel => "job.cancel",
+            Self::PlaylistNext => "playlist.next",
+            Self::ScenesList => "scenes.list",
+            Self::WallpaperSnapshot => "wallpaper.snapshot",
+            Self::EventsSubscribe => "events.subscribe",
         }
     }
 
@@ -112,6 +133,10 @@ impl Operation {
             "desktop.refresh" => Some(Self::DesktopRefresh),
             "controller.quit" => Some(Self::ControllerQuit),
             "job.cancel" => Some(Self::JobCancel),
+            "playlist.next" => Some(Self::PlaylistNext),
+            "scenes.list" => Some(Self::ScenesList),
+            "wallpaper.snapshot" => Some(Self::WallpaperSnapshot),
+            "events.subscribe" => Some(Self::EventsSubscribe),
             _ => None,
         }
     }
@@ -133,7 +158,35 @@ impl Operation {
                 | Self::DesktopRefresh
                 | Self::ControllerQuit
                 | Self::JobCancel
+                | Self::PlaylistNext
+                | Self::ScenesList
+                | Self::WallpaperSnapshot
+                | Self::EventsSubscribe
         )
+    }
+
+    /// Read-only operations: repeating one is harmless, so its final outcome is not kept in the
+    /// replay journal once delivered (a snapshot result can be hundreds of KiB).
+    #[must_use]
+    pub const fn is_read_only(self) -> bool {
+        matches!(
+            self,
+            Self::DisplaysList
+                | Self::WallpaperStatus
+                | Self::ScenesList
+                | Self::WallpaperSnapshot
+                | Self::EventsSubscribe
+        )
+    }
+
+    /// Largest encoded final outcome this operation may return.
+    #[cfg(windows)]
+    pub(crate) const fn result_limit(self) -> usize {
+        match self {
+            Self::WallpaperSnapshot => MAX_SNAPSHOT_RESULT_BYTES,
+            Self::ScenesList | Self::EventsSubscribe => MAX_SCENES_RESULT_BYTES,
+            _ => MAX_RESULT_BYTES,
+        }
     }
 }
 
@@ -166,6 +219,11 @@ pub enum Failure {
     TimedOut,
     OperationFailed,
     ResultTooLarge,
+    /// The controller recognises the request but has nothing to act on (for example
+    /// `playlist.next` while no playlist is active).
+    Unsupported,
+    /// The client exceeded the request's rate bound (`wallpaper.snapshot`: 4 per second).
+    RateLimited,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]

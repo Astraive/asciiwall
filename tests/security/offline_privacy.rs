@@ -182,7 +182,7 @@ fn locked_packages(lock: &str) -> Vec<(String, bool, Vec<String>)> {
 }
 
 /// SDK-006: the TypeScript compiler stack (oxc) is confined to `ascii-author`, and only the CLI
-/// links `ascii-author`. No engine crate, the desktop app (`asciiwall-windows`) or any other
+/// links `ascii-author`. No engine crate, the wallpaper daemon (`asciiwall-daemon`) or any other
 /// workspace member reaches either, so the parser never ships in the wallpaper runtime.
 /// Lockfile edges include dev and build dependencies, which makes this stricter than
 /// `cargo tree`.
@@ -243,7 +243,7 @@ fn authoring_compiler_stack_is_confined_to_ascii_author_and_the_cli() {
         "only the CLI may link the authoring compiler"
     );
     for runtime in [
-        "asciiwall-windows",
+        "asciiwall-daemon",
         "ascii-core",
         "ascii-program",
         "ascii-scene",
@@ -295,7 +295,7 @@ const SOCKET_PROBE_ALLOWLIST: [&str; 5] = [
 /// UIX-001: the one reviewed notification-area binding. `Shell_NotifyIconW` is the local Windows
 /// shell API (no network, no third-party tray helper); only this file may name it, and it is
 /// still audited for every other forbidden token.
-const TRAY_ALLOWLIST: [&str; 1] = ["apps/asciiwall/src/tray.rs"];
+const TRAY_ALLOWLIST: [&str; 1] = ["apps/daemon/src/tray.rs"];
 
 #[test]
 fn product_sources_use_no_socket_http_crash_reporting_or_tray_apis() {

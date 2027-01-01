@@ -178,9 +178,10 @@ impl ControllerPipe {
         digest: [u8; 32],
         outcome: &Outcome,
         commit_started: bool,
+        limit: usize,
     ) -> Result<(), Error> {
         let mut encoded_final = Vec::new();
-        if encode_outcome(&mut encoded_final, id, outcome).is_err() {
+        if encode_outcome(&mut encoded_final, id, outcome, limit).is_err() {
             let bounded = match outcome {
                 Outcome::Succeeded { revision, .. } if commit_started => {
                     Outcome::SucceededWithoutResult {
@@ -191,7 +192,7 @@ impl ControllerPipe {
                     reason: Failure::ResultTooLarge,
                 },
             };
-            encode_outcome(&mut encoded_final, id, &bounded)?;
+            encode_outcome(&mut encoded_final, id, &bounded, MAX_RESULT_BYTES)?;
         }
         // Only the pipe owner can insert, and admission reserved space before either job
         // or cancel could be accepted. Record before making any attempt at final delivery.
@@ -434,6 +435,7 @@ impl ServerConnection<'_> {
                     reason: Failure::Disconnected,
                 },
                 false,
+                MAX_RESULT_BYTES,
             )?;
             return Err(error);
         }
@@ -471,10 +473,21 @@ impl ServerConnection<'_> {
             let outcome = worker.join().unwrap_or_else(|_| job.panicked());
             (outcome, delivery)
         });
-        self.controller
-            .remember(id, digest, &outcome, job.commit_started())?;
+        self.controller.remember(
+            id,
+            digest,
+            &outcome,
+            job.commit_started(),
+            operation.result_limit(),
+        )?;
         delivery?;
-        self.controller.send_final(id)
+        let sent = self.controller.send_final(id);
+        if operation.is_read_only() {
+            // A read is safe to repeat, so its (possibly large) result is not retained for
+            // replay once it was handed to the transport.
+            self.controller.journal.remove(id);
+        }
+        sent
     }
 
     fn drive_job(
@@ -556,6 +569,7 @@ impl ServerConnection<'_> {
                 result: Value::Null,
             },
             false,
+            MAX_RESULT_BYTES,
         )?;
         accepted(&mut controller.pipe, id, false)?;
         controller.send_final(id)
@@ -855,7 +869,12 @@ enum Reply<'a> {
     },
 }
 
-fn encode_outcome(buffer: &mut Vec<u8>, request_id: &str, outcome: &Outcome) -> Result<(), Error> {
+fn encode_outcome(
+    buffer: &mut Vec<u8>,
+    request_id: &str,
+    outcome: &Outcome,
+    limit: usize,
+) -> Result<(), Error> {
     if let Outcome::Succeeded { result, .. } = outcome
         && !bounded_value_depth(result, crate::MAX_JSON_DEPTH - 2)
     {
@@ -867,7 +886,7 @@ fn encode_outcome(buffer: &mut Vec<u8>, request_id: &str, outcome: &Outcome) -> 
             outcome,
         },
         buffer,
-        MAX_RESULT_BYTES,
+        limit,
     )
 }
 

@@ -147,12 +147,46 @@ impl DisplaySnapshot {
 }
 
 /// Inputs needed to build the host-owned WGPU presenter and its first valid frame.
+/// Shader-visible descriptor capacity of the wallpaper device: a handful of bindings per output
+/// across [`MAX_WINDOWS_HOST_DISPLAYS`] outputs, with headroom for surfaces that are rebuilt
+/// before their old bind groups are released.
+const WALLPAPER_MAX_NON_SAMPLER_BINDINGS: u32 = 8_192;
+
 pub struct WindowsHostConfig {
     glyph_table: Arc<GlyphTable>,
     initial_frame: Arc<AsciiFrame>,
     budget: Budget,
     cancellation: Arc<CancellationToken>,
+    placement: SurfacePlacement,
+    presentation: WallpaperPresentation,
+    measurement_outputs: usize,
     _not_send_or_sync: PhantomData<Rc<()>>,
+}
+
+/// How the host draws frames into its surface windows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum WallpaperPresentation {
+    /// A wgpu device with one swapchain per surface window.
+    #[default]
+    Gpu,
+    /// APP-001: the CPU draws only changed cells into a per-surface DIB section that GDI copies
+    /// to the window over the damaged rectangles. No GPU device, driver or swapchain is loaded:
+    /// on the reference machine a Vulkan swapchain for one 1080p output alone commits 60 to
+    /// 75 MB of driver memory (docs/quality/daemon-efficiency.md), more than the resident
+    /// daemon's whole private-memory budget.
+    Software,
+}
+
+/// Where the host places its surfaces.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SurfacePlacement {
+    /// Behind the desktop icons, inside Explorer's wallpaper hierarchy.
+    #[default]
+    Wallpaper,
+    /// APP-001 measurement harness: one cloaked top-level window per display. Frames are
+    /// rendered and presented through the same renderer and swapchains, but no shell window is
+    /// probed, re-parented or repaired, so a measurement never changes the real desktop.
+    CloakedMeasurement,
 }
 
 impl WindowsHostConfig {
@@ -170,8 +204,57 @@ impl WindowsHostConfig {
             initial_frame,
             budget,
             cancellation,
+            placement: SurfacePlacement::Wallpaper,
+            presentation: WallpaperPresentation::Gpu,
+            measurement_outputs: 0,
             _not_send_or_sync: PhantomData,
         }
+    }
+
+    /// Selects where surfaces are placed (default: the wallpaper hierarchy).
+    #[must_use]
+    pub const fn with_placement(mut self, placement: SurfacePlacement) -> Self {
+        self.placement = placement;
+        self
+    }
+
+    /// Selects how frames are drawn (default: the GPU presenter).
+    #[must_use]
+    pub const fn with_presentation(mut self, presentation: WallpaperPresentation) -> Self {
+        self.presentation = presentation;
+        self
+    }
+
+    /// APP-001 budget E6: at least `outputs` displays in a [`SurfacePlacement::CloakedMeasurement`]
+    /// host. Missing ones are simulated as 1920 x 1080 outputs to the right of the real desktop,
+    /// each with its own cloaked window and canvas. Ignored for the real wallpaper placement.
+    #[must_use]
+    pub const fn with_measurement_outputs(mut self, outputs: usize) -> Self {
+        self.measurement_outputs = outputs;
+        self
+    }
+}
+
+/// Adapter preference of the resident wallpaper (APP-001): the integrated, display-driving GPU on
+/// hybrid laptops, so an always-on wallpaper never keeps a discrete GPU awake. A desktop with only
+/// a discrete GPU still selects it.
+pub const WALLPAPER_POWER_PREFERENCE: wgpu::PowerPreference = wgpu::PowerPreference::LowPower;
+
+/// The GPU instance of the resident wallpaper (APP-001): Vulkan only, the backend the wallpaper
+/// has always attached with (the default instance selects it first), without also loading the
+/// Direct3D 12 runtime. Measured on an integrated GPU, a Direct3D 12 device costs about three
+/// times the private memory of a Vulkan one (docs/quality/daemon-efficiency.md). Only when no
+/// Vulkan adapter exists does it fall back to every backend.
+#[must_use]
+pub fn wallpaper_gpu_instance() -> wgpu::Instance {
+    let vulkan = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::default()
+    });
+    if vulkan.enumerate_adapters(wgpu::Backends::VULKAN).is_empty() {
+        wgpu::Instance::default()
+    } else {
+        vulkan
     }
 }
 
@@ -411,10 +494,22 @@ struct DesiredDisplay {
     info: DisplayInfo,
 }
 
+/// The drawable behind one surface window.
+enum SurfaceTarget {
+    Gpu {
+        surface: Option<wgpu::Surface<'static>>,
+        configuration: wgpu::SurfaceConfiguration,
+    },
+    Software {
+        surface: native::SoftwareSurface,
+        canvas: ascii_render::SoftwareCanvas,
+    },
+}
+
 struct HostedSurface {
-    surface: Option<wgpu::Surface<'static>>,
+    /// Declared before `window`: the drawable is released before its HWND.
+    target: SurfaceTarget,
     window: native::Window,
-    configuration: wgpu::SurfaceConfiguration,
     identity: u64,
     revision: u64,
     display: DisplayInfo,
@@ -424,10 +519,132 @@ struct HostedSurface {
     reconfigure_streak: u8,
 }
 
+impl HostedSurface {
+    /// Forgets the drawn contents so the next present redraws every pixel.
+    fn invalidate_content(&mut self) {
+        if let SurfaceTarget::Software { canvas, .. } = &mut self.target {
+            canvas.invalidate();
+        }
+    }
+}
+
 impl Drop for HostedSurface {
     fn drop(&mut self) {
         // Raw WGPU surfaces must be released before their borrowed Win32 HWND is destroyed.
-        self.surface.take();
+        if let SurfaceTarget::Gpu { surface, .. } = &mut self.target {
+            surface.take();
+        }
+    }
+}
+
+/// The GPU presenter of a [`WallpaperPresentation::Gpu`] host.
+struct GpuPresenter {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    device: Arc<wgpu::Device>,
+    renderer: ascii_render::Renderer,
+}
+
+/// The frame drawer shared by every surface of a host.
+enum Presenter {
+    Gpu(Box<GpuPresenter>),
+    Software {
+        glyphs: Arc<ascii_render::SoftwareGlyphs>,
+        budget: Budget,
+    },
+}
+
+impl Presenter {
+    /// Forgets cached GPU frame state, so the next present redraws (software surfaces track
+    /// their own contents; see [`HostedSurface::invalidate_content`]).
+    fn invalidate(&mut self) {
+        if let Self::Gpu(gpu) = self {
+            gpu.renderer.invalidate();
+        }
+    }
+
+    /// Draws `frame` into one hosted surface and presents it.
+    fn present(
+        &mut self,
+        frame: &AsciiFrame,
+        hosted: &mut HostedSurface,
+        cancellation: &CancellationToken,
+    ) -> Result<ascii_render::PresentOutcome, ascii_render::Error> {
+        match self {
+            Self::Gpu(gpu) => gpu.renderer.present(frame, &render_target(hosted, None)),
+            Self::Software { budget, .. } => {
+                let SurfaceTarget::Software { surface, canvas } = &mut hosted.target else {
+                    unreachable!("every surface is created by its host's presenter");
+                };
+                let damage =
+                    canvas.render(frame, true, surface.pixels_mut(), budget, cancellation)?;
+                if damage.is_empty() {
+                    return Ok(ascii_render::PresentOutcome::Skipped(
+                        ascii_render::SkippedReason::Unchanged,
+                    ));
+                }
+                if surface.blit(damage).is_err() {
+                    // The window no longer shows these pixels: redraw everything into a new one.
+                    canvas.invalidate();
+                    return Ok(ascii_render::PresentOutcome::Recoverable(
+                        ascii_render::RecoverableReason::SurfaceLost,
+                    ));
+                }
+                Ok(ascii_render::PresentOutcome::Presented { suboptimal: false })
+            }
+        }
+    }
+
+    /// Creates the drawable for a new surface window.
+    fn create_target(
+        &self,
+        window: &native::Window,
+        display: &DisplayInfo,
+    ) -> Result<SurfaceTarget, WindowsHostError> {
+        match self {
+            Self::Gpu(gpu) => {
+                let nonzero_hwnd = NonZeroIsize::new(window.raw_handle())
+                    .ok_or(WindowsHostError::SurfaceCreationFailed)?;
+                let raw_window_handle =
+                    RawWindowHandle::Win32(Win32WindowHandle::new(nonzero_hwnd));
+                let raw_display_handle = RawDisplayHandle::Windows(WindowsDisplayHandle::new());
+                // SAFETY: `HostedSurface` owns this HWND and explicitly drops the WGPU surface
+                // before the HWND. The raw handles remain valid until after surface destruction;
+                // no handle escapes.
+                let surface: wgpu::Surface<'static> = unsafe {
+                    gpu.instance
+                        .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                            raw_display_handle,
+                            raw_window_handle,
+                        })
+                }
+                .map_err(|_| WindowsHostError::SurfaceCreationFailed)?;
+                let configuration = surface_configuration(&surface, &gpu.adapter, display)?;
+                surface.configure(&gpu.device, &configuration);
+                Ok(SurfaceTarget::Gpu {
+                    surface: Some(surface),
+                    configuration,
+                })
+            }
+            Self::Software { glyphs, budget } => {
+                validate_surface_extent(
+                    display.width_px,
+                    display.height_px,
+                    ascii_render::MAX_TARGET_EXTENT,
+                )?;
+                let canvas = ascii_render::SoftwareCanvas::new(
+                    Arc::clone(glyphs),
+                    display.width_px,
+                    display.height_px,
+                    budget,
+                )
+                .map_err(|error| WindowsHostError::Renderer(error.into()))?;
+                let surface =
+                    native::SoftwareSurface::new(window, display.width_px, display.height_px)
+                        .map_err(|_| WindowsHostError::SurfaceCreationFailed)?;
+                Ok(SurfaceTarget::Software { surface, canvas })
+            }
+        }
     }
 }
 
@@ -539,10 +756,7 @@ pub struct WindowsHost {
     controller: Option<native::Window>,
     session_notifications_registered: bool,
     taskbar_created_message: u32,
-    instance: wgpu::Instance,
-    adapter: wgpu::Adapter,
-    device: Arc<wgpu::Device>,
-    renderer: ascii_render::Renderer,
+    presenter: Presenter,
     device_status: ascii_render::DeviceStatus,
     current_frame: Arc<AsciiFrame>,
     cancellation: Arc<CancellationToken>,
@@ -565,6 +779,8 @@ pub struct WindowsHost {
     recovery_schedule: RecoverySchedule,
     recovery_circuit: RecoveryCircuit,
     last_half_open_probe: Instant,
+    placement: SurfacePlacement,
+    measurement_outputs: usize,
     _not_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -604,64 +820,24 @@ impl WindowsHost {
             native::WindowClass::register(format!("AsciiWall.WindowsHost.{instance_id:016x}"))
                 .map_err(map_native)?;
         let controller = class.create_controller().map_err(map_native)?;
-        let instance = wgpu::Instance::default();
-        let bootstrap_hwnd = NonZeroIsize::new(controller.raw_handle())
-            .ok_or(WindowsHostError::SurfaceCreationFailed)?;
-        let bootstrap_window_handle =
-            RawWindowHandle::Win32(Win32WindowHandle::new(bootstrap_hwnd));
-        let bootstrap_display_handle = RawDisplayHandle::Windows(WindowsDisplayHandle::new());
-        // SAFETY: the hidden controller HWND remains owned by `controller` while the temporary
-        // WGPU surface is alive. The surface is explicitly dropped before either handle owner.
-        let bootstrap_surface = unsafe {
-            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: bootstrap_display_handle,
-                raw_window_handle: bootstrap_window_handle,
-            })
-        }
-        .map_err(|_| WindowsHostError::SurfaceCreationFailed)?;
-        let adapter_result = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: false,
-                compatible_surface: Some(&bootstrap_surface),
-            })
-            .await;
-        check_cancellation(&config.cancellation)?;
-        let adapter = adapter_result.ok_or(WindowsHostError::AdapterUnavailable)?;
-        if std::thread::current().id() != owner_thread {
-            return Err(WindowsHostError::WrongThread);
-        }
-        let mut required_limits = wgpu::Limits::downlevel_defaults();
-        required_limits.max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d;
-        let device_result = adapter
-            .request_device(
-                &wgpu::DeviceDescriptor {
-                    label: Some("AsciiWall Windows wallpaper host"),
-                    required_features: wgpu::Features::empty(),
-                    required_limits,
-                },
-                None,
-            )
-            .await;
-        check_cancellation(&config.cancellation)?;
-        let (device, queue) = device_result.map_err(|_| WindowsHostError::DeviceRequestFailed)?;
-        drop(bootstrap_surface);
-        if std::thread::current().id() != owner_thread {
-            return Err(WindowsHostError::WrongThread);
-        }
-        let device = Arc::new(device);
-        let queue = Arc::new(queue);
         let device_status = ascii_render::DeviceStatus::new();
-        let lost_status = device_status.clone();
-        device.set_device_lost_callback(move |_reason, _message| lost_status.mark_lost());
-        let renderer = ascii_render::Renderer::new(
-            device.clone(),
-            queue,
-            config.glyph_table,
-            config.budget,
-            config.cancellation.clone(),
-            device_status.clone(),
-        );
+        let presenter = match config.presentation {
+            WallpaperPresentation::Gpu => Presenter::Gpu(Box::new(
+                Self::gpu_presenter(&config, &controller, owner_thread, &device_status).await?,
+            )),
+            WallpaperPresentation::Software => Presenter::Software {
+                glyphs: Arc::new(
+                    ascii_render::SoftwareGlyphs::new(
+                        Arc::clone(&config.glyph_table),
+                        &config.budget,
+                        &config.cancellation,
+                    )
+                    .map_err(|error| WindowsHostError::Renderer(error.into()))?,
+                ),
+                budget: config.budget,
+            },
+        };
+        check_cancellation(&config.cancellation)?;
         let taskbar_created_message = native::register_taskbar_created().map_err(map_native)?;
         let session_notifications = native::session_notifications();
         native::register_session_notifications(controller.hwnd()).map_err(map_native)?;
@@ -674,10 +850,7 @@ impl WindowsHost {
             controller: Some(controller),
             session_notifications_registered: true,
             taskbar_created_message,
-            instance,
-            adapter,
-            device,
-            renderer,
+            presenter,
             device_status,
             current_frame: config.initial_frame,
             cancellation: config.cancellation,
@@ -700,6 +873,8 @@ impl WindowsHost {
             recovery_schedule: RecoverySchedule::default(),
             recovery_circuit: RecoveryCircuit::Closed,
             last_half_open_probe: now,
+            placement: config.placement,
+            measurement_outputs: config.measurement_outputs,
             _not_send_or_sync: PhantomData,
         };
         host.set_health(HostHealth::Starting);
@@ -709,6 +884,83 @@ impl WindowsHost {
         host.refresh_topology(false)?;
         check_cancellation(&host.cancellation)?;
         Ok(host)
+    }
+
+    /// Requests the wgpu device of a [`WallpaperPresentation::Gpu`] host, choosing the adapter
+    /// with a temporary surface on the hidden controller window.
+    async fn gpu_presenter(
+        config: &WindowsHostConfig,
+        controller: &native::Window,
+        owner_thread: ThreadId,
+        device_status: &ascii_render::DeviceStatus,
+    ) -> Result<GpuPresenter, WindowsHostError> {
+        let instance = wallpaper_gpu_instance();
+        let bootstrap_hwnd = NonZeroIsize::new(controller.raw_handle())
+            .ok_or(WindowsHostError::SurfaceCreationFailed)?;
+        let bootstrap_window_handle =
+            RawWindowHandle::Win32(Win32WindowHandle::new(bootstrap_hwnd));
+        let bootstrap_display_handle = RawDisplayHandle::Windows(WindowsDisplayHandle::new());
+        // SAFETY: the hidden controller HWND remains owned by `controller` while the temporary
+        // WGPU surface is alive. The surface is explicitly dropped before either handle owner.
+        let bootstrap_surface = unsafe {
+            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: bootstrap_display_handle,
+                raw_window_handle: bootstrap_window_handle,
+            })
+        }
+        .map_err(|_| WindowsHostError::SurfaceCreationFailed)?;
+        let adapter_result = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: WALLPAPER_POWER_PREFERENCE,
+                force_fallback_adapter: false,
+                compatible_surface: Some(&bootstrap_surface),
+            })
+            .await;
+        check_cancellation(&config.cancellation)?;
+        let adapter = adapter_result.ok_or(WindowsHostError::AdapterUnavailable)?;
+        if std::thread::current().id() != owner_thread {
+            return Err(WindowsHostError::WrongThread);
+        }
+        let mut required_limits = wgpu::Limits::downlevel_defaults();
+        required_limits.max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d;
+        // APP-001: the Direct3D 12 backend (the fallback) sizes its one shader-visible
+        // CBV/SRV/UAV heap from this limit; the default of 1,000,000 descriptors commits tens of
+        // megabytes before the first frame. The wallpaper binds a few descriptors per output.
+        required_limits.max_non_sampler_bindings = WALLPAPER_MAX_NON_SAMPLER_BINDINGS;
+        let device_result = adapter
+            .request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("AsciiWall Windows wallpaper host"),
+                    required_features: wgpu::Features::empty(),
+                    required_limits,
+                },
+                None,
+            )
+            .await;
+        check_cancellation(&config.cancellation)?;
+        let (device, queue) = device_result.map_err(|_| WindowsHostError::DeviceRequestFailed)?;
+        drop(bootstrap_surface);
+        if std::thread::current().id() != owner_thread {
+            return Err(WindowsHostError::WrongThread);
+        }
+        let device = Arc::new(device);
+        let queue = Arc::new(queue);
+        let lost_status = device_status.clone();
+        device.set_device_lost_callback(move |_reason, _message| lost_status.mark_lost());
+        let renderer = ascii_render::Renderer::new(
+            device.clone(),
+            queue,
+            Arc::clone(&config.glyph_table),
+            config.budget,
+            config.cancellation.clone(),
+            device_status.clone(),
+        );
+        Ok(GpuPresenter {
+            instance,
+            adapter,
+            device,
+            renderer,
+        })
     }
 
     /// Re-enumerates the complete physical topology; message dimensions are never treated as
@@ -791,7 +1043,7 @@ impl WindowsHost {
                     ReplacementStep::Validate => unreachable!(),
                 };
                 // A transition and its rollback require actual presents, not cache hits.
-                self.renderer.invalidate();
+                self.invalidate_rendering();
                 Ok(matches!(
                     self.present_internal(lease, Arc::clone(frame), None, false)?,
                     ascii_render::PresentOutcome::Presented { suboptimal: false }
@@ -855,15 +1107,17 @@ impl WindowsHost {
         self.leases
             .validate_present(lease, display_identity)
             .map_err(WindowsHostError::Lease)?;
-        let placement =
-            self.surfaces[index]
-                .as_ref()
-                .map_or(native::PresentPlacement::Lost, |active| {
-                    active
-                        .hosted
-                        .window
-                        .present_placement(&active.hosted.shell_hierarchy)
-                });
+        let placement = match self.surfaces[index].as_ref() {
+            None => native::PresentPlacement::Lost,
+            // A measurement surface has no shell parent to verify.
+            Some(_) if self.placement == SurfacePlacement::CloakedMeasurement => {
+                native::PresentPlacement::Verified
+            }
+            Some(active) => active
+                .hosted
+                .window
+                .present_placement(&active.hosted.shell_hierarchy),
+        };
         match placement {
             native::PresentPlacement::Verified => {}
             // Still a live child of the attached parent: keep drawing into it and let the next
@@ -876,10 +1130,13 @@ impl WindowsHost {
         }
         let result = {
             let active = self.surfaces[index]
-                .as_ref()
+                .as_mut()
                 .expect("active surface was verified above");
-            let target = render_target(&active.hosted, None);
-            self.renderer.present(overlay.unwrap_or(&base), &target)
+            self.presenter.present(
+                overlay.unwrap_or(&base),
+                &mut active.hosted,
+                &self.cancellation,
+            )
         };
         let _ = check_render_device(&result, || self.fail_device());
         let outcome = result.map_err(WindowsHostError::Renderer)?;
@@ -892,7 +1149,7 @@ impl WindowsHost {
                 ascii_render::RecoverableReason::SurfaceLost,
             ) => {
                 self.retire_for_recovery(index, SurfaceRetirementReason::SurfaceRecreated);
-                self.renderer.invalidate();
+                self.invalidate_rendering();
                 self.schedule_recovery(true);
             }
             // Outdated or suboptimal only needs a reconfigure of the still-valid surface.
@@ -900,7 +1157,7 @@ impl WindowsHost {
                 ascii_render::RecoverableReason::SurfaceOutdated,
             )
             | ascii_render::PresentOutcome::Presented { suboptimal: true } => {
-                self.renderer.invalidate();
+                self.invalidate_rendering();
                 let reconfigured = self.surfaces[index].as_mut().is_some_and(|active| {
                     let hosted = &mut active.hosted;
                     hosted.reconfigure_streak = hosted.reconfigure_streak.saturating_add(1);
@@ -909,8 +1166,15 @@ impl WindowsHost {
                     }
                     // The HWND keeps its size, so the same configuration is valid again; the
                     // window and its last frame stay on screen while the swapchain is rebuilt.
-                    if let Some(surface) = hosted.surface.as_ref() {
-                        surface.configure(&self.device, &hosted.configuration);
+                    if let (
+                        SurfaceTarget::Gpu {
+                            surface: Some(surface),
+                            configuration,
+                        },
+                        Presenter::Gpu(gpu),
+                    ) = (&hosted.target, &self.presenter)
+                    {
+                        surface.configure(&gpu.device, configuration);
                     }
                     true
                 });
@@ -1054,6 +1318,9 @@ impl WindowsHost {
         {
             return Err(WindowsHostError::CapacityExhausted);
         }
+        if self.placement == SurfacePlacement::CloakedMeasurement {
+            return self.attach_measurement(display_record, slot, remember);
+        }
         let report = crate::probe_host();
         let observation = report.hierarchy.observation;
         let summary = report.hierarchy.summary;
@@ -1112,29 +1379,12 @@ impl WindowsHost {
             )
             .map_err(map_native);
         let window = self.check_attachment_shell(&target.process, window)?;
-        let nonzero_hwnd = NonZeroIsize::new(window.raw_handle())
-            .ok_or(WindowsHostError::SurfaceCreationFailed)?;
-        let raw_window_handle = RawWindowHandle::Win32(Win32WindowHandle::new(nonzero_hwnd));
-        let raw_display_handle = RawDisplayHandle::Windows(WindowsDisplayHandle::new());
-        // SAFETY: `HostedSurface` owns this HWND and explicitly drops the WGPU surface before the
-        // HWND. The raw handles remain valid until after surface destruction; no handle escapes.
-        let surface = unsafe {
-            self.instance
-                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                    raw_display_handle,
-                    raw_window_handle,
-                })
-        }
-        .map_err(|_| WindowsHostError::SurfaceCreationFailed);
-        let surface: wgpu::Surface<'static> =
-            self.check_attachment_shell(&target.process, surface)?;
-        let configuration = surface_configuration(&surface, &self.adapter, &display_record.info)?;
-        surface.configure(&self.device, &configuration);
+        let drawable = self.presenter.create_target(&window, &display_record.info);
+        let drawable = self.check_attachment_shell(&target.process, drawable)?;
         let surface_identity = self.allocate_surface_identity()?;
         let mut hosted = HostedSurface {
-            surface: Some(surface),
+            target: drawable,
             window,
-            configuration,
             identity: surface_identity,
             revision: 1,
             display: display_record.info,
@@ -1147,8 +1397,9 @@ impl WindowsHost {
             &hosted.window,
             AttachmentCheckpoint::BeforeHiddenFrame,
         )?;
-        let first_target = render_target(&hosted, None);
-        let first_outcome = self.renderer.present(&self.current_frame, &first_target);
+        let first_outcome =
+            self.presenter
+                .present(&self.current_frame, &mut hosted, &self.cancellation);
         self.check_attachment_device(&hosted.window, &first_outcome)?;
         if let Err(error) = check_cancellation(&self.cancellation) {
             hosted.window.hide();
@@ -1205,10 +1456,11 @@ impl WindowsHost {
         }
         // The initial frame was presented while this HWND was hidden. Force a redraw now
         // that it is visible; otherwise the renderer's static-frame cache can skip it.
-        self.renderer.invalidate();
-        let visible_outcome = self
-            .renderer
-            .present(&self.current_frame, &render_target(&hosted, None));
+        self.invalidate_rendering();
+        hosted.invalidate_content();
+        let visible_outcome =
+            self.presenter
+                .present(&self.current_frame, &mut hosted, &self.cancellation);
         self.check_attachment_device(&hosted.window, &visible_outcome)?;
         let session = checkpoint(self, &hosted.window, AttachmentCheckpoint::BeforePublish);
         if let Err(error) = session.and_then(|()| check_cancellation(&self.cancellation)) {
@@ -1256,6 +1508,65 @@ impl WindowsHost {
         Ok(lease)
     }
 
+    /// APP-001: attaches a cloaked measurement surface. It runs the same surface configuration,
+    /// hidden first frame, lease and event publication as a wallpaper attach, without any shell
+    /// probe or placement step.
+    fn attach_measurement(
+        &mut self,
+        display_record: DisplayRecord,
+        slot: usize,
+        remember: bool,
+    ) -> Result<SurfaceLease, WindowsHostError> {
+        check_cancellation(&self.cancellation)?;
+        let info = display_record.info;
+        let window = self
+            .class
+            .create_measurement_window(info.left_px, info.top_px, info.width_px, info.height_px)
+            .map_err(map_native)?;
+        let drawable = self.presenter.create_target(&window, &info)?;
+        let surface_identity = self.allocate_surface_identity()?;
+        let mut hosted = HostedSurface {
+            target: drawable,
+            window,
+            identity: surface_identity,
+            revision: 1,
+            display: info,
+            device_name: display_record.native.device_name,
+            shell_hierarchy: native::ShellHierarchy::detached(),
+            reconfigure_streak: 0,
+        };
+        self.invalidate_rendering();
+        let first = self
+            .presenter
+            .present(&self.current_frame, &mut hosted, &self.cancellation);
+        self.check_attachment_device(&hosted.window, &first)?;
+        require_attachment_frame(first)?;
+        let lease = self
+            .leases
+            .attach(info.identity)
+            .map_err(WindowsHostError::Lease)?;
+        if let Err(error) = self.set_wallpaper_capability(CapabilityAvailability::Available) {
+            let _ = self.leases.retire(lease);
+            return Err(error);
+        }
+        self.surfaces[slot] = Some(ActiveSurface { lease, hosted });
+        if remember
+            && let Err(error) = self.remember_desired(DesiredDisplay {
+                device_name: display_record.native.device_name,
+                info,
+            })
+        {
+            self.retire_for_recovery(slot, SurfaceRetirementReason::AdapterShutdown);
+            return Err(error);
+        }
+        self.set_health(HostHealth::Healthy);
+        if let Err(error) = self.queue_event(HostEvent::SurfaceAttached(lease)) {
+            self.fail_device();
+            return Err(error);
+        }
+        Ok(lease)
+    }
+
     fn check_attachment_device(
         &mut self,
         window: &native::Window,
@@ -1275,6 +1586,15 @@ impl WindowsHost {
         check_attachment_shell_result(operation, Some(process.is_alive()), || {
             self.invalidate_shell();
         })
+    }
+
+    /// Forces the next present on every surface to redraw: the GPU renderer's frame cache and
+    /// every software surface's drawn contents are forgotten.
+    fn invalidate_rendering(&mut self) {
+        self.presenter.invalidate();
+        for active in self.surfaces.iter_mut().flatten() {
+            active.hosted.invalidate_content();
+        }
     }
 
     fn allocate_surface_identity(&mut self) -> Result<u64, WindowsHostError> {
@@ -1370,7 +1690,14 @@ impl WindowsHost {
     }
 
     fn refresh_topology(&mut self, recover: bool) -> Result<bool, WindowsHostError> {
-        self.refresh_topology_with(recover, native::enumerate_monitors)
+        let simulated = if self.placement == SurfacePlacement::CloakedMeasurement {
+            self.measurement_outputs
+        } else {
+            0
+        };
+        self.refresh_topology_with(recover, || {
+            native::enumerate_monitors().map(|monitors| monitors.with_simulated(simulated))
+        })
     }
 
     fn refresh_topology_with(
@@ -1493,7 +1820,7 @@ impl WindowsHost {
         }
         self.displays = next;
         self.display_count = native_snapshot.len;
-        self.renderer.invalidate();
+        self.invalidate_rendering();
         Ok(true)
     }
 
@@ -1541,7 +1868,7 @@ impl WindowsHost {
         for index in 0..MAX_WINDOWS_HOST_DISPLAYS {
             self.retire_for_recovery(index, SurfaceRetirementReason::HostLost);
         }
-        self.renderer.invalidate();
+        self.invalidate_rendering();
         if self.recovery_circuit != RecoveryCircuit::Closed {
             return;
         }
@@ -1707,7 +2034,8 @@ impl WindowsHost {
             self.invalidate_shell();
         }
         let now = Instant::now();
-        if self.surfaces.iter().any(Option::is_some)
+        if self.placement == SurfacePlacement::Wallpaper
+            && self.surfaces.iter().any(Option::is_some)
             && self.hierarchy_watch.due(self.last_hierarchy_check, now)
         {
             self.last_hierarchy_check = now;
@@ -1802,7 +2130,7 @@ impl WindowsHost {
         if blocked {
             self.recovery_schedule.next = None;
             self.topology_available = false;
-            self.renderer.invalidate();
+            self.invalidate_rendering();
             self.shell_process = None;
             if self.recovery_circuit == RecoveryCircuit::Closed {
                 let _ =
@@ -2156,13 +2484,20 @@ fn render_target(
     hosted: &HostedSurface,
     status: Option<ascii_render::RecoverableReason>,
 ) -> ascii_render::RenderTarget<'_> {
+    let SurfaceTarget::Gpu {
+        surface,
+        configuration,
+    } = &hosted.target
+    else {
+        unreachable!("only GPU surfaces have render targets");
+    };
     ascii_render::RenderTarget::surface(
-        hosted.surface.as_ref().expect("surface is alive"),
+        surface.as_ref().expect("surface is alive"),
         hosted.identity,
         hosted.revision,
-        hosted.configuration.width,
-        hosted.configuration.height,
-        hosted.configuration.format,
+        configuration.width,
+        configuration.height,
+        configuration.format,
         status,
     )
     .with_preserved_glyph_aspect()

@@ -34,7 +34,7 @@ referenced original stays byte-identical with the same mtime (the earlier plan-l
 deferred by user decision.
 
 Run: `cargo test -p ascii-package --test qa_automatable_scenarios ec_119 -- --nocapture`
-(EC-119) and `cargo test -p asciiwall-windows --test setup_lifecycle owned_data -- --nocapture`
+(EC-119) and `cargo test -p asciiwall-daemon --test setup_lifecycle owned_data -- --nocapture`
 (EC-120). The tests print `QA-124 receipt` lines with the fixture SHA-256. Receipt hashes:
 `source_hash` is the SHA-256 of the test source named in `evidence_path`, `binary_hash` is the test
 executable and `fixture_hash` is the printed digest; the native-manual records hash this file and
@@ -67,14 +67,14 @@ uninstall. Require owned surfaces and startup entries removed, the desktop resto
 explicit separate keep/remove choices for settings, library and cache. Supporting
 plan-level test `ec_120_support_uninstall_plan_requires_explicit_retention_choices` checks only
 that choices default to keep and startup removal is planned. Automated end-to-end support
-(REL-003): `cargo test -p asciiwall-windows --test setup_lifecycle` installs the real
+(REL-003): `cargo test -p asciiwall-daemon --test setup_lifecycle` installs the real
 `asciiwall-setup.exe` with consented association and autostart into a temporary root and a
 private registry hive, starts a process from the install root, and uninstalls: the running
 process is stopped, owned startup/association/uninstall entries are removed (a replaced
 association is restored, a taken-over startup entry is left), cache is removed only because it was
 chosen, settings are kept, and the uninstaller never sets a wallpaper. A crash variant passes too.
 The unattended receipt `tests/evidence/qa-124/ec-120-automated.json` comes from
-`cargo test -p asciiwall-windows --test setup_lifecycle owned_data`, which adds a managed library with a referenced
+`cargo test -p asciiwall-daemon --test setup_lifecycle owned_data`, which adds a managed library with a referenced
 original, another application's data and startup entry, and a user file in the install root: default choices keep
 settings, library and cache, choosing them removes only those owned folders, an original inside the library folder
 keeps its folder, and foreign data and the referenced original are never touched. This is supporting evidence, not the native receipt: a named Windows host with a real active

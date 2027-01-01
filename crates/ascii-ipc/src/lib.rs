@@ -3,6 +3,7 @@
 //! [`ControllerRendezvous::discover`] let a separately started CLI find and authenticate it. No
 //! Unix endpoint is provided (macOS/Linux are deferred).
 
+pub mod app_feed;
 pub mod commands;
 pub mod composition;
 #[cfg(windows)]

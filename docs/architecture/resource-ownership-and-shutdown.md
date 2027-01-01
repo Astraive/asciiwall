@@ -53,7 +53,7 @@ Normal exit may run a short transition if healthy, but shutdown/lock/crash paths
 | Persist validated state | 1000 ms | 500 ms | skipped |
 | Total sequence / resource baseline | 5000 ms | 2000 ms | 1500 ms |
 
-The Windows `asciiwall-desktop` app (`apps/asciiwall/src/shutdown.rs`) runs this sequence on its UI thread, which owns its surfaces. It uses the logout periods after `WM_ENDSESSION`. Shutdown cancels the assignment token shared by the renderer and `WindowsHost`, revokes the pointer observer, and detaches every surface through `WindowsHost::detach`, which enforces the owner thread. It then fails if any surface lease remains. Remaining limitation: Windows may end the process as soon as `WM_ENDSESSION` returns, so the desktop's logout sequence is best effort. It is bounded, but it is not guaranteed to finish. macOS and Linux hosts are deferred by user decision.
+The Windows `asciiwall-daemon` (`apps/daemon/src/shutdown.rs`) runs this sequence on its UI thread, which owns its surfaces. It uses the logout periods after `WM_ENDSESSION`. Shutdown cancels the assignment token shared by the renderer and `WindowsHost`, revokes the pointer observer, and detaches every surface through `WindowsHost::detach`, which enforces the owner thread. It then fails if any surface lease remains. Remaining limitation: Windows may end the process as soon as `WM_ENDSESSION` returns, so the desktop's logout sequence is best effort. It is bounded, but it is not guaranteed to finish. macOS and Linux hosts are deferred by user decision.
 
 ## Leak and race tests
 

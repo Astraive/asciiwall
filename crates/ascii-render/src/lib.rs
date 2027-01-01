@@ -17,6 +17,7 @@ mod png_export;
 mod presenter;
 mod preview;
 mod renderer;
+mod software;
 mod surface;
 pub mod transitions;
 mod video_export;
@@ -52,6 +53,7 @@ pub use preview::{
 pub use renderer::{
     AtlasCache, AtlasSamplingMode, DeviceStatus, Error, PresenterStats, Renderer, SHADER_REVISION,
 };
+pub use software::{PixelRect, SoftwareCanvas, SoftwareGlyphs};
 pub use surface::{
     AlphaPreference, CapabilityError, FallbackMode, Generation, GpuUnavailable, Migration,
     PresentOutcome, RecoverableReason, RecoveryAction, RecoveryEvent, RecoveryPolicy,

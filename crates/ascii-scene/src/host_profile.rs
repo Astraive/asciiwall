@@ -9,11 +9,10 @@
 //! explicitly when its live path can play them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 
 use ascii_package::{
     Capability, DeviceBudgets, ExtractLimits, FormatSupport, HostProfile,
-    SCENE_EXTENSION_DESCRIPTORS, SceneFeedState, SemVer, validate_scene,
+    SCENE_EXTENSION_DESCRIPTORS, SceneFeedState, SemVer,
 };
 
 use crate::params::MAX_GRID_DIMENSION;
@@ -34,9 +33,6 @@ pub const SUPPORTED_PACKAGE_FORMATS: [FormatSupport; 1] = [FormatSupport {
     max_minor: 0,
 }];
 
-/// Highest scene minor version probed against the validator.
-const MAX_PROBED_SCENE_MINOR: u32 = 32;
-
 /// Engine features this build executes: `scene-v1` plus every activatable extension feature.
 #[must_use]
 pub fn engine_features() -> BTreeSet<String> {
@@ -53,27 +49,15 @@ pub fn engine_features() -> BTreeSet<String> {
 
 /// Scene document versions the shared validator accepts, as `1.0..=1.N`.
 ///
-/// Probed once per process with a minimal `solid` document per minor version, so the profile
-/// follows the validator instead of a second hand-maintained list.
+/// This is the validator's own declared range, not a probe: probing would compile every
+/// embedded scene schema at startup, which costs the always-on daemon hundreds of megabytes
+/// (APP-001). `scene_versions_follow_the_shared_validator` keeps the two equal.
 #[must_use]
-pub fn supported_scene_versions() -> FormatSupport {
-    static SUPPORT: OnceLock<FormatSupport> = OnceLock::new();
-    *SUPPORT.get_or_init(|| {
-        let mut max_minor = 0;
-        for minor in 0..=MAX_PROBED_SCENE_MINOR {
-            let document = format!(
-                r##"{{"scene_version":"1.{minor}","seed":0,"nodes":[{{"id":"probe","kind":"solid","params":{{"color":"#000000ff"}}}}],"edges":[],"output":"probe","controls":[]}}"##
-            );
-            if validate_scene(document.as_bytes()).is_err() {
-                break;
-            }
-            max_minor = minor;
-        }
-        FormatSupport {
-            major: 1,
-            max_minor,
-        }
-    })
+pub const fn supported_scene_versions() -> FormatSupport {
+    FormatSupport {
+        major: 1,
+        max_minor: ascii_package::MAX_SCENE_MINOR_VERSION,
+    }
 }
 
 /// Host-specific facts layered over the engine's own support.

@@ -34,8 +34,8 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use super::payload::{
-    Architecture, DESKTOP_EXE, InventoryFile, MAX_PAYLOAD_FILE_BYTES, PayloadTrust, REQUIRED_FILES,
-    SETUP_EXE, VerifiedPayload, hex, safe_relative_path, sha256_file,
+    Architecture, DAEMON_EXE, InventoryFile, LEGACY_DESKTOP_EXE, MAX_PAYLOAD_FILE_BYTES,
+    PayloadTrust, REQUIRED_FILES, SETUP_EXE, VerifiedPayload, hex, safe_relative_path, sha256_file,
 };
 use super::registry::{RegistryError, RegistryPort, RegistryValue};
 use super::surfaces::{
@@ -174,11 +174,16 @@ impl InstallRecord {
     /// Uninstall still removes only exact matches, so this cannot remove a foreign entry.
     #[must_use]
     pub fn reconstructed(root: &Path) -> Self {
-        let desktop = root.join(DESKTOP_EXE);
+        let desktop = root.join(DAEMON_EXE);
+        let legacy = root.join(LEGACY_DESKTOP_EXE);
         let setup = root.join(SETUP_EXE);
         let mut values = Vec::new();
-        values.extend(association_values(&desktop).unwrap_or_default());
-        values.extend(autostart_values(&desktop).unwrap_or_default());
+        // A root installed before APP-001 wrote its values against the old executable name;
+        // both spellings are candidates and only exact matches are ever removed.
+        for exe in [&desktop, &legacy] {
+            values.extend(association_values(exe).unwrap_or_default());
+            values.extend(autostart_values(exe).unwrap_or_default());
+        }
         // Only the entries whose content does not depend on version or size can be matched.
         values.extend(
             uninstall_entry_values(&UninstallEntryFacts {
@@ -202,6 +207,7 @@ impl InstallRecord {
             consent: Consent::default(),
             files: REQUIRED_FILES
                 .iter()
+                .chain(&[LEGACY_DESKTOP_EXE])
                 .map(|path| InstalledFile {
                     path: (*path).to_owned(),
                     sha256: String::new(),
@@ -537,7 +543,7 @@ fn desired_values(
     payload: &VerifiedPayload,
     consent: Consent,
 ) -> Result<Vec<SurfaceValue>, InstallError> {
-    let desktop = root.join(DESKTOP_EXE);
+    let desktop = root.join(DAEMON_EXE);
     let setup = root.join(SETUP_EXE);
     let size_kib = u32::try_from(payload.installed_bytes().div_ceil(1024)).unwrap_or(u32::MAX);
     let mut values = uninstall_entry_values(&UninstallEntryFacts {

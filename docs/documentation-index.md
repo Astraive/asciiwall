@@ -145,12 +145,13 @@ Vision, representation modes, feature catalog, and requirements traceability.
 - [Requirements traceability matrix](product/requirements-traceability.md)
 - [Vision, scope, and product boundaries](product/vision-and-scope.md)
 
-## Quality (6)
+## Quality (7)
 
 Test strategy, 120 failure scenarios, benchmarks, release gates, diagnostics, and this bundle QA.
 
 - [Release acceptance criteria](quality/acceptance-criteria.md)
 - [Benchmark plan and performance methodology](quality/benchmark-plan.md)
+- [Daemon efficiency and measurement evidence](quality/daemon-efficiency.md)
 - [Diagnostics and troubleshooting playbook](quality/diagnostics-and-troubleshooting.md)
 - [Documentation verification report](quality/documentation-verification.md)
 - [Edge-case and failure-mode matrix](quality/edge-case-matrix.md)

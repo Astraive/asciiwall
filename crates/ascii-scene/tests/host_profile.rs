@@ -131,6 +131,14 @@ fn scene_versions_follow_the_shared_validator() {
     let support = supported_scene_versions();
     assert_eq!(support.major, 1);
     assert!(support.max_minor >= 2, "{support:?}");
+    // Every advertised minor version is accepted by the validator...
+    for minor in 0..=support.max_minor {
+        let document = format!(
+            r##"{{"scene_version":"1.{minor}","seed":0,"nodes":[{{"id":"p","kind":"solid","params":{{"color":"#000000ff"}}}}],"edges":[],"output":"p","controls":[]}}"##
+        );
+        assert!(validate_scene(document.as_bytes()).is_ok(), "1.{minor}");
+    }
+    // ...and the next one is not.
     let next = format!(
         r##"{{"scene_version":"1.{}","seed":0,"nodes":[{{"id":"p","kind":"solid","params":{{"color":"#000000ff"}}}}],"edges":[],"output":"p","controls":[]}}"##,
         support.max_minor + 1

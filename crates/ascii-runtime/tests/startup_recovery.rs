@@ -231,7 +231,7 @@ fn autostart_enable_disable_remove_work_with_a_corrupt_scene_and_no_privileged_s
     // Autostart management never consults the scene, guard, or host.
     let entry = AutostartEntry::new(
         "AsciiWall",
-        "\"C:\\AsciiWall\\asciiwall-desktop.exe\" --autostart",
+        "\"C:\\AsciiWall\\asciiwall-daemon.exe\" --autostart",
     )
     .unwrap();
     let mut controller = AutostartController::new(MemoryStore::per_user(), entry).unwrap();
@@ -268,10 +268,41 @@ fn autostart_enable_disable_remove_work_with_a_corrupt_scene_and_no_privileged_s
         scope: StartupScope::Machine,
         ..MemoryStore::per_user()
     };
-    let entry = AutostartEntry::new("AsciiWall", "asciiwall-desktop.exe --autostart").unwrap();
+    let entry = AutostartEntry::new("AsciiWall", "asciiwall-daemon.exe --autostart").unwrap();
     assert_eq!(
         AutostartController::new(machine, entry).unwrap_err(),
         AutostartError::PrivilegedScope
+    );
+}
+
+#[test]
+fn autostart_entry_naming_asciiwall_desktop_migrates_to_the_daemon_and_nothing_else_does() {
+    let legacy = "\"C:\\AsciiWall\\asciiwall-desktop.exe\" --autostart";
+    let current = "\"C:\\AsciiWall\\asciiwall-daemon.exe\" --autostart";
+    let entry = || AutostartEntry::new("AsciiWall", current).unwrap();
+
+    // This installation's pre-rename entry is rewritten and verified.
+    let mut store = MemoryStore::per_user();
+    store.entries.insert("AsciiWall".into(), legacy.into());
+    let mut controller = AutostartController::new(store, entry()).unwrap();
+    assert!(controller.migrate_from(legacy).unwrap());
+    assert_eq!(controller.status().unwrap(), AutostartStatus::Enabled);
+    assert!(!controller.migrate_from(legacy).unwrap(), "idempotent");
+
+    // Disabled stays disabled: migration never enables startup.
+    let mut controller = AutostartController::new(MemoryStore::per_user(), entry()).unwrap();
+    assert!(!controller.migrate_from(legacy).unwrap());
+    assert_eq!(controller.status().unwrap(), AutostartStatus::Disabled);
+
+    // Another install's or a user's own command is left untouched.
+    let foreign = "\"D:\\Other\\asciiwall-desktop.exe\" --autostart";
+    let mut store = MemoryStore::per_user();
+    store.entries.insert("AsciiWall".into(), foreign.into());
+    let mut controller = AutostartController::new(store, entry()).unwrap();
+    assert!(!controller.migrate_from(legacy).unwrap());
+    assert_eq!(
+        controller.status().unwrap(),
+        AutostartStatus::Mismatched(foreign.into())
     );
 }
 

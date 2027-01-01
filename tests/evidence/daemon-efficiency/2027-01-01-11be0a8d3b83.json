@@ -1,0 +1,318 @@
+{
+  "schema": "asciiwall.daemon-efficiency/1",
+  "ticket": "APP-001",
+  "revision": "11be0a8d3b83",
+  "started_utc": "2027-01-01T18:52:09+00:00",
+  "finished_utc": "2027-01-01T19:01:28+00:00",
+  "machine": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "cpu": "13th Gen Intel(R) Core(TM) i7-13650HX",
+    "logical_cores": 20,
+    "gpus": [
+      "Intel(R) UHD Graphics | driver 32.0.101.7026",
+      "NVIDIA GeForce RTX 3050 6GB Laptop GPU | driver 32.0.16.2124"
+    ],
+    "displays": [
+      {
+        "width": 1920,
+        "height": 1080
+      }
+    ],
+    "power": {
+      "ac_line": "online",
+      "battery_percent": 39,
+      "energy_saver": false
+    },
+    "thermal_state": "not available to user-mode sampling; runs were back to back",
+    "python": "3.12.10",
+    "executable": "asciiwall-daemon.exe",
+    "executable_bytes": 15055360,
+    "executable_sha256": "758c62c878b10fda0184368c794e168bdf3516cc67d742064dddc8326d6dea0d"
+  },
+  "procedure": {
+    "surface": "cloaked top-level windows (DWMWA_CLOAK); never WorkerW",
+    "trials": 5,
+    "settle_seconds": 5.0,
+    "window_seconds": 60,
+    "sampling": "1 Hz GetProcessTimes, GetProcessMemoryInfo, GetProcessHandleCount",
+    "warmup": "each trial is a fresh process; the settle period is discarded",
+    "cpu_percent": "delta(user + kernel) / delta(wall) / logical cores x 100",
+    "aggregation": "p50 and p95 (nearest rank) of per-trial values",
+    "settings": "fresh data root: playback.fps 30, power.on-battery reduce, battery-fps 10",
+    "power": "fixed at launch: battery state simulates battery, every other state AC"
+  },
+  "groups": [
+    {
+      "scene": "scene.particles",
+      "state": "soak",
+      "summary": {
+        "cpu_percent": {
+          "p50": 0.5336,
+          "p95": 0.5904
+        },
+        "single_core_percent": {
+          "p50": 10.6722,
+          "p95": 11.8071
+        },
+        "working_set_avg_mib": {
+          "p50": 23.385,
+          "p95": 23.7863
+        },
+        "working_set_max_mib": {
+          "p50": 23.6406,
+          "p95": 23.875
+        },
+        "working_set_final_mib": {
+          "p50": 23.2656,
+          "p95": 23.7656
+        },
+        "private_max_mib": {
+          "p50": 13.2344,
+          "p95": 13.418
+        },
+        "fps": {
+          "p50": 9.149,
+          "p95": 9.2152
+        },
+        "evaluated_fps": {
+          "p50": 9.1585,
+          "p95": 9.2152
+        },
+        "wakeups_per_second": {
+          "p50": 9.1585,
+          "p95": 9.2341
+        },
+        "first_frame_ms": {
+          "p50": 148.0,
+          "p95": 803.0
+        },
+        "slots_skipped": {
+          "p50": 2199,
+          "p95": 2283
+        },
+        "slowest_frame_ms": {
+          "p50": 49.0,
+          "p95": 83.0
+        },
+        "slowest_resume_ms": {
+          "p50": 0.0,
+          "p95": 0.0
+        },
+        "private_growth_mib": {
+          "p50": 0.0898,
+          "p95": 0.1562
+        },
+        "displays": {
+          "min": 1,
+          "p50": 1
+        },
+        "resumes": {
+          "min": 0,
+          "p50": 0
+        },
+        "scene_switches": {
+          "min": 1000,
+          "p50": 1003
+        },
+        "idle_trims": {
+          "min": 0,
+          "p50": 0
+        },
+        "handle_spread": {
+          "p50": 2,
+          "p95": 2
+        },
+        "frames_in_window": {
+          "p50": 970,
+          "p95": 992
+        }
+      },
+      "verdicts": [
+        {
+          "budget": "E9",
+          "metric": "scene_switches",
+          "value": 1000,
+          "limit": ">= 1000",
+          "passed": true
+        },
+        {
+          "budget": "E9",
+          "metric": "private_growth_mib",
+          "value": 0.1562,
+          "limit": "<= 2.0",
+          "passed": true
+        },
+        {
+          "budget": "E9",
+          "metric": "handle_spread",
+          "value": 2,
+          "limit": "<= 32",
+          "passed": true
+        }
+      ],
+      "trials": [
+        {
+          "scene": "scene.particles",
+          "state": "soak",
+          "cpu_percent": 0.5307,
+          "single_core_percent": 10.6132,
+          "working_set_avg_mib": 23.385,
+          "working_set_max_mib": 23.4727,
+          "working_set_final_mib": 21.8281,
+          "peak_working_set_mib": 34.3164,
+          "private_max_mib": 13.1016,
+          "handles_min": 175,
+          "handles_max": 177,
+          "fps": 9.2152,
+          "evaluated_fps": 9.2152,
+          "frames_in_window": 975,
+          "wakeups_per_second": 9.2341,
+          "idle_trims": 0,
+          "first_frame_ms": 148.0,
+          "fps_cap": 30,
+          "samples": 107,
+          "slots_skipped": 2199,
+          "slowest_frame_ms": 26.0,
+          "imposed_reasons": [],
+          "exit_code": null,
+          "displays": 1,
+          "resumes": 0,
+          "slowest_resume_ms": 0.0,
+          "scene_switches": 1005,
+          "switch_peak_ratio": null,
+          "switch_unreleased_mib": null,
+          "private_growth_mib": 0.1211
+        },
+        {
+          "scene": "scene.particles",
+          "state": "soak",
+          "cpu_percent": 0.5336,
+          "single_core_percent": 10.6722,
+          "working_set_avg_mib": 23.1062,
+          "working_set_max_mib": 23.7812,
+          "working_set_final_mib": 21.8242,
+          "peak_working_set_mib": 34.5117,
+          "private_max_mib": 13.3906,
+          "handles_min": 173,
+          "handles_max": 174,
+          "fps": 9.149,
+          "evaluated_fps": 9.1585,
+          "frames_in_window": 966,
+          "wakeups_per_second": 9.1585,
+          "idle_trims": 0,
+          "first_frame_ms": 141.0,
+          "fps_cap": 30,
+          "samples": 107,
+          "slots_skipped": 2199,
+          "slowest_frame_ms": 49.0,
+          "imposed_reasons": [],
+          "exit_code": null,
+          "displays": 1,
+          "resumes": 0,
+          "slowest_resume_ms": 0.0,
+          "scene_switches": 1000,
+          "switch_peak_ratio": null,
+          "switch_unreleased_mib": null,
+          "private_growth_mib": 0.0078
+        },
+        {
+          "scene": "scene.particles",
+          "state": "soak",
+          "cpu_percent": 0.4788,
+          "single_core_percent": 9.5756,
+          "working_set_avg_mib": 23.7863,
+          "working_set_max_mib": 23.875,
+          "working_set_final_mib": 23.7656,
+          "peak_working_set_mib": 34.4258,
+          "private_max_mib": 13.418,
+          "handles_min": 173,
+          "handles_max": 175,
+          "fps": 9.0773,
+          "evaluated_fps": 9.1048,
+          "frames_in_window": 992,
+          "wakeups_per_second": 9.1048,
+          "idle_trims": 0,
+          "first_frame_ms": 803.0,
+          "fps_cap": 30,
+          "samples": 110,
+          "slots_skipped": 2283,
+          "slowest_frame_ms": 83.0,
+          "imposed_reasons": [],
+          "exit_code": null,
+          "displays": 1,
+          "resumes": 0,
+          "slowest_resume_ms": 0.0,
+          "scene_switches": 1009,
+          "switch_peak_ratio": null,
+          "switch_unreleased_mib": null,
+          "private_growth_mib": 0.0195
+        },
+        {
+          "scene": "scene.particles",
+          "state": "soak",
+          "cpu_percent": 0.5432,
+          "single_core_percent": 10.8638,
+          "working_set_avg_mib": 23.2492,
+          "working_set_max_mib": 23.3867,
+          "working_set_final_mib": 23.2656,
+          "peak_working_set_mib": 34.332,
+          "private_max_mib": 12.9336,
+          "handles_min": 173,
+          "handles_max": 175,
+          "fps": 9.1084,
+          "evaluated_fps": 9.1084,
+          "frames_in_window": 969,
+          "wakeups_per_second": 9.1084,
+          "idle_trims": 0,
+          "first_frame_ms": 156.0,
+          "fps_cap": 30,
+          "samples": 107,
+          "slots_skipped": 2222,
+          "slowest_frame_ms": 56.0,
+          "imposed_reasons": [],
+          "exit_code": null,
+          "displays": 1,
+          "resumes": 0,
+          "slowest_resume_ms": 0.0,
+          "scene_switches": 1001,
+          "switch_peak_ratio": null,
+          "switch_unreleased_mib": null,
+          "private_growth_mib": 0.1562
+        },
+        {
+          "scene": "scene.particles",
+          "state": "soak",
+          "cpu_percent": 0.5904,
+          "single_core_percent": 11.8071,
+          "working_set_avg_mib": 23.5426,
+          "working_set_max_mib": 23.6406,
+          "working_set_final_mib": 23.5117,
+          "peak_working_set_mib": 34.7578,
+          "private_max_mib": 13.2344,
+          "handles_min": 173,
+          "handles_max": 175,
+          "fps": 9.1802,
+          "evaluated_fps": 9.1897,
+          "frames_in_window": 970,
+          "wakeups_per_second": 9.1897,
+          "idle_trims": 0,
+          "first_frame_ms": 148.0,
+          "fps_cap": 30,
+          "samples": 107,
+          "slots_skipped": 2199,
+          "slowest_frame_ms": 19.0,
+          "imposed_reasons": [],
+          "exit_code": null,
+          "displays": 1,
+          "resumes": 0,
+          "slowest_resume_ms": 0.0,
+          "scene_switches": 1003,
+          "switch_peak_ratio": null,
+          "switch_unreleased_mib": null,
+          "private_growth_mib": 0.0898
+        }
+      ],
+      "discarded_trials": []
+    }
+  ]
+}
