@@ -5,5 +5,8 @@ __pycache__/
 
 # Cargo build output (per-worktree target dirs)
 /target/
+/apps/asciiwall/ui/node_modules/
+/apps/asciiwall/ui/dist/
+/apps/asciiwall/ui/snapshots/
 
 /benches/reports/

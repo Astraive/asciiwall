@@ -84,6 +84,48 @@ fn program_field_scene_is_deterministic_and_animates() {
 }
 
 #[test]
+fn settings_preview_fixture_matches_engine_output() {
+    use std::fmt::Write as _;
+    use std::path::Path;
+
+    let options = PlayerOptions::new(dimensions(320, 240));
+    let output = frames(&corpus("pulse"), &options, &[30]);
+    let frame = &output[0];
+    assert!(visible(frame) > 0, "the preview must not be empty");
+    let count = frame.cells().len();
+    let mut glyphs = String::with_capacity(count);
+    let mut fg = String::with_capacity(count * 6);
+    let mut bg = String::with_capacity(count * 6);
+    for cell in frame.cells() {
+        glyphs.push(cell.ch);
+        let [r, g, b, _] = cell.fg;
+        write!(fg, "{r:02x}{g:02x}{b:02x}").unwrap();
+        let [r, g, b, _] = cell.bg;
+        write!(bg, "{r:02x}{g:02x}{b:02x}").unwrap();
+    }
+    let snapshot = serde_json::json!({
+        "display_id": "mock-display",
+        "cols": frame.grid().columns(),
+        "rows": frame.grid().rows(),
+        "glyphs": glyphs,
+        "fg": fg,
+        "bg": bg,
+        "frame_id": 30,
+        "visible": true,
+    });
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/asciiwall/ui/src/components/fixtures/pulse-grid.json");
+    if std::env::var_os("ASCIIWALL_UPDATE_UI_FIXTURES").as_deref() == Some("1".as_ref()) {
+        let json = serde_json::to_string_pretty(&snapshot).unwrap();
+        std::fs::write(fixture, json + "\n").unwrap();
+    } else {
+        let actual: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
+        assert_eq!(actual, snapshot, "regenerate the settings preview fixture");
+    }
+}
+
+#[test]
 fn computed_custom_properties_reach_program_uniforms() {
     // `pulse` multiplies its intensity by `css.number("--gain")`; the stylesheet sets
     // `--gain: 0.5` under `prefers-reduced-motion: reduce`.

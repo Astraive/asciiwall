@@ -1,0 +1,187 @@
+.field {
+    display: grid;
+    gap: var(--space-2);
+    min-inline-size: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.legend {
+    margin-block-end: var(--space-2);
+    padding: 0;
+}
+
+.label {
+    color: var(--color-text);
+    font-weight: var(--weight-semibold);
+}
+
+.row,
+.chips {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    min-inline-size: 0;
+}
+
+.input,
+.chip,
+.swatch {
+    min-block-size: var(--space-8);
+    border: var(--border-width) solid var(--color-border-strong);
+    background: var(--color-surface);
+    color: var(--color-text);
+}
+
+.input {
+    inline-size: 100%;
+    min-inline-size: 0;
+    padding: var(--space-1) var(--space-3);
+    border-radius: var(--radius-sm);
+}
+
+.input::placeholder {
+    color: var(--color-text-muted);
+}
+
+.input[aria-invalid="true"] {
+    border-color: var(--color-danger);
+}
+
+.search {
+    flex: 1 1 8rem;
+    border-radius: var(--radius-pill);
+}
+
+.search::-webkit-search-cancel-button {
+    appearance: none;
+}
+
+.shortcut {
+    padding: 0 var(--space-2);
+    border: var(--border-width) solid var(--color-border-strong);
+    border-radius: var(--radius-xs);
+    color: var(--color-text-secondary);
+    font: var(--text-xs) / var(--leading-xs) var(--font-mono);
+}
+
+.range {
+    flex: 1 1 8rem;
+    min-inline-size: 0;
+    min-block-size: var(--space-8);
+    margin: 0;
+    border-radius: var(--radius-pill);
+    accent-color: var(--color-accent);
+}
+
+.number,
+.hex,
+.glyphPreview {
+    font-family: var(--font-mono);
+}
+
+.number,
+.hex {
+    flex: 0 1 auto;
+    inline-size: 11ch;
+}
+
+.detail,
+.error,
+.unit {
+    color: var(--color-text-secondary);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+}
+
+.error {
+    color: var(--color-danger);
+}
+
+.swatch {
+    inline-size: var(--space-10);
+    padding: var(--space-1);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+}
+
+.swatch::-webkit-color-swatch-wrapper {
+    padding: 0;
+}
+
+.swatch::-webkit-color-swatch {
+    border: 0;
+    border-radius: var(--radius-xs);
+}
+
+.chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-3);
+    border-radius: var(--radius-pill);
+    cursor: pointer;
+}
+
+button.chip:not(:disabled):hover,
+.glyphRadio:not(:disabled) + .glyph:hover {
+    border-color: var(--color-accent);
+}
+
+.chip[aria-pressed="true"],
+.glyphRadio:checked + .glyph {
+    border-color: var(--color-accent);
+    background: var(--color-accent-soft);
+    color: var(--color-accent);
+}
+
+.glyphChip {
+    position: relative;
+    min-inline-size: 0;
+}
+
+.glyphRadio {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+
+.glyph {
+    flex-wrap: wrap;
+    max-inline-size: 100%;
+}
+
+.glyphPreview {
+    overflow-wrap: anywhere;
+    white-space: break-spaces;
+}
+
+.input:focus-visible,
+.range:focus-visible,
+.chip:focus-visible,
+.swatch:focus-visible,
+.glyphRadio:focus-visible + .glyph {
+    outline: var(--focus-width) solid var(--color-accent);
+    outline-offset: var(--focus-offset);
+}
+
+.input:disabled,
+.chip:disabled,
+.swatch:disabled,
+.glyphRadio:disabled + .glyph {
+    border-color: var(--color-border-strong);
+    color: var(--color-text-disabled);
+    cursor: default;
+}
+
+@media (forced-colors: active) {
+    .chip[aria-pressed="true"],
+    .glyphRadio:checked + .glyph {
+        border-color: Highlight;
+    }
+}

@@ -17,7 +17,7 @@ Untrusted PRs never receive signing keys or release-write credentials. Do not ex
 
 | Layer | Workflow | Notes |
 |---|---|---|
-| Pull request | `repository-checks.yml`, `security-analysis.yml` | `contents: read`, no secrets, no caches shared with privileged jobs. `scripts/check-workflows.py` lints trust rules. |
+| Pull request | `repository-checks.yml`, `security-analysis.yml` | `contents: read`, no secrets, no caches shared with privileged jobs. `scripts/check-workflows.py` lints trust rules. The settings frontend job installs the pinned pnpm lockfile without lifecycle scripts or shared caches, checks the production npm licenses, and runs formatting, lint, types, tests and a frontend build. It does not build a native app or produce release artifacts. |
 | Native build matrix | `native-build-matrix.yml` | Compile/link of the default feature set per target triple; caches disabled. |
 | Integration CI | `integration.yml` | Push to `main` or manual dispatch; runs `cargo test --locked --workspace` on Windows, Linux and macOS. Results appear in Actions and Checks, without deployment records. |
 | Release preparation | `release-prepare.yml` | Protected ref only; locked build, `--remap-path-prefix`, fixed `SOURCE_DATE_EPOCH`, `scripts/release_manifest.py generate`. |

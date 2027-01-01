@@ -1,0 +1,23 @@
+.preview {
+    min-inline-size: 0;
+}
+
+.canvas {
+    display: block;
+    inline-size: 100%;
+    block-size: auto;
+    border: var(--border-width) solid var(--color-border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg);
+}
+
+.controls {
+    padding: var(--space-2);
+}
+
+@media (forced-colors: active) {
+    .canvas {
+        forced-color-adjust: none;
+        border: 2px solid CanvasText;
+    }
+}

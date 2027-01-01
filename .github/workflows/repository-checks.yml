@@ -70,6 +70,44 @@ jobs:
           export PR_COMMIT_BODIES
           python scripts/check-conventions.py --coauthor-check-env PR_COMMIT_BODIES
 
+  settings-frontend:
+    name: Settings frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/asciiwall/ui
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24.16.0'
+          package-manager-cache: false
+      - name: Install pinned pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          package_json_file: apps/asciiwall/ui/package.json
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install locked frontend dependencies without lifecycle scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Check production npm dependency licenses
+        working-directory: .
+        run: python scripts/npm_license_check.py apps/asciiwall/ui
+      - name: Check formatting, lint, types, tests and production build
+        run: |
+          pnpm format:check
+          pnpm lint
+          pnpm typecheck
+          pnpm test
+          pnpm build
+
   offline-evidence:
     name: Offline evidence (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
