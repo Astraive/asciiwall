@@ -72,6 +72,7 @@ Memory columns show the largest case-level p95 in each receipt.
 | [`c7627a1b`](../../tests/evidence/daemon-efficiency/2026-12-22-c7627a1b2f2d.json) | 25.46 | 14.67 | No failing verdicts in this subset; its E1 wakeup figures are not qualifying because the foreground hooks were absent. |
 | [`11be0a8d`](../../tests/evidence/daemon-efficiency/2026-12-31-11be0a8d3b83.json) | 32.55 | 22.46 | Five 60-second trials per state: Particles E2 and all measured E5–E8 budgets passed. Peak memory includes the simulated second output. |
 | [`11be0a8d` E9 soak](../../tests/evidence/daemon-efficiency/2027-01-01-11be0a8d3b83.json) | 23.88 | 13.42 | Five trials passed on the same binary. Each completed at least 1,000 switches; worst private-memory growth was 0.1562 MiB and the maximum handle-count spread was 2. |
+| [`11be0a8d` hidden and battery](../../tests/evidence/daemon-efficiency/2027-01-01-11be0a8d3b83-hidden-battery.json) | 24.26 | 14.13 | Five 60-second trials per case passed E1 and E4. Paused and covered presented no frames, with 0.4061 and 0.5470 wakeups/s at p95. Particles and Matrix both evaluated 10 fps on simulated battery power. |
 
 The December 31 receipt records the binary SHA-256 and machine facts. It used the same Windows
 build, CPU and driver versions on AC power. Static mode used 0.0104% CPU at p95, woke 0.4024
@@ -81,6 +82,6 @@ at 1.0296 times steady working set; private memory released after the two-second
 was 0.91 MiB. The slowest recorded post-trim resume was 37.89 ms.
 
 The earlier desktop build's roughly 720 MB working set is a historical baseline, not a
-matched comparison with these daemon trials. The current receipts do not establish E1,
-E2 for other scenes, E3–E4 or real-desktop behavior. APP-001 requires the remaining budgets
-and a person's desktop validation.
+matched comparison with these daemon trials. The current receipts do not establish AC animation
+budgets E2 for scenes other than Particles or E3 for Event Horizon. They do not verify
+real-desktop behavior; APP-001 requires a person's desktop validation.
