@@ -69,8 +69,16 @@ Memory columns show the largest case-level p95 in each receipt.
 | [`d26375cb`](../../tests/evidence/daemon-efficiency/2026-12-22-d26375cb0f72.json) | 24.64 | 13.32 | E2: Wave reached 18.93% of one core (limit 16%). |
 | [`f0fbd607`](../../tests/evidence/daemon-efficiency/2026-12-22-f0fbd6072d29.json) | 25.55 | 14.33 | E1: Particles woke 11.89 times/s paused and 20.11 times/s covered (limit 1/s). |
 | [`c7627a1b`](../../tests/evidence/daemon-efficiency/2026-12-22-c7627a1b2f2d.json) | 25.46 | 14.67 | No failing verdicts in this subset; its E1 wakeup figures are not qualifying because the foreground hooks were absent. |
+| [`11be0a8d`](../../tests/evidence/daemon-efficiency/2026-12-31-11be0a8d3b83.json) | 32.55 | 22.46 | Five 60-second trials per state: Particles E2 and all measured E5–E8 budgets passed. Peak memory includes the simulated second output. |
+
+The December 31 receipt records the binary SHA-256 and machine facts. It used the same Windows
+build, CPU and driver versions on AC power. Static mode used 0.0104% CPU at p95, woke 0.4024
+times per second and presented no frames in the measurement windows. The second output
+added 0.1614 percentage points of CPU and 10.26 MiB of peak private bytes. Switching peaked
+at 1.0296 times steady working set; private memory released after the two-second deadline
+was 0.91 MiB. The slowest recorded post-trim resume was 37.89 ms.
 
 The earlier desktop build's roughly 720 MB working set is a historical baseline, not a
-matched comparison with these daemon trials. The receipts do not cover E5–E7, E8 resume
-latency or E9. The full current-revision budget run and the manual desktop validation
-are still required for APP-001 acceptance.
+matched comparison with these daemon trials. The current receipt does not establish E1,
+E2 for other scenes, E3–E4, E9 or real-desktop behavior. APP-001 requires the remaining
+budgets and a person's desktop validation.
