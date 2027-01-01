@@ -805,6 +805,20 @@ def parse_runs(values: list[str] | None) -> list[tuple[str, str]]:
     return runs
 
 
+def write_report(path: Path, report: dict[str, Any]) -> None:
+    """Replace a receipt only after the new JSON has been fully written."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = tempfile.NamedTemporaryFile(dir=path.parent, encoding="utf-8", mode="w", delete=False)
+    temporary = Path(temp.name)
+    try:
+        with temp:
+            json.dump(report, temp, indent=2)
+            temp.write("\n")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--exe", type=Path, default=DEFAULT_EXE)
@@ -846,7 +860,32 @@ def main(argv: list[str] | None = None) -> int:
     # The revision the measured binary comes from: taken before the runs, so commits made while
     # a long run is in progress do not relabel it.
     revision = git_revision()
+    path = None if args.no_write else args.output / f"{started.date().isoformat()}-{revision}.json"
+    checkpoint = path.with_suffix(".partial.json") if path is not None else None
     groups: list[dict[str, Any]] = []
+    report = {
+        "schema": "asciiwall.daemon-efficiency/1",
+        "ticket": "APP-001",
+        "revision": revision,
+        "started_utc": started.isoformat(timespec="seconds"),
+        "finished_utc": None,
+        "complete": False,
+        "machine": machine_facts(exe),
+        "procedure": {
+            "surface": "cloaked top-level windows (DWMWA_CLOAK); never WorkerW",
+            "trials": args.trials,
+            "settle_seconds": args.settle,
+            "window_seconds": args.seconds,
+            "sampling": "1 Hz GetProcessTimes, GetProcessMemoryInfo, GetProcessHandleCount",
+            "warmup": "each trial is a fresh process; the settle period is discarded",
+            "cpu_percent": "delta(user + kernel) / delta(wall) / logical cores x 100",
+            "aggregation": "p50 and p95 (nearest rank) of per-trial values",
+            "settings": "fresh data root: playback.fps 30, power.on-battery reduce, battery-fps 10",
+            "power": "fixed at launch: battery state simulates battery, every other state AC",
+        },
+        "requested_runs": [{"scene": scene, "state": state} for scene, state in runs],
+        "groups": groups,
+    }
     for scene, state in runs:
         trials: list[Trial] = []
         discarded: list[Trial] = []
@@ -889,33 +928,15 @@ def main(argv: list[str] | None = None) -> int:
                 "discarded_trials": [t.as_json() for t in discarded],
             }
         )
-    report = {
-        "schema": "asciiwall.daemon-efficiency/1",
-        "ticket": "APP-001",
-        "revision": revision,
-        "started_utc": started.isoformat(timespec="seconds"),
-        "finished_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
-        "machine": machine_facts(exe),
-        "procedure": {
-            "surface": "cloaked top-level windows (DWMWA_CLOAK); never WorkerW",
-            "trials": args.trials,
-            "settle_seconds": args.settle,
-            "window_seconds": args.seconds,
-            "sampling": "1 Hz GetProcessTimes, GetProcessMemoryInfo, GetProcessHandleCount",
-            "warmup": "each trial is a fresh process; the settle period is discarded",
-            "cpu_percent": "delta(user + kernel) / delta(wall) / logical cores x 100",
-            "aggregation": "p50 and p95 (nearest rank) of per-trial values",
-            "settings": "fresh data root: playback.fps 30, power.on-battery reduce, battery-fps 10",
-            "power": "fixed at launch: battery state simulates battery, every other state AC",
-        },
-        "groups": groups,
-    }
-    table = markdown_table(groups)
-    print(table)
-    if not args.no_write:
-        args.output.mkdir(parents=True, exist_ok=True)
-        path = args.output / f"{started.date().isoformat()}-{revision}.json"
-        path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        if checkpoint is not None:
+            write_report(checkpoint, report)
+            print(f"checkpointed {len(groups)}/{len(runs)} cases to {checkpoint}", file=sys.stderr, flush=True)
+    print(markdown_table(groups))
+    if path is not None:
+        report["finished_utc"] = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+        report["complete"] = True
+        write_report(path, report)
+        checkpoint.unlink(missing_ok=True)
         print(f"\nwrote {path.relative_to(REPO) if path.is_relative_to(REPO) else path}")
     failed = [
         f"{g['scene']} {g['state']}: {v['budget']} {v['metric']} = {v['value']} ({v['limit']})"

@@ -5,10 +5,15 @@ These run without launching the daemon: trials are built from synthetic one-seco
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 _SPEC = importlib.util.spec_from_file_location("measure_daemon", ROOT / "scripts" / "measure-daemon.py")
@@ -219,6 +224,40 @@ class MeasureDaemonTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 M.parse_runs([bad])
         self.assertEqual(M.parse_runs(None), list(M.DEFAULT_RUNS))
+
+    def test_interrupted_matrix_preserves_only_completed_groups(self) -> None:
+        trial = M.summarize("scene.particles", "animating", samples(60, 0.1, 30, 12, 30, 30, 31), 16)
+        for interrupted in (True, False):
+            with self.subTest(interrupted=interrupted), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                exe = root / "asciiwall-daemon.exe"
+                exe.touch()
+                output = root / "evidence"
+                runs = ["scene.particles:animating", "scene.wave:animating"]
+                args = ["--exe", str(exe), "--output", str(output), "--trials", "1"]
+                for run in runs:
+                    args.extend(("--run", run))
+                with (
+                    patch.object(M.sys, "platform", "win32"),
+                    patch.object(M, "git_revision", return_value="sample"),
+                    patch.object(M, "machine_facts", return_value={}),
+                    patch.object(M, "run_trial", side_effect=[trial, KeyboardInterrupt if interrupted else trial]),
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    if interrupted:
+                        with self.assertRaises(KeyboardInterrupt):
+                            M.main(args)
+                    else:
+                        self.assertEqual(M.main(args), 0)
+                (receipt,) = output.iterdir()
+                self.assertEqual(receipt.name.endswith(".partial.json"), interrupted)
+                report = json.loads(receipt.read_text(encoding="utf-8"))
+                self.assertEqual(report["complete"], not interrupted)
+                self.assertEqual(report["finished_utc"] is None, interrupted)
+                self.assertEqual(len(report["requested_runs"]), 2)
+                self.assertEqual([g["scene"] for g in report["groups"]],
+                                 ["scene.particles"] if interrupted else ["scene.particles", "scene.wave"])
 
     def test_the_markdown_table_marks_failures(self) -> None:
         trial = M.summarize("scene.matrix", "animating", samples(60, 0.10, 120, 150, 10, 30, 31), 16)

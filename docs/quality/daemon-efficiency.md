@@ -52,7 +52,8 @@ met, missed or not yet measured.
   deliberately not presented, so the presented rate of a scene that changes more slowly than the
   cap (matrix rain steps at about 10 Hz) is reported, not gated.
 - Evidence: `tests/evidence/daemon-efficiency/<date>-<revision>.json` holds the machine facts, the
-  procedure, every trial and every verdict.
+  procedure, every trial and every verdict. During a run, a `.partial.json` receipt preserves
+  completed cases if the run is interrupted. It is not a verdict on the full requested matrix.
 
 Real-desktop numbers (WorkerW attach, Task Manager) are recorded once by a person on their own
 desktop; an agent never starts the daemon on the user's desktop.
